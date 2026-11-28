@@ -138,3 +138,5 @@ Draft. Iterating in committed slices. **No implementation yet.**
 | `81-first-review-is-human.md` | A first review is a human review remark, not a bot comment |
 | `82-segment-labels.md` | Segment labels state their boundaries (v0.25.3) |
 | `83-declutter-chrome.md` | Declutter the chrome: say it once (draft) |
+| `84-epic-page.md` | The epic page: a story Gantt and a "now" column (draft) |
+| `85-sprint-surface.md` | The sprint surface: a commitment instrument, not a zoomed timeline (draft) |
