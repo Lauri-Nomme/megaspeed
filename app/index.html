@@ -101,6 +101,8 @@
       <div class="nav-group"><span class="nav-label">React</span>
         <button type="button" class="nav-item" data-page="overview">Overview</button>
         <button type="button" class="nav-item" data-page="delivery">Delivery list</button>
+        <!-- prd/84: the epic portfolio is the third reaction — "which epic first?" -->
+        <button type="button" class="nav-item" data-page="epics">Epics</button>
       </div>
       <div class="nav-group"><span class="nav-label">Flow</span>
         <button type="button" class="nav-item" data-page="timeline">Timeline</button>
@@ -240,6 +242,28 @@
         </div>
         <div id="ticket-body"></div>
         <p class="assumption" id="ticket-assumption"></p>
+      </section>
+
+      <!-- Epics (prd/84 §4.1): the portfolio, one row per EPIC object -->
+      <section class="page" id="page-epics" aria-labelledby="page-title" hidden>
+        <div class="toolbar">
+          <span class="grow"></span>
+          <span class="hint">click a column to sort · default: open points × oldest wait</span>
+          <button type="button" class="chip" id="epics-copy">Copy as Markdown</button>
+        </div>
+        <div id="epics-body"></div>
+        <p class="assumption" id="epics-assumption"></p>
+      </section>
+
+      <!-- One epic (prd/84): the story Gantt with its now column -->
+      <section class="page" id="page-epic" aria-labelledby="page-title" hidden>
+        <div class="toolbar">
+          <button type="button" class="chip" id="epic-back">← epics</button>
+          <span class="grow"></span>
+          <div class="stats-strip" id="epic-stats"></div>
+        </div>
+        <div id="epic-body"></div>
+        <p class="assumption" id="epic-assumption"></p>
       </section>
 
       <!-- Blocking map -->

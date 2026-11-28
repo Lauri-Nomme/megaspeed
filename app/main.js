@@ -70,6 +70,10 @@ import {
   bindLongPress, hintText, initMobile, isPhone, phoneEntryLanes, phoneEntryPage,
 } from '/mobile.js';
 import { pageTitle, parseRoute, SCOPE_KINDS, serializeRoute, ticketFromHash } from '/route.js';
+// prd/84: the epic page and its portfolio. Pure markup, so every rule is
+// node-tested; main.js owns the fetch, the route and the interactions.
+import { epicGantt, epicMarkup, epicText, portfolioMarkup, portfolioRows } from '/epic.js';
+import { GANTT_ROW_HEIGHT, GANTT_SVG_ROWS } from '/gantt.js';
 import { createHistory, planSync, routeKey } from '/history.js';
 import { collapseYah, yahPath } from '/yah.js';
 import {
@@ -103,6 +107,10 @@ const PAGES = {
   // prd/80: the importer and the probe bench. A real view: the sidebar's
   // Workspace → Titles, not a console workflow.
   titles: { title: 'Titles', question: 'What was this work?' },
+  // prd/84: the epic portfolio and one epic. The epic is a keyed view, so a
+  // bare `?view=epic` without a key falls back to the list.
+  epics: { title: 'Epics', question: 'Which epic should I look at first?' },
+  epic: { title: 'Epic', question: 'Where is each story, and what is stuck now?' },
 };
 
 const TIMEFRAMES = {
@@ -224,6 +232,23 @@ const state = {
   ticketKey: null,
   ticketError: null,
   ticketFrom: 'overview',
+  // prd/84: the epic page. `epic` is the last `/api/epic` payload, `epicKey` the
+  // key it describes (so a late response for another key is dropped), and the
+  // view state is the ordering, zoom, burn-up unit and the inline row.
+  epic: null,
+  epicKey: null,
+  epicError: null,
+  epicFrom: 'epics',
+  epicOrder: 'now',
+  epicZoom: 'epic',
+  epicBurnup: 'stories',
+  epicExpanded: null,
+  epicWindow: { from: 0, to: null },
+  // prd/84 §4.1: the epic portfolio and its sort.
+  epics: null,
+  epicsSort: 'trouble',
+  // prd/84: a segment click opens the ticket page and focuses that segment.
+  ticketSegment: null,
   // prd/38 #18: one snapshot age string per render, so the provenance line and
   // the Sources row cannot say "9 h ago" and "10 h ago" on the same page.
   snapshotAge: null,
@@ -637,8 +662,11 @@ function routeFields() {
     tenant: state.tenant,
     // A ticket page without its key is a transient boot state, not a place to
     // link: omit the view rather than encode an empty ticket page.
-    view: state.page === 'ticket' && !state.ticketKey ? null : state.page,
+    view: (state.page === 'ticket' && !state.ticketKey)
+      || (state.page === 'epic' && !state.epicKey) ? null : state.page,
     ticket: state.page === 'ticket' ? state.ticketKey : null,
+    // prd/84: the epic page is a keyed view; the key rides in the query.
+    epic: state.page === 'epic' ? state.epicKey : null,
     timeframe: state.timeframe,
     scope: state.scope,
     // prd/59: the Delivery subset is route state, so `?tab=aging` is a link.
@@ -750,7 +778,9 @@ function syncTitle() {
   document.title = pageTitle({
     tenant: state.tenant,
     view: state.page,
-    ticket: state.page === 'ticket' ? state.ticketKey : null,
+    ticket: state.page === 'ticket'
+      ? state.ticketKey
+      : (state.page === 'epic' ? state.epicKey : null),
     title: page ? page.title : null,
   });
 }
@@ -769,12 +799,14 @@ function drawerPr() {
 
 function yahSteps() {
   const onTicket = state.page === 'ticket' && Boolean(state.ticketKey);
+  const onEpic = state.page === 'epic' && Boolean(state.epicKey);
   const view = onTicket ? (state.ticketFrom || 'overview') : state.page;
   return yahPath({
     tenant: state.tenant,
     view,
     viewLabel: PAGES[view] ? PAGES[view].title : view,
-    ticket: onTicket ? state.ticketKey : null,
+    // prd/84: the epic key is a location in the same path the ticket key is.
+    ticket: onTicket ? state.ticketKey : (onEpic ? state.epicKey : null),
     pr: drawerPr(),
     timeframe: state.timeframe,
     scope: state.scope,
@@ -812,6 +844,10 @@ async function yahJump(level) {
   if (level === 'view') {
     const view = state.page === 'ticket' ? (state.ticketFrom || 'overview') : state.page;
     await showPage(view);
+    return;
+  }
+  if (level === 'ticket' && state.page === 'epic' && state.epicKey) {
+    await openEpic(state.epicKey);
     return;
   }
   if (level === 'ticket' && state.ticketKey) {
@@ -897,7 +933,7 @@ function renderPage() {
   renderHints();
   $('page-title').textContent = page === 'ticket' && state.ticketKey
     ? state.ticketKey
-    : PAGES[page].title;
+    : ((page === 'epic' && state.epicKey) ? state.epicKey : PAGES[page].title);
   $('page-question').textContent = PAGES[page].question;
   // P-1/P-2: the tab and the address bar follow every render, so no navigation
   // path (tenant switch, scope, timeframe, drawer) can leave either one
@@ -912,6 +948,8 @@ function renderPage() {
   renderTimeframe();
   if (page === 'timeline') renderTimelinePage();
   if (page === 'ticket') renderTicketPage();
+  if (page === 'epics') renderEpicsPage();
+  if (page === 'epic') renderEpicPage();
   if (page === 'delivery') renderDeliveryPage();
   if (page === 'blocking') renderBlockingPage();
   if (page === 'queue') renderQueuePage();
@@ -940,6 +978,12 @@ function renderPage() {
 
 async function showPage(page) {
   if (!PAGES[page]) return;
+  // prd/84: `view=epic` without a key is not a place (the router says the same);
+  // landing on the portfolio is the honest substitute.
+  if (page === 'epic' && !state.epicKey) {
+    await showPage('epics');
+    return;
+  }
   // prd/38 #19: a PR drawer belongs to the view that opened it. Any view change
   // closes it (desktop and phone), so it can never float over a different view.
   if (page !== state.page) {
@@ -997,6 +1041,13 @@ async function ensureData(page) {
       )));
     }
     state.aging = cached(agingKey);
+  }
+  if (page === 'epics') {
+    // prd/84 §4.1: one aggregate call for the whole portfolio (71 epics today),
+    // cached like every other payload by (tenant, store version).
+    const key = `epics:${tenant}:${stamp}`;
+    if (!cached(key)) state.cache.set(key, await getJSON(withTenant('/api/epics')));
+    state.epics = cached(key);
   }
   if (page === 'blocking') {
     const key = `blocking:${tenant}:${state.timeframe}:${state.blockingLevel}:${repo}:${stamp}`;
@@ -1898,6 +1949,19 @@ function renderTicketPage() {
   $('ticket-stats').innerHTML = state.ticket
     ? ticketStats(state.ticket, { benchmark: state.benchmark })
     : '';
+  // prd/84: a segment clicked on the epic Gantt lands on this page with that
+  // segment marked, so the doorway is not a bare page jump.
+  if (state.ticket && state.ticketSegment) {
+    const wanted = String(state.ticketSegment);
+    const el = /^[a-z_]+$/.test(wanted)
+      ? document.querySelector(`#ticket-body [data-segment="${wanted}"]`)
+      : null;
+    if (el) {
+      el.classList.add('seg-focus');
+      if (el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+    }
+    state.ticketSegment = null;
+  }
   $('ticket-back').textContent =
     `← ${PAGES[state.ticketFrom] ? PAGES[state.ticketFrom].title : 'back'}`;
   const data = state.ticket;
@@ -1933,6 +1997,227 @@ function renderTicketPage() {
     setHonesty('the store cannot answer for this key');
     $('ticket-assumption').textContent = '';
   }
+}
+
+// ------------------------------------------------------------------- epics
+/* prd/84 §4.1: the portfolio. One row per EPIC object, sortable, and the
+ * default order is the trouble score (open points × oldest wait) — the
+ * "which epic first?" a delivery manager actually asks. */
+function renderEpicsPage() {
+  const body = $('epics-body');
+  const data = state.epics;
+  body.innerHTML = data
+    ? portfolioMarkup(data, { sort: state.epicsSort, base: appBase() })
+    : '<p class="empty-row">Loading the epic portfolio…</p>';
+  const held = (data && data.rows) || [];
+  const open = held.filter((row) => !row.closed).length;
+  $('epics-assumption').textContent = data
+    ? `${data.assumption} · snapshot ${fmtStamp(Date.parse(data.snapshot))} · `
+      + 'one row per EPIC object; the default order is open points × oldest wait. '
+      + 'An epic whose children name no EPIC object is not in this table.'
+    : '';
+  if (data) {
+    setHonesty(`${data.count || held.length} epics · ${open} still open · `
+      + (data.owner_kind_known
+        ? 'owner = the epic\'s assignee'
+        : 'this store does not split assignee from reporter, so no owner column'));
+  }
+}
+
+/** The epic page's stats strip: the facts that fit one line above the chart. */
+function epicStatsLine(data) {
+  if (!data) return '';
+  const epic = data.epic || {};
+  const rows = data.stories || [];
+  const done = rows.filter((row) => !row.censored).length;
+  const open = rows.length - done;
+  return `<span class="stat-inline"><b>${done}</b>/${rows.length} done</span>`
+    + `<span class="stat-inline"><b>${open}</b> open</span>`
+    + `<span class="stat-inline">${epic.points_done == null ? 0 : epic.points_done}`
+    + `/${epic.points == null ? 0 : epic.points} pts</span>`;
+}
+
+/* The epic page. `epicMarkup` builds the whole body from the one payload; this
+ * function only owns the loading/error state, the virtualised Gantt window and
+ * the honesty line. */
+function renderEpicPage() {
+  const body = $('epic-body');
+  const data = state.epic;
+  if (state.epicError) {
+    body.innerHTML = `<div class="rules-empty">
+      <p>${esc(state.epicError)}</p>
+      <p class="muted">An epic is an EPIC object, or a key that child stories name
+        as their epic. Check the key, or switch to a dataset that holds it.</p></div>`;
+  } else {
+    const keep = epicScrollTop();
+    body.innerHTML = data
+      ? epicMarkup(data, {
+        base: appBase(),
+        order: state.epicOrder,
+        zoom: state.epicZoom,
+        burnup: state.epicBurnup,
+        expanded: state.epicExpanded,
+        from: state.epicWindow.from,
+        to: state.epicWindow.to,
+      })
+      : '<p class="empty-row">Loading the epic…</p>';
+    const scroller = $('epic-gantt-scroll');
+    if (scroller) {
+      // prd/84 §4.2: above 80 rows the SVG draws a window; the spacer keeps the
+      // scroll height honest and scrolling repaints the window (never a drop).
+      scroller.addEventListener('scroll', onEpicGanttScroll, { passive: true });
+      if (keep) scroller.scrollTop = keep;
+    }
+  }
+  $('epic-stats').innerHTML = state.epic ? epicStatsLine(state.epic) : '';
+  $('epic-back').textContent = `← ${PAGES[state.epicFrom] ? PAGES[state.epicFrom].title : 'Epics'}`;
+  if (data) {
+    const rows = data.stories || [];
+    const done = rows.filter((row) => !row.censored).length;
+    const missing = rows.filter(
+      (row) => row.censored && !(row.current && row.current.segment),
+    ).length;
+    setHonesty(
+      `${rows.length} stories · ${done} done · ${missing} with no measured boundary · `
+      + (data.hours_mode === 'business' ? 'business hours' : 'wall-clock hours'),
+    );
+    $('epic-assumption').textContent =
+      `${data.assumption} · snapshot ${fmtStamp(Date.parse(data.snapshot))} · `
+      + 'a segment needs both boundaries; an absent one is a dotted line, never a bar. '
+      + 'The now column prices each row in business hours from its last measured boundary.';
+  } else if (state.epicError) {
+    setHonesty('the store cannot answer for this epic');
+    $('epic-assumption').textContent = '';
+  }
+}
+
+/** The scroll offset of the virtualised Gantt (0 when it is not scrolling). */
+let epicScrollTopValue = 0;
+function epicScrollTop() {
+  return epicScrollTopValue;
+}
+
+function epicScrollTopReset() {
+  epicScrollTopValue = 0;
+}
+
+/* Scroll → the visible row window. The SVG never draws more than 80 rows
+ * (prd/84 §4.2); the spacer is the full height, so the scrollbar is truthful. */
+function onEpicGanttScroll(event) {
+  const box = event.currentTarget;
+  epicScrollTopValue = box.scrollTop;
+  const total = ((state.epic && state.epic.stories) || []).length;
+  if (total <= GANTT_SVG_ROWS) return;
+  const first = Math.max(0, Math.floor(box.scrollTop / GANTT_ROW_HEIGHT) - 2);
+  const from = Math.min(Math.max(0, total - GANTT_SVG_ROWS), first);
+  const to = Math.min(total, from + GANTT_SVG_ROWS);
+  if (from === state.epicWindow.from && to === state.epicWindow.to) return;
+  state.epicWindow = { from, to };
+  const data = state.epic;
+  if (!data) return;
+  // repaint only the strip, preserving the scroll position
+  const scroller = $('epic-gantt-scroll');
+  const keep = scroller ? scroller.scrollTop : 0;
+  const host = document.querySelector('.epic-gantt');
+  if (!host) return;
+  host.outerHTML = epicGantt(data, {
+    order: state.epicOrder,
+    zoom: state.epicZoom,
+    from: state.epicWindow.from,
+    to: state.epicWindow.to,
+  });
+  const next = $('epic-gantt-scroll');
+  if (next) {
+    next.addEventListener('scroll', onEpicGanttScroll, { passive: true });
+    next.scrollTop = keep;
+  }
+}
+
+async function openEpic(key, { from = null } = {}) {
+  const wanted = ticketFromQuery(key) || ticketKey(key);
+  if (state.page !== 'epic') {
+    state.epicFrom = from || state.page;
+    closeDrawer();
+  }
+  if (!wanted) {
+    state.epicKey = ticketKey(key).toUpperCase() || String(key || '');
+    state.epic = null;
+    state.epicError = `“${state.epicKey}” is not an epic key — a key looks like PROJ-123.`;
+    state.page = 'epic';
+    renderPage();
+    return;
+  }
+  state.epicKey = wanted;
+  state.epicError = null;
+  state.epicExpanded = null;
+  state.epicWindow = { from: 0, to: null };
+  epicScrollTopValue = 0;
+  state.page = 'epic';
+  const stamp = state.meta ? state.meta.as_of : 'none';
+  const cacheKey = `epic:${state.tenant || 'none'}:${wanted}:${stamp}`;
+  if (cached(cacheKey)) {
+    state.epic = cached(cacheKey);
+    renderPage();
+    return;
+  }
+  state.epic = null;
+  renderPage();
+  try {
+    const payload = await getJSON(withTenant(`/api/epic/${encodeURIComponent(wanted)}`));
+    if (state.epicKey !== wanted) return;
+    state.cache.set(cacheKey, payload);
+    state.epic = payload;
+  } catch (err) {
+    if (state.epicKey !== wanted) return;
+    state.epic = null;
+    if (err.status === 404) {
+      state.epicError = `No epic ${wanted} in dataset ${state.tenant || 'this store'}.`;
+    } else if (err.status === 400) {
+      state.epicError = `That key is not a valid epic in dataset `
+        + `${state.tenant || 'this store'}: ${(err.body && err.body.error) || err.message}.`;
+    } else {
+      state.epicError = `Could not load epic ${wanted}: ${err.message}`;
+    }
+  }
+  if (state.page === 'epic' && state.epicKey === wanted) renderPage();
+}
+
+/** Toggle one row's inline boundary chips (prd/84 §4.2: row click). */
+function toggleEpicRow(key) {
+  if (!key) return;
+  state.epicExpanded = state.epicExpanded === key ? null : key;
+  renderEpicPage();
+}
+
+/** Copy the epic as Markdown: the text Gantt alternates with the headline. */
+async function copyEpicMarkdown() {
+  if (!state.epic) {
+    flashStatus('nothing to copy yet', 'stale');
+    return;
+  }
+  const text = epicText(state.epic, { order: state.epicOrder, zoom: state.epicZoom });
+  await copyText(text);
+}
+
+/** Copy the portfolio as a Markdown table, in the order on screen. */
+async function copyEpicsMarkdown() {
+  const data = state.epics;
+  if (!data || !(data.rows || []).length) {
+    flashStatus('nothing to copy yet', 'stale');
+    return;
+  }
+  const rows = portfolioRows(data, state.epicsSort);
+  const lines = [
+    `# epics · ${data.tenant || state.tenant || ''} · ${rows.length} rows`,
+    '',
+    '| epic | stories | points | oldest wait | state |',
+    '|---|---|---|---|---|',
+    ...rows.map((row) => `| ${row.key} | ${row.stories_done}/${row.stories_total} `
+      + `| ${row.points_done}/${row.points_total} `
+      + `| ${row.oldest_wait_hours == null ? '—' : `${Math.round(row.oldest_wait_hours)} h`} `
+      + `| ${row.state || 'unknown'} |`),
+  ];
+  await copyText(lines.join('\n'));
 }
 
 async function openTicket(key) {
@@ -1986,7 +2271,19 @@ async function openTicket(key) {
       state.ticketError = `Could not load ticket ${wanted}: ${err.message}`;
     }
   }
-  if (state.page === 'ticket' && state.ticketKey === wanted) renderPage();
+  if (state.page === 'ticket' && state.ticketKey === wanted) {
+    // prd/84: `#ticket/KEY` for an epic used to render the refusal stub. The
+    // payload says `kind: epic`, so the app redirects to the real page — after
+    // the payload arrives (no flash of the stub) and without a second click.
+    if (state.ticket && state.ticket.kind === 'epic') {
+      const target = state.ticket.key || wanted;
+      state.ticket = null;
+      state.ticketKey = null;
+      await openEpic(target, { from: state.ticketFrom });
+      return;
+    }
+    renderPage();
+  }
 }
 
 /* P-2: back/forward, and a `#ticket/KEY` typed or pasted into the bar, land
@@ -2059,6 +2356,17 @@ async function applyRoute() {
     }
     if (state.page === 'ticket') {
       await showPage(route.view || state.ticketFrom || 'overview');
+      return;
+    }
+    // prd/84: `?view=epic&epic=KEY` is a destination of its own.
+    if (route.view === 'epic' && route.epic) {
+      if (state.page !== 'epic' || state.epicKey !== route.epic) {
+        await openEpic(route.epic, { from: state.epicFrom });
+      }
+      return;
+    }
+    if (state.page === 'epic') {
+      await showPage(route.view || state.epicFrom || 'epics');
       return;
     }
     if (route.view && route.view !== state.page) await showPage(route.view);
@@ -5068,6 +5376,79 @@ document.addEventListener('click', async (event) => {
     await showPage(nav.dataset.page);
     return;
   }
+  // prd/84 §4.2: a segment click is a doorway to that story's ticket page,
+  // focused on the segment that was clicked.
+  const ganttSeg = event.target.closest('[data-segment][data-key]');
+  if (ganttSeg && ganttSeg.dataset.key) {
+    state.ticketSegment = ganttSeg.dataset.segment || null;
+    await openTicket(ganttSeg.dataset.key);
+    return;
+  }
+  // A row (SVG group or now-column row) expands inline; a double click opens
+  // the ticket (the ↗ of the ASCII sketch).
+  const ganttRow = event.target.closest('g.gantt-row[data-key], .epic-now-row[data-key]');
+  if (ganttRow) {
+    toggleEpicRow(ganttRow.dataset.key);
+    return;
+  }
+  if (event.target.closest('[data-epic-close]')) {
+    state.epicExpanded = null;
+    renderEpicPage();
+    return;
+  }
+  const epicZoom = event.target.closest('[data-epic-zoom]');
+  if (epicZoom) {
+    state.epicZoom = epicZoom.dataset.epicZoom;
+    state.epicWindow = { from: 0, to: null };
+    epicScrollTopReset();
+    renderEpicPage();
+    saveUI();
+    return;
+  }
+  const epicOrder = event.target.closest('[data-epic-order]');
+  if (epicOrder) {
+    state.epicOrder = epicOrder.dataset.epicOrder;
+    state.epicWindow = { from: 0, to: null };
+    epicScrollTopReset();
+    renderEpicPage();
+    saveUI();
+    return;
+  }
+  const epicBurnup = event.target.closest('[data-epic-burnup-mode]');
+  if (epicBurnup) {
+    state.epicBurnup = epicBurnup.dataset.epicBurnupMode;
+    renderEpicPage();
+    saveUI();
+    return;
+  }
+  const epicSort = event.target.closest('[data-epic-sort]');
+  if (epicSort && state.page === 'epics') {
+    state.epicsSort = epicSort.dataset.epicSort;
+    renderEpicsPage();
+    saveUI();
+    return;
+  }
+  const epicRow = event.target.closest('tr[data-epic]');
+  if (epicRow && state.page === 'epics') {
+    // The row's own anchor stays a real link (new tab, copy), but a plain click
+    // is answered in-app: one history step, no hash detour through the ticket
+    // route and its epic redirect.
+    event.preventDefault();
+    await openEpic(epicRow.dataset.epic, { from: 'epics' });
+    return;
+  }
+  if (event.target.closest('#epic-copy')) {
+    await copyEpicMarkdown();
+    return;
+  }
+  if (event.target.closest('#epics-copy')) {
+    await copyEpicsMarkdown();
+    return;
+  }
+  if (event.target.closest('#epic-back')) {
+    await showPage(state.epicFrom || 'epics');
+    return;
+  }
   const legend = event.target.closest('[data-activity]');
   if (legend) {
     timeline.cycleActivity(legend.dataset.activity);
@@ -5226,6 +5607,16 @@ document.addEventListener('click', async (event) => {
   }
 });
 
+/* prd/84 §4.2: a double click (or Enter) opens the story's ticket page; a
+ * single click is the inline expansion, so the two never fight. */
+document.addEventListener('dblclick', async (event) => {
+  const row = event.target.closest
+    && event.target.closest('g.gantt-row[data-key], .epic-now-row[data-key]');
+  if (!row || !row.dataset.key) return;
+  state.ticketSegment = null;
+  await openTicket(row.dataset.key);
+});
+
 document.addEventListener('contextmenu', (event) => {
   const found = entityForTarget(event.target, { x: event.clientX, y: event.clientY });
   if (!found) return;
@@ -5233,11 +5624,52 @@ document.addEventListener('contextmenu', (event) => {
   openMenu(event.clientX, event.clientY, found.entity, found.label);
 });
 
-document.addEventListener('keydown', (event) => {
+document.addEventListener('keydown', async (event) => {
   if (event.key === 'Escape') {
     closeDrawer();
     closeMenu();
     toggleTenantMenu(false);
+    return;
+  }
+  /* prd/84 §4.2: the Gantt is a focusable grid. ↑/↓ walk the rows, ←/→ walk the
+   * segments inside one row, Enter opens the focused story (or the focused
+   * segment's ticket page). Every row already carries its aria sentence. */
+  const ganttRow = event.target.closest && event.target.closest('g.gantt-row[data-key]');
+  if (ganttRow) {
+    const rows = [...document.querySelectorAll('g.gantt-row[data-key]')];
+    const index = rows.indexOf(ganttRow);
+    const segments = [...ganttRow.querySelectorAll('[data-segment]')];
+    const current = Number(ganttRow.dataset.focusSeg || 0);
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const next = rows[index + (event.key === 'ArrowDown' ? 1 : -1)];
+      if (next) next.focus();
+      return;
+    }
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      event.preventDefault();
+      if (!segments.length) return;
+      const step = event.key === 'ArrowRight' ? 1 : -1;
+      const at = ((current + step) % segments.length + segments.length) % segments.length;
+      ganttRow.dataset.focusSeg = String(at);
+      for (const [position, segment] of segments.entries()) {
+        segment.classList.toggle('seg-focus', position === at);
+      }
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const focused = segments[current];
+      state.ticketSegment = focused ? focused.dataset.segment : null;
+      await openTicket(ganttRow.dataset.key);
+      return;
+    }
+  }
+  // prd/84: a portfolio row opens its epic on Enter, like any other row.
+  const epicRow = event.target.closest && event.target.closest('tr[data-epic]');
+  if (epicRow && (event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault();
+    await openEpic(epicRow.dataset.epic, { from: 'epics' });
     return;
   }
   if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -5302,7 +5734,9 @@ function saveUI() {
     localStorage.setItem(LS_KEY, JSON.stringify({
       // The ticket route lives in the URL hash, not in localStorage: a saved
       // `ticket` page without its key would reopen an empty page (prd/25).
-      page: state.page === 'ticket' ? state.ticketFrom : state.page,
+      page: state.page === 'ticket'
+        ? state.ticketFrom
+        : (state.page === 'epic' ? state.epicFrom : state.page),
       density: timeline.density,
       lanes: timeline.dim,
       timeframe: state.timeframe,
@@ -5334,6 +5768,12 @@ function saveUI() {
       scopes: state.scopes,
       // prd/39: the PR-size calibration is a per-tenant preference too
       sizeCaps: state.sizeCapsMap,
+      // prd/84: the epic view's ordering, zoom and burn-up unit, and the
+      // portfolio's sort — view preferences, not route state.
+      epicOrder: state.epicOrder,
+      epicZoom: state.epicZoom,
+      epicBurnup: state.epicBurnup,
+      epicsSort: state.epicsSort,
     }));
   } catch { /* private mode: not worth a banner */ }
 }
@@ -5366,7 +5806,9 @@ function restoreUI() {
     }
   }
   state.sizeCaps = sizeCapsForTenant(state.sizeCapsMap, state.tenant);
-  if (PAGES[stored.page] && stored.page !== 'ticket') state.page = stored.page;
+  if (PAGES[stored.page] && !['ticket', 'epic'].includes(stored.page)) {
+    state.page = stored.page;
+  }
   if (TIMEFRAMES[stored.timeframe]) state.timeframe = stored.timeframe;
   if (stored.tab) {
     state.tab = stored.tab;
@@ -5395,6 +5837,16 @@ function restoreUI() {
   if (typeof stored.strip === 'boolean') {
     state.strip = stored.strip;
     state.stripPref = stored.strip;
+  }
+  // prd/84: the epic view's ordering, zoom, burn-up unit and the portfolio sort
+  // are preferences, like the benchmark toggle.
+  if (['now', 'created', 'points', 'state'].includes(stored.epicOrder)) {
+    state.epicOrder = stored.epicOrder;
+  }
+  if (['epic', 'quarter', 'month'].includes(stored.epicZoom)) state.epicZoom = stored.epicZoom;
+  if (['stories', 'points'].includes(stored.epicBurnup)) state.epicBurnup = stored.epicBurnup;
+  if (['trouble', 'wait', 'points', 'done', 'key'].includes(stored.epicsSort)) {
+    state.epicsSort = stored.epicsSort;
   }
   if (['flow_efficiency', 'cycle_median', 'on_time', 'wait_hours', 'merged', 'open']
     .includes(stored.trendMetric)) {
@@ -5499,6 +5951,14 @@ if (initialRoute.ticket) {
   state.page = 'ticket';
   state.ticketKey = initialRoute.ticket;
 }
+// prd/84: `?view=epic&epic=KEY` is a destination; `?view=epic` without a key
+// lands on the portfolio instead of an empty page.
+if (initialRoute.view === 'epic' && initialRoute.epic) {
+  state.page = 'epic';
+  state.epicKey = initialRoute.epic;
+} else if (initialRoute.view === 'epic' && !initialRoute.epic) {
+  state.page = 'epics';
+}
 /* prd/10 §3.1: the theme is settled before the first paint. The inline script
  * in index.html has already set `data-theme` from the URL or localStorage (so
  * there is no flash); this runs the same path the toggle does, so the canvas
@@ -5579,6 +6039,8 @@ loadVersion();
 load().then(async () => {
   if (state.page === 'ticket' && state.ticketKey) {
     await openTicket(state.ticketKey);
+  } else if (state.page === 'epic' && state.epicKey) {
+    await openEpic(state.epicKey);
   } else {
     await showPage(state.page);
   }

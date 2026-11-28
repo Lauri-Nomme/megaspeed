@@ -26,14 +26,14 @@ interval timeline every other view uses.
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
 
 from analysis import ballcourt
 from analysis import benchmark
 from analysis import jira
 from analysis.effort import ACTIVE_PHASES
-from ingest.store import iso
+from ingest.store import iso, to_naive_utc
 
 #: The benchmark-contrast bases (prd/57 §3: every multiple is labelled with
 #: what it is a multiple of).
@@ -1679,6 +1679,9 @@ def ticket(
     row carry its open-thread count, which the PR drawer shows (prd/42 M6).
     ``benchmarks`` is the pre-built ``benchmark_cohorts`` block (prd/57); the
     server caches it per store version, a direct caller gets it computed here.
+    ``actors`` maps an EPIC ``object_id`` to the object's ``actor``, which the
+    analysis layer's epic dict does not carry (the owner chip says which fact it
+    is, per prd/84 §7b).
     """
     data = data or jira.EMPTY
     wanted = normalize_key(key)
@@ -1851,5 +1854,502 @@ def ticket(
             None if story is not None else
             "no STORY object carries this key: the PR rows are shown, but the "
             "ticket's own segments and events are not in the store"
+        ),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# the epic page (prd/84): one payload, no per-child fan-out
+# --------------------------------------------------------------------------- #
+#: The nine stamps the epic Gantt draws (prd/84 §4.2). Every child's
+#: ``boundaries`` carries exactly these keys — an ISO timestamp, or ``null`` when
+#: the store has no event for it (a pre-existing gap, never an estimate). The
+#: client's ``ganttGeometry()`` turns consecutive pairs into bars, so this list
+#: and that table are the same contract.
+EPIC_BOUNDARIES: tuple[str, ...] = (
+    "created", "ready", "sprint", "started", "pr_open", "first_review",
+    "approval", "merged", "done",
+)
+
+#: The left boundary -> the segment key the client paints it with. These are the
+#: ticket page's own ``SEGMENT_PHASE`` keys (app/ticket.js), so a bar here and a
+#: bar on the ticket page mean the same thing; ``pr_open`` -> ``first_review`` is
+#: the review wait (the epic payload keeps no ``reviewer_added`` stamp, so the
+#: two review waits the ticket page splits are one span here — stated, not
+#: invented).
+EPIC_SPAN_KEY: dict[str, str] = {
+    "created": "created_ready",
+    "ready": "ready_sprint",
+    "sprint": "sprint_in_progress",
+    "started": "in_progress_pr_open",
+    "pr_open": "pr_open_first_review",
+    "first_review": "review_rounds",
+    "approval": "final_approval_merge",
+    "merged": "merge_done",
+}
+
+
+def _epic_bounds(cycle: jira.Cycle | None) -> dict:
+    """The nine Gantt stamps for one child: ordered values, ISO, or ``None``.
+
+    The **clamped** pair (``cycle.segment_bounds``) is used, not the raw one:
+    that is what the segment hours are priced from, so a bar cannot be drawn
+    past the cycle it belongs to. Out-of-order data is a quirk of the store,
+    not something this page re-times.
+    """
+    if cycle is None:
+        return {name: None for name in EPIC_BOUNDARIES}
+    bounds = cycle.segment_bounds or cycle.boundaries
+    return {name: _iso(bounds.get(name)) for name in EPIC_BOUNDARIES}
+
+
+def _epic_current(court: ballcourt.BallCourt, cycle: jira.Cycle | None) -> dict:
+    """Where a story is *now*: its current segment and the age inside it.
+
+    The answer to "what do I chase" (prd/84 §4.2's now column). ``segment`` names
+    the span that starts at the latest measured boundary — in the client's
+    ``SEGMENT_PHASE`` vocabulary — and ``hours`` is the business-hour age from
+    that boundary to the story's end (its done, or the snapshot). A done story
+    has no current segment (its last boundary is ``done``, which starts
+    nothing), which is why the page reads its cycle instead.
+
+    An age with no segment is the honest "unmeasured": the story exists but the
+    store measured no boundary after its creation.
+    """
+    empty = {"segment": None, "boundary": None, "since": None, "hours": None}
+    if cycle is None:
+        return empty
+    bounds = cycle.segment_bounds or cycle.boundaries
+    stamps = [
+        (name, bounds.get(name)) for name in EPIC_BOUNDARIES
+        if bounds.get(name) is not None
+    ]
+    if not stamps:
+        return empty
+    name, since = max(stamps, key=lambda pair: (pair[1], EPIC_BOUNDARIES.index(pair[0])))
+    end = bounds.get("done") or court.snapshot
+    hours = (
+        round(court.business_hours(cycle.person, since, end), 2)
+        if end is not None and end > since else 0.0
+    )
+    return {
+        "segment": EPIC_SPAN_KEY.get(name),
+        "boundary": name,
+        "since": _iso(since),
+        "hours": hours,
+    }
+
+
+def _epic_prs(court: ballcourt.BallCourt, prs: list[dict]) -> dict:
+    """One child's PR summary + the ticks the Gantt draws (prd/84 §4.2/§4.7).
+
+    ``rows`` is the compact per-PR span (open -> merge, lines, rounds) the PR
+    ticks and the review inset need; ``max_lines`` is the PR-size fact the
+    400-line cap is read against. ``first_review_hours`` is the review wait on
+    the same business-hour clock as every other duration (the client has no
+    calendar, so it cannot divide this itself), and ``cycle_hours`` is the PR's
+    own open -> close span. Every count is the store's own; nothing is estimated.
+    """
+    states = Counter(str(pr.get("state") or "").lower() for pr in prs)
+    declined = sum(
+        1 for pr in prs
+        if not pr.get("censored") and str(pr.get("state") or "").lower() != "merged"
+    )
+    return {
+        "count": len(prs),
+        "merged": states.get("merged", 0),
+        "open": sum(1 for pr in prs if pr.get("censored")),
+        "declined": declined,
+        "max_lines": max((int(pr.get("lines_changed") or 0) for pr in prs), default=0),
+        "rounds_total": sum(int(pr.get("review_rounds") or 0) for pr in prs),
+        "rows": [
+            {
+                "number": pr.get("number"),
+                "repo": pr.get("repo"),
+                "state": pr.get("state"),
+                "opened": pr.get("opened"),
+                "merged": pr.get("merged"),
+                "closed": pr.get("closed"),
+                "censored": bool(pr.get("censored")),
+                "lines": int(pr.get("lines_changed") or 0),
+                "rounds": int(pr.get("review_rounds") or 0),
+                "first_review": pr.get("first_review"),
+                # prd/84 §4.7: the review wait and the PR's own span, priced on
+                # the author's calendar -- the client cannot price business hours.
+                "first_review_hours": _pr_hours(
+                    court, pr.get("author"), pr.get("opened"), pr.get("first_review"),
+                ),
+                "cycle_hours": pr.get("cycle_hours"),
+            }
+            for pr in prs
+        ],
+    }
+
+
+def _pr_hours(court, actor, begin, end) -> float | None:
+    """Business hours between two ISO stamps on one person's calendar, or None."""
+    if not begin or not end:
+        return None
+    start, stop = to_naive_utc(begin), to_naive_utc(end)
+    if stop <= start:
+        return None
+    return round(court.business_hours(actor, start, stop), 2)
+
+
+def _epic_sprint_is_active(sprint: dict | None, snapshot: datetime | None) -> bool:
+    """The sprint lens's own definition: no end yet, and not a future sprint."""
+    if not sprint:
+        return False
+    if sprint.get("state") == "future":
+        return False
+    if sprint.get("end") is not None or sprint.get("state") == "closed":
+        return False
+    start = sprint.get("start")
+    return start is None or snapshot is None or start <= snapshot
+
+
+def _epic_bands(data: jira.JiraData, ids: set[int],
+                snapshot: datetime | None) -> list[dict]:
+    """The sprint bands the Gantt paints behind the rows (prd/84 §4.2).
+
+    Only the sprints the children actually belong to are sent — the page never
+    asks for the whole sprint lens, and a band with no dates is not a band.
+    """
+    bands: list[dict] = []
+    by_id = {
+        sprint["id"]: sprint for sprint in data.sprints.values()
+        if sprint.get("id") is not None
+    }
+    for sid in sorted(ids):
+        sprint = by_id.get(sid)
+        start = sprint.get("start") if sprint else None
+        end = (sprint.get("end") if sprint else None) or (
+            snapshot if _epic_sprint_is_active(sprint, snapshot) else None
+        )
+        if start is None or end is None or end <= start:
+            continue
+        bands.append({
+            "id": sid,
+            "label": jira.sprint_label(sprint),
+            "state": sprint.get("state") if sprint else None,
+            "start": _iso(start),
+            "end": _iso(end),
+            "open": _epic_sprint_is_active(sprint, snapshot),
+        })
+    return bands
+
+
+def _epic_child(court: ballcourt.BallCourt, data: jira.JiraData, story: jira.Story,
+                cohorts: dict, *, verification: bool, known: set[str],
+                sprint_ids: set[int], active_ids: set[int]) -> dict:
+    """One child story with everything the epic page draws — no second call.
+
+    The row is the ticket page's own facts at a coarser grain: the nine Gantt
+    boundaries, the segment hours (the same ``_segments`` the ticket bar uses),
+    its PR summary, its sprints and its links. ``answer`` is the ticket's
+    own sentence, so the at-risk table's "why" is the store's finding rather
+    than a new one invented per row.
+    """
+    cycle = jira.cycle_for(story)
+    # The ticket page's own decomposition, computed once for this child — the
+    # 17-call fan-out replaced inside one request, not by a second definition.
+    segments = _segments(court, cycle, verification=verification)
+    prs = _pr_rows(court, _pr_states(court, story.key))
+    sprints = _sprint_rows(court, data, story)
+    memberships = sprints.get("memberships") or []
+    members = [row["sprint_id"] for row in memberships]
+    sprint_ids.update(members)
+    active_ids.update(
+        sid for sid in members
+        if _epic_sprint_is_active(
+            next((s for s in data.sprints.values() if s.get("id") == sid), None),
+            court.snapshot,
+        )
+    )
+    answer, answer_kind = _answer(story.key, story, segments, prs, change=_change(prs))
+    done = cycle.boundaries.get("done")
+    events = story.events or []
+    return {
+        "key": story.key,
+        "state": story.state,
+        "points": story.points,
+        # prd/86: the split is exposed as it is, never folded. ``actor`` is the
+        # store's "assignee or reporter" (present on every store), ``assignee``
+        # and ``owner_kind`` only once the scrape separates them -- so the page
+        # can label the column instead of calling the reporter an assignee.
+        **{key: value for key, value in _ticket_fields(story).items()
+           if key != "assignee"},
+        **({"actor": story.actor} if story.actor else {}),
+        **({"assignee": story.assignee} if story.assignee else {}),
+        "censored": done is None,
+        "created": _iso(cycle.boundaries.get("created")),
+        "closed": _iso(story.closed),
+        "cycle_hours": _cycle_hours(court, cycle),
+        "cycle_benchmark": benchmark.contrast(
+            None if done is None else _cycle_hours(court, cycle),
+            [row["hours"] for row in (cohorts or {}).get("stories") or ()],
+            basis=CYCLE_BENCHMARK_BASIS,
+        ),
+        "boundaries": _epic_bounds(cycle),
+        # The same rows /api/ticket returns, reduced to what the two-bar
+        # decomposition sums: a segment and its measured hours (null = missing).
+        "segments": [
+            {"key": row["key"], "hours": row["hours"]}
+            for row in segments["rows"]
+        ],
+        "current": _epic_current(court, cycle),
+        "prs": _epic_prs(court, prs),
+        "sprints": members,
+        "active_sprint": any(sid in active_ids for sid in members),
+        # prd/87: the child's own links, both directions -- sent so a later
+        # consumer does not need a per-child call; the page renders no column
+        # for them yet (prd/84 §4.5).
+        "links": _ticket_links(
+            story.links_out, story.links_in, story.events, story.key, known,
+        ),
+        "answer": answer,
+        "answer_kind": answer_kind,
+        "last_event": _iso(events[-1]["_ts"]) if events else None,
+        "merged_prs": sum(
+            1 for pr in prs
+            if str(pr.get("state") or "").lower() == "merged"
+        ),
+    }
+
+
+def _cycle_hours(court: ballcourt.BallCourt, cycle: jira.Cycle) -> float | None:
+    """created -> done (or the snapshot) in business hours, or ``None``."""
+    begin = cycle.boundaries.get("created")
+    end = cycle.boundaries.get("done") or court.snapshot
+    if begin is None or end is None or end <= begin:
+        return None
+    return round(court.business_hours(cycle.person, begin, end), 2)
+
+
+def _epic_children(data: jira.JiraData, key: str) -> list[jira.Story]:
+    """Every STORY whose ``epic_key`` is ``key`` (the store's own parent link)."""
+    return sorted(
+        (story for story in data.stories if (story.epic_key or "") == key),
+        key=lambda story: story.key,
+    )
+
+
+def epic(
+    court: ballcourt.BallCourt,
+    data: jira.JiraData | None,
+    key: str,
+    benchmarks: dict | None = None,
+    actors: dict[str, str] | None = None,
+) -> dict | None:
+    """One epic page in one payload (prd/84): the parent, its children, no fan-out.
+
+    The ticket route answered an epic with a stub ("a grouping, open a child")
+    and the page then paid one ``/api/ticket`` per child for the boundaries,
+    points, assignees, PRs and sprints — 17 calls for today's epic, 100+ later.
+    This is the same information from the **shared analysis bundle**: one
+    ``_segments``/``_pr_rows`` pass per child over the Jira layer the whole app
+    already holds, cached per store version by the caller.
+
+    An epic with no EPIC object but stories naming it is still answerable (a
+    store scraped before epics had their own objects), and a key with neither is
+    ``None`` — the API's 404. Every optional field is **absent** rather than
+    nulled when the store has no such attribute (prd/84 §7b): a pre-86 store has
+    no ``assignee``/``target_*`` and a pre-87 store has no links, and the page
+    states that gap once instead of a dash per row.
+    """
+    data = data or jira.EMPTY
+    wanted = normalize_key(key)
+    if not wanted:
+        return None
+    children = _epic_children(data, wanted)
+    parent = (data.epic_objects or {}).get(wanted)
+    if parent is None and not children:
+        return None
+    parent = parent or {"key": wanted}
+    # The EPIC object's ``actor`` ("assignee or reporter") is not part of the
+    # analysis layer's epic dict; the server passes it from the object census it
+    # already reads, so the owner chip can say which fact it is.
+    if actors and parent.get("object_id") in actors:
+        parent = {**parent, "actor": actors[parent["object_id"]]}
+    cohorts = benchmarks if benchmarks is not None else benchmark_cohorts(court, data)
+    verification = jira.uses_verification(data)
+    known = _known_ticket_keys(data)
+    sprint_ids: set[int] = set()
+    active_ids: set[int] = set()
+    rows = [
+        _epic_child(
+            court, data, story, cohorts, verification=verification, known=known,
+            sprint_ids=sprint_ids, active_ids=active_ids,
+        )
+        for story in children
+    ]
+    done = [row for row in rows if not row["censored"]]
+    # prd/86: the split is exposed as it is. ``owner_kind``/``target_*`` and the
+    # real ``assignee`` travel when the store has them; the old conflated
+    # ``actor`` stays separate so the page can label it instead of printing the
+    # reporter as the owner.
+    epic_fields = {
+        key: value for key, value in _ticket_fields(parent).items()
+        if key != "assignee"
+    }
+    if parent.get("assignee"):
+        epic_fields["assignee"] = parent["assignee"]
+    return {
+        "ok": True,
+        "key": wanted,
+        "kind": "epic",
+        "available": True,
+        "snapshot": _iso(court.snapshot),
+        "hours_mode": court.hours_mode,
+        "assumption": court.assumption,
+        **court.calendar_warning(),
+        "epic": {
+            "key": wanted,
+            "object_id": parent.get("object_id"),
+            **({"state": parent["state"]} if parent.get("state") else {}),
+            **({"created": _iso(parent["created"])} if parent.get("created") else {}),
+            **({"closed": _iso(parent["closed"])} if parent.get("closed") else {}),
+            # prd/86: ``actor`` is the store's "assignee or reporter"; ``assignee``
+            # and ``owner_kind`` only exist once the store splits them.
+            **({"actor": parent["actor"]} if parent.get("actor") else {}),
+            **epic_fields,
+            "story_count": len(rows),
+            "open_stories": len(rows) - len(done),
+            "stories_done": len(done),
+            "points": sum(row["points"] or 0 for row in rows),
+            "points_done": sum(row["points"] or 0 for row in done),
+            # prd/87: the epic's own dependency set (empty on a pre-87 store,
+            # never "no dependencies"). The page renders no column for it yet.
+        },
+        "links": _ticket_links(
+            parent.get("links_out"), parent.get("links_in"),
+            parent.get("events") or [], wanted, known,
+        ),
+        "stories": rows,
+        # The sprint bands behind the rows: only the sprints the children
+        # belong to, from the same store rows the sprint lens reads.
+        "sprints": _epic_bands(data, sprint_ids, court.snapshot),
+        # The per-segment cohort medians the risk dot reads (prd/84 §4.2), from
+        # the bundle's per-store block -- never recomputed per child.
+        "segment_medians": {
+            segment: {
+                "median": round(benchmark.median(hours), 2) if hours else None,
+                "n": len(hours),
+            }
+            for segment, hours in (cohorts.get("segments") or {}).items()
+        },
+        "boundary_order": list(EPIC_BOUNDARIES),
+        "notes": {
+            "owner": (
+                None if "owner_kind" in epic_fields else
+                "this store does not split assignee from reporter, so the owner "
+                "is the reporter when nobody is assigned"
+            ),
+            "target": (
+                None if "target_start" in epic_fields or "target_end" in epic_fields
+                else "the store has no target window for this epic"
+            ),
+            "links": (
+                None if parent.get("links_out") or parent.get("links_in") else
+                "this store has never seen an issue link on this epic"
+            ),
+        },
+    }
+
+
+def epics_index(
+    court: ballcourt.BallCourt,
+    data: jira.JiraData | None,
+    benchmarks: dict | None = None,
+    actors: dict[str, str] | None = None,
+) -> dict:
+    """The portfolio: one row per EPIC (prd/84 §4.1), from the object census.
+
+    The page had no entry point: 71 epics existed and none was listed, and the
+    proposed ``/api/objects?type=EPIC`` + one ``/api/ticket`` per visible row is
+    exactly the fan-out the epic payload exists to avoid. One pass over the
+    objects and the stories names every epic's size, its done share and its
+    oldest current wait — the last one from the story cycles the bundle has
+    already computed (``benchmark_cohorts`` walks every story), so a warm store
+    costs one grouping, not 71 ticket rebuilds.
+
+    ``oldest_wait_hours`` is the same quantity the epic page's now column shows:
+    the business-hour age from an open story's latest measured boundary to the
+    snapshot. Nothing here is estimated; a missing boundary contributes no wait.
+    ``actors`` is the EPIC ``object_id`` -> ``actor`` map the epic payload takes.
+    """
+    data = data or jira.EMPTY
+    # The index is the **EPIC object census** (prd/84 §4.1: "one row per EPIC").
+    # A story whose ``epic_key`` names no EPIC object is a link to a ticket
+    # outside the scrape scope; the epic page still answers for that key when it
+    # is opened directly, but the portfolio lists what the store has as an epic.
+    by_epic: dict[str, list[jira.Story]] = defaultdict(list)
+    for story in data.stories:
+        epic_key = (story.epic_key or "").strip()
+        if epic_key:
+            by_epic[epic_key].append(story)
+    known = sorted(data.epic_objects or {})
+    rows: list[dict] = []
+    for key in known:
+        parent = (data.epic_objects or {}).get(key) or {"key": key}
+        stories = by_epic.get(key, [])
+        done = 0
+        points_total = 0
+        points_done = 0
+        oldest: float | None = None
+        for story in stories:
+            cycle = jira.cycle_for(story)
+            is_done = cycle.boundaries.get("done") is not None
+            points = story.points or 0
+            points_total += points
+            if is_done:
+                done += 1
+                points_done += points
+                continue
+            current = _epic_current(court, cycle)
+            hours = current.get("hours")
+            if current.get("segment") and hours is not None:
+                oldest = hours if oldest is None else max(oldest, hours)
+        # prd/86: the split, never folded -- see epic() for the same rule.
+        fields = {
+            field: value for field, value in _ticket_fields(parent).items()
+            if field != "assignee"
+        }
+        if actors and parent.get("object_id") in actors:
+            actor = actors[parent["object_id"]]
+        else:
+            actor = parent.get("actor")
+        if actor:
+            fields["actor"] = actor
+        if parent.get("assignee"):
+            fields["assignee"] = parent["assignee"]
+        rows.append({
+            "key": key,
+            **({"state": parent["state"]} if parent.get("state") else {}),
+            **({"created": _iso(parent["created"])} if parent.get("created") else {}),
+            **({"closed": _iso(parent["closed"])} if parent.get("closed") else {}),
+            **fields,
+            "stories_done": done,
+            "stories_total": len(stories),
+            "points_done": points_done,
+            "points_total": points_total,
+            "oldest_wait_hours": oldest,
+        })
+    return {
+        "ok": True,
+        "count": len(rows),
+        "snapshot": _iso(court.snapshot),
+        "hours_mode": court.hours_mode,
+        "assumption": court.assumption,
+        "rows": rows,
+        # prd/86/87: whether this store can answer the owner/target questions at
+        # all, stated once for the whole table instead of a dash per row.
+        "owner_kind_known": any(
+            (data.epic_objects.get(row["key"]) or {}).get("owner_kind")
+            for row in rows
+        ),
+        "target_known": any(
+            (data.epic_objects.get(row["key"]) or {}).get("target_end")
+            for row in rows
         ),
     }

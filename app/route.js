@@ -27,7 +27,13 @@ export const ROUTE_VIEWS = [
   'blocking', 'queue', 'trend', 'rules', 'policy', 'sources',
   // prd/80: the Titles importer/probe bench is a real view, not a console flow.
   'titles',
+  // prd/84: the epic portfolio and one epic's page. `?view=epic&epic=KEY` is
+  // the shareable form; a row opens it.
+  'epics', 'epic',
 ];
+
+/** prd/84: the epic key a `?epic=KEY` link carries (shaped like a ticket). */
+export const ROUTE_EPIC_RE = /^[A-Z][A-Z0-9_]{0,9}-\d{1,6}$/;
 
 /** prd/80: the titles toggle's closed set; `off` is the only thing worth a URL. */
 export const ROUTE_TITLES = ['on', 'off'];
@@ -91,7 +97,7 @@ export function serializeRoute({
   tenant = null, view = null, ticket = null, timeframe = null, scope = null,
   sprint = null, from = null, to = null, theme = null, titles = null,
   trendMetric = null, trendBucket = null, policy = null, tab = null,
-  strip = null,
+  strip = null, epic = null,
 } = {}) {
   const params = new URLSearchParams();
   if (tenant) params.set('tenant', String(tenant));
@@ -103,6 +109,11 @@ export function serializeRoute({
   // shows the same page; only the two known states are written.
   if (strip && ROUTE_STRIP.includes(String(strip))) params.set('strip', String(strip));
   if (timeframe) params.set('tf', String(timeframe));
+  // prd/84: the epic page is a keyed view, so the key rides in the query beside
+  // `view=epic` (a #hash is the ticket route's shape and stays its own).
+  if (epic && ROUTE_EPIC_RE.test(String(epic).toUpperCase())) {
+    params.set('epic', String(epic).toUpperCase());
+  }
   // prd/63 F30: the Trend tab pair is view state, not a session-local setting;
   // a shared link opens the same metric and granularity.
   if (trendMetric) params.set('metric', String(trendMetric));
@@ -156,6 +167,7 @@ export const ROUTE_TREND_METRICS = [
 export function parseRoute(search = '', hash = '') {
   const params = new URLSearchParams(String(search || ''));
   const ticket = ticketFromHash(hash);
+  const epic = (params.get('epic') || '').toUpperCase();
   const repo = params.get('repo') || null;
   const policy = params.get('policy') || '';
   return {
@@ -163,6 +175,9 @@ export function parseRoute(search = '', hash = '') {
     // A ticket hash is the ticket view, whatever a stale `view` says.
     view: ticket ? 'ticket' : normalizeView(params.get('view')),
     ticket,
+    // prd/84: `?view=epic&epic=KEY`. A malformed key is "no opinion", never a
+    // request for a key the store cannot have.
+    epic: ROUTE_EPIC_RE.test(epic) ? epic : null,
     timeframe: params.get('tf') || null,
     // prd/59: `?tab=aging` selects the Aging subset; an unknown id is ignored
     // (the default tab shows) rather than trusted into a broken view.

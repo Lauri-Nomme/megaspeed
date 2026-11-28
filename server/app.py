@@ -26,6 +26,11 @@ one failure this whole feature exists to prevent.
     GET  /api/ticket/{key}?tenant=            one ticket's full cycle (prd/25):
                                               story + segments + PRs + sprints
                                               + worklogs + events + prose answer
+    GET  /api/epic/{key}?tenant=              one epic in one payload (prd/84):
+                                              its children's boundaries, points,
+                                              PR summaries, sprints and links
+    GET  /api/epics?tenant=                   the epic portfolio (prd/84 §4.1):
+                                              one row per EPIC, no per-row calls
     GET  /api/blocking?level=&days=&repo=&tenant=   wait-hours handover graph (prd/05)
     GET  /api/queues?level=&days=&repo=&tenant=     per-person WIP / throughput series
     GET  /api/delivery?days=&repo=&tenant=          triage list: blocked / oldest waiting
@@ -896,6 +901,148 @@ def _ticket_payload(con, tenant: str, path: Path, key: str) -> dict | None:
             _ticket_cache.clear()
         _ticket_cache[cache_key] = payload
     return payload
+
+
+# --------------------------------------------------------------------------- #
+# the epic page (prd/84): one payload, no per-child fan-out
+# --------------------------------------------------------------------------- #
+# The ticket route answers an epic with a stub, and the page used to pay one
+# ``/api/ticket`` per child for the child rows. One payload for the whole epic
+# is cached per ``(tenant, store + calendar version, key)`` exactly like
+# ``_ticket_payload`` — it is a pure read of the same shared analysis bundle, and
+# a store or calendar change makes every entry unreachable. The index has the
+# same shape of cache but one entry (it is the whole portfolio).
+_epic_lock = threading.Lock()
+_epic_cache: dict[tuple, dict | None] = {}
+EPIC_CACHE_SIZE = 128
+_epics_lock = threading.Lock()
+_epics_cache: dict[str, dict] = {}
+
+
+def _epic_actors(con) -> dict[str, str]:
+    """``EPIC:<object_id>`` -> the object's ``actor`` (the epic's owner).
+
+    The analysis layer's epic dict carries the target window and the prd/86
+    split but not the object's ``actor`` — the owner chip needs it, and one
+    census read is cheaper than threading it through ``jira.load`` (prd/84 §7b:
+    the page labels the fact instead of calling the reporter an assignee).
+    """
+    return {
+        str(object_id): actor
+        for object_id, actor in con.execute(
+            "SELECT object_id, actor FROM objects"
+            " WHERE object_type = 'EPIC' AND actor IS NOT NULL"
+        ).fetchall()
+    }
+
+
+def _epic_payload(con, tenant: str, path: Path, key: str) -> dict | None:
+    """One epic's payload (``None`` when neither an EPIC nor a child names it)."""
+    cache_key = (tenant, _file_stamp(path), _calendar_key(tenant), key)
+    with _epic_lock:
+        if cache_key in _epic_cache:
+            return _epic_cache[cache_key]
+    bundle = _analysis_bundle(con, tenant, path)
+    payload = ticket_view.epic(
+        bundle.court, bundle.jira(con), key, benchmarks=bundle.benchmarks(con),
+        actors=_epic_actors(con),
+    )
+    if payload is not None:
+        payload["tenant"] = tenant
+        # prd/44 DES-5: the epic's business-hour ages name their calendar.
+        payload["calendar_id"] = bundle.court.calendar_id
+    with _epic_lock:
+        if len(_epic_cache) >= EPIC_CACHE_SIZE:
+            _epic_cache.clear()
+        _epic_cache[cache_key] = payload
+    return payload
+
+
+def _epics_payload(con, tenant: str, path: Path) -> dict:
+    """The portfolio index, cached per store version (it is the whole census)."""
+    cache_key = f"{tenant}|{_file_stamp(path)}|{_calendar_key(tenant)}"
+    with _epics_lock:
+        hit = _epics_cache.get(cache_key)
+    if hit is not None:
+        return hit
+    bundle = _analysis_bundle(con, tenant, path)
+    payload = ticket_view.epics_index(
+        bundle.court, bundle.jira(con), benchmarks=bundle.benchmarks(con),
+        actors=_epic_actors(con),
+    )
+    payload["tenant"] = tenant
+    payload["calendar_id"] = bundle.court.calendar_id
+    with _epics_lock:
+        _epics_cache.clear()
+        _epics_cache[cache_key] = payload
+    return payload
+
+
+@app.get("/api/epic/{key}")
+def epic_detail(key: str, request: Request):
+    """One epic as a whole (prd/84): its children's boundaries, PRs and sprints.
+
+    The answer to "why is this epic not finished" without the 17-call fan-out:
+    one payload, one cached bundle, the same envelope as ``/api/ticket``. An
+    epic key that is really a story has no epic payload and is a 404 that says
+    so — an epic page is never rendered from a story.
+    """
+    unknown = _unknown_params(request, _params(()))
+    if unknown is not None:
+        return unknown
+    wanted = ticket_view.normalize_key(key)
+    if not TICKET_KEY_RE.match(wanted):
+        return _bad_request(
+            f"epic key {key!r} is not shaped like PROJ-123",
+            valid=["a key such as DEL-167 (the STORY:/TICKET: prefixes are accepted too)"],
+        )
+    try:
+        tenant, path = _tenant_of(request)
+    except UnknownTenant as exc:
+        return _tenant_error(exc.args[0])
+    try:
+        with store_conn(path) as con:
+            payload = _epic_payload(con, tenant, path, wanted)
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    if payload is None:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "ok": False,
+                "error": f"unknown epic {wanted}",
+                "tenant": tenant,
+                "hint": "an epic is an EPIC object, or a key that child stories "
+                        "name as their epic; this key is neither in this dataset",
+            },
+        )
+    return JSONResponse(payload, headers={"X-Tenant": tenant})
+
+
+@app.get("/api/epics")
+def epics_index(request: Request):
+    """The epic portfolio (prd/84 §4.1): one row per EPIC, no per-row fan-out.
+
+    ``key · state · created · closed · owner · stories done/total · points
+    done/total · oldest current wait``, sorted by the client (the default is
+    open points × oldest wait). Built from the EPIC object census plus the story
+    cycles the benchmark bundle has already computed, so a warm store costs one
+    grouping over the in-memory layer. Every field is computed; nothing here is
+    omitted for cost.
+    """
+    unknown = _unknown_params(request, _params(()))
+    if unknown is not None:
+        return unknown
+    try:
+        tenant, path = _tenant_of(request)
+    except UnknownTenant as exc:
+        return _tenant_error(exc.args[0])
+    try:
+        with store_conn(path) as con:
+            payload = _epics_payload(con, tenant, path)
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    return JSONResponse(payload, headers={"X-Tenant": tenant})
 
 
 # --------------------------------------------------------------------------- #

@@ -103,6 +103,28 @@ test('prd/37 §4: the sprint lens round-trips id + range', () => {
   assert.equal(parseRoute('?sprint=2&from=abc&to=def', '').from, null);
 });
 
+test('prd/84: the epic route round-trips as ?view=epic&epic=KEY', () => {
+  const href = serializeRoute({ tenant: 'del', view: 'epic', epic: 'DEMO-100' });
+  assert.equal(href, '?tenant=del&view=epic&epic=DEMO-100');
+  const { search } = split(href);
+  const parsed = parseRoute(search, '');
+  assert.equal(parsed.view, 'epic');
+  assert.equal(parsed.epic, 'DEMO-100');
+  // the portfolio is a plain view with no key
+  assert.equal(serializeRoute({ view: 'epics' }), '?view=epics');
+  assert.equal(parseRoute('?view=epics', '').epic, null);
+  // the key is normalised like every other key in the app
+  assert.equal(parseRoute('?view=epic&epic=demo-100', '').epic, 'DEMO-100');
+  assert.equal(serializeRoute({ view: 'epic', epic: 'demo-100' }), '?view=epic&epic=DEMO-100');
+  // a malformed key is no opinion, never a request for an impossible key
+  assert.equal(parseRoute('?view=epic&epic=nope', '').epic, null);
+  assert.equal(parseRoute('?view=epic&epic=', '').epic, null);
+  assert.equal(serializeRoute({ view: 'epic', epic: 'a b' }), '?view=epic');
+  // every known view has a title to print
+  assert.ok(ROUTE_VIEWS.includes('epics'));
+  assert.ok(ROUTE_VIEWS.includes('epic'));
+});
+
 test('prd/88 §3: the sprint strip fold round-trips as ?strip=open|closed', () => {
   assert.equal(serializeRoute({ view: 'timeline', strip: 'closed' }), '?view=timeline&strip=closed');
   assert.equal(serializeRoute({ view: 'timeline', strip: 'open' }), '?view=timeline&strip=open');
@@ -165,6 +187,8 @@ test('P-2: unknown or absent parameters are ignored, not trusted', () => {
     strip: null,
     // prd/80: titles are on unless the link says `?titles=off`.
     titles: null,
+    // prd/84: the epic page is a keyed view (`?view=epic&epic=KEY`).
+    epic: null,
   });
   assert.equal(parseRoute('?view=bogus', '').view, null);
   assert.equal(parseRoute('?tenant=del', '').view, null);
