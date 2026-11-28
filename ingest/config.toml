@@ -117,6 +117,19 @@ board = 0
 epic_link_field = ""
 sprint_field = ""
 story_points_field = ""
+# The target *window* (prd/86): two independent dates, each a **comma-separated
+# list, first non-empty wins**, ids or display names (resolved through /field
+# like Epic Link). The end defaults to Jira's own "Due date"; the start has no
+# standard Jira field, so it is empty unless configured. The probed site keeps
+# the real values in "Target end"/"Target start" (customfield_17803 /
+# customfield_17802, present on stories **and** epics) while `duedate` is null,
+# so its deployment config is:
+#   export MEGASPEED_JIRA_TARGET_END_FIELD=customfield_17803,duedate
+#   export MEGASPEED_JIRA_TARGET_START_FIELD=customfield_17802
+# The winning field's id is stored per date (`target_end_field` /
+# `target_start_field`), so a view can say where each came from.
+target_end_field = ""
+target_start_field = ""
 # Team scoping (prd/66): read only the issues carrying one of these team values.
 # "Team" is NOT a standard Jira field -- it is the Atlassian Teams custom field
 # (schema com.atlassian.teams:rm-teams-custom-field-team), so its id differs per
@@ -179,6 +192,20 @@ triaged = "ready"
 "in verification" = "in_verification"
 closed = "done"
 resolved = "done"
+
+# prd/87: how a link *type* maps onto the closed class set, **per direction**:
+# TYPE = "OUTWARD/INWARD". Sites orient a type either way, so a per-type map
+# would point the dependency graph the wrong way. Jira's own types default to
+#   Blocks=blocks/blocked_by, Relates|Relations=relates/relates,
+#   Duplicate(s)=duplicates/duplicates, Cloners|Clones=clones/clones;
+# anything unlisted is `other` on both sides (never a guessed dependency), while
+# the exact type name and Jira's numeric id still travel on the link.
+# The probed site uses `Depend` (outward "depends on") and `Relations`:
+#   export MEGASPEED_JIRA_LINK_CLASSES="Depend=blocked_by/blocks,Relations=relates/relates"
+# `Depend` outward is `blocked_by` (the subject waits on the other); mapping it
+# like `Blocks` would invert every edge.
+[jira.link_classes]
+# "Depend" = "blocked_by/blocks"
 
 [classify]
 # Scrape-side text classification (prd/16): comment bodies + PR descriptions are

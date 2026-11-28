@@ -316,6 +316,26 @@ class Story:
     #: it. Never ``summary_class`` — that classifies the summary text and is a
     #: different fact (using it for the bug share would be a category error).
     issue_type: str | None = None
+    #: prd/86: the ticket's target *window* as ISO dates, each absent when Jira
+    #: has none (never ``None``-as-a-value: a pre-86 store simply has none). Start
+    #: and end are independent; ``target_*_field`` records which field supplied
+    #: each date.
+    target_start: str | None = None
+    target_end: str | None = None
+    target_start_field: str | None = None
+    target_end_field: str | None = None
+    #: prd/86: the two owners, kept apart. ``actor`` stays "assignee or reporter"
+    #: and ``owner_kind`` says which one it came from, so a view can say
+    #: *unassigned* instead of printing the reporter as the owner.
+    assignee: str | None = None
+    reporter: str | None = None
+    owner_kind: str | None = None
+    #: prd/87: the ticket's current links, materialised both ways at write time
+    #: (``links_out`` on the reporting side, ``links_in`` on the other). Empty
+    #: for a store scraped before links existed -- which is not "no
+    #: dependencies", it is "this store has never seen a link".
+    links_out: list[dict] = field(default_factory=list)
+    links_in: list[dict] = field(default_factory=list)
     events: list[dict] = field(default_factory=list)
     prs: list = field(default_factory=list)
     #: The store's as-of time, set by ``load`` from the ball-court. It bounds an
@@ -387,9 +407,11 @@ OBJECT_SQL_ATTRS = (
 )
 STORY_EVENT_SQL = (
     "SELECT e.event_key, e.ts, e.activity, e.actor, CAST(e.attributes AS VARCHAR) AS attrs,"
-    " eo.object_id FROM events e"
+    " eo.object_id, eo.object_type FROM events e"
     " JOIN event_objects eo ON eo.event_key = e.event_key"
-    " WHERE eo.object_type = 'STORY'"
+    # prd/87: the epic's own link events ride here too -- the epic page shows its
+    # dependencies, and ``since`` comes from the event, not from the attribute.
+    " WHERE eo.object_type IN ('STORY','EPIC')"
     # prd/76: a nested reply is PR/THREAD dialogue, never a story event; the
     # predicate is here so a future reply that links a STORY cannot change a
     # ticket metric either (the analysis choke point is ballcourt.EVENT_SQL).
@@ -494,6 +516,18 @@ def load(con, court: ballcourt.BallCourt | None = None) -> JiraData:
                 "created": to_naive_utc(created) if created else None,
                 "closed": to_naive_utc(closed) if closed else None,
                 "summary_class": attributes.get("summary_class"),
+                # prd/86/87: the same identity/target attributes a story
+                # carries, and its own links (empty when the store predates them).
+                "target_start": attributes.get("target_start") or None,
+                "target_end": attributes.get("target_end") or None,
+                "target_start_field": attributes.get("target_start_field") or None,
+                "target_end_field": attributes.get("target_end_field") or None,
+                "assignee": attributes.get("assignee") or None,
+                "reporter": attributes.get("reporter") or None,
+                "owner_kind": attributes.get("owner_kind") or None,
+                "links_out": list(attributes.get("links_out") or ()),
+                "links_in": list(attributes.get("links_in") or ()),
+                "events": [],
             }
         elif otype == "STORY":
             key = (list(keys or [None]))[0] or str(oid).partition(":")[2]
@@ -510,6 +544,15 @@ def load(con, court: ballcourt.BallCourt | None = None) -> JiraData:
                 issue_type=(
                     attributes.get("issue_type") or attributes.get("issuetype")
                 ),
+                target_start=attributes.get("target_start") or None,
+                target_end=attributes.get("target_end") or None,
+                target_start_field=attributes.get("target_start_field") or None,
+                target_end_field=attributes.get("target_end_field") or None,
+                assignee=attributes.get("assignee") or None,
+                reporter=attributes.get("reporter") or None,
+                owner_kind=attributes.get("owner_kind") or None,
+                links_out=list(attributes.get("links_out") or ()),
+                links_in=list(attributes.get("links_in") or ()),
             ))
     if not stories:
         return JiraData(
@@ -518,14 +561,16 @@ def load(con, court: ballcourt.BallCourt | None = None) -> JiraData:
         )
 
     by_id = {story.object_id: story for story in stories}
+    epic_by_id = {
+        epic["object_id"]: epic for epic in epic_objects.values()
+    }
     sprint_links: dict[str, list[str]] = defaultdict(list)
     for event_key, object_id in con.execute(SPRINT_LINK_SQL).fetchall():
         sprint_links[event_key].append(object_id)
-    for key, ts, activity, actor, attrs, object_id in con.execute(STORY_EVENT_SQL).fetchall():
-        story = by_id.get(object_id)
-        if story is None:
-            continue
-        story.events.append({
+    for key, ts, activity, actor, attrs, object_id, object_type in con.execute(
+        STORY_EVENT_SQL
+    ).fetchall():
+        event = {
             "key": key,
             "ts": iso(ts),
             "_ts": ts,
@@ -536,9 +581,20 @@ def load(con, court: ballcourt.BallCourt | None = None) -> JiraData:
             # attribute carries the id too, but the link is the store's own
             # answer when a row was written by an older reducer.
             "sprints": tuple(sprint_links.get(key, ())),
-        })
+        }
+        if object_type == "EPIC":
+            epic = epic_by_id.get(object_id)
+            if epic is not None:
+                epic["events"].append(event)
+            continue
+        story = by_id.get(object_id)
+        if story is None:
+            continue
+        story.events.append(event)
     for story in stories:
         story.events.sort(key=lambda event: (event["_ts"], event["key"]))
+    for epic in epic_by_id.values():
+        epic["events"].sort(key=lambda event: (event["_ts"], event["key"]))
 
     prs_by_key: dict[str, list] = defaultdict(list)
     if court is not None:

@@ -26,15 +26,18 @@ from .timeutil import iso, to_naive_utc, utcnow  # re-exported for existing impo
 
 __all__ = [
     "ACTOR_ROLE_BY_TYPE", "ALLOWED", "CANARY", "connect", "ensure_schema", "iso",
-    "list_events", "list_objects", "object_shape_problems", "summary",
+    "link_agreement_problems", "link_event_pair", "list_events", "list_objects",
+    "object_shape_problems", "summary",
     "to_naive_utc", "utcnow", "verify", "write_events", "write_objects", "write_run",
 ]
 
 SCHEMA_SQL = Path(__file__).with_name("schema.sql")
 
 # Pseudonym shape: two initials (prd/02) plus an optional numeric collision
-# suffix, or a synthetic actor (prd/03: CI, calendar, bot:<name>).
-ACTOR_RE = r"^(?:[A-Z][a-z]?[A-Z][a-z]?\d*|system|CI|calendar|bot:[A-Za-z0-9_.-]+)$"
+# suffix, or a synthetic actor (prd/03: CI, calendar, bot:<name>). One source --
+# ``taxonomy.ACTOR_TOKEN`` -- because the same shape now also validates the
+# ``assignee`` / ``reporter`` object attributes (prd/86).
+ACTOR_RE = taxonomy.ACTOR_TOKEN.pattern
 #: What ``objects.actor`` *means* per object type (prd/44 DES-6). One column,
 #: several roles: a generic ``/api/objects?actor=LaNo`` therefore returns
 #: "PRs they authored, commits they authored, threads they resolved, their own
@@ -131,6 +134,14 @@ ALLOWED: dict[str, set[str]] = {
 #: other rule (the canary, the column allowlist, the closed ``kind``) still
 #: applies to the table.
 FIRST_PARTY_FREE_TEXT = frozenset({("annotations", "note")})
+
+#: JSON attribute columns, checked value by value instead of as one string.
+#: ``link_type`` (prd/87) is a Jira *configuration* label -- a site may name its
+#: link type ``Depends on`` -- so whitespace is allowed **inside that one value**
+#: and nowhere else. Every other attribute value still may not contain
+#: whitespace, which is what keeps prose out of the bag; the canary scan still
+#: covers the whole column, so a leaked summary is caught either way.
+ATTRIBUTE_COLUMNS = frozenset({("events", "attributes"), ("objects", "attributes")})
 
 CANARY = "zzcanary"
 
@@ -582,6 +593,157 @@ def _scan(con, table: str, column: str, dtype: str, predicate: str, params: list
     return int(con.execute(sql, params).fetchone()[0])
 
 
+def _attribute_text_problems(con, table: str, column: str) -> list[str]:
+    """Whitespace in an attribute bag, value by value (prd/86/87).
+
+    The blanket rule is "no stored string contains whitespace". The one
+    exception is ``link_type``: a Jira link type is *configuration* (a site may
+    call it ``Depends on``), so it is kept verbatim -- but only that value is
+    exempt. Every other string in the bag is still scanned, and the canary scan
+    still covers the serialised column, so scraped prose is caught either way.
+    """
+    bad = 0
+    for (raw,) in con.execute(
+        f'SELECT DISTINCT CAST("{column}" AS VARCHAR) FROM "{table}"'
+    ).fetchall():
+        try:
+            payload = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        except json.JSONDecodeError:
+            continue  # the vocabulary check reports the malformed row
+        bad += sum(1 for value in _attribute_strings(payload) if any(c.isspace() for c in value))
+    if bad:
+        return [f"{table}.{column}: {bad} attribute value(s) contain whitespace"]
+    return []
+
+
+def _attribute_strings(node, *, in_links: bool = False):
+    """Every string value in an attribute bag except a link entry's ``type``."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in ("links_out", "links_in") and isinstance(value, (list, tuple)):
+                yield from _attribute_strings(value, in_links=True)
+            elif key == "link_type" or (in_links and key == "type"):
+                continue  # a link type name is configuration; see above
+            else:
+                yield from _attribute_strings(value, in_links=False)
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            yield from _attribute_strings(item, in_links=in_links)
+    elif isinstance(node, str):
+        yield node
+
+
+def link_event_pair(event_key: str) -> tuple[str, str] | None:
+    """``(canonical key, other key)`` of a current-state link event, else ``None``.
+
+    The reducer keys a current dependency by the *sorted* pair plus the link
+    type (``DEL-10:DEL-11:link:10000``) and prefixes it with the canonical
+    (sorted-first) key, so the event key names both ends. A changelog-derived
+    link event (``DEL-10:changelog:77:link:0``) is per issue and carries its
+    counterpart in ``other_key`` instead.
+    """
+    parts = str(event_key).split(":")
+    if len(parts) != 5 or parts[3] != "link" or parts[1] != parts[0]:
+        return None
+    return parts[0], parts[2]
+
+
+def link_agreement_problems(con) -> list[str]:
+    """Attributes and events must agree about the current dependency set (prd/87).
+
+    Both representations are written by the same reducer, so a disagreement is a
+    reducer bug: every ``links_out`` / ``links_in`` entry must have a
+    ``link_added`` for its ``(other, link_type_id)`` pair with no later
+    ``link_removed``. Checking it here means the next reader finds the bug
+    instead of a delivery manager finding a missing edge.
+
+    The reverse direction (every surviving event pair present on both tickets)
+    is deliberately not asserted: an incremental scrape may rewrite one end and
+    not the other, which is not a defect.
+    """
+    problems: list[str] = []
+    keys: dict[str, str] = {}
+    attributes: dict[str, set[tuple[str, int]]] = {}
+    # An older store predates the attribute column entirely; the missing-column
+    # report above is the finding, and there is nothing to cross-check here.
+    columns = {
+        row[0]
+        for row in con.execute(
+            "SELECT column_name FROM information_schema.columns"
+            " WHERE table_schema = 'main' AND table_name = 'objects'"
+        ).fetchall()
+    }
+    if "attributes" not in columns:
+        return problems
+    for oid, ticket_keys, raw in con.execute(
+        "SELECT object_id, ticket_keys, CAST(attributes AS VARCHAR) FROM objects"
+        " WHERE object_type IN ('STORY','EPIC')"
+    ).fetchall():
+        oid = str(oid)
+        keys[oid] = str((list(ticket_keys or [None]))[0] or oid.partition(":")[2])
+        try:
+            payload = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        except json.JSONDecodeError:
+            continue
+        pairs: set[tuple[str, int]] = set()
+        for side in ("links_out", "links_in"):
+            for entry in payload.get(side) or ():
+                if not isinstance(entry, dict):
+                    continue
+                other, type_id = entry.get("other"), entry.get("type_id")
+                if isinstance(other, str) and isinstance(type_id, int) and not isinstance(type_id, bool):
+                    pairs.add((other, type_id))
+        if pairs:
+            attributes[oid] = pairs
+
+    history: dict[tuple[str, str, int], list[tuple]] = {}
+    for oid, event_key, ts, activity, raw in con.execute(
+        "SELECT eo.object_id, e.event_key, e.ts, e.activity,"
+        " CAST(e.attributes AS VARCHAR)"
+        " FROM events e JOIN event_objects eo ON eo.event_key = e.event_key"
+        " WHERE e.activity IN ('link_added','link_removed')"
+    ).fetchall():
+        oid = str(oid)
+        try:
+            attrs = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        except json.JSONDecodeError:
+            continue
+        type_id = attrs.get("link_type_id")
+        if isinstance(type_id, bool) or not isinstance(type_id, int):
+            continue  # the closed-vocabulary check reports it
+        counterpart = ""
+        pair = link_event_pair(str(event_key))
+        if pair is not None:
+            canonical, noncanonical = pair
+            counterpart = noncanonical if keys.get(oid) == canonical else canonical
+        else:
+            other = str(attrs.get("other_key") or "")
+            if other and other != keys.get(oid):
+                counterpart = other
+        if not counterpart:
+            continue
+        history.setdefault((oid, counterpart, type_id), []).append((ts, str(activity)))
+
+    for oid, pairs in sorted(attributes.items()):
+        label = f"STORY/EPIC {keys.get(oid) or oid}"
+        for other, type_id in sorted(pairs):
+            events = history.get((oid, other, type_id))
+            if not events:
+                problems.append(
+                    f"{label}: attribute link {other} (type {type_id}) has no link_added event"
+                )
+                continue
+            # A same-instant add wins: a re-add at the removal's timestamp is
+            # still a live link.
+            last_ts, last_activity = max(events, key=lambda row: (row[0], row[1] == "link_added"))
+            if last_activity != "link_added":
+                problems.append(
+                    f"{label}: attribute link {other} (type {type_id}) is current but the"
+                    f" last event is {last_activity} at {iso(last_ts)}"
+                )
+    return problems
+
+
 def object_shape_problems(
     otype: str,
     oid: str,
@@ -669,9 +831,12 @@ def verify(con, key_shape: str = DEFAULT_KEY_SHAPE,
     # column through a leaked bundle, the canary still fails.
     for table, column, dtype in _string_columns(con):
         if (table, column) not in FIRST_PARTY_FREE_TEXT:
-            bad = _scan(con, table, column, dtype, r"regexp_matches(v, '\s')", [])
-            if bad:
-                problems.append(f"{table}.{column}: {bad} value(s) contain whitespace")
+            if (table, column) in ATTRIBUTE_COLUMNS:
+                problems.extend(_attribute_text_problems(con, table, column))
+            else:
+                bad = _scan(con, table, column, dtype, r"regexp_matches(v, '\s')", [])
+                if bad:
+                    problems.append(f"{table}.{column}: {bad} value(s) contain whitespace")
         leaked = _scan(con, table, column, dtype, "lower(v) LIKE ?", [f"%{CANARY}%"])
         if leaked:
             problems.append(f"{table}.{column}: {leaked} canary value(s) leaked")
@@ -727,6 +892,22 @@ def verify(con, key_shape: str = DEFAULT_KEY_SHAPE,
                 taxonomy.check_object_attributes(payload)
             except (taxonomy.TaxonomyError, json.JSONDecodeError) as exc:
                 problems.append(f"invalid object attributes: {exc}")
+        # prd/86: a target start after its end is a planning error in the data.
+        # Report it; never silently fix, swap or drop it -- the store must show
+        # the plan someone actually entered.
+        for oid, start, end in con.execute(
+            "SELECT object_id,"
+            " CAST(json_extract_string(attributes, '$.target_start') AS VARCHAR),"
+            " CAST(json_extract_string(attributes, '$.target_end') AS VARCHAR)"
+            " FROM objects WHERE object_type IN ('STORY','EPIC')"
+            " AND attributes IS NOT NULL"
+        ).fetchall():
+            if start and end and str(start) > str(end):
+                problems.append(f"{oid}: target_start {start} is after target_end {end}")
+
+    # prd/87: the ticket's current links (attributes) and its link history
+    # (events) are two representations of one fact; they must agree.
+    problems.extend(link_agreement_problems(con))
 
     # A pseudonym must not be a bot in one event and a human in another: the
     # actor dimension is a property of the account, not of the activity.

@@ -21,8 +21,16 @@ Objects (prd/03):
 * ``STORY:PROJ-101`` -- epic link, points, summary-class, resolution state
 * ``SPRINT:PROJ#3`` -- start / planned end / completion, goal-class, state
 
+prd/86 adds the target window (``target_start`` / ``target_end``, each with the
+field that supplied it) and splits the owner: ``assignee`` and
+``reporter`` are separate pseudonyms and ``owner_kind`` says which one ``actor``
+came from. prd/87 adds the ticket's issue links as ``links_out`` / ``links_in``
+(exact type name plus a closed class), with one canonical ``link_added`` /
+``link_removed`` pair per link.
+
 Events (prd/02 closed vocabulary): ``created``, ``status_changed``,
-``assigned``, ``pointed``, ``sprint_added``, ``sprint_removed``, ``worklogged``.
+``assigned``, ``pointed``, ``target_changed``, ``sprint_added``, ``sprint_removed``,
+``worklogged``, ``link_added``, ``link_removed``.
 """
 
 from __future__ import annotations
@@ -34,7 +42,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from . import taxonomy
-from .config import Config
+from .config import DEFAULT_JIRA_LINK_CLASSES, Config
 from .jira import sprint_id, user_of
 from .pipeline import SYSTEM_ACTOR, _digest, classify_actor
 from .pseudonym import IdentityTable
@@ -50,7 +58,28 @@ FIELD_TOKENS = {
     "assignee": "assignee",
     "sprint": "sprint",
     "story points": "points",
+    # prd/86: the target window moved. The end field is Jira's ``duedate`` by
+    # default (``customfield_17803`` on the probed site); its changelog entry
+    # maps to the same stable token whatever field supplied it, and the event's
+    # natural-key token is ``end``/``start``. prd/87: an issue link appeared or
+    # was removed -- the item's text is only read for the other key and the type,
+    # never stored (the type name itself is configuration).
+    "duedate": "target_end",
+    "target end": "target_end",
+    "target start": "target_start",
+    "link": "link",
 }
+
+#: prd/86: Jira's own date-only "Due date", the portable default for the target
+#: **end**. A site whose target end is a custom field pins a list
+#: (``MEGASPEED_JIRA_TARGET_END_FIELD``); the *start* has no standard Jira field,
+#: so it stays empty unless configured (``MEGASPEED_JIRA_TARGET_START_FIELD``).
+DEFAULT_TARGET_END_FIELD = "duedate"
+
+#: prd/87: a ticket may carry at most this many links (both directions). The
+#: extras are dropped **and counted**: a silent truncation would make a
+#: dependency graph look complete when it is not.
+MAX_LINKS = 200
 
 _SUMMARY_RULES = [
     (re.compile(r"\b(fix|bug|broken|race|crash|regress|fail|reject|prevent|guard)\b", re.I), "fix"),
@@ -208,6 +237,43 @@ def points_value(raw: Any) -> tuple[int | None, bool]:
     return int(rounded), rounded != value
 
 
+def target_value(raw: Any) -> tuple[str | None, bool]:
+    """A Jira target-window date field -> ``(ISO date, dropped?)`` (prd/86).
+
+    The stored form is ``YYYY-MM-DD`` -- no time, no timezone: inventing an
+    end-of-day would make a target a timestamp and invite a false "hours late".
+    A value of any other shape (a custom field returning a sentence, a malformed
+    date) is dropped and counted, never stored.
+    """
+    if raw in (None, "", [], {}):
+        return None, False
+    text = str(raw).strip()
+    if taxonomy.DATE_TOKEN.fullmatch(text):
+        return text, False
+    return None, True
+
+
+def link_class(
+    type_name: Any, classes: dict[str, tuple[str, str]] | None, direction: str
+) -> str:
+    """A link type name + direction -> one value of ``taxonomy.LINK_CLASS``.
+
+    The pair is **per type and direction** because sites orient a type either
+    way: Jira's ``Blocks`` outward is ``blocks`` (this ticket blocks the other),
+    but the probed site's ``Depend`` outward is "depends on" -- i.e.
+    ``blocked_by``, the subject waits on the other. Mapping per type alone would
+    point the dependency graph the wrong way. An unmapped type is ``other`` on
+    both sides -- never a guessed dependency -- while its exact name still
+    travels as ``link_type``.
+    """
+    name = str(type_name or "").strip().lower()
+    outward, inward = (classes or {}).get(name) or DEFAULT_JIRA_LINK_CLASSES.get(
+        name, ("other", "other")
+    )
+    value = outward if direction == "out" else inward
+    return value if value in taxonomy.LINK_CLASS else "other"
+
+
 def log_delay_bucket(delay_seconds: int, started: datetime, created: datetime) -> str:
     """The worklog-noise bucket for a ``created - started`` gap (prd/04)."""
     if created.date() == started.date():
@@ -272,6 +338,14 @@ class JiraStats:
     changelog_ignored: int = 0
     #: Fractional story points that were rounded to whole points.
     points_rounded: int = 0
+    #: prd/86: target-window values that were not ``YYYY-MM-DD`` (dropped, not
+    #: stored) -- a custom date field returning a sentence never becomes a date.
+    target_dropped: int = 0
+    #: prd/87: links beyond ``MAX_LINKS`` on one ticket (dropped, not silently).
+    links_dropped: int = 0
+    #: prd/87: changelog ``Link`` items whose type could not be resolved from the
+    #: site's link types (no event is invented for them).
+    links_unresolved: int = 0
     #: Worklog gaps bucketed in this run (the worklog-noise signal).
     log_delays: dict[str, int] = field(default_factory=dict)
     events: list[dict] = field(default_factory=list)
@@ -295,6 +369,10 @@ class JiraStats:
             "issues_kept": self.issues_kept,
             "issues_skipped": self.issues_skipped,
             "issues_failed": self.issues_failed,
+            # prd/86/87: what was dropped instead of stored (never silent).
+            "target_dropped": self.target_dropped,
+            "links_dropped": self.links_dropped,
+            "links_unresolved": self.links_unresolved,
         }
 
 
@@ -310,6 +388,9 @@ class JiraReducer:
         epic_link_field: str = "",
         sprint_field: str = "",
         story_points_field: str = "",
+        target_end_fields: tuple[str, ...] | list[str] | None = None,
+        target_start_fields: tuple[str, ...] | list[str] | None = None,
+        link_classes: dict[str, tuple[str, str]] | None = None,
         status_categories: dict[str, str] | None = None,
         stage_map: dict[str, str] | None = None,
     ):
@@ -319,6 +400,16 @@ class JiraReducer:
         self.epic_link_field = epic_link_field
         self.sprint_field = sprint_field
         self.story_points_field = story_points_field
+        #: prd/86: the fields that may hold each end of the target window, in
+        #: precedence order (first non-empty wins). The end defaults to Jira's
+        #: ``duedate``; the start has no standard field, so it is empty unless
+        #: configured. The scrape resolves a configured *name* to the site's id.
+        self.target_end_fields = tuple(
+            field for field in (target_end_fields or (DEFAULT_TARGET_END_FIELD,)) if field
+        ) or (DEFAULT_TARGET_END_FIELD,)
+        self.target_start_fields = tuple(
+            field for field in (target_start_fields or ()) if field
+        )
         self.status_categories = dict(status_categories or {})
         #: prd/29: normalised workflow status name -> stage, from
         #: ``[jira.stages]`` / ``MEGASPEED_JIRA_STAGES``. Empty = the coarse
@@ -340,6 +431,39 @@ class JiraReducer:
         #: sprint name -> id, so a changelog item that only names the sprint can
         #: still be resolved to a Sprint object.
         self.sprint_ids_by_name: dict[str, int] = {}
+        #: prd/87: link type name (lower-cased) -> (outward class, inward class).
+        #: The built-in Jira names are the default; config adds a site's custom
+        #: names (``Depend=blocked_by/blocks`` on the probed site).
+        self.link_classes = dict(DEFAULT_JIRA_LINK_CLASSES)
+        self.link_classes.update(
+            {
+                str(name).strip().lower(): tuple(value)
+                for name, value in (link_classes or {}).items()
+                if str(name).strip()
+            }
+        )
+        #: prd/87: the current link set per object id (``out`` / ``in``), written
+        #: into the object's attributes once it exists and kept current when the
+        #: other end is reduced later in the same run.
+        self._links: dict[str, dict[str, list[dict]]] = {}
+        #: object id -> the object record already appended to ``stats.objects``.
+        self._object_by_id: dict[str, dict] = {}
+        #: object id -> creation timestamp, so a link's inferred ``link_added``
+        #: is stamped at the earliest moment either end is known to exist.
+        self._created: dict[str, datetime] = {}
+        #: canonical natural key -> emitted, so a link both issues report produces
+        #: one event pair, not two.
+        self._link_event_keys: set[str] = set()
+        #: issue key -> its current links, for resolving a changelog ``Link``
+        #: item's type from the payload (Jira's history carries no type id).
+        self._issue_links: dict[str, list[dict]] = {}
+        #: issue key -> (other key, type id) -> last changelog action, so the
+        #: current-state fallback does not duplicate a reported add/remove.
+        self._issue_link_history: dict[str, dict[tuple[str, int], tuple[str, datetime]]] = {}
+        #: link type *description* ("blocks", "is blocked by") -> type info, used
+        #: to resolve a changelog item whose link no longer exists. Description
+        #: text is compared in memory and never stored.
+        self._link_types_by_text: dict[str, dict] = {}
 
     # -- helpers ---------------------------------------------------------
     def _actor_kind(self, user: dict | None) -> str:
@@ -478,32 +602,31 @@ class JiraReducer:
         fields = issue.get("fields") or {}
         epic_id = f"EPIC:{key}"
         reporter = _user(fields, "reporter", "creator", "assignee")
-        assignee = _user(fields, "assignee")
         created = _ts(fields.get("created"), self.as_of)
         resolution = (fields.get("resolution") or {}).get("name")
         state = resolution_class(resolution) or "open"
-        owner = self._actor(assignee or reporter, stats)
-        stats.objects.append(
-            _object(
-                "EPIC",
-                epic_id,
-                ticket_keys=[key],
-                actor=owner,
-                state=state,
-                created_at=created,
-                closed_at=_ts(fields["resolutiondate"]) if fields.get("resolutiondate") else None,
-                attributes={
-                    "summary_class": classify_summary(fields.get("summary")),
-                    "actor_kind": self.actor_kind(owner),
-                },
-            )
+        owner, attributes, links = self._ticket_fields(key, fields, stats)
+        attributes["summary_class"] = classify_summary(fields.get("summary"))
+        record = _object(
+            "EPIC",
+            epic_id,
+            ticket_keys=[key],
+            actor=owner,
+            state=state,
+            created_at=created,
+            closed_at=_ts(fields["resolutiondate"]) if fields.get("resolutiondate") else None,
+            attributes=attributes,
         )
+        stats.objects.append(record)
+        self._register(epic_id, record, created)
+        self._materialise_links(epic_id, key, links, stats)
         stats.epics += 1
         self._event(
             stats, key, "created", created, "created", self._actor(reporter, stats),
             [epic_id], {}, {"kind": "epic"},
         )
         self._walk_changelog(issue, epic_id, stats, allow_sprint=False)
+        self._finish_links(key, epic_id, fields, created, stats)
 
     def _reduce_story(
         self,
@@ -517,7 +640,6 @@ class JiraReducer:
         fields = issue.get("fields") or {}
         story_id = f"STORY:{key}"
         reporter = _user(fields, "reporter", "creator", "assignee")
-        assignee = _user(fields, "assignee")
         created = _ts(fields.get("created"), self.as_of)
         resolution = (fields.get("resolution") or {}).get("name")
         state = resolution_class(resolution) or "open"
@@ -526,23 +648,25 @@ class JiraReducer:
         if rounded:
             stats.points_rounded += 1
 
-        attributes: dict[str, Any] = {"summary_class": classify_summary(fields.get("summary"))}
+        owner, attributes, links = self._ticket_fields(key, fields, stats)
+        attributes["summary_class"] = classify_summary(fields.get("summary"))
         if epic_key:
             attributes["epic_key"] = epic_key
         if points is not None:
             attributes["points"] = points
-        stats.objects.append(
-            _object(
-                "STORY",
-                story_id,
-                ticket_keys=[key],
-                actor=self._actor(assignee or reporter, stats),
-                state=state,
-                created_at=created,
-                closed_at=_ts(fields["resolutiondate"]) if fields.get("resolutiondate") else None,
-                attributes=attributes,
-            )
+        record = _object(
+            "STORY",
+            story_id,
+            ticket_keys=[key],
+            actor=owner,
+            state=state,
+            created_at=created,
+            closed_at=_ts(fields["resolutiondate"]) if fields.get("resolutiondate") else None,
+            attributes=attributes,
         )
+        stats.objects.append(record)
+        self._register(story_id, record, created)
+        self._materialise_links(story_id, key, links, stats)
         stats.stories += 1
 
         objects = [story_id]
@@ -554,6 +678,7 @@ class JiraReducer:
         )
 
         self._walk_changelog(issue, story_id, stats, allow_sprint=True, project=project)
+        self._finish_links(key, story_id, fields, created, stats)
         # prd/04/66: the ticket's own Sprint field is the membership Jira already
         # returned; the per-sprint board walk is only a fallback (``api`` mode).
         current_sprints = (
@@ -564,6 +689,317 @@ class JiraReducer:
             key, story_id, sprints=current_sprints, project=project, stats=stats
         )
         self._worklogs(issue, story_id, stats)
+
+    # -- prd/86/87: owner, target end and issue links ---------------------
+    def _identities(self, fields: dict, stats: JiraStats) -> tuple[str, dict[str, Any]]:
+        """``(owner, {assignee?, reporter?, owner_kind})`` -- prd/86.
+
+        ``actor`` stays ``assignee or reporter`` (every metric keys on it), but
+        the two are now stored separately so a view can say *unassigned* instead
+        of printing the reporter as the owner. An absent one is omitted, never
+        ``null`` or ``""`` (the store's convention).
+        """
+        assignee_user = _user(fields, "assignee")
+        reporter_user = _user(fields, "reporter", "creator")
+        assignee = self._actor(assignee_user, stats) if assignee_user else None
+        reporter = self._actor(reporter_user, stats) if reporter_user else None
+        owner = assignee or reporter or self._actor(None, stats)
+        attributes: dict[str, Any] = {}
+        if assignee:
+            attributes["assignee"] = assignee
+        if reporter:
+            attributes["reporter"] = reporter
+        # Which one ``actor`` came from -- so "unassigned" is expressible.
+        attributes["owner_kind"] = "assignee" if assignee else "reporter"
+        return owner, attributes
+
+    def _ticket_fields(
+        self, key: str, fields: dict, stats: JiraStats
+    ) -> tuple[str, dict[str, Any], list[dict]]:
+        """The prd/86/87 half of a ticket object: owner, attributes and links.
+
+        Both branches call this, so an epic and a story carry the same identity
+        and date attributes and the same link shape by construction.
+        """
+        owner, identity = self._identities(fields, stats)
+        attributes: dict[str, Any] = {"actor_kind": self.actor_kind(owner), **identity}
+        attributes.update(self._target_attributes(fields, stats))
+        return owner, attributes, self._read_links(key, fields, stats)
+
+    def _target_attributes(self, fields: dict, stats: JiraStats) -> dict[str, Any]:
+        """The ticket's target window, or ``{}`` when no field has a value.
+
+        ``target_end_fields`` / ``target_start_fields`` are the operator's
+        precedence lists (``customfield_17803`` then ``duedate`` for the end on
+        the probed site; ``customfield_17802`` for the start). For each end the
+        **first field with a valid value wins** and ``target_*_field`` records
+        which one supplied it, so a view can say where the date came from and a
+        mixed dataset is visible instead of silently merged.
+
+        Start and end are **independent**: a start with no end (or the reverse)
+        is a valid plan, so each is read on its own. A value that is not
+        ``YYYY-MM-DD`` is dropped and counted and the scan continues -- a
+        sentence in a custom date field must never become a date, nor hide the
+        portable fallback.
+        """
+        attributes: dict[str, Any] = {}
+        for name, fields_to_read in (
+            ("start", self.target_start_fields),
+            ("end", self.target_end_fields),
+        ):
+            value, field_id = self._target_value(fields, fields_to_read, stats)
+            if value:
+                attributes[f"target_{name}"] = value
+                attributes[f"target_{name}_field"] = field_id
+        return attributes
+
+    def _target_value(
+        self, fields: dict, candidates: tuple[str, ...], stats: JiraStats
+    ) -> tuple[str | None, str | None]:
+        """``(ISO date, field id)`` from the first candidate with a valid value."""
+        for field_id in candidates:
+            raw = fields.get(field_id)
+            if raw in (None, "", [], {}):
+                continue
+            value, dropped = target_value(raw)
+            if dropped:
+                stats.target_dropped += 1
+                continue
+            if value:
+                return value, field_id
+        return None, None
+
+    def _read_links(self, key: str, fields: dict, stats: JiraStats) -> list[dict]:
+        """The issue's own ``issuelinks`` -> entry dicts, capped and closed."""
+        raw = fields.get("issuelinks")
+        entries: list[dict] = []
+        for item in raw if isinstance(raw, list) else ():
+            entry = self._link_entry(item, key, stats)
+            if entry is None:
+                continue
+            if len(entries) >= MAX_LINKS:
+                stats.links_dropped += 1
+                continue
+            entries.append(entry)
+        self._issue_links[key] = entries
+        return entries
+
+    def _link_entry(self, item: Any, key: str, stats: JiraStats) -> dict | None:
+        """One Jira ``issuelinks`` item -> ``{side, class, type, type_id, other}``.
+
+        ``direction`` is which side *this* ticket is: an ``outwardIssue`` means
+        this ticket is the outward end. A link with neither end, an unshaped
+        type name or a malformed other key is dropped **and counted** -- a
+        dependency graph must not silently lose an edge, and it must not invent
+        a false one either.
+        """
+        if not isinstance(item, dict):
+            stats.links_dropped += 1
+            return None
+        type_info = item.get("type") or {}
+        type_name = str(type_info.get("name") or "").strip()
+        type_id_raw = str(type_info.get("id") or "").strip()
+        if (
+            not type_name
+            or not taxonomy.LINK_TYPE_TOKEN.fullmatch(type_name)
+            or not type_id_raw.isdigit()
+        ):
+            stats.links_dropped += 1
+            return None
+        type_id = int(type_id_raw)
+        outward = (item.get("outwardIssue") or {}).get("key")
+        inward = (item.get("inwardIssue") or {}).get("key")
+        if outward:
+            side, other = "out", str(outward).strip()
+        elif inward:
+            side, other = "in", str(inward).strip()
+        else:
+            stats.links_dropped += 1
+            return None
+        if other == key or not taxonomy.KEY_TOKEN.fullmatch(other):
+            stats.links_dropped += 1
+            return None
+        # Remember the site's link types (name, id and the two descriptions) so a
+        # changelog item -- which carries only a description and a key -- can be
+        # resolved. The description is compared in memory and never stored.
+        for description, description_side in (
+            (type_info.get("outward"), "out"),
+            (type_info.get("inward"), "in"),
+        ):
+            text = str(description or "").strip().casefold()
+            if text:
+                self._link_types_by_text.setdefault(
+                    text,
+                    {"name": type_name, "id": type_id, "side": description_side},
+                )
+        return {
+            "side": side,
+            "class": link_class(type_name, self.link_classes, side),
+            "type": type_name,
+            "type_id": type_id,
+            "other": other,
+        }
+
+    def _register(self, object_id: str, record: dict, created: datetime) -> None:
+        """Track an emitted object so later links can find and patch it."""
+        self._object_by_id[object_id] = record
+        self._created[object_id] = created
+        self._write_links(record, object_id)
+
+    def _materialise_links(
+        self, object_id: str, key: str, entries: list[dict], stats: JiraStats
+    ) -> None:
+        """Write both directions of every link (prd/87 performance rule).
+
+        Reading the inverse at page time would mean scanning every other
+        ticket's links for one ticket (an O(n) scan and a second implementation
+        of the graph). Materialising it here costs two small attribute entries:
+        ``links_out`` on A, ``links_in`` on B. The *event* stays one canonical
+        pair, so the audit path does not grow.
+        """
+        for entry in entries:
+            self._add_link(object_id, entry["side"], entry, stats)
+            other_object = self._object_id_for(entry["other"])
+            if not other_object:
+                continue  # a dependency on a ticket outside the scope: still real
+            # The inverse is the *same* type seen from the other end, so it takes
+            # the configured class for the opposite direction -- not a blind flip.
+            # For a symmetric class both directions are the same; for ``blocks`` /
+            # ``blocked_by`` this is what inverts the edge, and for a site's
+            # ``Depend`` (outward = blocked_by) it is what makes "A depends on B"
+            # read as "B blocks A".
+            inverse_side = "in" if entry["side"] == "out" else "out"
+            self._add_link(
+                other_object,
+                inverse_side,
+                {
+                    "class": link_class(entry["type"], self.link_classes, inverse_side),
+                    "type": entry["type"],
+                    "type_id": entry["type_id"],
+                    "other": key,
+                },
+                stats,
+            )
+
+    def _add_link(
+        self, object_id: str, side: str, entry: dict, stats: JiraStats
+    ) -> None:
+        """Add one entry to an object's link set (deduped, capped, patched)."""
+        bucket = self._links.setdefault(object_id, {"out": [], "in": []})
+        side = "out" if side == "out" else "in"
+        # The stored shape is exactly {class, type, type_id, other}: the reducer's
+        # ``side`` is bookkeeping, and an entry arriving from the payload and one
+        # materialised from the other end must compare equal.
+        entry = {
+            "class": entry["class"],
+            "type": entry["type"],
+            "type_id": entry["type_id"],
+            "other": entry["other"],
+        }
+        if entry in bucket[side]:
+            return  # the payload and the materialised inverse name one pair once
+        if len(bucket["out"]) + len(bucket["in"]) >= MAX_LINKS:
+            stats.links_dropped += 1
+            return
+        bucket[side].append(entry)
+        record = self._object_by_id.get(object_id)
+        if record is not None:
+            self._write_links(record, object_id)
+
+    def _write_links(self, record: dict, object_id: str) -> None:
+        """Flush an object's link buckets into its attributes (empty = absent)."""
+        bucket = self._links.get(object_id) or {"out": [], "in": []}
+        attributes = record.setdefault("attributes", {})
+        for side, name in (("out", "links_out"), ("in", "links_in")):
+            if bucket[side]:
+                attributes[name] = list(bucket[side])
+            else:
+                attributes.pop(name, None)
+
+    def _object_id_for(self, key: str) -> str:
+        """The object id for a ticket key inside this bundle, or ``""``."""
+        for prefix in ("STORY:", "EPIC:"):
+            if f"{prefix}{key}" in self.known:
+                return f"{prefix}{key}"
+        return ""
+
+    def _finish_links(
+        self, key: str, object_id: str, fields: dict, created: datetime,
+        stats: JiraStats,
+    ) -> None:
+        """Emit the current-state ``link_added`` for links Jira never recorded.
+
+        A link present at creation has no changelog item, so without this the
+        ticket would carry ``links_out`` with no history. The event is one
+        canonical pair (``<sorted pair>:link:<type_id>``, prefixed with the
+        sorted-first key) so the same link reported by both issues is emitted
+        once. ``direction`` / ``other_key`` are stated relative to that canonical
+        key, which is what makes the row order-independent.
+        """
+        history = self._issue_link_history.get(key) or {}
+        updated = _ts(fields.get("updated"), created) if fields.get("updated") else created
+        for entry in self._issue_links.get(key) or ():
+            other, type_id = entry["other"], entry["type_id"]
+            recorded = history.get((other, type_id))
+            if recorded is not None:
+                action, when = recorded
+                if action == "added":
+                    continue  # the changelog already recorded this add
+                # The link was removed and is present again: stamp the re-add at
+                # the latest change we know of, so the attributes agree with the
+                # events (an add at or after the removal).
+                stamp = max(when, updated)
+            else:
+                stamp = self._link_added_stamp(object_id, other, created)
+            subject, counterpart = sorted((key, other))
+            natural = f"{subject}:{counterpart}:link:{type_id}"
+            if natural in self._link_event_keys:
+                # The other end already emitted the canonical pair (Jira reports
+                # a link on both issues, and the reducer may have seen that end
+                # first). This ticket is still part of the pair, so bind its
+                # object to the same row instead of writing a second event.
+                self._relate(f"{subject}:{natural}", object_id, stats)
+                continue
+            self._link_event_keys.add(natural)
+            outward = key if entry["side"] == "out" else other
+            direction = "out" if outward == subject else "in"
+            link_class_value = link_class(entry["type"], self.link_classes, direction)
+            objects = [
+                oid for oid in (self._object_id_for(subject), self._object_id_for(counterpart)) if oid
+            ]
+            self._event(
+                stats,
+                subject,
+                natural,
+                stamp,
+                "link_added",
+                SYSTEM_ACTOR,
+                objects or [object_id],
+                {
+                    "link_class": link_class_value,
+                    "link_type": entry["type"],
+                    "link_type_id": type_id,
+                    "direction": direction,
+                    "other_key": counterpart,
+                },
+                {"kind": "link", "other": counterpart, "type_id": type_id},
+            )
+
+    def _link_added_stamp(self, object_id: str, other: str, created: datetime) -> datetime:
+        """The earliest moment either end is known to exist (inferred add)."""
+        stamps = [created]
+        other_object = self._object_id_for(other)
+        if other_object and other_object in self._created:
+            stamps.append(self._created[other_object])
+        return min(stamps)
+
+    def _relate(self, event_key: str, object_id: str, stats: JiraStats) -> None:
+        """Bind an already-emitted event to another object (one row, both ends)."""
+        if object_id not in self.known:
+            return
+        if any(row[0] == event_key and row[2] == object_id for row in stats.relations):
+            return
+        stats.relations.append((event_key, object_id.split(":", 1)[0], object_id))
 
     # -- changelog -------------------------------------------------------
     def _walk_changelog(
@@ -597,6 +1033,15 @@ class JiraReducer:
                 if token is None or (token == "sprint" and not allow_sprint):
                     stats.changelog_ignored += 1
                     continue
+                if token in ("target_start", "target_end"):
+                    # One activity, two ends: the natural key carries which end
+                    # moved (``changelog:<id>:start:<i>`` / ``:end:<i>``).
+                    name = "end" if token == "target_end" else "start"
+                    self._target_change(
+                        stats, key, object_id, f"changelog:{hid}:{name}:{index}",
+                        ts, author, item, name,
+                    )
+                    continue
                 natural = f"changelog:{hid}:{token}:{index}"
                 if token == "status":
                     self._status_change(stats, key, object_id, natural, ts, author, item)
@@ -606,14 +1051,28 @@ class JiraReducer:
                     self._points_change(stats, key, object_id, natural, ts, author, item)
                 elif token == "sprint":
                     self._sprint_change(stats, key, object_id, natural, ts, author, item, project)
+                elif token == "link":
+                    self._link_change(stats, key, object_id, natural, ts, author, item)
 
     def _field_token(self, item: dict) -> str | None:
         """Which closed token this changelog item is about (``None`` = dropped)."""
         field = str(item.get("field") or "").strip().lower()
         if field in FIELD_TOKENS:
             return FIELD_TOKENS[field]
-        if self.story_points_field and str(item.get("fieldId") or "") == self.story_points_field:
+        field_id = str(item.get("fieldId") or "").strip()
+        if self.story_points_field and field_id == self.story_points_field:
             return "points"
+        # prd/86: a custom target field reports its id, and its display name is
+        # not "duedate"; every configured field maps to the same stable token, so
+        # the natural key does not change when the field does.
+        if field_id:
+            if field_id in self.target_end_fields:
+                return "target_end"
+            if field_id in self.target_start_fields:
+                return "target_start"
+        # prd/87: Jira DC files links under "Link", Cloud under the link field.
+        if field_id in ("issuelinks", "link"):
+            return "link"
         return None
 
     def _status_change(self, stats, key, object_id, natural, ts, actor, item) -> None:
@@ -662,6 +1121,97 @@ class JiraReducer:
             stats, key, natural, ts, "pointed", actor, [object_id],
             {"points": value if value is not None else 0}, item,
         )
+
+    def _target_change(self, stats, key, object_id, natural, ts, actor, item,
+                       field_name: str) -> None:
+        """A target-window changelog item -> one ``target_changed`` (prd/86).
+
+        ``field`` says which end moved; ``to: null`` is a *cleared* target -- a
+        fact, and different from "no event". A date that is not ``YYYY-MM-DD`` is
+        dropped and counted, exactly like the attribute (a sentence in a custom
+        date field never reaches the store).
+        """
+        before, before_bad = target_value(item.get("fromString"))
+        after, after_bad = target_value(item.get("toString"))
+        if before_bad:
+            stats.target_dropped += 1
+        if after_bad:
+            stats.target_dropped += 1
+        if before is None and after is None:
+            stats.changelog_ignored += 1
+            return
+        self._event(
+            stats, key, natural, ts, "target_changed", actor, [object_id],
+            {"field": field_name, "from": before, "to": after}, item,
+        )
+
+    def _link_change(self, stats, key, object_id, natural, ts, actor, item) -> None:
+        """An issue-link changelog item -> ``link_added`` / ``link_removed``.
+
+        The history item carries only the other key and the type's *description*
+        ("This issue blocks DEL-123"), not the type id. The type is resolved from
+        the ticket's current links, else from the link types seen in this run;
+        an item that cannot be resolved is counted and no event is invented (its
+        text is never stored).
+        """
+        before = str(item.get("fromString") or "").strip()
+        after = str(item.get("toString") or "").strip()
+        removed = bool(before) and not after
+        added = bool(after) and not before
+        if not (added or removed):
+            stats.changelog_ignored += 1
+            return
+        text = before if removed else after
+        other = _key_in_text(text, key)
+        resolved = self._resolve_link_type(key, other, text)
+        if other is None or resolved is None:
+            stats.links_unresolved += 1
+            return
+        type_name, type_id, direction = resolved
+        self._issue_link_history.setdefault(key, {})[(other, type_id)] = (
+            "removed" if removed else "added",
+            ts,
+        )
+        objects = [object_id]
+        other_object = self._object_id_for(other)
+        if other_object:
+            objects.append(other_object)
+        self._event(
+            stats, key, natural, ts, "link_removed" if removed else "link_added",
+            actor, objects,
+            {
+                "link_class": link_class(type_name, self.link_classes, direction),
+                "link_type": type_name,
+                "link_type_id": type_id,
+                "direction": direction,
+                "other_key": other,
+            },
+            item,
+        )
+
+    def _resolve_link_type(
+        self, key: str, other: str | None, text: str
+    ) -> tuple[str, int, str] | None:
+        """A changelog link item -> ``(type name, type id, direction)``."""
+        if other is None:
+            return None
+        for entry in self._issue_links.get(key) or ():
+            if entry["other"] == other:
+                return entry["type"], entry["type_id"], entry["side"]
+        # The link is gone (a removal) or was never in the payload: match the
+        # item's description against the site's link types. Jira formats it as
+        # "This issue blocks DEL-123"; only the description is compared.
+        lowered = text.strip().casefold()
+        for prefix in ("this issue ", "this ticket "):
+            if lowered.startswith(prefix):
+                lowered = lowered[len(prefix):]
+                break
+        if lowered.endswith(other.casefold()):
+            lowered = lowered[: -len(other)].strip()
+        found = self._link_types_by_text.get(lowered)
+        if found is None:
+            return None
+        return found["name"], found["id"], found["side"]
 
     def _sprint_change(self, stats, key, object_id, natural, ts, actor, item, project) -> None:
         before = self._sprint_ref(item.get("from"), item.get("fromString"))
@@ -752,6 +1302,20 @@ def _issue_type(issue: dict) -> str:
     return str(((issue.get("fields") or {}).get("issuetype") or {}).get("name") or "").strip().lower()
 
 
+#: A ticket key inside a Jira-generated description (``This issue blocks
+#: DEL-123``). Only the *key* is read; the sentence is never stored.
+_KEY_IN_TEXT = re.compile(r"(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]{0,9}-\d{1,6}(?![A-Za-z0-9_])")
+
+
+def _key_in_text(text: Any, own_key: str = "") -> str | None:
+    """The first ticket key in a link description that is not ``own_key``."""
+    for match in _KEY_IN_TEXT.finditer(str(text or "")):
+        candidate = match.group(0)
+        if candidate != own_key:
+            return candidate
+    return None
+
+
 def _current_sprints(fields: dict, sprint_field: str) -> set[int]:
     """The sprint ids in a ticket's own Sprint field (all shapes Jira returns).
 
@@ -789,13 +1353,17 @@ def _epic_link(value: Any) -> str | None:
 
 
 __all__ = [
+    "DEFAULT_TARGET_END_FIELD",
     "FIELD_TOKENS",
     "JiraReducer",
     "JiraStats",
+    "MAX_LINKS",
     "STORY_TYPES",
     "classify_summary",
+    "link_class",
     "log_delay_bucket",
     "points_value",
     "resolution_class",
     "status_stage",
+    "target_value",
 ]

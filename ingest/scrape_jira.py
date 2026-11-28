@@ -40,7 +40,7 @@ What is read, and why (prd/04):
 | Endpoint | Becomes |
 | --- | --- |
 | ``/rest/api/2/search`` | the issue list: keys + ``updated`` (the watermark) |
-| ``/rest/api/2/issue/{key}?expand=changelog`` | the issue snapshot + every status / assignee / sprint / points change |
+| ``/rest/api/2/issue/{key}?expand=changelog`` | the issue snapshot + every status / assignee / due / link / sprint / points change (fields: ``ingest.jira.ISSUE_FIELDS`` + the resolved custom ids) |
 | ``/rest/api/2/issue/{key}/worklog`` | native worklogs (only when the inline page is truncated) |
 | ``/rest/agile/1.0/board/{id}/sprint`` | Sprint objects (start / end / complete / state) |
 | ``/rest/agile/1.0/sprint/{id}/issue`` | membership-at-start vs added-later (only with ``sprint_membership=api``; the default reads the ticket's own Sprint field) |
@@ -103,10 +103,11 @@ from .jira import (
     FIELD_EPIC_LINK,
     FIELD_SPRINT,
     FIELD_STORY_POINTS,
+    ISSUE_FIELDS,
     JiraClient,
     JiraError,
 )
-from .jira_pipeline import JiraReducer, JiraStats
+from .jira_pipeline import DEFAULT_TARGET_END_FIELD, JiraReducer, JiraStats
 from .pipeline import KeyFilter, _object
 from .progress import DEFAULT_INTERVAL as DEFAULT_PROGRESS_INTERVAL
 from .progress import ProgressReporter
@@ -516,6 +517,45 @@ def _field_ref(field_id: str) -> str:
     return _jql_string(field_id)
 
 
+def field_ids(
+    entries: tuple[str, ...] | list[str],
+    site_fields: dict[str, str],
+    *,
+    default: tuple[str, ...] = (),
+) -> tuple[str, ...]:
+    """A configured field list, resolved to this site's ids (prd/86).
+
+    Each entry may be an id (``customfield_17803``, ``duedate``) or a display
+    name (``Target end``), resolved through the site's field list -- the same way
+    "Epic Link" and "Story Points" are found. Order is the operator's precedence
+    and is preserved: the reducer takes the first field that has a valid value.
+    An entry discovery does not report is kept verbatim (a site may hide the
+    field from ``/field``).
+    """
+    lowered = {str(name).strip().lower(): str(value) for name, value in site_fields.items()}
+    resolved: list[str] = []
+    for entry in entries:
+        pinned = str(entry or "").strip()
+        if not pinned:
+            continue
+        field_id = lowered.get(pinned.lower(), pinned)
+        if field_id not in resolved:
+            resolved.append(field_id)
+    return tuple(resolved) or tuple(default)
+
+
+def issue_field_projection(*custom_fields: str) -> str:
+    """The ``fields=`` list for one issue: the reducer's needs + custom ids.
+
+    prd/86/87: ``duedate`` and ``issuelinks`` ride in ``ISSUE_FIELDS`` by name;
+    the installation-specific field ids (Epic Link, Sprint, Story Points and a
+    custom target end) are appended once resolved. Asking for a named projection
+    instead of every navigable field keeps the contract visible -- and a field
+    the reducer reads can never be missing on one site and present on another.
+    """
+    return ",".join(dict.fromkeys(f for f in (*ISSUE_FIELDS, *custom_fields) if f))
+
+
 #: The two spellings of the Atlassian Teams custom field. On Cloud, JQL compares
 #: the field by **team id**, and the field reference is ``"<name>[Team]"`` (not
 #: ``cf[...]``); a select field called "Team" is an ordinary custom field.
@@ -878,6 +918,16 @@ def collect(
     epic_link = cfg.jira_epic_link_field or fields.get(FIELD_EPIC_LINK, "")
     sprint_field = cfg.jira_sprint_field or fields.get(FIELD_SPRINT, "")
     points_field = cfg.jira_story_points_field or fields.get(FIELD_STORY_POINTS, "")
+    # prd/86: the target window's field lists -- ``customfield_17803,duedate``
+    # for the end and ``customfield_17802`` for the start on the probed site,
+    # first non-empty wins each. The projection requests *every* candidate.
+    target_end_fields = field_ids(
+        cfg.jira_target_end_fields, fields, default=(DEFAULT_TARGET_END_FIELD,)
+    )
+    target_start_fields = field_ids(cfg.jira_target_start_fields, fields)
+    issue_fields = issue_field_projection(
+        epic_link, sprint_field, points_field, *target_end_fields, *target_start_fields
+    )
     categories = client.status_categories()
     out.fields = {
         name: field_id
@@ -886,6 +936,12 @@ def collect(
             ("sprint", sprint_field),
             ("story_points", points_field),
             ("team", team_field),
+            # Only fields the operator configured are echoed: the default
+            # ``duedate`` is a Jira system field, and the manifest lists the
+            # custom ids the run actually read.
+            ("target_end", ",".join(target_end_fields)
+             if cfg.jira_target_end_fields != (DEFAULT_TARGET_END_FIELD,) else ""),
+            ("target_start", ",".join(target_start_fields)),
         )
         if field_id
     }
@@ -961,6 +1017,11 @@ def collect(
         epic_link_field=epic_link,
         sprint_field=sprint_field,
         story_points_field=points_field,
+        # prd/86: the target-window field lists (first non-empty wins, each end
+        # independent). prd/87: the per-type, per-direction link class map.
+        target_end_fields=target_end_fields,
+        target_start_fields=target_start_fields,
+        link_classes=cfg.jira_link_classes,
         status_categories=categories,
         # prd/29: the operator's workflow map, echoed in the manifest so the
         # store's projection is reproducible.
@@ -1070,7 +1131,7 @@ def collect(
                 # Nothing is recorded for it, so the next run retries it (within the
                 # watermark overlap, like a failed PR on the Bitbucket side).
                 try:
-                    issue = client.issue(key)
+                    issue = client.issue(key, fields=issue_fields)
                     _complete_worklogs(client, issue)
                 except JiraError as exc:
                     stats.issues_failed += 1

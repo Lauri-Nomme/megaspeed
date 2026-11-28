@@ -74,6 +74,38 @@ MAX_TEAM_LENGTH = 200
 #   MEGASPEED_JIRA_STAGES="in review=in_review,in verification=in_verification"
 DEFAULT_JIRA_STATUS_MAP: dict[str, str] = {}
 
+# prd/86: the target *window* -- two independent dates, each read from a
+# comma-separated fallback list (**first non-empty wins**, ids or names resolved
+# through the site's field list like Epic Link / Story Points).
+#   end   -- default Jira's own ``duedate`` (portable). The probed site keeps the
+#            real value in `customfield_17803` ("Target end") while `duedate` is
+#            null: MEGASPEED_JIRA_TARGET_END_FIELD=customfield_17803,duedate
+#   start -- no standard Jira field, so the default is empty; the probed site
+#            sets MEGASPEED_JIRA_TARGET_START_FIELD=customfield_17802
+# Start and end are independent: start present with end absent is a valid plan.
+DEFAULT_JIRA_TARGET_END_FIELDS: tuple[str, ...] = ("duedate",)
+DEFAULT_JIRA_TARGET_START_FIELDS: tuple[str, ...] = ()
+
+# prd/87: a Jira link *type name* -> ``(outward class, inward class)``. The pair
+# is per type **and direction** because a site orients a type either way: Jira's
+# ``Blocks`` outward is ``blocks``, while the probed site's ``Depend`` outward is
+# "depends on" -- i.e. ``blocked_by``. Mapping per type alone would point the
+# dependency graph the wrong way. An unmapped type is ``other`` on both sides.
+#   [jira.link_classes]
+#   Depend = "blocked_by/blocks"
+#   MEGASPEED_JIRA_LINK_CLASSES="Depend=blocked_by/blocks,Relations=relates/relates"
+DEFAULT_JIRA_LINK_CLASSES: dict[str, tuple[str, str]] = {
+    "blocks": ("blocks", "blocked_by"),
+    "block": ("blocks", "blocked_by"),
+    "relates": ("relates", "relates"),
+    "relate": ("relates", "relates"),
+    "relations": ("relates", "relates"),
+    "duplicate": ("duplicates", "duplicates"),
+    "duplicates": ("duplicates", "duplicates"),
+    "cloners": ("clones", "clones"),
+    "clones": ("clones", "clones"),
+}
+
 # prd/30: read worklogs through the Tempo add-on (the org's time tracker) rather
 # than Jira's native worklog endpoint. Works for DC and Cloud; the reduced
 # ``worklogged`` events are identical either way.
@@ -204,6 +236,19 @@ class Config:
     jira_epic_link_field: str = ""
     jira_sprint_field: str = ""
     jira_story_points_field: str = ""
+    #: prd/86: the fields that may hold a ticket's target window, in precedence
+    #: order (first non-empty wins) -- start and end independently. The end
+    #: defaults to Jira's own ``duedate``; the start has no standard field, so it
+    #: is empty unless configured (``customfield_17802`` on the probed site).
+    jira_target_end_fields: tuple[str, ...] = DEFAULT_JIRA_TARGET_END_FIELDS
+    jira_target_start_fields: tuple[str, ...] = DEFAULT_JIRA_TARGET_START_FIELDS
+    #: prd/87: link *type name* -> (outward class, inward class). The built-in
+    #: Jira type names are the default; env/TOML add a site's custom names (the
+    #: probed site needs ``Depend=blocked_by/blocks``), and an unmapped type
+    #: stays ``other`` -- never a guessed dependency.
+    jira_link_classes: dict[str, tuple[str, str]] = dataclasses.field(
+        default_factory=dict
+    )
     # -- Jira Cloud source (prd/24) ----------------------------------------
     #: Cloud base URL, e.g. https://acme.atlassian.net, or the local emulation
     #: proxy (proxy/cloud_jira_proxy.py) during development.
@@ -373,6 +418,78 @@ def parse_status_map(
             )
         out[name] = stage
     return out
+
+
+def parse_link_classes(
+    value: str | dict[str, str] | None,
+    *,
+    hint: str = 'MEGASPEED_JIRA_LINK_CLASSES="Depend=blocked_by/blocks,Relations=relates/relates"',
+) -> dict[str, tuple[str, str]]:
+    """Parse a link *type name* -> ``(outward class, inward class)`` map (prd/87).
+
+    Two shapes, like :func:`parse_status_map`: a TOML table
+    (``[jira.link_classes]``, ``Depend = "blocked_by/blocks"``) or an env string
+    (``"Depend=blocked_by/blocks,Relations=relates/relates"``). Names are
+    lower-cased and stripped because the reducer looks a type up by
+    ``name.strip().lower()``.
+
+    The pair is per type **and direction** on purpose: sites orient a type either
+    way (``Depend`` outward means "depends on", i.e. ``blocked_by``), so a
+    per-type map would point the graph the wrong way. Both ends must be in
+    ``taxonomy.LINK_CLASS``; a typo is an operator error, not a silent ``other``
+    -- the knob exists so a real dependency is classified, not guessed at.
+    """
+    if value is None:
+        return {}
+    if isinstance(value, dict):
+        items = list(value.items())
+    else:
+        items = []
+        for entry in str(value).split(","):
+            if not entry.strip():
+                continue
+            name, sep, classes = entry.partition("=")
+            if not sep:
+                raise SystemExit(
+                    f"bad link class {entry.strip()!r}: expected TYPE=OUTWARD/INWARD"
+                    f" ({hint})"
+                )
+            items.append((name, classes))
+    out: dict[str, tuple[str, str]] = {}
+    for raw_name, raw_classes in items:
+        name = str(raw_name).strip().lower()
+        if not name:
+            raise SystemExit(f"bad link class map entry with an empty type name ({hint})")
+        parts = [part.strip() for part in str(raw_classes).split("/")]
+        if len(parts) != 2 or not all(parts):
+            raise SystemExit(
+                f"bad link class pair {str(raw_classes)!r} for type {name!r}: expected"
+                f" OUTWARD/INWARD ({hint})"
+            )
+        for link_class in parts:
+            if link_class not in taxonomy.LINK_CLASS:
+                raise SystemExit(
+                    f"bad link class {link_class!r} for type {name!r}: expected one of"
+                    f" {', '.join(sorted(taxonomy.LINK_CLASS))} ({hint})"
+                )
+        out[name] = (parts[0], parts[1])
+    return out
+
+
+def parse_field_list(value: str | list | tuple | None, *,
+                     default: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """Parse a fallback field list (prd/86): first non-empty wins.
+
+    A comma-separated env string (or a TOML array) of field ids or names,
+    resolved by the scrape through the site's field list. Empty => ``default``.
+    Order is the operator's precedence and is preserved; duplicates collapse to
+    their first occurrence.
+    """
+    if value is None:
+        return tuple(default)
+    items = value if isinstance(value, (list, tuple)) else str(value).split(",")
+    fields = [str(item).strip() for item in items if str(item).strip()]
+    return tuple(dict.fromkeys(fields)) or tuple(default)
 
 
 def _parse_key_set(value: str | list | tuple, hint: str) -> tuple[str, ...]:
@@ -608,6 +725,30 @@ def load_config(path: str | os.PathLike[str] | None = None) -> Config:
         jira_story_points_field=str(
             os.environ.get("MEGASPEED_JIRA_STORY_POINTS_FIELD", jira.get("story_points_field", "")) or ""
         ),
+        # prd/86: the target-window field lists (first non-empty wins each).
+        # Probed on the live site: ``duedate`` is null, ``customfield_17803``
+        # ("Target end") and ``customfield_17802`` ("Target start") hold the
+        # values on stories **and** epics, so this tenant sets
+        # ``customfield_17803,duedate`` and ``customfield_17802``.
+        jira_target_end_fields=parse_field_list(
+            os.environ.get(
+                "MEGASPEED_JIRA_TARGET_END_FIELD", jira.get("target_end_field", "")
+            ),
+            default=DEFAULT_JIRA_TARGET_END_FIELDS,
+        ),
+        jira_target_start_fields=parse_field_list(
+            os.environ.get(
+                "MEGASPEED_JIRA_TARGET_START_FIELD", jira.get("target_start_field", "")
+            ),
+            default=DEFAULT_JIRA_TARGET_START_FIELDS,
+        ),
+        # prd/87: link type name -> (outward class, inward class). TOML is the
+        # record, env merges over it per type name (a one-off run can add a
+        # site's custom type without editing the committed config).
+        jira_link_classes={
+            **parse_link_classes(jira.get("link_classes", {})),
+            **parse_link_classes(os.environ.get("MEGASPEED_JIRA_LINK_CLASSES", "")),
+        },
         jira_cloud_base_url=os.environ.get(
             "MEGASPEED_JIRA_CLOUD_BASE_URL", jira.get("cloud_base_url", "")
         ).rstrip("/"),

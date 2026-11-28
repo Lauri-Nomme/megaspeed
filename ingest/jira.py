@@ -51,6 +51,29 @@ FIELD_EPIC_LINK = "Epic Link"
 FIELD_SPRINT = "Sprint"
 FIELD_STORY_POINTS = "Story Points"
 
+#: The fields the reducer reads from one issue (the per-issue fetch). Listed
+#: explicitly rather than asking Jira for every navigable field: a field the
+#: reducer needs must be visible here, and the payload stays the size the walk
+#: actually pays for. ``duedate`` (prd/86, the ticket's target end) and
+#: ``issuelinks`` (prd/87, its dependencies) are the newest additions. Custom
+#: fields -- Epic Link, Sprint, Story Points, a site's own due-date field --
+#: are appended by the scrape once resolved, because their ids differ per
+#: installation.
+ISSUE_FIELDS = (
+    "issuetype",
+    "summary",
+    "created",
+    "updated",
+    "resolution",
+    "resolutiondate",
+    "assignee",
+    "reporter",
+    "creator",
+    "worklog",
+    "duedate",
+    "issuelinks",
+)
+
 _SPRINT_ID = re.compile(r"\bid=(\d+)\b")
 
 
@@ -302,11 +325,21 @@ class JiraClient:
         )
         return list((payload or {}).get("results") or [])
 
-    def issue(self, key: str, *, changelog: bool = True) -> dict:
-        """One issue with its full history (``expand=changelog``)."""
+    def issue(self, key: str, *, changelog: bool = True, fields: str | None = None) -> dict:
+        """One issue with its full history (``expand=changelog``).
+
+        ``fields`` is the projection this caller reads (``ISSUE_FIELDS`` plus the
+        site's resolved custom fields); ``None`` keeps Jira's own default. The
+        scrape always names the projection, so a field the reducer needs cannot
+        be silently missing on one site and present on another.
+        """
         path = f"{API2}/issue/{key}"
-        params = {"expand": "changelog"} if changelog else None
-        return self._get(path, params, kind="issue")
+        params: dict[str, str] = {}
+        if changelog:
+            params["expand"] = "changelog"
+        if fields:
+            params["fields"] = fields
+        return self._get(path, params or None, kind="issue")
 
     def worklogs(self, key: str) -> list[dict]:
         if self.tempo:
@@ -360,6 +393,7 @@ __all__ = [
     "FIELD_EPIC_LINK",
     "FIELD_SPRINT",
     "FIELD_STORY_POINTS",
+    "ISSUE_FIELDS",
     "JiraClient",
     "JiraError",
     "LIST_PAGE_LIMIT",

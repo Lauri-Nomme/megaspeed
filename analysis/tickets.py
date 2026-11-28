@@ -1123,6 +1123,115 @@ def _median(values: list[float]) -> float | None:
 
 
 # --------------------------------------------------------------------------- #
+# prd/86/87: the target window, the owner split and the ticket's dependency set
+# --------------------------------------------------------------------------- #
+def _ticket_fields(subject) -> dict:
+    """Target window + owner: ``target_*``, ``assignee``, ``reporter``, ``owner_kind``.
+
+    All optional, absent when unknown. A store scraped before prd/86 carries none
+    of them, so ``assignee`` keeps today's meaning (the object's ``actor`` =
+    assignee or reporter) and the payload is byte-identical to before. Once the
+    store carries the split, ``assignee`` is the **real** assignee (absent when
+    the ticket is unassigned, which is the state the action is "assign it") and
+    ``owner_kind`` says which of the two ``actor`` came from.
+    """
+
+    def get(name):
+        if isinstance(subject, dict):
+            return subject.get(name)
+        return getattr(subject, name, None)
+
+    out: dict = {}
+    for name in (
+        "target_start", "target_end", "target_start_field", "target_end_field",
+        "reporter", "owner_kind",
+    ):
+        value = get(name)
+        if value:
+            out[name] = value
+    assignee = get("assignee")
+    if not assignee and not get("owner_kind"):
+        # Pre-86 store: the attribute does not exist, so keep the old meaning.
+        assignee = get("actor")
+    if assignee:
+        out["assignee"] = assignee
+    return out
+
+
+def _link_counterpart(event: dict, key: str) -> str | None:
+    """The other ticket of a link event, seen from ``key`` (prd/87)."""
+    attrs = event.get("attributes") or {}
+    other = str(attrs.get("other_key") or "")
+    if other and other != key:
+        return other
+    # A current-state event is keyed by the *sorted-first* ticket and states its
+    # direction from that side, so this end reads its counterpart off the key
+    # (``<subject>:<subject>:<other>:link:<type id>``).
+    parts = str(event.get("key") or "").split(":")
+    if len(parts) == 5 and parts[3] == "link" and parts[1] == parts[0]:
+        if parts[2] == key:
+            return parts[0]
+        if parts[0] == key:
+            return parts[2]
+    return None
+
+
+def _link_since(events: list[dict], key: str) -> dict[tuple[str, int], str]:
+    """``(other, link_type_id)`` -> the surviving ``link_added`` timestamp."""
+    last: dict[tuple[str, int], tuple] = {}
+    for event in events:
+        if event.get("activity") not in ("link_added", "link_removed"):
+            continue
+        type_id = (event.get("attributes") or {}).get("link_type_id")
+        other = _link_counterpart(event, key)
+        if other is None or isinstance(type_id, bool) or not isinstance(type_id, int):
+            continue
+        # The last event wins; at one instant an add wins over a removal (a
+        # link removed and put back in the same edit is still a live link).
+        state = (event["_ts"], event["activity"] == "link_added", event["ts"])
+        pair = (other, type_id)
+        if pair not in last or state[:2] >= last[pair][:2]:
+            last[pair] = state
+    return {pair: row[2] for pair, row in last.items() if row[1]}
+
+
+def _ticket_links(
+    links_out, links_in, events: list[dict], key: str, known_keys: set[str]
+) -> dict:
+    """The ticket's links, both directions, with their ``since`` (prd/87).
+
+    ``known`` is false for a dependency on a ticket outside the scrape scope:
+    the link is a real fact even when the other end is not analysed here.
+    """
+    since = _link_since(events or [], key)
+
+    def rows(entries) -> list[dict]:
+        out: list[dict] = []
+        for entry in entries or ():
+            if not isinstance(entry, dict):
+                continue
+            other = entry.get("other")
+            type_id = entry.get("type_id")
+            out.append({
+                "class": entry.get("class"),
+                "other": other,
+                "type": entry.get("type"),
+                "type_id": type_id,
+                "known": other in known_keys,
+                "since": since.get((other, type_id)),
+            })
+        return out
+
+    return {"out": rows(links_out), "in": rows(links_in)}
+
+
+def _known_ticket_keys(data: jira.JiraData | None) -> set[str]:
+    if data is None:
+        return set()
+    return {story.key for story in data.stories} | set(data.epic_objects or {})
+
+
+# --------------------------------------------------------------------------- #
 # epics are not stories (prd/42 P9)
 # --------------------------------------------------------------------------- #
 def _epic(court: ballcourt.BallCourt, data: jira.JiraData,
@@ -1187,12 +1296,21 @@ def _epic(court: ballcourt.BallCourt, data: jira.JiraData,
             "state": epic.get("state"),
             "created": _iso(epic.get("created")),
             "closed": _iso(epic.get("closed")),
+            # prd/86/87: the epic carries the same four identity/date attributes
+            # a story does, and its own links (absent/empty when the store was
+            # scraped before those existed -- not "no dependencies").
+            **_ticket_fields(epic),
             "stories": child_rows,
             "story_count": story_count,
             "open_stories": open_count,
             "points": sum(row["points"] or 0 for row in child_rows),
         },
         "story": None,
+        # prd/87: the epic's own dependency set, the same payload key a story has.
+        "links": _ticket_links(
+            epic.get("links_out"), epic.get("links_in"),
+            epic.get("events") or [], key, _known_ticket_keys(data),
+        ),
         "end_state": "epic",
         "open_prs": [],
         "reopened": False,
@@ -1633,7 +1751,10 @@ def ticket(
             "state": story.state,
             "epic_key": story.epic_key,
             "summary_class": story.summary_class,
-            "assignee": story.actor,
+            # prd/86: target window / assignee / reporter / owner_kind, absent
+            # store does not know them (a pre-86 store keeps ``assignee`` as the
+            # actor, exactly as before).
+            **_ticket_fields(story),
             "created": _iso(cycle.boundaries["created"]),
             "closed": _iso(story.closed),
             "cycle_hours": segments["cycle_hours"],
@@ -1684,6 +1805,17 @@ def ticket(
         "assumption": court.assumption,
         **court.calendar_warning(),
         "story": story_row,
+        # prd/87: the ticket's dependency set, both directions. A ticket with no
+        # links has empty lists, not absent keys; a store scraped before links
+        # existed reads the same way and no consumer may call that "no
+        # dependencies".
+        "links": _ticket_links(
+            story.links_out if story is not None else (),
+            story.links_in if story is not None else (),
+            story.events if story is not None else (),
+            wanted,
+            _known_ticket_keys(data),
+        ),
         "end_state": end_state,
         "open_prs": open_prs,
         "reopened": segments["reopened"],

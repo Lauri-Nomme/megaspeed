@@ -138,10 +138,14 @@ class CloudJiraClient(JiraClient):
         )
 
     # -- issues ----------------------------------------------------------
-    def issue(self, key: str, *, changelog: bool = True) -> dict:
+    def issue(self, key: str, *, changelog: bool = True, fields: str | None = None) -> dict:
         path = f"{self.api}/issue/{key}"
-        params = {"expand": "changelog"} if changelog else None
-        return self._get(path, params, kind="issue")
+        params: dict[str, str] = {}
+        if changelog:
+            params["expand"] = "changelog"
+        if fields:
+            params["fields"] = fields
+        return self._get(path, params or None, kind="issue")
 
     def worklogs(self, key: str) -> list[dict]:
         if self.tempo:

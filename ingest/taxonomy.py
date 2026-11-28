@@ -36,6 +36,13 @@ ACTIVITIES = frozenset(
         "sprint_removed",
         "comment_added",
         "worklogged",
+        # prd/86: a ticket's target window moved (start or end set, changed or
+        # cleared; the ``field`` attribute says which). prd/87: an issue link
+        # appeared or disappeared. Both are facts about the work item, not about
+        # a person's text.
+        "target_changed",
+        "link_added",
+        "link_removed",
         # bitbucket-side
         "pr_opened",
         "pr_pushed",
@@ -157,6 +164,24 @@ ANNOTATION_KINDS = frozenset({
 OBJECT_TYPES = frozenset(
     {"PR", "COMMIT", "TICKET", "PERSON", "PRREV", "THREAD", "EPIC", "STORY", "SPRINT"}
 )
+#: prd/86: where a ticket's ``actor`` came from. ``assignee`` when the ticket is
+#: assigned, otherwise ``reporter`` -- so a view can render "owner" vs "reported
+#: by" and can say *unassigned* instead of printing the reporter as the owner.
+OWNER_KIND = frozenset({"assignee", "reporter"})
+#: The class of a link, per **type and direction** (prd/87). A site orients a
+#: type either way: Jira's ``Blocks`` outward is ``blocks``, but the probed
+#: site's ``Depend`` outward is ``depends on`` -- i.e. ``blocked_by``. Mapping
+#: per type alone would point the graph the wrong way, so the config carries an
+#: ``outward/inward`` pair per type name and an unmapped type is ``other`` on
+#: both sides (never a guessed dependency).
+LINK_CLASS = frozenset({"blocks", "blocked_by", "relates", "duplicates", "clones", "other"})
+#: Which side of the pair a link was reported from.
+LINK_DIRECTION = frozenset({"out", "in"})
+#: prd/86: which end of a ticket's target window a ``target_changed`` event is
+#: about. One activity, not two: the closed vocabulary stays small and the
+#: attribute says which end moved. The same two values key the natural key
+#: (``changelog:<id>:start:<i>`` / ``:end:<i>``).
+TARGET_FIELD = frozenset({"start", "end"})
 
 # A commit hash: DC uses full 40-hex, abbreviated forms are still hashes.
 HASH = re.compile(r"^[0-9a-f]{7,40}$")
@@ -181,6 +206,24 @@ KEY_TOKEN = re.compile(r"^[A-Z][A-Z0-9_]{0,9}-\d{1,6}$")
 # timestamp, not text: it is shape-validated like a hash, so it can never carry
 # a summary or a comment.
 DATE_TOKEN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# A pseudonym (prd/02): two initials plus an optional collision suffix, or a
+# synthetic actor. The *object* attributes ``assignee`` / ``reporter`` carry one,
+# so the object bag needs the same shape the store's ``ACTOR_RE`` enforces.
+# ``ingest.store`` re-exports this pattern as ``ACTOR_RE`` -- one source, so a
+# stored pseudonym can never be shaped differently from an event's actor.
+ACTOR_TOKEN = re.compile(
+    r"^(?:[A-Z][a-z]?[A-Z][a-z]?\d*|system|CI|calendar|bot:[A-Za-z0-9_.-]+)$"
+)
+# A Jira issue-link *type* name (``Blocks``, ``Cloners``, a site's ``Depends on``).
+# A link type is configuration, not scraped content, so it is kept verbatim --
+# but it is still bounded (short, no newline, no leading/trailing space) and each
+# character is a label character, never prose punctuation. Whitespace *inside* a
+# name is allowed for this one value (see ``store.verify``'s attribute check).
+LINK_TYPE_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._/&()+,'-]{0,63}$")
+# A Jira field id (``duedate``, ``customfield_17803``): which field supplied a
+# value. The scrape resolves a configured *name* to the site's id, so no name
+# with a space reaches the store; this shape keeps that true.
+FIELD_ID_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 # A classifier version / model tag: one token, no whitespace (``mock-v1``,
 # ``ollama-v1``, ``qwen3-30b-a3b:2507``). Shape-validated like a hash, so a
 # well-meaning "notes" field can never be smuggled in next to a label.
@@ -214,6 +257,43 @@ class _NonNegativeInt:
 
 
 COUNT = _NonNegativeInt()
+
+
+class _Links:
+    """Spec marker: a list of link entries (``links_out`` / ``links_in``).
+
+    ``prd/87`` stores the current dependency set on the ticket, so the object bag
+    holds a *list of dicts* rather than a scalar. It is still a closed shape:
+    every entry has exactly ``class`` (``LINK_CLASS``), ``type`` (the verbatim Jira
+    type name), ``type_id`` (Jira's numeric id) and ``other`` (the other ticket's
+    key). Anything else is a reducer bug, and ``--verify`` must reject it rather
+    than serve it.
+    """
+
+    __name__ = "link list"
+
+    def __repr__(self) -> str:  # pragma: no cover - diagnostics only
+        return "<link list>"
+
+
+LINKS = _Links()
+
+
+class _DateOrNull:
+    """Spec marker: an ISO date string or ``None`` (a cleared target date).
+
+    ``target_changed`` carries ``field`` (``start`` | ``end``) and ``from`` /
+    ``to``; ``to: null`` is the fact that the target was *cleared*, which is
+    different from "no event" (prd/86).
+    """
+
+    __name__ = "date or null"
+
+    def __repr__(self) -> str:  # pragma: no cover - diagnostics only
+        return "<date or null>"
+
+
+DATE_OR_NULL = _DateOrNull()
 
 # attribute name -> allowed string values, or a python type for scalars.
 ATTRIBUTE_SPEC: dict[str, Any] = {
@@ -262,6 +342,23 @@ ATTRIBUTE_SPEC: dict[str, Any] = {
     "time_spent_seconds": COUNT,
     "log_delay_seconds": COUNT,
     "log_delay_bucket": LOG_DELAY_BUCKET,
+    # -- prd/86: the target window moved ---------------------------------------
+    # Which end moved ("start" | "end"), and both dates: an ISO date or null (a
+    # cleared target is a fact, and different from "no event").
+    "field": TARGET_FIELD,
+    "from": DATE_OR_NULL,
+    "to": DATE_OR_NULL,
+    # -- prd/87: an issue link appeared or disappeared -------------------------
+    # ``link_class`` is the closed class, ``link_type`` the verbatim Jira type
+    # name (configuration, not content), ``link_type_id`` Jira's numeric id (it
+    # survives a rename), ``direction`` which side of the pair reported the link
+    # and ``other_key`` the other ticket. A link event is one *canonical pair*,
+    # so the same dependency is never counted twice.
+    "link_class": LINK_CLASS,
+    "link_type": LINK_TYPE_TOKEN,
+    "link_type_id": COUNT,
+    "direction": LINK_DIRECTION,
+    "other_key": KEY_TOKEN,
 }
 
 # Object attributes live in ``objects.attributes`` (JSON). Same rule: closed
@@ -325,6 +422,26 @@ OBJECT_ATTRIBUTE_SPEC: dict[str, Any] = {
     # may carry ``sprint_no: 352``, so every surface can say `S352`; a store
     # scraped before this attribute existed simply has no number.
     "sprint_no": COUNT,
+    # -- prd/86: the target window and who owns the ticket ---------------------
+    # ``target_start`` / ``target_end`` are ISO dates (``YYYY-MM-DD``), each
+    # absent when Jira has none -- never ``null``, never an invented end-of-day
+    # time, and independent of each other (a start with no end is a valid plan).
+    # ``target_*_field`` says which field supplied that date. ``assignee`` /
+    # ``reporter`` are separate pseudonyms (each absent when the ticket has none)
+    # and ``owner_kind`` says which one the object's ``actor`` came from.
+    "target_start": DATE_TOKEN,
+    "target_end": DATE_TOKEN,
+    "target_start_field": FIELD_ID_TOKEN,
+    "target_end_field": FIELD_ID_TOKEN,
+    "assignee": ACTOR_TOKEN,
+    "reporter": ACTOR_TOKEN,
+    "owner_kind": OWNER_KIND,
+    # -- prd/87: the current dependency set ------------------------------------
+    # Both directions are materialised at write time so a page reads one object:
+    # ``links_out`` on A, ``links_in`` on B. The history lives in
+    # ``link_added`` / ``link_removed`` events, one canonical pair per link.
+    "links_out": LINKS,
+    "links_in": LINKS,
 }
 
 # Bitbucket DC activity action -> activity vocabulary (PRD 02).
@@ -389,6 +506,15 @@ def _check_spec(attrs: dict[str, Any], spec_map: dict[str, Any], label: str) -> 
                 raise TaxonomyError(
                     f"{label} {key!r} must be a non-negative int, got {value!r}"
                 )
+        elif spec is DATE_OR_NULL:
+            if value is None:
+                pass
+            elif not isinstance(value, str) or not DATE_TOKEN.fullmatch(value):
+                raise TaxonomyError(
+                    f"{label} {key!r} must be a YYYY-MM-DD date or null, got {value!r}"
+                )
+        elif spec is LINKS:
+            value = check_links(value, label, key)
         elif isinstance(spec, type):
             # bool is a subclass of int in python; keep them strictly apart.
             if spec is int and isinstance(value, bool):
@@ -396,6 +522,50 @@ def _check_spec(attrs: dict[str, Any], spec_map: dict[str, Any], label: str) -> 
             if not isinstance(value, spec):
                 raise TaxonomyError(f"{label} {key!r} must be {spec.__name__}, got {type(value).__name__}")
         out[key] = value
+    return out
+
+
+def check_links(value: Any, label: str = "object attribute", key: str = "links") -> list[dict]:
+    """Validate one ``links_out`` / ``links_in`` list (prd/87).
+
+    Every entry must be exactly ``{class, type, type_id, other}`` with a closed
+    class, a verbatim-but-bounded type name, Jira's numeric type id and a
+    key-shaped other ticket. A list is normalised to plain dicts (a tuple or a
+    JSON round-trip reads the same), so the store and the API see one shape.
+    """
+    if not isinstance(value, (list, tuple)):
+        raise TaxonomyError(f"{label} {key!r} must be a list, got {type(value).__name__}")
+    out: list[dict] = []
+    for entry in value:
+        if not isinstance(entry, dict):
+            raise TaxonomyError(f"{label} {key!r} entry must be a dict, got {type(entry).__name__}")
+        extra = set(entry) - {"class", "type", "type_id", "other"}
+        if extra:
+            raise TaxonomyError(f"{label} {key!r} entry has unknown keys: {sorted(extra)}")
+        link_class = entry.get("class")
+        if link_class not in LINK_CLASS:
+            raise TaxonomyError(
+                f"{label} {key!r} entry class outside {sorted(LINK_CLASS)}: {link_class!r}"
+            )
+        link_type = entry.get("type")
+        if not isinstance(link_type, str) or not LINK_TYPE_TOKEN.fullmatch(link_type):
+            raise TaxonomyError(
+                f"{label} {key!r} entry type must match {LINK_TYPE_TOKEN.pattern!r},"
+                f" got {link_type!r}"
+            )
+        type_id = entry.get("type_id")
+        if isinstance(type_id, bool) or not isinstance(type_id, int) or type_id < 0:
+            raise TaxonomyError(
+                f"{label} {key!r} entry type_id must be a non-negative int, got {type_id!r}"
+            )
+        other = entry.get("other")
+        if not isinstance(other, str) or not KEY_TOKEN.fullmatch(other):
+            raise TaxonomyError(
+                f"{label} {key!r} entry other must be a ticket key, got {other!r}"
+            )
+        out.append(
+            {"class": link_class, "type": link_type, "type_id": type_id, "other": other}
+        )
     return out
 
 
