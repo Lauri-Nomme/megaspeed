@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>megaspeed — process miner</title>
+<!-- The mark: two chevrons on the app's own gradient (cyan → blue), readable at
+     16 px. SVG first (crisp at every size, ~1 KB), a 32 px PNG for the clients
+     that ignore SVG icons, and a full-bleed 180 px tile for iOS. -->
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#151924">
 <!-- prd/10 §3.1: dark is the default; light is a stored choice (or a
      `?theme=light` deep link). Resolve it before the stylesheet paints, or a
      light-theme user sees a dark flash on every reload. This is the only
