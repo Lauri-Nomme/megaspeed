@@ -88,6 +88,11 @@ hovered/selected one), so `All` never re-creates the wall — a hard ceiling of
 - Node tests (`app/test/sprints.test.mjs`): intersection filtering, active
   always present, focus always present, dim-not-hide rule, the > 20 threshold,
   the ≤ 3 expanded cap, collapse default at > 8, and `?strip=` parsing.
+- Robustness: a sprint with `dates_known: false` (no usable band) is **always
+  listed** at the window's edge rather than silently dropped — an unknown date
+  must not hide a sprint; an empty `sprints` list renders no header at all; a
+  window with no intersecting sprint shows the two edge anchors and the active
+  sprint.
 
 ## 7. Non-goals
 

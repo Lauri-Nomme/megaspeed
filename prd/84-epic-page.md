@@ -173,6 +173,25 @@ dash per row:
 - **dependencies** — no `blocks` column until prd/87 lands; then the at-risk
   table gains "blocks N / blocked by N" with the same censoring rules.
 
+## 7b. Graceful absence — the page must work on today's store
+
+The epic page ships **before** prd/86 (owner split, target) and prd/87
+(dependencies) reach the store; Monday's re-scrape is the first store that has
+them. Therefore every element is gated on the payload, never assumed:
+
+| missing | the page does |
+|---|---|
+| `assignee` / `owner_kind` (pre-86 store) | renders the owner cell from `actor` **labelled** "owner (assignee or reporter)", or omits the cell entirely — it never says `unassigned` without `owner_kind` |
+| `due` (pre-86) | no target line, no "target" chip, no empty column, no `—` |
+| `links` (pre-87) | no `blocks` column, no dependency panel, no `0 dependencies` |
+| a child's boundaries (pre-existing, common) | dotted line + `unmeasured` in the now column (already required) |
+| all of the above | the page equals today's epic page plus the Gantt — nothing else changes |
+
+A test renders the page from a **pre-84 fixture** (no `due`, no `assignee`, no
+`links`, no `owner_kind`) and asserts: no exception, no `null`/`undefined`/`NaN`
+in the text, no target line, no blocks column. The same fixture with the fields
+present asserts they appear. Additive data, additive UI.
+
 ## 8. Performance and reuse
 
 - One shared **`storyGantt`** component (pure: `rows`, `window`, `bands`,

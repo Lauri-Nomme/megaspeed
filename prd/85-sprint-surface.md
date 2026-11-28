@@ -167,6 +167,15 @@ number search. No card wall.
 | remaining estimate | — | **missing** (burn-up is done-vs-total, never "remaining work") |
 | sprint goal text | `goal_class` (closed vocabulary) | **by design** (prd/02) |
 
+## 10b. Graceful absence
+
+Same rule as prd/84: the surface ships before prd/86/87 land, so
+`assignee`/`owner_kind`/`links` are optional. Without them the risk table's owner
+column says `actor` with its honest label; without `links` there is no
+"waiting outside the sprint" claim. A sprint whose `dates_known` is false renders
+with its numbers and a single "dates unknown" note rather than a broken axis. A
+pre-85 fixture must render the page with no exception and no `null`/`NaN`.
+
 ## 11. Honesty
 
 - **Stories, not points**, as the headline; the points toggle states why.

@@ -104,6 +104,25 @@ that is not ISO fails it.
 API: `/api/ticket` exposes the four keys; an absent due date is absent, not
 `null`.
 
+## 8b. Nothing may crash without the data
+
+The ingest lands now; the store only gains the fields on **Monday's re-scrape**.
+Until then every consumer reads a store with no `due`, no `assignee` and no
+`owner_kind`, so:
+
+- the reducer **omits** absent fields (never `null`, never `""`);
+- a store written before this PRD still passes `--verify` (the new attributes are
+  optional, not required);
+- every consumer feature-detects: absent `due` ⇒ no target line and no empty
+  column; absent `assignee` ⇒ the owner cell says `unassigned` **only** when
+  `owner_kind` exists, otherwise it falls back to `actor` with the honest label
+  "owner (assignee or reporter)";
+- a test builds the API payload from a **pre-86 fixture** and asserts the page
+  output is byte-identical to today's.
+
+The same rule applies to prd/87's `links`: no `blocks` column, no empty panel,
+no "0 dependencies" invented for a store that has never seen a link.
+
 ## 9. Open questions
 
 1. **Is "target end" Jira's `duedate`, or a custom field on your site?** (The
@@ -115,7 +134,58 @@ API: `/api/ticket` exposes the four keys; an absent due date is absent, not
 3. Should `due_changed` also fire when the field is *cleared*? (Proposed: yes,
    `to: null` — a cleared deadline is a fact.)
 
-## 10. Non-goals
+## 10. Probing your site before the build
+
+Two ways, both read-only and both safe to run against production.
+
+**A. The URL** (open it in a Jira tab while signed in — the session cookie is
+enough for a GET):
+
+```
+https://<your-site>.atlassian.net/rest/api/3/issue/<KEY>?fields=duedate,issuelinks,summary,issuetype
+```
+
+A JSON body proves the field exists and shows the shape. Swap `/3/` for `/2/` on
+Data Center.
+
+**B. The console snippet** (paste with the issue open; it also finds a custom
+"target end" field if `duedate` is not the one you use):
+
+```js
+(async () => {
+  const key = (location.pathname.match(/([A-Z][A-Z0-9_]+-\d+)/) || [])[1];
+  if (!key) return console.warn('open a Jira issue first');
+  const api = async (p) => {
+    for (const v of ['3', '2']) {
+      const r = await fetch(`${location.origin}/rest/api/${v}${p}`,
+        { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+      if (r.ok) return r.json();
+      if (r.status !== 404) throw new Error(`${r.status} ${v}${p}`);
+    }
+    throw new Error('no REST API answered');
+  };
+  const fields = await api('/field');
+  const dateish = fields.filter((f) => /target|due|deadline|end date|eta/i.test(f.name));
+  const ids = dateish.map((f) => f.id).join(',');
+  const issue = await api(`/issue/${key}?fields=duedate,issuelinks,summary,issuetype${ids ? ',' + ids : ''}`);
+  const links = issue.fields.issuelinks || [];
+  console.log(JSON.stringify({
+    key,
+    duedate: issue.fields.duedate ?? null,
+    dateish_fields: dateish.map((f) => ({ name: f.name, id: f.id, value: issue.fields[f.id] ?? null })),
+    link_types: [...new Map(links.map((l) => [l.type.id, l.type])).values()]
+      .map((t) => ({ id: t.id, name: t.name, inward: t.inward, outward: t.outward })),
+    link_count: links.length,
+    sample_link: links[0] ? { type: links[0].type.name,
+      out: links[0].outwardIssue?.key ?? null, in: links[0].inwardIssue?.key ?? null } : null,
+  }, null, 2));
+})()
+```
+
+Paste its output back and §9 Q1–Q3 are answered in one shot: which field holds the
+target end, whether epics carry it, and which link type names exist.
+
+## 11. Non-goals
 
 No UI, no "on time" metric, no target-vs-forecast verdict (prd/84/85 own the
 display; a slip metric is a later PRD), and no Jira write-back.
