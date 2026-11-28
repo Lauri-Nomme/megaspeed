@@ -105,6 +105,9 @@
         <button type="button" class="nav-item" data-page="epics">Epics</button>
       </div>
       <div class="nav-group"><span class="nav-label">Flow</span>
+        <!-- prd/85: a sprint is the unit a team commits to, so it has its own
+             surface — the flow reading (Timeline) stays its own instrument. -->
+        <button type="button" class="nav-item" data-page="sprint">Sprint</button>
         <button type="button" class="nav-item" data-page="timeline">Timeline</button>
         <button type="button" class="nav-item" data-page="trend">Trend</button>
       </div>
@@ -264,6 +267,19 @@
         </div>
         <div id="epic-body"></div>
         <p class="assumption" id="epic-assumption"></p>
+      </section>
+
+      <!-- One sprint (prd/85): a commitment instrument — burn-up, adoption
+           staircase, sprint Gantt, the ranked risk table, carry-over. -->
+      <section class="page" id="page-sprint" aria-labelledby="page-title" hidden>
+        <div class="toolbar">
+          <button type="button" class="chip" id="sprint-back">← timeline</button>
+          <span class="grow"></span>
+          <div class="stats-strip" id="sprint-stats"></div>
+          <button type="button" class="chip" id="sprint-copy">Copy as Markdown</button>
+        </div>
+        <div id="sprint-body"></div>
+        <p class="assumption" id="sprint-assumption"></p>
       </section>
 
       <!-- Blocking map -->

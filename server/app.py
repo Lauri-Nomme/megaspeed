@@ -31,6 +31,10 @@ one failure this whole feature exists to prevent.
                                               PR summaries, sprints and links
     GET  /api/epics?tenant=                   the epic portfolio (prd/84 §4.1):
                                               one row per EPIC, no per-row calls
+    GET  /api/sprint/{id}?tenant=             one sprint as a commitment (prd/85):
+                                              member rows, at-risk, carry-over,
+                                              history bars and the forecast
+                                              (or its refusal, verbatim)
     GET  /api/blocking?level=&days=&repo=&tenant=   wait-hours handover graph (prd/05)
     GET  /api/queues?level=&days=&repo=&tenant=     per-person WIP / throughput series
     GET  /api/delivery?days=&repo=&tenant=          triage list: blocked / oldest waiting
@@ -1042,6 +1046,141 @@ def epics_index(request: Request):
             payload = _epics_payload(con, tenant, path)
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
+    return JSONResponse(payload, headers={"X-Tenant": tenant})
+
+
+# --------------------------------------------------------------------------- #
+# the sprint surface (prd/85): one payload per sprint, forecast included
+# --------------------------------------------------------------------------- #
+# The sprint page asked ``/api/sprints`` for the band, one ``/api/ticket`` per
+# member (41 today) for the rows and ``/api/forecast`` for the tile: 43 requests
+# for one screen, and three chances for the numbers to disagree. This payload is
+# the band, the rows, prd/52's at-risk list, the carry-over lists, the history
+# bars and the forecast — assembled from the **same** analysis bundle and cached
+# per ``(tenant, store + calendar version, sprint)`` exactly like the epic page.
+_sprint_lock = threading.Lock()
+_sprint_cache: dict[tuple, dict | None] = {}
+SPRINT_CACHE_SIZE = 128
+
+
+def _sprint_payload(con, tenant: str, path: Path, wanted: str) -> dict | None:
+    """One sprint's surface (``None`` when the store has no such sprint)."""
+    cache_key = (tenant, _file_stamp(path), _calendar_key(tenant), wanted)
+    with _sprint_lock:
+        if cache_key in _sprint_cache:
+            return _sprint_cache[cache_key]
+    bundle = _analysis_bundle(con, tenant, path)
+    court = bundle.court
+    jira = bundle.jira(con)
+    window = insights_rules.window_for(court, None, jira)
+    payload = ticket_view.sprint_detail(
+        court, jira, wanted, benchmarks=bundle.benchmarks(con), window=window,
+    )
+    if payload is not None:
+        sid = payload["sprint"]["sprint_id"]
+        payload["tenant"] = tenant
+        payload["calendar_id"] = court.calendar_id
+        # prd/85 §5: the tile is the forecast endpoint's own answer — fetched,
+        # or its refusal sentence verbatim. Never a percentage, never a target.
+        # A band can exist for a membership whose SPRINT object the store never
+        # kept (prd/68 F-02); `resolve_request` then has no target to resolve,
+        # and the honest answer is that sentence, not a 503.
+        try:
+            forecast = _forecast_answer(
+                con, tenant, path, bundle, days=None, repo=None,
+                target=f"sprint:{sid}", n=None, by=None,
+                horizon_weeks=forecast_view.DEFAULT_HORIZON_WEEKS,
+            )
+        except ValueError as exc:
+            forecast = {
+                "available": False,
+                "forecast": None,
+                "delegate": None,
+                "assess": {"available": False, "reasons": []},
+                "note": (
+                    "this store has no SPRINT object for this id, so the "
+                    f"forecast has no scope to forecast ({exc})"
+                ),
+                "request": {"n": None, "target": f"sprint:{sid}"},
+            }
+        payload["forecast"] = forecast
+        # the history strip's mark for the sprint on screen is this answer, not
+        # the cheap at-start rule; the others keep the at-start rule (prd/85 §9).
+        # Which sentence is *the* answer follows the endpoint's own branch order:
+        # a refusal prints its first reason, a delegated target its reason.
+        reasons = (forecast.get("assess") or {}).get("reasons") or []
+        delegate = forecast.get("delegate") or {}
+        if forecast.get("available") is False and not forecast.get("forecast"):
+            first = reasons[0] if reasons else {}
+            sentence = first.get("sentence") or forecast.get("note")
+        elif delegate and not forecast.get("forecast"):
+            sentence = delegate.get("reason") or forecast.get("note")
+        else:
+            sentence = None
+        refused = sentence is not None
+        for row in (payload.get("history") or {}).get("all") or []:
+            if row.get("sprint_id") == sid:
+                row["forecast_checked"] = True
+                row["forecast_available"] = not refused
+                row["forecast_refusal"] = sentence
+    with _sprint_lock:
+        if len(_sprint_cache) >= SPRINT_CACHE_SIZE:
+            _sprint_cache.clear()
+        _sprint_cache[cache_key] = payload
+        # `active` and the id it resolved to are one answer: cache the payload
+        # under both keys so the page's own navigation between them is free.
+        if payload is not None:
+            _sprint_cache[
+                (tenant, _file_stamp(path), _calendar_key(tenant),
+                 str(payload["sprint"]["sprint_id"]))
+            ] = payload
+    return payload
+
+
+@app.get("/api/sprint/{sprint_id}")
+def sprint_surface(sprint_id: str, request: Request):
+    """One sprint as a commitment (prd/85): scope, burn, risk, carry-over.
+
+    ``sprint_id`` is a numeric sprint id, or ``active`` for the sprint in
+    flight (so ``?view=sprint`` with no id is one request, not two). The answer
+    is the sprint lens' own band plus one row per member story, prd/52's
+    at-risk rows, the carry-over lists, the history bars and the forecast
+    endpoint's own answer. An id the store does not hold is a 404 that says so;
+    a malformed id is a 400.
+    """
+    unknown = _unknown_params(request, _params(()))
+    if unknown is not None:
+        return unknown
+    wanted = str(sprint_id or "").strip().lower()
+    if wanted != "active" and not wanted.isdigit():
+        return _bad_request(
+            f"sprint id {sprint_id!r} is not a number",
+            valid=["a sprint id such as 18568 (the store's own id)",
+                   "or `active` for the sprint in flight"],
+        )
+    try:
+        tenant, path = _tenant_of(request)
+    except UnknownTenant as exc:
+        return _tenant_error(exc.args[0])
+    try:
+        with store_conn(path) as con:
+            payload = _sprint_payload(con, tenant, path, wanted)
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    if payload is None:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "ok": False,
+                "error": (
+                    "no sprint in flight" if wanted == "active"
+                    else f"unknown sprint {wanted}"
+                ),
+                "tenant": tenant,
+                "hint": "a sprint id is the store's own SPRINT object id; "
+                        "`active` resolves the sprint in flight",
+            },
+        )
     return JSONResponse(payload, headers={"X-Tenant": tenant})
 
 
@@ -2085,6 +2224,101 @@ FORECAST_SERIES_CACHE_SIZE = 32
 FORECAST_CACHE_SIZE = 128
 
 
+def _forecast_answer(con, tenant: str, path: Path, bundle, *, days, repo,
+                     target: str, n, by, horizon_weeks: int) -> dict:
+    """One forecast answer for one target — the endpoint's own assembly.
+
+    Extracted so the sprint page's payload can carry the **same** answer the
+    forecast card would show, refusal sentence included (prd/85 §2: "fetched or
+    its refusal verbatim"). The caches are keyed exactly as they were, so a
+    sprint page and a forecast card on the same sprint cost one simulation
+    between them. Raises ``ValueError`` for an unusable request.
+    """
+    stamp = _store_stamp(path)
+    jira = bundle.jira(con)
+    court, jira = _repo_scope(bundle.court, jira, repo)
+    window = insights_rules.window_for(court, _days(days), jira)
+    resolved = forecast_view.resolve_request(
+        court, jira, target=target, n=n, by=by, as_of=court.snapshot,
+    )
+    # a closed sprint is a backtest: the sample stops at its start, so the
+    # model cannot see the outcome it is being asked to explain.
+    cutoff = resolved.get("cutoff")
+    series_window = window
+    if cutoff:
+        cut = forecast_view.parse_moment(cutoff)
+        if cut is not None and cut > window[0]:
+            series_window = (window[0], min(window[1], cut))
+    series_key = (
+        tenant, stamp, _calendar_key(tenant), days, repo or "", cutoff or "",
+    )
+    with _forecast_lock:
+        cached = _forecast_series_cache.get(series_key)
+    if cached is None:
+        series = forecast_view.throughput(court, jira, series_window)
+        wip = stability_view.payload(court, jira, series_window)
+        cached = (series, wip)
+        with _forecast_lock:
+            if len(_forecast_series_cache) >= FORECAST_SERIES_CACHE_SIZE:
+                _forecast_series_cache.clear()
+            _forecast_series_cache[series_key] = cached
+    series, wip = cached
+    forecast_key = (
+        series_key, resolved["n"], resolved["periods"],
+        horizon_weeks, resolved["target"], resolved["by"],
+    )
+    with _forecast_lock:
+        hit = _forecast_cache.get(forecast_key)
+    if hit is not None:
+        return hit
+    risk = None
+    scope = resolved.get("sprint") or {}
+    if scope.get("sprint_id") is not None:
+        # prd/52's rows are an *adjustment*: the forecast names the items it
+        # cannot see (the ceiling if they do not hold).
+        lens = jira_analysis.sprints(court, jira, window)
+        if lens.get("active") == scope["sprint_id"]:
+            risk = lens.get("at_risk")
+    payload = forecast_view.payload(
+        court, jira, series_window,
+        n=resolved["n"], periods=resolved["periods"],
+        target=resolved["target"], by=resolved["by"],
+        horizon_weeks=horizon_weeks,
+        risk=risk, tenant=tenant,
+        as_of=pstore.iso(court.snapshot),
+        sprint=scope, delivered_now=resolved["delivered_now"],
+        series=series, wip=wip,
+        start=resolved["start"],
+        backtest=resolved.get("backtest", False),
+    )
+    payload.update({
+        "ok": True,
+        "tenant": tenant,
+        "repo": repo,
+        "as_of": pstore.iso(court.snapshot),
+        "hours_mode": court.hours_mode,
+        "calendar_id": court.calendar_id,
+        "assumption": court.assumption,
+        **court.calendar_warning(),
+        "jira": jira.summary() if jira is not None else None,
+        "window": {
+            "start": pstore.iso(window[0]),
+            "end": pstore.iso(window[1]),
+            "days": round(max(0.0, (window[1] - window[0]).total_seconds()) / 86400.0, 1),
+        },
+        "request": {
+            **payload.get("request", {}),
+            "confidence": "P15–P85",
+            "horizon_weeks": horizon_weeks,
+        },
+    })
+    with _forecast_lock:
+        if len(_forecast_cache) >= FORECAST_CACHE_SIZE:
+            _forecast_cache.clear()
+        _forecast_cache[forecast_key] = payload
+    return payload
+
+
 @app.get("/api/forecast")
 def forecast(request: Request):
     """How many of the target will land, by when — with the refusals stated.
@@ -2140,97 +2374,17 @@ def forecast(request: Request):
                 return _bad_request(
                     str(exc), valid=list(_params(ANALYSIS_PARAMS["forecast"]))
                 )
-            stamp = _store_stamp(path)
-            jira = bundle.jira(con)
-            court, jira = _repo_scope(bundle.court, jira, repo)
-            window = insights_rules.window_for(court, _days(days), jira)
             try:
-                resolved = forecast_view.resolve_request(
-                    court, jira, target=target, n=n, by=by,
-                    as_of=court.snapshot,
+                payload = _forecast_answer(
+                    con, tenant, path, bundle, days=days, repo=repo,
+                    target=target, n=n, by=by, horizon_weeks=horizon_weeks,
                 )
             except ValueError as exc:
                 return _bad_request(
                     str(exc), valid=list(_params(ANALYSIS_PARAMS["forecast"]))
                 )
-            # a closed sprint is a backtest: the sample stops at its start, so
-            # the model cannot see the outcome it is being asked to explain.
-            cutoff = resolved.get("cutoff")
-            series_window = window
-            if cutoff:
-                cut = forecast_view.parse_moment(cutoff)
-                if cut is not None and cut > window[0]:
-                    series_window = (window[0], min(window[1], cut))
-            series_key = (
-                tenant, stamp, _calendar_key(tenant), days, repo or "",
-                cutoff or "",
-            )
-            with _forecast_lock:
-                cached = _forecast_series_cache.get(series_key)
-            if cached is None:
-                series = forecast_view.throughput(court, jira, series_window)
-                wip = stability_view.payload(court, jira, series_window)
-                cached = (series, wip)
-                with _forecast_lock:
-                    if len(_forecast_series_cache) >= FORECAST_SERIES_CACHE_SIZE:
-                        _forecast_series_cache.clear()
-                    _forecast_series_cache[series_key] = cached
-            series, wip = cached
-            forecast_key = (
-                series_key, resolved["n"], resolved["periods"],
-                horizon_weeks, resolved["target"], resolved["by"],
-            )
-            with _forecast_lock:
-                hit = _forecast_cache.get(forecast_key)
-            if hit is not None:
-                return JSONResponse(hit, headers={"X-Tenant": tenant})
-            risk = None
-            scope = resolved.get("sprint") or {}
-            if scope.get("sprint_id") is not None:
-                # prd/52's rows are an *adjustment*: the forecast names the items
-                # it cannot see (the ceiling if they do not hold).
-                lens = jira_analysis.sprints(court, jira, window)
-                if lens.get("active") == scope["sprint_id"]:
-                    risk = lens.get("at_risk")
-            payload = forecast_view.payload(
-                court, jira, series_window,
-                n=resolved["n"], periods=resolved["periods"],
-                target=resolved["target"], by=resolved["by"],
-                horizon_weeks=horizon_weeks,
-                risk=risk, tenant=tenant,
-                as_of=pstore.iso(court.snapshot),
-                sprint=scope, delivered_now=resolved["delivered_now"],
-                series=series, wip=wip,
-                start=resolved["start"],
-                backtest=resolved.get("backtest", False),
-            )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
-    payload.update({
-        "ok": True,
-        "tenant": tenant,
-        "repo": repo,
-        "as_of": pstore.iso(court.snapshot),
-        "hours_mode": court.hours_mode,
-        "calendar_id": court.calendar_id,
-        "assumption": court.assumption,
-        **court.calendar_warning(),
-        "jira": jira.summary() if jira is not None else None,
-        "window": {
-            "start": pstore.iso(window[0]),
-            "end": pstore.iso(window[1]),
-            "days": round(max(0.0, (window[1] - window[0]).total_seconds()) / 86400.0, 1),
-        },
-        "request": {
-            **payload.get("request", {}),
-            "confidence": "P15–P85",
-            "horizon_weeks": horizon_weeks,
-        },
-    })
-    with _forecast_lock:
-        if len(_forecast_cache) >= FORECAST_CACHE_SIZE:
-            _forecast_cache.clear()
-        _forecast_cache[forecast_key] = payload
     return JSONResponse(payload, headers={"X-Tenant": tenant})
 
 

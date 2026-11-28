@@ -27,7 +27,7 @@ interval timeline every other view uses.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from analysis import ballcourt
 from analysis import benchmark
@@ -2041,7 +2041,8 @@ def _epic_bands(data: jira.JiraData, ids: set[int],
 
 def _epic_child(court: ballcourt.BallCourt, data: jira.JiraData, story: jira.Story,
                 cohorts: dict, *, verification: bool, known: set[str],
-                sprint_ids: set[int], active_ids: set[int]) -> dict:
+                sprint_ids: set[int], active_ids: set[int],
+                sprint_id: int | None = None) -> dict:
     """One child story with everything the epic page draws — no second call.
 
     The row is the ticket page's own facts at a coarser grain: the nine Gantt
@@ -2049,6 +2050,10 @@ def _epic_child(court: ballcourt.BallCourt, data: jira.JiraData, story: jira.Sto
     its PR summary, its sprints and its links. ``answer`` is the ticket's
     own sentence, so the at-risk table's "why" is the store's finding rather
     than a new one invented per row.
+
+    ``sprint_id`` (prd/85) adds that one membership's own facts — ``added`` (the
+    commitment timestamp), ``at_start`` (committed vs adopted) and its outcome.
+    The epic page passes none, so its payload is unchanged.
     """
     cycle = jira.cycle_for(story)
     # The ticket page's own decomposition, computed once for this child — the
@@ -2069,7 +2074,21 @@ def _epic_child(court: ballcourt.BallCourt, data: jira.JiraData, story: jira.Sto
     answer, answer_kind = _answer(story.key, story, segments, prs, change=_change(prs))
     done = cycle.boundaries.get("done")
     events = story.events or []
+    # prd/85 §7: the membership this sprint page draws, when there is one.
+    membership = None
+    if sprint_id is not None:
+        membership = next(
+            (row for row in memberships if row["sprint_id"] == sprint_id), None,
+        )
     return {
+        **((
+            {
+                "added": membership.get("added"),
+                "removed": membership.get("removed"),
+                "at_start": bool(membership.get("at_start")),
+                "outcome": membership.get("outcome"),
+            }
+        ) if membership else {}),
         "key": story.key,
         "state": story.state,
         "points": story.points,
@@ -2352,4 +2371,367 @@ def epics_index(
             (data.epic_objects.get(row["key"]) or {}).get("target_end")
             for row in rows
         ),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 4. the sprint surface (prd/85)
+# --------------------------------------------------------------------------- #
+#: How many sprints the history strip draws as bars (prd/85 §9); the rail below
+#: it lists every sprint the store holds.
+SPRINT_HISTORY_BARS = 12
+#: prd/60's forecast rule: a series needs this many settled weeks.
+SPRINT_FORECAST_MIN_WEEKS = 8
+#: The stretch of a sprint's own history the history strip draws, in seconds.
+SPRINT_WEEK_SECONDS = 7 * 86400
+
+
+def _week_start(moment: datetime) -> datetime:
+    """The Monday 00:00 UTC of a week — the bucket grid prd/50/prd/60 use."""
+    day = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+    return day - timedelta(days=day.weekday())
+
+
+def _weeks_between(first: datetime, cutoff: datetime) -> int:
+    """Settled weekly buckets between the first delivery week and ``cutoff``."""
+    if first is None or cutoff is None or cutoff <= first:
+        return 0
+    return int((cutoff - _week_start(first)).total_seconds() // SPRINT_WEEK_SECONDS)
+
+
+def _business_days_between(court, start: datetime, end: datetime) -> int | None:
+    """Working days in ``[start, end]`` on the team calendar, or ``None``.
+
+    A store without a calendar has no business day — the page then omits the
+    number rather than calling a calendar day a business day (prd/35).
+    """
+    if start is None or end is None or end < start:
+        return 0
+    calendar = getattr(court, "calendar", None)
+    if calendar is None:
+        return None
+    return calendar.working_days(None, start.date(), end.date())
+
+
+def _sprint_clock(court, band: dict, as_of: datetime) -> dict:
+    """``day N of M`` and the business days left of the plan (prd/85 §3).
+
+    ``day 9 of 15`` is the sprint's **calendar** day count: the sprint's own
+    dates, not a business-day rate. ``business_days_left`` counts the working
+    days from the snapshot to the planned end on the team calendar; a closed or
+    dateless sprint has none.
+    """
+    start = jira._sprint_datetime(band.get("start"))
+    plan_end = jira._sprint_datetime(band.get("planned_end")) or jira._sprint_datetime(
+        band.get("band_end")
+    )
+    measured_end = jira._sprint_datetime(band.get("band_end"))
+    today = as_of
+    clock = {
+        "day": None, "days": None, "business_days_left": None,
+        "plan_end": _iso(plan_end), "measured_days": band.get("days"),
+        "planned_days": band.get("planned_days"),
+        "running_long": False,
+    }
+    if start is None:
+        return clock
+    # prd/85 §3: an active sprint is counted against its **plan**; a closed one
+    # against the window it actually ran, or "day 29 of 29" would contradict the
+    # "ran 33 calendar days" sentence beside it.
+    if band.get("open"):
+        length_end = plan_end
+    else:
+        length_end = measured_end or plan_end
+    if length_end is None:
+        return clock
+    total = (length_end.date() - start.date()).days + 1
+    clock["days"] = max(1, total)
+    if band.get("open"):
+        index = (today.date() - start.date()).days + 1
+        clock["day"] = max(1, min(total, index))
+        clock["business_days_left"] = _business_days_between(
+            court, today + timedelta(days=1), plan_end,
+        )
+    else:
+        clock["day"] = max(1, min(total, total))
+        clock["business_days_left"] = 0
+    # prd/55 §5 / prd/85 §3: a sprint that ran longer than planned says so.
+    measured = band.get("days")
+    planned = band.get("planned_days")
+    if measured is not None and planned is not None:
+        clock["running_long"] = bool(measured > planned)
+    if measured_end is not None and plan_end is not None and measured_end > plan_end:
+        clock["running_long"] = True
+    clock["measured_end"] = _iso(measured_end)
+    return clock
+
+
+def sprint_history(bands: list[dict], active: int | None, focus: int | None,
+                   first_delivery: datetime | None) -> dict:
+    """The bars the history strip draws, plus the rail's full list (prd/85 §9).
+
+    Every row is the sprint lens' own band, reduced to what a bar encodes:
+    the delivery share, committed vs adopted, and — for a closed sprint — the
+    weeks of history that existed at its start. The **mark** is prd/60's sparse
+    rule applied at that start: fewer than eight settled weeks cannot support a
+    forecast, and the sentence is the endpoint's own refusal copy. A sprint with
+    enough history carries no claim either way; only the sprint on screen has
+    its real forecast, which the payload's ``forecast`` block states verbatim.
+    """
+    from analysis import forecast as forecast_view
+
+    def bar(band: dict) -> dict:
+        start = jira._sprint_datetime(band.get("start"))
+        weeks = _weeks_between(first_delivery, start) if start is not None else 0
+        refusal = None
+        if start is not None and weeks < SPRINT_FORECAST_MIN_WEEKS:
+            refusal = forecast_view.refusal_sentence(
+                "sparse", series={"n": weeks},
+            )
+        return {
+            "sprint_id": band["sprint_id"],
+            "sprint_no": band.get("sprint_no"),
+            "state": band.get("state"),
+            "open": bool(band.get("open")),
+            "start": band.get("start"),
+            "band_end": band.get("band_end"),
+            "planned_end": band.get("planned_end"),
+            "stories": band.get("story_count") or 0,
+            "points": band.get("points") or 0,
+            "done_by_end": band.get("done_by_end") or 0,
+            "done_points": band.get("done_points") or 0,
+            "committed": band.get("committed"),
+            "adopted": band.get("adopted"),
+            "unmerged": band.get("unmerged") or 0,
+            "days": band.get("days"),
+            "planned_days": band.get("planned_days"),
+            "length_outlier": bool(band.get("length_outlier")),
+            "dates_known": bool(band.get("dates_known")),
+            "history_weeks": weeks,
+            "forecast_refusal": refusal,
+        }
+
+    rows = [bar(band) for band in bands if band.get("sprint_id") is not None]
+    if focus is not None:
+        for row in rows:
+            row["selected"] = row["sprint_id"] == focus
+    # the last 12 *by date*, including the one on screen even when it is older
+    dated = [row for row in rows if row.get("start")]
+    recent = sorted(dated, key=lambda row: (row["start"], row["sprint_id"]))[
+        -SPRINT_HISTORY_BARS:
+    ]
+    if focus is not None and not any(row["sprint_id"] == focus for row in recent):
+        picked = next((row for row in rows if row["sprint_id"] == focus), None)
+        if picked is not None:
+            recent = sorted([*recent, picked],
+                            key=lambda row: (row.get("start") or "", row["sprint_id"]))
+    return {
+        "recent": recent,
+        "all": rows,
+        "count": len(rows),
+        "active": active,
+        "bars": SPRINT_HISTORY_BARS,
+        "mark_basis": (
+            f"fewer than {SPRINT_FORECAST_MIN_WEEKS} settled weeks of throughput "
+            "history at the sprint's start: prd/60's forecast refuses a sample "
+            "that short, and the mark carries its sentence"
+        ),
+    }
+
+
+def sprint_detail(court: ballcourt.BallCourt, data: jira.JiraData | None,
+                  sprint_id: int | str, benchmarks: dict | None = None,
+                  window: tuple[datetime, datetime] | None = None) -> dict | None:
+    """One sprint as a commitment (prd/85 §10): scope, burn, risk, carry-over.
+
+    The page's questions are all about **one** sprint, and answering them used
+    to cost one ``/api/ticket`` per member (41 calls today) on top of
+    ``/api/sprints``. This payload is the sprint lens' own band (so the head can
+    never disagree with the timeline strip), one row per member with the same
+    boundaries/segments/PRs/answer the epic payload sends, prd/52's at-risk rows
+    for *this* sprint, prd/85 §8's carry-over lists, and the history strip's
+    bars.
+
+    ``None`` when the store holds no such sprint. The forecast is not computed
+    here — it is the server's (cached) forecast answer, attached to the payload,
+    because the client must print its refusal verbatim rather than re-derive it.
+    """
+    data = data or jira.EMPTY
+    sid = None if sprint_id in (None, "", "active") else int(sprint_id)
+    if window is None:
+        from analysis import rules as insights_rules
+        window = insights_rules.window_for(court, None, data)
+    lens = jira.sprints(court, data, window)
+    bands = {band["sprint_id"]: band for band in lens.get("sprints") or []}
+    if sid is None:
+        # prd/85 §1: `?view=sprint` with no id opens the sprint in flight.
+        sid = lens.get("active")
+    band = bands.get(sid)
+    if band is None:
+        return None
+    memberships, outcomes, _boundaries = jira.sprint_outcomes(court, data)
+    by_key = {story.key: story for story in data.stories}
+    cohorts = benchmarks if benchmarks is not None else benchmark_cohorts(court, data)
+    verification = jira.uses_verification(data)
+    known = _known_ticket_keys(data)
+    sprint_ids: set[int] = set()
+    active_ids: set[int] = set()
+    rows = [
+        {
+            **_epic_child(
+                court, data, story, cohorts, verification=verification, known=known,
+                sprint_ids=sprint_ids, active_ids=active_ids, sprint_id=sid,
+            ),
+            # prd/85 §6: every row on this page is in *this* sprint; the field
+            # travels so the client's ranking formula can be read as written.
+            "in_sprint": True,
+        }
+        for key in band.get("stories") or []
+        for story in (by_key.get(key),) if story is not None
+    ]
+    # The member's every-sprint history is the ticket page's job; this payload
+    # carries the one membership the page draws (its `added`/`at_start` above)
+    # and drops the rest, which is the difference between 160 KB and 636 KB.
+    # `at_start` is the **band's own** list, not the raw event marker: the band
+    # counts an add on the sprint's start day as committed (prd/63 C13), so a
+    # row-level flag from the attribute alone would show 58 adopted beside a
+    # head that says 35. One definition, so the page cannot contradict itself.
+    committed_keys = set(band.get("committed_stories") or [])
+    for row in rows:
+        row.pop("sprints", None)
+        if committed_keys:
+            row["at_start"] = row["key"] in committed_keys
+        row["in_sprint"] = True
+        # prd/85 §1 names the PR summary `rounds`; the ticket page's own field
+        # is `rounds_total`, so both spellings travel rather than a second count.
+        if isinstance(row.get("prs"), dict):
+            row["prs"]["rounds"] = row["prs"].get("rounds_total", 0)
+    # prd/60: the panel links to the one forecast endpoint, scoped to this
+    # sprint, exactly as a `/api/sprints` band does.
+    band = {**band, "forecast_url": f"/api/forecast?target=sprint:{sid}"}
+    # prd/52's classes, for **this** sprint: an active sprint's not-delivered
+    # stories, a closed sprint's missed ones (its verdict is in the band).
+    risk = jira._at_risk(court, sid, band, by_key, outcomes)
+    risk_rows = [
+        {
+            "key": row.get("key"),
+            "reason": row.get("reason"),
+            "label": row.get("label"),
+            "who": row.get("who") or [],
+            "points": row.get("points"),
+            "waiting_hours": row.get("waiting_hours"),
+            "verdict": row.get("verdict"),
+        }
+        for row in risk.get("rows") or []
+    ]
+    at_risk = {
+        "available": bool(risk.get("available")),
+        "count": risk.get("count") or 0,
+        "points_at_risk": risk.get("points_at_risk") or 0,
+        "share": risk.get("share"),
+        "rows": risk_rows,
+        "basis": (
+            "every member story this sprint did not deliver by its own close "
+            "(or has not delivered at the snapshot, while it runs) — ranked by "
+            "the page as points × age in the current segment"
+        ),
+    }
+    first_delivery = None
+    for story in data.stories:
+        stamp = outcomes.get(story.key, {}).get("done_at")
+        if stamp is not None and (first_delivery is None or stamp < first_delivery):
+            first_delivery = stamp
+    history = sprint_history(
+        lens.get("sprints") or [], lens.get("active"), sid, first_delivery,
+    )
+    # prd/85 §8: carried in is the store's own membership history; carried out
+    # is either the measured miss (closed) or the still-open set (active).
+    carry_in = []
+    for key in band.get("carried_in") or []:
+        membership = memberships.get(key) or {}
+        first = membership.get("first_sprint")
+        carry_in.append({
+            "key": key,
+            "first_sprint": first,
+            "first_sprint_no": (bands.get(first) or {}).get("sprint_no"),
+            "added": membership.get("added"),
+        })
+    if band.get("open"):
+        carry_out = [
+            {
+                "key": row["key"],
+                "segment": (row.get("current") or {}).get("segment"),
+                "hours": (row.get("current") or {}).get("hours"),
+                "state": row.get("state"),
+            }
+            for row in rows if row.get("censored")
+        ]
+        carry_out_basis = "open at the snapshot — the segment each is stuck in"
+    else:
+        carry_out = [
+            {
+                "key": key,
+                "segment": None,
+                "hours": None,
+                "state": (by_key.get(key).state if by_key.get(key) else None),
+                "outcome": (outcomes.get(key) or {}).get("outcomes", {}).get(sid),
+            }
+            for key in band.get("carried_out") or []
+        ]
+        carry_out_basis = "committed to this sprint but not done by its close"
+    owner_known = any("owner_kind" in row for row in rows)
+    links_known = any(
+        (row.get("links") or {}).get("out") or (row.get("links") or {}).get("in")
+        for row in rows
+    )
+    return {
+        "ok": True,
+        "kind": "sprint",
+        "available": bool(lens.get("available")),
+        "snapshot": _iso(court.snapshot),
+        "hours_mode": court.hours_mode,
+        "assumption": court.assumption,
+        **court.calendar_warning(),
+        "active": lens.get("active"),
+        "sprint": band,
+        "clock": _sprint_clock(court, band, court.snapshot),
+        "stories": rows,
+        "at_risk": at_risk,
+        # The store-wide on-time summary, not the 99 per-sprint delivery rows
+        # (462 KB of drill-down the Rules page owns): the sprint page needs the
+        # comparison line, not a second table.
+        "delivery": {
+            key: value for key, value in (lens.get("delivery") or {}).items()
+            if key not in ("sprints", "rows")
+        },
+        "carry_over": {
+            "in": carry_in,
+            "out": carry_out,
+            "count_in": len(carry_in),
+            "count_out": len(carry_out),
+            "in_basis": "committed to an earlier closed sprint, not done by its close",
+            "out_basis": carry_out_basis,
+        },
+        "history": history,
+        "segment_medians": {
+            segment: {
+                "median": round(benchmark.median(hours), 2) if hours else None,
+                "n": len(hours),
+            }
+            for segment, hours in (cohorts.get("segments") or {}).items()
+        },
+        "owner_kind_known": owner_known,
+        "links_known": links_known,
+        "notes": {
+            "owner": (
+                None if owner_known else
+                "this store does not split assignee from reporter, so the owner "
+                "column is the store's actor (assignee or reporter)"
+            ),
+            "links": (
+                None if links_known else
+                "this store has never seen an issue link on these stories: the "
+                "page makes no 'waiting outside the sprint' claim"
+            ),
+        },
     }

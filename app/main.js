@@ -73,6 +73,11 @@ import { pageTitle, parseRoute, SCOPE_KINDS, serializeRoute, ticketFromHash } fr
 // prd/84: the epic page and its portfolio. Pure markup, so every rule is
 // node-tested; main.js owns the fetch, the route and the interactions.
 import { epicGantt, epicMarkup, epicText, portfolioMarkup, portfolioRows } from '/epic.js';
+// prd/85: the sprint surface. Pure markup in sprint.js; main.js owns the fetch,
+// the route, the interaction state and the timeline hand-off.
+import {
+  SPRINT_GROUPS, SPRINT_UNITS, sprintMarkup, sprintRailChips, sprintText,
+} from '/sprint.js';
 import { GANTT_ROW_HEIGHT, GANTT_SVG_ROWS } from '/gantt.js';
 import { createHistory, planSync, routeKey } from '/history.js';
 import { collapseYah, yahPath } from '/yah.js';
@@ -111,6 +116,9 @@ const PAGES = {
   // bare `?view=epic` without a key falls back to the list.
   epics: { title: 'Epics', question: 'Which epic should I look at first?' },
   epic: { title: 'Epic', question: 'Where is each story, and what is stuck now?' },
+  // prd/85: one sprint as a commitment. Without an id it opens the sprint in
+  // flight; the id rides in `?sprint=` beside `view=sprint`.
+  sprint: { title: 'Sprint', question: 'Will this sprint deliver what it committed?' },
 };
 
 const TIMEFRAMES = {
@@ -247,6 +255,18 @@ const state = {
   // prd/84 §4.1: the epic portfolio and its sort.
   epics: null,
   epicsSort: 'trouble',
+  // prd/85: the sprint surface. `sprintPage` is the sprint the page shows (null
+  // = the sprint in flight), `sprintData` the last payload, and the rest is the
+  // view state the toggles own.
+  sprintPage: null,
+  sprintData: null,
+  sprintError: null,
+  sprintFrom: 'timeline',
+  sprintUnit: 'stories',
+  sprintGroup: 'segment',
+  sprintShowDone: false,
+  sprintQuery: '',
+  sprintGanttWindow: { from: 0, to: null },
   // prd/84: a segment click opens the ticket page and focuses that segment.
   ticketSegment: null,
   // prd/38 #18: one snapshot age string per render, so the provenance line and
@@ -655,6 +675,7 @@ function routeFields() {
   // URL must not keep `sprint=2&from=&to=` describing a view that ignores it.
   // prd/63 F30: the Delivery list honours it too (the rows are filtered to the
   // sprint's stories), so a `sprint=` deep link there is no longer decorative.
+  const onSprintPage = state.page === 'sprint';
   const usesSprint = state.page === 'timeline' || state.page === 'delivery';
   const sprint = usesSprint ? sprintRange() : { start: null, end: null };
   const usesTrend = state.page === 'trend';
@@ -673,13 +694,17 @@ function routeFields() {
     tab: state.page === 'delivery' ? state.tab : null,
     // prd/37 §4: a selected sprint travels with its measured range, so the lens
     // (filter + band + window) is shareable, not just the window.
-    sprint: usesSprint ? state.sprint : null,
+    // prd/85: on the sprint surface the same parameter names the sprint the
+    // page is — one id, one spelling, no lens range (the page owns its window).
+    sprint: onSprintPage
+      ? state.sprintPage
+      : (usesSprint ? state.sprint : null),
     // prd/88 §3: the strip's fold is view state on the Timeline only, and only
     // an explicit choice costs characters (null lets the row count decide).
     strip: state.page === 'timeline' && state.strip != null
       ? (state.strip ? 'open' : 'closed') : null,
-    from: Number.isFinite(sprint.start) ? sprint.start : null,
-    to: Number.isFinite(sprint.end) ? sprint.end : null,
+    from: onSprintPage ? null : (Number.isFinite(sprint.start) ? sprint.start : null),
+    to: onSprintPage ? null : (Number.isFinite(sprint.end) ? sprint.end : null),
     // prd/63 F30: the Trend metric + bucket; prd/63 F21: the lab scenario.
     trendMetric: usesTrend ? state.trendMetric : null,
     trendBucket: usesTrend ? state.trendBucket : null,
@@ -950,6 +975,7 @@ function renderPage() {
   if (page === 'ticket') renderTicketPage();
   if (page === 'epics') renderEpicsPage();
   if (page === 'epic') renderEpicPage();
+  if (page === 'sprint') renderSprintPage();
   if (page === 'delivery') renderDeliveryPage();
   if (page === 'blocking') renderBlockingPage();
   if (page === 'queue') renderQueuePage();
@@ -982,6 +1008,12 @@ async function showPage(page) {
   // landing on the portfolio is the honest substitute.
   if (page === 'epic' && !state.epicKey) {
     await showPage('epics');
+    return;
+  }
+  // prd/85: the sprint page is one payload; it loads itself (like the epic),
+  // because "which sprint" is the request, not a side effect of the view.
+  if (page === 'sprint') {
+    await openSprintPage(state.sprintPage, { from: state.page });
     return;
   }
   // prd/38 #19: a PR drawer belongs to the view that opened it. Any view change
@@ -1315,6 +1347,12 @@ function resetTenantData() {
   state.ticket = null;
   state.ticketKey = null;
   state.ticketError = null;
+  // prd/85: a sprint page is one dataset's SPRINT object; it cannot survive a
+  // switch (the ids are per store), so it reloads as the new store's active one.
+  state.sprintData = null;
+  state.sprintError = null;
+  state.sprintPage = null;
+  state.sprintGanttWindow = { from: 0, to: null };
   state.snapshotAge = null;
   state.emptyReason = '';
   state.eventCapped = false;
@@ -2220,6 +2258,147 @@ async function copyEpicsMarkdown() {
   await copyText(lines.join('\n'));
 }
 
+/* ---------------------------------------------------------------- sprint -- */
+/* prd/85: one sprint as a commitment. The payload carries every section
+ * (member rows, at-risk, carry-over, history, forecast), so rendering is one
+ * string build; this block owns the loading/error states, the view state
+ * (unit, grouping, show-done, rail search) and the hand-off to the timeline's
+ * existing sprint lens. */
+
+function sprintStatsLine(data) {
+  if (!data) return '';
+  const sprint = data.sprint || {};
+  const rows = data.stories || [];
+  const done = rows.filter((row) => row.boundaries && row.boundaries.done).length;
+  return [
+    `<span class="stat-inline"><b>${rows.length}</b> stories</span>`,
+    `<span class="stat-inline"><b>${sprint.points == null ? 0 : sprint.points}</b> pts</span>`,
+    `<span class="stat-inline"><b>${done}</b> done</span>`,
+    `<span class="stat-inline"><b>${(data.at_risk || {}).count || 0}</b> at risk</span>`,
+  ].join('');
+}
+
+function renderSprintPage() {
+  const body = $('sprint-body');
+  if (!body) return;
+  const data = state.sprintData;
+  if (state.sprintError) {
+    body.innerHTML = `<div class="rules-empty">
+      <p>${esc(state.sprintError)}</p>
+      <p class="muted">A sprint page opens a SPRINT object the store holds, or the
+        sprint in flight. Check the id, or open the Timeline's sprint list.</p>
+      <p><button type="button" class="chip" data-sprint-timeline>← Timeline</button></p>
+    </div>`;
+  } else {
+    body.innerHTML = data
+      ? sprintMarkup(data, {
+        base: appBase(),
+        unit: state.sprintUnit,
+        groupBy: state.sprintGroup,
+        showDone: state.sprintShowDone,
+        query: state.sprintQuery,
+        from: state.sprintGanttWindow.from,
+        to: state.sprintGanttWindow.to,
+      })
+      : '<p class="empty-row">Loading the sprint…</p>';
+  }
+  const stats = $('sprint-stats');
+  if (stats) stats.innerHTML = state.sprintData ? sprintStatsLine(state.sprintData) : '';
+  const back = $('sprint-back');
+  if (back) back.textContent = `← ${state.sprintFrom === 'timeline' ? 'Timeline' : PAGES[state.sprintFrom] ? PAGES[state.sprintFrom].title : 'back'}`;
+  if (data) {
+    const sprint = data.sprint || {};
+    const clock = data.clock || {};
+    setHonesty(
+      `${sprintLabel(sprint)} · ${(data.stories || []).length} member stories · `
+      + `${clock.day == null ? 'dates unknown' : `day ${clock.day} of ${clock.days}`} · `
+      + ((data.at_risk || {}).count || 0) + ' at risk · '
+      + (data.hours_mode === 'business' ? 'business hours' : 'wall-clock hours'),
+    );
+    $('sprint-assumption').textContent =
+      `${data.assumption} · snapshot ${fmtStamp(Date.parse(data.snapshot))} · `
+      + 'the band is the sprint object\'s own window; a segment needs both '
+      + 'boundaries, and an absent one is a dotted line, never a bar.';
+  } else if (state.sprintError) {
+    setHonesty('the store cannot answer for this sprint');
+    $('sprint-assumption').textContent = '';
+  }
+}
+
+/**
+ * Open one sprint, or the sprint in flight when no id is given (prd/85 §1).
+ *
+ * One request: `/api/sprint/{id|active}`. The payload names the sprint, so a
+ * bare `?view=sprint` replaces itself with the resolved id in the URL —
+ * `syncUrl()` writes `?view=sprint&sprint=<id>` from `state.sprintPage`.
+ */
+async function openSprintPage(id, { from = null } = {}) {
+  const wanted = id == null || id === '' ? null : Number(id);
+  if (state.page !== 'sprint') {
+    state.sprintFrom = from || state.page;
+    closeDrawer();
+  }
+  state.sprintPage = Number.isFinite(wanted) ? wanted : null;
+  state.sprintError = null;
+  state.sprintGanttWindow = { from: 0, to: null };
+  state.page = 'sprint';
+  const stamp = state.meta ? state.meta.as_of : 'none';
+  const key = `sprint:${state.tenant || 'none'}:${state.sprintPage == null ? 'active' : state.sprintPage}:${stamp}`;
+  if (cached(key)) {
+    state.sprintData = cached(key);
+    state.sprintPage = state.sprintData.sprint.sprint_id;
+    renderPage();
+    return;
+  }
+  state.sprintData = null;
+  renderPage();
+  const segment = state.sprintPage == null ? 'active' : state.sprintPage;
+  try {
+    const payload = await getJSON(withTenant(`/api/sprint/${encodeURIComponent(segment)}`));
+    if (state.sprintPage != null && String(state.sprintPage) !== String(wanted)) return;
+    state.cache.set(key, payload);
+    state.sprintData = payload;
+    state.sprintPage = payload.sprint.sprint_id;
+  } catch (err) {
+    state.sprintData = null;
+    if (err.status === 404) {
+      state.sprintError = wanted == null
+        ? `No sprint in flight in dataset ${state.tenant || 'this store'}.`
+        : `No sprint ${wanted} in dataset ${state.tenant || 'this store'}.`;
+    } else if (err.status === 400) {
+      state.sprintError = `That is not a sprint id: ${(err.body && err.body.error) || err.message}.`;
+    } else {
+      state.sprintError = `Could not load the sprint: ${err.message}`;
+    }
+  }
+  if (state.page === 'sprint') renderPage();
+}
+
+/** Copy the sprint as Markdown: the same rows the text list shows. */
+async function copySprintMarkdown() {
+  if (!state.sprintData) {
+    flashStatus('nothing to copy yet', 'stale');
+    return;
+  }
+  await copyText(sprintText(state.sprintData, {
+    unit: state.sprintUnit, showDone: state.sprintShowDone,
+  }));
+}
+
+/* prd/85 §3: the hand-off to the timeline is the sprint lens the strip already
+ * uses — set the sprint and its measured window (data-sprint-start/-end) and
+ * land on the Timeline. There is no second scoping mechanism. */
+async function openSprintOnTimeline(button) {
+  const id = button && button.dataset ? button.dataset.sprintId : null;
+  const start = button ? Number(button.dataset.sprintStart) : NaN;
+  const end = button ? Number(button.dataset.sprintEnd) : NaN;
+  if (id == null) return;
+  // the sprint lens needs the lens payload; the timeline loads it on entry
+  if (!state.sprints) await loadSprints(loadSeq);
+  scopeToSprint({ id, start, end });
+  await showPage('timeline');
+}
+
 async function openTicket(key) {
   // prd/63 A2: a deep link (#ticket/…) used to send anything to the server and
   // leave "Loading the ticket…" if it was not a key. Normalise the case, then
@@ -2334,7 +2513,9 @@ async function applyRoute() {
       state.policyScenario = { ...defaultScenario(), ...route.policy };
     }
     // prd/37 §4: a sprint link restores the filter, the band and the range.
-    if (route.sprint != null) {
+    // prd/85: on `view=sprint` the parameter names the page, not the lens, so
+    // the lens restore is skipped (openSprintPage below owns it).
+    if (route.sprint != null && route.view !== 'sprint') {
       if (state.sprints) {
         if (!focusSprint(route.sprint, { start: route.from, end: route.to, sync: false })) {
           state.sprint = null;
@@ -2343,7 +2524,7 @@ async function applyRoute() {
         // the payload is not loaded yet; load() applies it once the bands exist
         state.sprint = route.sprint;
       }
-    } else if (state.sprint != null) {
+    } else if (route.view !== 'sprint' && state.sprint != null) {
       state.sprint = null;
       timeline.setSprintFocus(null);
       renderSprintStrip();
@@ -2367,6 +2548,18 @@ async function applyRoute() {
     }
     if (state.page === 'epic') {
       await showPage(route.view || state.epicFrom || 'epics');
+      return;
+    }
+    // prd/85: `?view=sprint&sprint=<id>` is a destination of its own; without an
+    // id the page resolves and shows the sprint in flight.
+    if (route.view === 'sprint') {
+      if (state.page !== 'sprint' || state.sprintPage !== route.sprint) {
+        await openSprintPage(route.sprint, { from: state.sprintFrom });
+      }
+      return;
+    }
+    if (state.page === 'sprint') {
+      await showPage(route.view || state.sprintFrom || 'timeline');
       return;
     }
     if (route.view && route.view !== state.page) await showPage(route.view);
@@ -5004,6 +5197,18 @@ $('load-all').addEventListener('click', () => { loadFullRange(); });
 /* prd/39: `input` updates the live count; `change` fires on release, when the
  * rule's evidence can be refetched without replacing the slider mid-drag. */
 document.addEventListener('input', (event) => {
+  // prd/85 §9: the rail's number search filters the sprint list in place; the
+  // full list stays one keystroke away (an empty box is every sprint).
+  const search = event.target.closest && event.target.closest('[data-sprint-search]');
+  if (search) {
+    state.sprintQuery = search.value || '';
+    const chips = document.querySelector('#sprint-body [data-sprint-rail-chips]');
+    if (chips && state.sprintData) {
+      // re-render only the rail's chips, so the input keeps its focus and caret
+      chips.innerHTML = sprintRailChips(state.sprintData, { query: state.sprintQuery });
+    }
+    return;
+  }
   const slider = event.target.closest('[data-pr-size]');
   if (!slider) return;
   setSizeCaps(
@@ -5230,6 +5435,14 @@ document.addEventListener('click', async (event) => {
     flashStatus('sprint lens cleared — every story lane is back', 'live');
     return;
   }
+  // prd/85 §3: the sprint surface's hand-off to the Timeline. It must be
+  // answered *before* the generic sprint-row branch, because it carries the
+  // same `data-sprint-start`/`-end` the rows do — and it navigates as well.
+  const sprintTimeline = event.target.closest('[data-sprint-timeline]');
+  if (sprintTimeline) {
+    await openSprintOnTimeline(sprintTimeline);
+    return;
+  }
   const sprintRow = event.target.closest('[data-sprint-start]');
   if (sprintRow) {
     // prd/63 F24: clicking the selected sprint again deselects it (the row is
@@ -5384,10 +5597,64 @@ document.addEventListener('click', async (event) => {
     await openTicket(ganttSeg.dataset.key);
     return;
   }
+  /* prd/85: the sprint surface's own controls. They are checked before the
+   * epic page's generic Gantt handlers, because the sprint Gantt is the same
+   * component (a `g.gantt-row[data-key]` means "open the ticket" here). */
+  const sprintOpen = event.target.closest('[data-sprint-open]');
+  if (sprintOpen) {
+    const id = sprintOpen.dataset.sprintOpen;
+    if (id && String(state.sprintPage) !== String(id)) {
+      await openSprintPage(Number(id), { from: 'sprint' });
+    }
+    return;
+  }
+  const sprintUnit = event.target.closest('[data-sprint-unit]');
+  if (sprintUnit) {
+    if (SPRINT_UNITS.includes(sprintUnit.dataset.sprintUnit)) {
+      state.sprintUnit = sprintUnit.dataset.sprintUnit;
+      renderSprintPage();
+      saveUI();
+    }
+    return;
+  }
+  const sprintGroup = event.target.closest('[data-sprint-group]');
+  if (sprintGroup) {
+    if (SPRINT_GROUPS.includes(sprintGroup.dataset.sprintGroup)) {
+      state.sprintGroup = sprintGroup.dataset.sprintGroup;
+      renderSprintPage();
+      saveUI();
+    }
+    return;
+  }
+  if (event.target.closest('[data-sprint-showdone]')) {
+    state.sprintShowDone = !state.sprintShowDone;
+    state.sprintGanttWindow = { from: 0, to: null };
+    renderSprintPage();
+    saveUI();
+    return;
+  }
+  if (event.target.closest('#sprint-copy')) {
+    await copySprintMarkdown();
+    return;
+  }
+  if (event.target.closest('#sprint-back')) {
+    await showPage(state.sprintFrom || 'timeline');
+    return;
+  }
+  const riskRow = event.target.closest('tr[data-risk-key]');
+  if (riskRow && state.page === 'sprint') {
+    await openTicket(riskRow.dataset.riskKey);
+    return;
+  }
   // A row (SVG group or now-column row) expands inline; a double click opens
   // the ticket (the ↗ of the ASCII sketch).
   const ganttRow = event.target.closest('g.gantt-row[data-key], .epic-now-row[data-key]');
   if (ganttRow) {
+    if (state.page === 'sprint') {
+      // the sprint Gantt has no inline detail panel: the row is the doorway
+      await openTicket(ganttRow.dataset.key);
+      return;
+    }
     toggleEpicRow(ganttRow.dataset.key);
     return;
   }
@@ -5672,6 +5939,13 @@ document.addEventListener('keydown', async (event) => {
     await openEpic(epicRow.dataset.epic, { from: 'epics' });
     return;
   }
+  // prd/85: a risk-table row is a doorway to the story it names.
+  const riskRow = event.target.closest && event.target.closest('tr[data-risk-key]');
+  if (riskRow && (event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault();
+    await openTicket(riskRow.dataset.riskKey);
+    return;
+  }
   if (event.key !== 'Enter' && event.key !== ' ') return;
   const prRow = event.target.closest && event.target.closest('tr.pr-row[data-pr]');
   if (prRow) {
@@ -5774,6 +6048,10 @@ function saveUI() {
       epicZoom: state.epicZoom,
       epicBurnup: state.epicBurnup,
       epicsSort: state.epicsSort,
+      // prd/85: the sprint surface's unit, grouping and show-done toggle.
+      sprintUnit: state.sprintUnit,
+      sprintGroup: state.sprintGroup,
+      sprintShowDone: state.sprintShowDone,
     }));
   } catch { /* private mode: not worth a banner */ }
 }
@@ -5847,6 +6125,12 @@ function restoreUI() {
   if (['stories', 'points'].includes(stored.epicBurnup)) state.epicBurnup = stored.epicBurnup;
   if (['trouble', 'wait', 'points', 'done', 'key'].includes(stored.epicsSort)) {
     state.epicsSort = stored.epicsSort;
+  }
+  // prd/85: the sprint surface's preferences (the page itself is the URL's).
+  if (SPRINT_UNITS.includes(stored.sprintUnit)) state.sprintUnit = stored.sprintUnit;
+  if (SPRINT_GROUPS.includes(stored.sprintGroup)) state.sprintGroup = stored.sprintGroup;
+  if (typeof stored.sprintShowDone === 'boolean') {
+    state.sprintShowDone = stored.sprintShowDone;
   }
   if (['flow_efficiency', 'cycle_median', 'on_time', 'wait_hours', 'merged', 'open']
     .includes(stored.trendMetric)) {
@@ -5923,7 +6207,13 @@ if (initialRoute.timeframe && TIMEFRAMES[initialRoute.timeframe]) {
   state.timeframe = initialRoute.timeframe;
 }
 if (initialRoute.scope) state.scope = initialRoute.scope;
-if (initialRoute.sprint != null) state.sprint = initialRoute.sprint;
+// prd/37 §4: a `?sprint=` link is the timeline lens — except on the sprint
+// surface (prd/85), where the same parameter names the page's own sprint and
+// no lens exists. Restoring it there would make the page's own hand-off click
+// toggle the lens off instead of on.
+if (initialRoute.sprint != null && initialRoute.view !== 'sprint') {
+  state.sprint = initialRoute.sprint;
+}
 if (initialRoute.tab) {
   state.tab = initialRoute.tab;
   state.tabPinned = true;
@@ -5958,6 +6248,12 @@ if (initialRoute.view === 'epic' && initialRoute.epic) {
   state.epicKey = initialRoute.epic;
 } else if (initialRoute.view === 'epic' && !initialRoute.epic) {
   state.page = 'epics';
+}
+// prd/85: `?view=sprint&sprint=<id>` is a destination; without an id the page
+// opens the sprint in flight and adopts its id into the URL.
+if (initialRoute.view === 'sprint') {
+  state.page = 'sprint';
+  state.sprintPage = initialRoute.sprint;
 }
 /* prd/10 §3.1: the theme is settled before the first paint. The inline script
  * in index.html has already set `data-theme` from the URL or localStorage (so

@@ -26,6 +26,13 @@
  *       the tick step ('day' | 'week' | 'month', auto by span) and the label
  *       — prd/85's sprint-day axis is that option, not a fork.
  *
+ *       Four **row options** are the sprint surface's, and are read only when
+ *       the caller sets them (so the epic page's geometry does not change):
+ *       `lead_in` (a stamp before the window → a grey lead-in at the left
+ *       edge), `adopted_at` (the day the row joined the window → an adoption
+ *       tick), `future` (hatch from `now` to the window's end) and `collapsed`
+ *       (a finished row is one tick at its done day, not its whole history).
+ *
  *   ganttMarkup(geometry, {from, to, title})
  *       One SVG (viewBox + role="img" + aria-label) with the row grid, the
  *       sprint bands, the now line and the plan bands. Below GANTT_SVG_ROWS
@@ -391,9 +398,14 @@ export function ganttGeometry({
   if (nowMs != null) geometry.now = { ms: nowMs, x: clampX(at(nowMs)) };
 
   /* the axis: a tick is drawn only when it lands inside the plot. `axis.step`
-   * is how prd/85 asks for a sprint-day axis; `axis.label` is how any caller
-   * names a tick in its own vocabulary. */
-  const ticks = axisTicks(win.from, win.to, axis.step || null);
+   * is how prd/85 asks for a sprint-day axis; `axis.ticks` is how a caller
+   * names the ticks itself (the sprint's day 1 is its start, not a midnight,
+   * so an auto tick grid would begin at day 2); `axis.label` names one. */
+  const explicit = Array.isArray(axis.ticks) && axis.ticks.length
+    ? axis.ticks.map((ms) => ganttTs(ms)).filter((ms) => ms != null)
+      .filter((ms) => ms >= win.from && ms <= win.to)
+    : null;
+  const ticks = explicit != null ? explicit : axisTicks(win.from, win.to, axis.step || null);
   geometry.axis = {
     step: axis.step || (win.to - win.from <= WEEKLY_TICKS_MAX ? 'week' : 'month'),
     ticks: ticks.map((ms, index) => ({
@@ -454,6 +466,44 @@ export function ganttGeometry({
       riskTitle: riskTitle(row, medians),
       segments: [], missing: [], tail: null, plan: null, prs: [],
     };
+
+    /* prd/85 §7: three row markings the sprint-day axis needs and the calendar
+     * axis does not. They are read only when the caller sets the field, so the
+     * epic page's geometry is byte-identical:
+     *   lead_in    — work that predates the window: a grey lead-in at the left
+     *                edge (a marker, not a duration the axis cannot show);
+     *   adopted_at — the day the row joined the window (the adoption tick);
+     *   future     — the part after `now` is hatched, not a measured phase;
+     *   collapsed  — a finished row is one tick, not its whole history. */
+    const lead = ganttTs(row.lead_in);
+    if (lead != null && lead < win.from) {
+      out.leadIn = {
+        x: round1(x0), width: 5,
+        title: `work in this row predates the window — measured from ${fmtDayYear(lead)}`,
+      };
+    }
+    const adopted = ganttTs(row.adopted_at);
+    if (adopted != null) {
+      out.adopted = {
+        x: round1(clampX(at(adopted))),
+        title: `joined this window at ${fmtDayYear(adopted)}`,
+      };
+    }
+    if (row.future && nowMs != null && win.to > nowMs) {
+      out.future = {
+        x: round1(clampX(at(nowMs))),
+        width: round1(Math.max(MIN_BAR, clampX(at(win.to)) - clampX(at(nowMs)))),
+        title: 'after the snapshot — hatched, not a measured phase',
+      };
+    }
+    if (row.collapsed && done != null) {
+      out.doneTick = {
+        x: round1(clampX(at(done))),
+        title: `done ${fmtDayYear(done)}`,
+      };
+      out.aria = rowSentence({ ...row, censored: false });
+      return out;
+    }
 
     /* the spans: two measured boundaries make a bar; a zero span is a tick */
     let lastKnown = null;
@@ -661,6 +711,29 @@ export function ganttMarkup(geometry, {
       parts.push(`<rect class="gantt-row-plan${row.plan.single ? ' single' : ''}"`
         + ` x="${row.plan.x}" y="${round1(row.y + 2)}" width="${row.plan.width}"`
         + ` height="${round1(geometry.rowHeight - 4)}"></rect>`);
+    }
+    if (row.leadIn) {
+      parts.push(`<rect class="gantt-lead-in" x="${row.leadIn.x}" y="${round1(row.barY)}"`
+        + ` width="${row.leadIn.width}" height="${row.barHeight}">`
+        + `<title>${esc(row.leadIn.title)}</title></rect>`);
+    }
+    if (row.future) {
+      parts.push(`<rect class="gantt-future" x="${row.future.x}" y="${round1(row.barY)}"`
+        + ` width="${row.future.width}" height="${row.barHeight}"`
+        + ` fill="url(#${HATCH_ID})"><title>${esc(row.future.title)}</title></rect>`);
+    }
+    if (row.doneTick) {
+      // a finished row is one green tick at its own close (prd/85 §7)
+      parts.push(`<rect class="gantt-done-tick" x="${round1(row.doneTick.x - 2)}"`
+        + ` y="${round1(row.y + 4)}" width="4" height="${round1(row.barHeight + 4)}">`
+        + `<title>${esc(row.doneTick.title)}</title></rect>`);
+    }
+    if (row.adopted) {
+      // the adoption tick: the day the row joined the sprint, above the bar
+      parts.push(`<path class="gantt-adopted" d="M${round1(row.adopted.x - 3)} ${round1(row.y + 2)}`
+        + ` L${round1(row.adopted.x + 3)} ${round1(row.y + 2)}`
+        + ` L${round1(row.adopted.x)} ${round1(row.y + 7)} Z">`
+        + `<title>${esc(row.adopted.title)}</title></path>`);
     }
     for (const segment of row.segments) {
       parts.push(`<rect class="gantt-seg phase-${esc(segment.phase)}${segment.zero ? ' zero' : ''}"`

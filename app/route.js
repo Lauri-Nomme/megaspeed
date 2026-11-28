@@ -30,6 +30,11 @@ export const ROUTE_VIEWS = [
   // prd/84: the epic portfolio and one epic's page. `?view=epic&epic=KEY` is
   // the shareable form; a row opens it.
   'epics', 'epic',
+  // prd/85: the sprint surface. `?view=sprint&sprint=<id>` is the shareable
+  // form; without an id the page opens the sprint in flight. The `sprint`
+  // parameter is the timeline lens' own id (prd/37), so the two views agree on
+  // what a sprint id looks like and a link never invents a second spelling.
+  'sprint',
 ];
 
 /** prd/84: the epic key a `?epic=KEY` link carries (shaped like a ticket). */
@@ -122,6 +127,8 @@ export function serializeRoute({
   if (policy) params.set('policy', typeof policy === 'string' ? policy : JSON.stringify(policy));
   // prd/37 §4: the sprint lens is a filter with a range — both go in the URL so
   // a copied link lands on the same sprint, the same stories and the same window.
+  // prd/85: on the sprint surface the same parameter names **which sprint the
+  // page is** (`?view=sprint&sprint=<id>`); there is no lens range to carry.
   if (sprint != null && sprint !== '') params.set('sprint', String(sprint));
   if (from != null && to != null) {
     params.set('from', String(from));
@@ -208,6 +215,7 @@ export function parseRoute(search = '', hash = '') {
       ? { kind: 'repo', value: repo, label: repo }
       : null),
     // an id, not free text: anything else means "no sprint lens"
+    // prd/85: the same id names the sprint surface (`?view=sprint&sprint=<id>`).
     sprint: /^\d+$/.test(params.get('sprint') || '') ? Number(params.get('sprint')) : null,
     from: /^\d+$/.test(params.get('from') || '') ? Number(params.get('from')) : null,
     to: /^\d+$/.test(params.get('to') || '') ? Number(params.get('to')) : null,
