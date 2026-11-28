@@ -29,7 +29,8 @@ fields once they exist. No metric, no target-vs-forecast rule.
 
 | item | decision |
 |---|---|
-| Jira field | `duedate` (date-only, `YYYY-MM-DD`). Configurable for a site whose "target end" is a custom field: `MEGASPEED_JIRA_DUE_FIELD` (a field id or name, resolved the way the epic-link and points fields already are) |
+| Jira field | **`MEGASPEED_JIRA_DUE_FIELD`, a comma-separated list, first non-empty wins** (ids or names, resolved like the epic-link/points fields). Probed on the live site: `duedate` exists but is **null**, and the real value lives in **`customfield_17803` ("Target end")**. Deployment default for this tenant: `customfield_17803,duedate` |
+| source | the attribute `due_field` records which field supplied the date (`customfield_17803` vs `duedate`), so a view can say where the target came from — and a mixed dataset is visible instead of silently merged |
 | stored form | ISO date string `YYYY-MM-DD`, **no time, no timezone** — inventing an end-of-day time would make it a timestamp and invite a false "hours late" |
 | where | `STORY` and `EPIC` object attributes: `due` (string or absent) |
 | history | changelog items on `duedate` become a **`due_changed`** event: `{from, to}` (both `YYYY-MM-DD`), natural key `changelog:<history id>:duedate:<index>` — the same pattern as `status`/`assignee`/`points` |
@@ -123,14 +124,29 @@ Until then every consumer reads a store with no `due`, no `assignee` and no
 The same rule applies to prd/87's `links`: no `blocks` column, no empty panel,
 no "0 dependencies" invented for a store that has never seen a link.
 
+## 8c. Probed on the live site (2026-11-29)
+
+| candidate | id | result |
+|---|---|---|
+| Due date | `duedate` | field exists, **`null`** on the sample story |
+| **Target end** | **`customfield_17803`** | **`"2026-08-07"`** — this is the target end |
+| Target start | `customfield_17802` | `null` (out of scope now, but a planned-start for the Gantt later) |
+| Baseline end date | `customfield_16006` | `null` — a different concept (baseline, not target) |
+
+So the code default stays `duedate` (portable), and **this tenant's config is
+`customfield_17803,duedate`**. Still unanswered: whether **epics** carry a value
+in `17803` — the probe ran on a story. If they do not, the epic page derives
+"latest child target" and **labels it derived** (never presents it as the epic's
+own field).
+
 ## 9. Open questions
 
-1. **Is "target end" Jira's `duedate`, or a custom field on your site?** (The
-   design defaults to `duedate` with an override; if it is custom, name the
-   field.) 
-2. Do epic due dates exist on your site as the same field, or only on stories?
-   (If only stories, the epic page derives "target = latest child target" and
-   says that it is derived.)
+1. ~~Is it `duedate` or a custom field?~~ **Answered: `customfield_17803`
+   ("Target end")**; `duedate` is unused on this site. Config:
+   `customfield_17803,duedate`.
+2. **Still open:** do epics carry `customfield_17803` too? One more run of the
+   probe on an epic key answers it. If not, the epic page derives "latest child
+   target" and says so.
 3. Should `due_changed` also fire when the field is *cleared*? (Proposed: yes,
    `to: null` — a cleared deadline is a fact.)
 

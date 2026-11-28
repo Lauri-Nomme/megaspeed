@@ -35,10 +35,11 @@ added or removed after creation.
 
 | item | decision |
 |---|---|
-| **class** | map the type to a closed set: `blocks`, `blocked_by`, `relates`, `duplicates`, `clones`, `other`. The mapping is config (`[jira.link_classes]` / `MEGASPEED_JIRA_LINK_CLASSES`), with `other` as the fallback — exactly the `summary_class` pattern |
+| **class** | map the type **and the direction** to a closed set: `blocks`, `blocked_by`, `relates`, `duplicates`, `clones`, `other`. Config `MEGASPEED_JIRA_LINK_CLASSES` = `Type=outward/inward` per type, e.g. `Depend=blocked_by/blocks,Relations=relates/relates`. Direction matters because sites orient a type either way (see §Probed) |
 | **what is stored** | **the exact type name too** (`link_type`: `"Blocks"`, `"Cloners"`, a site's custom name), because a link type is *configuration*, not scraped content — it is not a comment, a description or a person's text. Plus `link_class` (closed, for grouping and cross-site comparability), `link_type_id` (Jira's numeric id, stable across a rename), `direction`, `other_key` |
 | **symmetry** | the scrape sees both issues, so the same link arrives twice (`A blocks B`, `B is blocked by A`). Canonicalise to **one event pair** keyed by the sorted key pair + type, so the history is not duplicated |
-| **direction** | materialise **both sides** in the ticket attributes (see §Performance); the events record the direction as reported |
+| **direction** | materialise **both sides** in the ticket attributes using the configured outward/inward class (see §Performance); the events record the direction as reported |
+| **inverse** | the inverse of a `blocks` edge is `blocked_by` and vice versa; `relates`, `duplicates`, `clones` are symmetric |
 | **events** | `link_added` / `link_removed`, one per canonical pair, with `{link_class, direction, other_key, link_type_id}`; natural key = `changelog:<history id>:link:<index>` for changelog items and `<key>:link:<class>:<other>` for the current-state set |
 | **cap** | 200 links per issue; extras dropped **and counted** in stats (a silent truncation would make a dependency graph look complete when it is not) |
 | **vocabulary** | `link_added`, `link_removed` added to `ingest/taxonomy.py:ACTIVITIES` |
@@ -103,13 +104,40 @@ Reducer fixtures (`tests/test_jira_pipeline.py`, `test_jira_client.py`):
 API: `/api/ticket` exposes `links.out` / `links.in` with the derived inverse and
 `since`; a ticket with no links has empty lists, not absent keys.
 
+## Probed on the live site (2026-11-29)
+
+Two link types are in use, and **one of them is oriented the opposite way from a
+naive mapping**:
+
+| id | name | inward (on A, about B) | outward (on A, about B) | class on A |
+|---|---|---|---|---|
+| **10040** | **`Depend`** | "is prerequisite for" | **"depends on"** | outward ⇒ **`blocked_by`**; inward ⇒ `blocks` |
+| 10021 | `Relations` | "relates to" | "relates to" | `relates` (both) |
+
+A sample: `DEMO-54265 --Depend(outward)--> DEMO-53025` means **54265 depends on
+53025** — so 54265 is `blocked_by` 53025, and 53025 `blocks` 54265. Mapping
+`Depend` outward to `blocks` (the way a type literally named "Blocks" would) would
+have produced **a graph pointing the wrong way**: the dependent ticket would look
+like the blocker.
+
+Hence the config is per type **and per direction**, not per type alone:
+
+```
+MEGASPEED_JIRA_LINK_CLASSES="Depend=blocked_by/blocks,Relations=relates/relates"
+```
+
+Defaults when unset: `Blocks` = `blocks/blocked_by`, `Relates|Relations` =
+`relates/relates`, `Duplicate(s)` = `duplicates/duplicates`, `Cloners|Clones` =
+`clones/clones`, anything else `other/other`. Volume is modest (15 links on one
+sampled issue), so the 200 cap is a guard, not a limit in practice.
+
 ## Resolved (2026-11-28)
 
 1. **Exact types are imported as well as the class** — a link type name is
    configuration, not content, so `link_type` carries it verbatim and
-   `link_class` stays for grouping. The class mapping remains configurable for
-   the planning semantics (`Blocks` → `blocks`), and an unmapped type is
-   `other` — never a false dependency.
+   `link_class` stays for grouping. The mapping is per type **and direction**
+   (`Depend=blocked_by/blocks`), and an unmapped type is `other` — never a false
+   dependency.
 2. **Inverse edges are materialised at write time** (both directions in the
    attributes, one event pair). Read cost is one object per ticket; the derive
    alternative is an O(n) scan per page.
