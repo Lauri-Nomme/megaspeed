@@ -136,3 +136,4 @@ Draft. Iterating in committed slices. **No implementation yet.**
 | `79-author-notes.md` | Author-authored openers are not review remarks (implemented v0.24.0) |
 | `80-browser-jira-titles.md` | Ticket titles resolved in the browser (implemented v0.25.1) |
 | `81-first-review-is-human.md` | A first review is a human review remark, not a bot comment |
+| `82-segment-labels.md` | Segment labels state their boundaries (v0.25.3) |

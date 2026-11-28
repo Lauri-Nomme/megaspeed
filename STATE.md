@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1658** (`tests/`) + **99** (`scrape/tests`) + **663** (node `app/test`) green.
+Tests: **1659** (`tests/`) + **99** (`scrape/tests`) + **663** (node `app/test`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,19 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.25.3 — segment labels state their boundaries (prd/82)
+
+- `app/ticket.js` carried an unused `SEGMENT_PHASE[key].label` map with the old
+  vocabulary (`created → ready` called "refinement", `ready → sprint`
+  "unscheduled", `sprint → in progress` "committed"). Nothing rendered it — the
+  legend uses the payload's `row.label` — but it is what a reader of the source
+  reads first, and it produced a wrong conclusion: a two-to-three-week **wait
+  for triage** was written up as work "sitting unrefined".
+- The map now carries the same labels as `analysis/jira.py:SEGMENT_LABEL` (all
+  eleven keys), and `tests/test_app_ui.py` asserts the two vocabularies are
+  identical, so a new or re-worded segment fails the suite instead of drifting.
+- No behaviour change: colours, phases and the rendered legend are untouched.
 
 ## v0.25.2 — a first review is a human review remark (prd/81)
 

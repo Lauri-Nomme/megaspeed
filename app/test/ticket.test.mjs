@@ -186,9 +186,11 @@ test('the segment colours extend the PR gantt vocabulary in lifecycle order', ()
   assert.equal(SEGMENT_PHASE.in_progress_pr_open.phase, 'active');
   assert.equal(SEGMENT_PHASE.review_rounds.phase, 'review');
   // prd/29: the verification split gets its own two hues, distinct from every
-  // other segment (the QA wait must not look like the merge or the review)
-  assert.equal(SEGMENT_PHASE.merge_verification.label, 'awaiting verification');
-  assert.equal(SEGMENT_PHASE.verification_done.label, 'in verification');
+  // other segment (the QA wait must not look like the merge or the review).
+  // prd/82: the label is the segment's *boundaries*, matching
+  // analysis/jira.py:SEGMENT_LABEL — never the work that may happen inside.
+  assert.equal(SEGMENT_PHASE.merge_verification.label, 'merge → verification');
+  assert.equal(SEGMENT_PHASE.verification_done.label, 'verification → done');
   assert.notEqual(SEGMENT_PHASE.merge_verification.color, SEGMENT_PHASE.final_approval_merge.color);
   assert.notEqual(SEGMENT_PHASE.verification_done.color, SEGMENT_PHASE.merge_done.color);
 });

@@ -16,6 +16,7 @@ rather than failing the suite:
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import unittest
@@ -26,6 +27,35 @@ APP_TESTS = ROOT / "app" / "test"
 
 
 class AppUiTests(unittest.TestCase):
+    def test_segment_labels_match_the_analysis_vocabulary(self):
+        """prd/82: the UI's segment labels are the analysis labels, verbatim.
+
+        `app/ticket.js` carries a label map that nothing renders — the legend
+        uses the payload's `row.label` — but a reader of the source reads it
+        first. It said "refinement" for created → ready, which reads as the work
+        rather than the wait for it (concepts.md §5 forbids exactly that), and
+        that phrasing produced a wrong conclusion in an analysis review. One
+        vocabulary, asserted, so the two sides cannot drift.
+        """
+        from analysis import jira
+
+        source = (ROOT / "app" / "ticket.js").read_text(encoding="utf-8")
+        start = source.index("export const SEGMENT_PHASE")
+        block = source[start:source.index("};", start)]
+        found = dict(re.findall(r"([a-z_]+): \{[^}]*?label: '([^']*)'", block))
+        self.assertTrue(found, "no SEGMENT_PHASE labels found in app/ticket.js")
+        for key, label in jira.SEGMENT_LABEL.items():
+            self.assertIn(key, found, f"app/ticket.js has no {key} label")
+            self.assertEqual(
+                found[key], label,
+                f"{key}: app/ticket.js says {found[key]!r}, analysis says {label!r}",
+            )
+        for stale in ("refinement", "unscheduled", "committed"):
+            self.assertNotIn(
+                f"label: '{stale}'", block,
+                f"{stale!r} is not a segment label (prd/82, concepts.md §5)",
+            )
+
     def test_app_unit_suite(self):
         node = shutil.which("node")
         if not node:

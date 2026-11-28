@@ -25,23 +25,28 @@ import { benchmarkInline, benchmarkText } from './benchmark.js';
  * scheduled, amber = committed but not started, purple = work, blues = review,
  * green = approval/merge. */
 export const SEGMENT_PHASE = {
-  // concepts.md §5: the first segment is created → ready; refinement is the
-  // work inside it, so the short phase label is "refinement", never "backlog".
-  created_ready: { token: '--cat-7', color: '', phase: 'waiting', label: 'refinement' },
-  ready_sprint: { token: '--cat-2', color: '', phase: 'waiting', label: 'unscheduled' },
-  sprint_in_progress: { token: '--cat-5', color: '', phase: 'waiting', label: 'committed' },
-  in_progress_pr_open: { token: '--phase-active', color: '', phase: 'active', label: 'in progress' },
+  // concepts.md §5 (label honesty): a segment is named by its **boundaries**,
+  // never by the work that may or may not happen inside them. `refinement` is
+  // the work inside created → ready, not the segment's name: calling the whole
+  // interval "refinement" invites reading a two-week wait for triage as two
+  // weeks of someone refining. The rendered label is the payload's
+  // `row.label`; these mirror `analysis/jira.py:SEGMENT_LABEL` so the two can
+  // never disagree (pinned in `tests/test_app_ui.py` and prd/82).
+  created_ready: { token: '--cat-7', color: '', phase: 'waiting', label: 'created → ready' },
+  ready_sprint: { token: '--cat-2', color: '', phase: 'waiting', label: 'ready → sprint' },
+  sprint_in_progress: { token: '--cat-5', color: '', phase: 'waiting', label: 'sprint → in progress' },
+  in_progress_pr_open: { token: '--phase-active', color: '', phase: 'active', label: 'in progress → PR open' },
   // prd/63 V-C6: the wait before anyone was asked to review is its own
   // interval — review queuing, not review time.
-  pr_open_reviewer_added: { token: '--cat-4', color: '', phase: 'review', label: 'awaiting a reviewer' },
-  pr_open_first_review: { token: '--phase-review', color: '', phase: 'review', label: 'in review' },
+  pr_open_reviewer_added: { token: '--cat-4', color: '', phase: 'review', label: 'waiting for a reviewer' },
+  pr_open_first_review: { token: '--phase-review', color: '', phase: 'review', label: 'reviewer added → first review' },
   review_rounds: { token: '--series-default', color: '', phase: 'review', label: 'review rounds' },
-  final_approval_merge: { token: '--cat-1', color: '', phase: 'review', label: 'merge' },
-  merge_done: { token: '--phase-unobserved', color: '', phase: 'closed', label: 'done' },
+  final_approval_merge: { token: '--cat-1', color: '', phase: 'review', label: 'final approval → merge' },
+  merge_done: { token: '--phase-unobserved', color: '', phase: 'closed', label: 'merge → done' },
   // prd/29: the verification split, with the two workflow-stage hues from the
   // shared phase vocabulary (a merged PR waiting for QA, and the QA time).
-  merge_verification: { token: '--phase-in-review', color: '', phase: 'review', label: 'awaiting verification' },
-  verification_done: { token: '--phase-in-verification', color: '', phase: 'review', label: 'in verification' },
+  merge_verification: { token: '--phase-in-review', color: '', phase: 'review', label: 'merge → verification' },
+  verification_done: { token: '--phase-in-verification', color: '', phase: 'review', label: 'verification → done' },
 };
 
 /** Resolve the segment hues from the theme tokens (dark fallbacks first). */
