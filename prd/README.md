@@ -140,3 +140,6 @@ Draft. Iterating in committed slices. **No implementation yet.**
 | `83-declutter-chrome.md` | Declutter the chrome: say it once (draft) |
 | `84-epic-page.md` | The epic page: a story Gantt and a "now" column (draft) |
 | `85-sprint-surface.md` | The sprint surface: a commitment instrument, not a zoomed timeline (draft) |
+| `86-ticket-target-end.md` | Ingest the target end (due date); split assignee from reporter (draft) |
+| `87-ticket-dependencies.md` | Ingest ticket dependencies (issue links with a class) (draft) |
+| `88-timeline-sprint-strip.md` | The Timeline sprint strip: windowed, collapsible, with LOD (draft) |

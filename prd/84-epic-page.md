@@ -11,7 +11,8 @@ a parent grouping… open a child story"), and the page renders a child table wh
 stories. There is no owner, no sprint, no dependency, no risk and no visual: the
 epic cannot be read as a whole.
 
-The store already holds everything the page needs except three things (see §7):
+The store already holds everything the page needs except two things, both
+scheduled (see §7):
 each child's boundaries (created → ready → sprint → started → PR open → first
 review → approval → merged → done), its points, its assignee, its sprint
 memberships, its PRs with rounds and sizes, and a cohort benchmark per child.
@@ -24,6 +25,7 @@ A delivery manager or the epic's lead, in the order they ask them:
 |---|---|---|
 | 1 | What is this epic, and how big is it? | head: state, created, stories/points done vs total |
 | 2 | **Where is each story in its life, and how do they overlap?** | the **story Gantt** (§4.2) |
+| 2b | Who owns the epic, and is it unassigned? | head: owner chip (assignee, per prd/86), `unassigned` otherwise |
 | 3 | **What is stuck right now, for how long, and who owns it?** | the **now column** (§4.2) + the risk table (§4.5) |
 | 4 | Where does the epic's time go in aggregate? | the two-bar decomposition (§4.3) |
 | 5 | Is it accelerating or stalling? | burn-up (§4.4), only when the data supports a rate |
@@ -153,13 +155,23 @@ than asserted.
 | sprint memberships, at_start | `/api/ticket/<story>` → `sprints.memberships` | **available** |
 | PR size / rounds / merge | `/api/ticket/<story>` → `prs` | **available** |
 | cohort benchmark per child | `epic.stories[].cycle_benchmark` | **available** |
-| **epic owner** | — | **missing** (not scraped; Jira holds it) |
-| **epic target / due date** | — | **missing** |
-| **story → story dependencies** | `/api/blocking` is person/role only; `level=ticket` is rejected | **missing** |
+| **epic owner** | the EPIC object's `actor` (`assignee or reporter`) | **available, but conflated** — prd/86 splits `assignee`/`reporter` and adds `owner_kind`, so the page can say *unassigned* instead of naming the reporter |
+| **epic target / due date** | — | **prd/86** (ingest `duedate` + `due_changed` history) |
+| **story → story dependencies** | `/api/blocking` is person/role only; `level=ticket` is rejected | **prd/87** (issue links with a closed class) |
 | one call per child | — | 17 calls today, 100+ later → needs `/api/epic/{key}` (one payload, cached) |
 
-The page **must render with the gaps unfilled** and say so once, in one line:
-"owner and target are not in this store" — not a dash per row.
+The page **must render with whatever is present and state the rest once**, not a
+dash per row:
+
+- **owner** — show the assignee when `owner_kind = assignee`; when the ticket is
+  unassigned, say **`unassigned`** (with the reporter as secondary context).
+  Until prd/86 lands, the field is `actor`, which is `assignee or reporter`, so
+  the page must label it "owner (assignee or reporter)" rather than pretend.
+- **target** — no line, no chip, until prd/86 lands; then a target line on the
+  Gantt and the slip arithmetic become available (a **separate** decision, not
+  implied here).
+- **dependencies** — no `blocks` column until prd/87 lands; then the at-risk
+  table gains "blocks N / blocked by N" with the same censoring rules.
 
 ## 8. Performance and reuse
 
@@ -183,8 +195,10 @@ The page **must render with the gaps unfilled** and say so once, in one line:
 - The censored tail is hatched and the tooltip says "no measured boundary after
   X".
 - The two bars disagree on purpose; both carry `n` and the overlap sentence.
-- No owner, target or dependency is ever rendered as a value; the gap is stated
-  once.
+- The owner is rendered as `unassigned` when there is no assignee — never as the
+  reporter — and the label says which field it is until prd/86 lands.
+- No target date and no dependency edge is rendered until prd/86 / prd/87
+  supply them; the gap is stated once, not per row.
 - Keyboard: ↑/↓/←/→ traverse rows and segments; every row has an `aria-label`
   sentence; the Gantt exposes a text summary (a `<details>` list) for screen
   readers and for "copy as Markdown".

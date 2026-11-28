@@ -113,7 +113,9 @@ everything ranks nothing, so:
 - **group by owner** toggle, which answers "who is overloaded in this sprint"
   with a count per person rather than a guess;
 - rows with **no assignee** sort first under `unassigned` — there is nobody to
-  chase, which is a different action from chasing.
+  chase, which is a different action from chasing. Until prd/86 lands the field
+  is `actor` (`assignee or reporter`), so the column says `assigned?` rather
+  than claiming an owner.
 
 ## 7. The sprint Gantt — the same component, a different axis
 
@@ -161,6 +163,7 @@ number search. No card wall.
 | forecast + its refusal | `/api/forecast?target=sprint:<id>` | **available** |
 | carry-over in/out | `carried_in` / `carried_out` | **available** |
 | per-story segments (the gantt) | `/api/ticket/<story>` per row, or a new `/api/sprint/<id>` payload | **gap** — 41 calls; add one payload like prd/84's `/api/epic/{key}` |
+| assignee, and `unassigned` as a state | `actor` today (`assignee or reporter`, conflated); prd/86 splits it | **available / prd/86** |
 | remaining estimate | — | **missing** (burn-up is done-vs-total, never "remaining work") |
 | sprint goal text | `goal_class` (closed vocabulary) | **by design** (prd/02) |
 
