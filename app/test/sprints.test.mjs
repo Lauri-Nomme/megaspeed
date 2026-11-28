@@ -449,3 +449,43 @@ test('prd/88 §6: empty, dateless and empty windows never throw or print NaN', (
   assert.match(noHits, /outside the window/);
   assert.doesNotMatch(noHits, /NaN|undefined/);
 });
+
+/* ---- prd/88 §4b: an outlier-length sprint is a chip, not a card ---- */
+test('an outlier sprint is a compact chip and stays selectable', () => {
+  const data = payload({
+    sprints: [
+      ...payload().sprints,
+      {
+        sprint_id: 9, object_id: 'SPRINT:DEL#9', state: 'closed', open: false,
+        sprint_no: null, start: '2025-05-31T00:00:00Z', end: '2026-09-02T00:00:00Z',
+        band_start: '2025-05-31T00:00:00Z', band_end: '2026-09-02T00:00:00Z',
+        days: 458, planned_days: 458, length_outlier: true, story_count: 0,
+        stories: [], done_by_end: 0, done: 0, done_share: null,
+      },
+    ],
+  });
+  const html = sprintStrip(data, { window: { from: Date.parse('2026-08-01'), to: Date.parse('2026-11-30') } });
+  // it is present and named, but not a full card
+  assert.match(html, /data-sprint-id="9"/);
+  assert.match(html, /length outlier/);
+  assert.equal(/class="sprint-row[^"]*"[^>]*data-sprint-start/.test(
+    html.split('data-sprint-id="9"')[0].slice(-400)), false);
+  // the header counts cards, not the chip, and its range is not stretched a year
+  assert.match(html, /Sprints in this window · 3/);
+  assert.match(html, /1 length outlier/);
+  assert.equal(html.includes('S5800'), false);
+});
+
+test('an open outlier sprint stays a card (the sprint you are in is never demoted)', () => {
+  const data = payload({
+    sprints: [{
+      sprint_id: 7, object_id: 'SPRINT:DEL#7', state: 'active', open: true,
+      band_start: '2026-10-08T09:00:00Z', band_end: '2026-11-22T00:00:00Z',
+      planned_end: '2026-11-27', days: 45, planned_days: 50, length_outlier: true,
+      story_count: 30, stories: ['DEL-100'], done_by_end: 2, done: 2, done_share: 0.07,
+    }],
+  });
+  const html = sprintStrip(data, { window: { from: Date.parse('2026-10-01'), to: Date.parse('2026-11-30') } });
+  assert.match(html, /class="sprint-row[^"]* open/);
+  assert.match(html, /length outlier/);
+});

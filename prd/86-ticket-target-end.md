@@ -1,6 +1,6 @@
 # 86 — Ingest the target window (start + end), and split assignee from reporter
 
-Status: **draft; needs one answer (§8 Q1) before dispatch.**
+Status: **implemented (v0.26.0); live ingest pending the Monday re-scrape.**
 
 ## Problem
 

@@ -1,6 +1,6 @@
 # 87 — Ingest and store ticket dependencies (issue links with a type)
 
-Status: **draft; needs §8 Q1 answered.**
+Status: **implemented (v0.26.0); live ingest pending the Monday re-scrape.**
 
 ## Problem
 

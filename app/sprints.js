@@ -547,6 +547,54 @@ function unknownDates(sprints, { focus = null, scopeKeys = null } = {}) {
   </div>`;
 }
 
+/** prd/88 §4b: is this a sprint object, or a data defect wearing one's name?
+ *
+ * `length_outlier` alone is **not** the test: 11 sprints carry that flag on the
+ * live store and 10 are real (S352, 61 stories, 33 days vs 28.6 planned — long,
+ * but a sprint that delivered). The defect shape is narrower: no sprint number,
+ * no stories, and a window longer than a quarter. That is an object the import
+ * could not date, not a long sprint, and a card for it would spend a slot on a
+ * bug and stretch the header's date range a year into the past.
+ */
+function isOutlierObject(sprint) {
+  if (!sprint || sprint.length_outlier !== true) return false;
+  if (sprint.open === true) return false;                 // the sprint you are in
+  if (sprint.sprint_no != null) return false;              // it has a number: real
+  if ((sprint.story_count || 0) > 0) return false;         // it carried work: real
+  return sprint.days != null && sprint.days > 120;
+}
+
+/** A sprint object whose window is not a sprint window (see `isOutlierObject`).
+ *
+ * One 458-day object with no sprint number and no stories is not a card: it
+ * would spend a slot on a data defect and stretch the header's date range a year
+ * into the past. It stays **named and selectable** (never hidden, the same rule
+ * as an unknown date) as a compact chip, and it is kept out of the density
+ * count so it cannot push a normal window into LOD.
+ */
+function outlierSprints(sprints, { focus = null, scopeKeys = null } = {}) {
+  if (!sprints.length) return '';
+  const chips = sprints.map((sprint) => {
+    const selected = focus != null && String(focus) === String(sprint.sprint_id);
+    const inScope = sprintInScope(sprint, scopeKeys);
+    const stories = sprint.story_count || 0;
+    const days = sprint.days == null ? null : Math.round(sprint.days);
+    const label = `${sprintLabel(sprint)} · ${days == null ? 'length unknown' : `${days} d`} · ${stories} stor${stories === 1 ? 'y' : 'ies'} · length outlier`;
+    return `<button type="button" class="sprint-unknown-chip${selected ? ' selected' : ''}${inScope ? '' : ' out-of-scope'}"
+        data-sprint-id="${esc(sprint.sprint_id)}"
+        data-sprint-start="${esc(sprint.band_start || '')}"
+        data-sprint-end="${esc(sprint.band_end || '')}"
+        aria-pressed="${selected}"
+        aria-label="${esc(label)}"
+        title="select sprint ${esc(label)}: ${esc(sprintOutcomeLine(sprint))}"><span class="mono">${esc(sprintLabel(sprint))}</span>${
+        days != null ? ` <span class="muted num">${days} d</span>` : ''}</button>`;
+  }).join('');
+  return `<div class="sprint-unknown" role="group" aria-label="${sprints.length} outlier sprint object${sprints.length === 1 ? '' : 's'}">
+    <span class="sprint-unknown-title muted">length outlier</span>
+    ${chips}
+  </div>`;
+}
+
 /** The strip: windowed rows (or the density strip), an edge anchor each side,
  * the unknown-date group, and a collapsible header (prd/88). */
 export function sprintStrip(data, { base = '', focus = null, forecast = null,
@@ -591,7 +639,12 @@ export function sprintStrip(data, { base = '', focus = null, forecast = null,
   const unknown = hasWindow
     ? entries.filter((entry) => !entry.band.known)
     : [];
-  const listed = [...rows, ...outside];
+  // prd/88 §4b: an outlier-length sprint is a chip, not a card — unless it is
+  // the active sprint or the lens, which must stay visible as a full row.
+  const outlierEntries = rows.filter((entry) => isOutlierObject(entry.sprint)
+    && !entry.isActive && !entry.isFocus);
+  const cardRows = rows.filter((entry) => !outlierEntries.includes(entry));
+  const listed = [...cardRows, ...outside];
 
   // The edge anchors: the nearest sprint before / after the window.
   const earliest = dropped.filter((entry) => span.from != null
@@ -602,7 +655,7 @@ export function sprintStrip(data, { base = '', focus = null, forecast = null,
     .sort((a, b) => a.band.start - b.band.start)[0];
 
   // prd/88 §4: > 20 windowed sprints is a density strip, not a wall.
-  const density = rows.length > SPRINT_STRIP_DENSITY_ROWS;
+  const density = cardRows.length > SPRINT_STRIP_DENSITY_ROWS;
   const byId = new Map(sprints.map((sprint) => [String(sprint.sprint_id), sprint]));
   let body = '';
   if (density) {
@@ -618,18 +671,19 @@ export function sprintStrip(data, { base = '', focus = null, forecast = null,
         focus, scopeKeys, outside: Boolean(entry && hasWindow && !entry.inWindow),
       });
     }).join('');
-    body = `${densityStrip(rows, { focus, scopeKeys, delivery: data.delivery })}
+    body = `${densityStrip(cardRows, { focus, scopeKeys, delivery: data.delivery })}
       <div class="sprint-rows sprint-rows-compact">${cards}</div>`;
   } else {
     body = `<div class="sprint-rows">${listed.map((entry) => sprintCard(entry.sprint, {
       focus, scopeKeys, outside: Boolean(hasWindow && !entry.inWindow),
     })).join('')}</div>`;
   }
-  const unknownMarkup = unknownDates(unknown.map((entry) => entry.sprint), { focus, scopeKeys });
+  const unknownMarkup = unknownDates(unknown.map((entry) => entry.sprint), { focus, scopeKeys })
+    + outlierSprints(outlierEntries.map((entry) => entry.sprint), { focus, scopeKeys });
 
   // prd/88 §3: the header states the window's count and range; the scope line
   // stays outside the collapse so a collapsed block never hides the disclosure.
-  const dated = rows.map((entry) => entry.sprint);
+  const dated = cardRows.map((entry) => entry.sprint);
   const range = dated.length
     ? (dated.length > 1
       ? `${sprintLabel(dated[0])}–${sprintLabel(dated[dated.length - 1])}`
@@ -637,8 +691,11 @@ export function sprintStrip(data, { base = '', focus = null, forecast = null,
     : '';
   const titleBits = [
     hasWindow ? 'Sprints in this window' : 'Sprints',
-    String(rows.length),
+    String(cardRows.length),
     range,
+    outlierEntries.length
+      ? `${outlierEntries.length} length outlier${outlierEntries.length === 1 ? '' : 's'}`
+      : '',
     unknown.length ? `${unknown.length} with dates unknown` : '',
     outside.length ? `${outside.length} outside the window` : '',
   ].filter((bit) => bit !== '');

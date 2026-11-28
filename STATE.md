@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1659** (`tests/`) + **99** (`scrape/tests`) + **663** (node `app/test`) green.
+Tests: **1686** (`tests/`) + **99** (`scrape/tests`) + **679** (node `app/test`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,37 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.26.0 — target window, dependencies, and a windowed sprint strip
+
+- **prd/86 — target window.** `target_start` / `target_end` are ingested for
+  **STORY and EPIC** from fallback lists (`customfield_17803,duedate`;
+  `customfield_17802`), each recording the field that supplied it. One
+  `target_changed` activity carries `field` (`start`/`end`) and `from`/`to`, so a
+  moved or cleared deadline has a date. `assignee` and `reporter` are now stored
+  separately with `owner_kind`, so **unassigned** is expressible instead of
+  naming the reporter (the old `actor = assignee or reporter` stays for every
+  metric that keys on it).
+- **prd/87 — dependencies.** Issue links are stored as a closed `link_class`
+  plus the exact `link_type` and `link_type_id`, both directions materialised in
+  the ticket attributes (one object read per page) with a single canonical event
+  pair. `Depend` is oriented **outward "depends on"**, so
+  `A --Depend--> B` maps to `A blocked_by B` / `B blocks A`; mapping it like
+  `Blocks` would have inverted the graph. `--verify` cross-checks the attributes
+  against the events, including start-after-end as a reported planning error.
+- **prd/88 — the sprint strip is windowed.** `1w` → 2 cards, `1q` → 7, `All` →
+  a 101-bar density strip (collapsed, ≤ 220 px) instead of 136 rows and an active
+  sprint at #103; collapsible above 8 rows with `?strip=`, dim-not-hide for
+  out-of-scope sprints, dateless sprints as a chip group. Two bugs fell out: the
+  strip rendered **one view behind** the timeframe (fixed), and `length_outlier`
+  flags **11** sprints of which 10 are real — so only the defect shape (no
+  number, no stories, > 120 days) becomes a chip; `S352` with 61 stories stays a
+  card.
+- **Pre-Monday guarantees** (the store only gains these fields on the next
+  scrape): the new attributes are optional, a pre-v24 backup store passes
+  `--verify` under the new code, and the live store serves `/api/ticket` with the
+  target/owner keys absent and `links: {out: [], in: []}`, `/api/insights` 200.
+- 1,686 tests / 426 subtests, 679 node, 99 scrape.
 
 ## v0.25.3 — segment labels state their boundaries (prd/82)
 

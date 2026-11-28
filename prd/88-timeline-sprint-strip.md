@@ -1,6 +1,6 @@
 # 88 — The Timeline sprint strip: bound by the timeframe, collapsible, with LOD
 
-Status: **draft; small, independent of prd/84–87.**
+Status: **implemented (v0.26.0).**
 
 ## Problem
 
@@ -58,6 +58,24 @@ Two representations, chosen by the number of **windowed** sprints:
 Cap: the expanded cards inside a density strip are ≤ 3 (active + focus + the
 hovered/selected one), so `All` never re-creates the wall — a hard ceiling of
 ~220 px for the whole block.
+
+### 4b. A data defect is a chip, not a card
+
+`length_outlier` alone is **not** the test for "ignore this object". On the live
+store **11** sprints carry that flag and **10 are real** — `S352` is flagged
+(33 days against a 28.6-day cohort) and it delivered 61 stories. Demoting every
+flagged sprint would have turned the sprint that just closed into a chip.
+
+The defect shape is narrower: **`length_outlier` and no sprint number and no
+stories and a window longer than a quarter**. On the live store that is exactly
+one object (`458 days`, no number, 0 stories) — the import could not date it.
+It renders as a named, selectable chip (`length outlier · 458 d · 0 stories`) in
+the same group as the dateless sprints, it is excluded from the card count, the
+header range and the density bars, and an **open** sprint is never demoted (the
+sprint you are in stays a card whatever its length).
+
+Without this, `1q` showed 8 cards and the header range started a year early
+(`S5800–S353`); with it, 7 cards and `S347–S353`.
 
 ## 5. What must not change
 
