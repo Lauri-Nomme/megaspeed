@@ -1,6 +1,8 @@
 # 84 — The epic page: a story Gantt, and a "now" column
 
-Status: **draft; design for sign-off.**
+Status: **implemented (v0.27.0).** Deferred by design: the `blocks` column
+(prd/87 data reaches the payload; the consumer is a later unit), a "since I last
+looked" marker, and titles inside the Gantt (prd/80's client-only rule).
 
 ## Problem
 

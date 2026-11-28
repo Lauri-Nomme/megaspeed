@@ -606,6 +606,7 @@ export function epicAtRisk(payload, { base = '' } = {}) {
   const shown = open.slice(0, AT_RISK_LIMIT);
   const body = shown.map(({ row, hours }) => {
     const current = row.current || {};
+    const owner = rowOwner(row);
     const label = current.segment ? segmentLabel(current.segment) : 'unmeasured';
     const why = firstClause(row.answer);
     const sprints = sprintLabels(payload, row.sprints);
@@ -614,7 +615,10 @@ export function epicAtRisk(payload, { base = '' } = {}) {
       + `<td class="c-id">${ticketLink(row.key, { base })}</td>`
       + `<td class="c-phase">${esc(label)}</td>`
       + `<td class="c-dur num">${current.segment ? esc(fmtHours(hours)) : '—'}</td>`
-      + `<td class="c-who">${esc(row.assignee || '—')}</td>`
+      // prd/86: one owner rule for the whole page. Before the split reaches the
+      // store there is only `actor` (assignee or reporter); after it, no
+      // assignee means unassigned and the reporter is never promoted.
+      + `<td class="c-who"${owner ? ` title="${esc(owner.field === 'assignee' ? 'assignee' : 'actor (assignee or reporter) — this store does not split them')}"` : ''}>${owner ? esc(owner.value) : (row.owner_kind ? 'unassigned' : '—')}</td>`
       + `<td class="c-sprint">${esc(sprints.join(', ') || '—')}</td>`
       + `<td class="c-why">${esc(why || '—')}</td>`
       + `<td class="c-since">${last == null ? '—' : esc(fmtDay(last))}</td></tr>`;

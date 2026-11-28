@@ -578,8 +578,13 @@ function outlierSprints(sprints, { focus = null, scopeKeys = null } = {}) {
     const selected = focus != null && String(focus) === String(sprint.sprint_id);
     const inScope = sprintInScope(sprint, scopeKeys);
     const stories = sprint.story_count || 0;
-    const days = sprint.days == null ? null : Math.round(sprint.days);
-    const label = `${sprintLabel(sprint)} · ${days == null ? 'length unknown' : `${days} d`} · ${stories} stor${stories === 1 ? 'y' : 'ies'} · length outlier`;
+    // prd/10 §3.4 / conformance: no ad-hoc "N d" string — the same words the
+    // card uses, so the two renderings of one object cannot disagree.
+    const planned = sprint.planned_days ?? sprint.plannedDays;
+    const length = planned != null
+      ? `${planned} calendar days planned`
+      : 'planned length unknown';
+    const label = `${sprintLabel(sprint)} · ${length} · ${stories} stor${stories === 1 ? 'y' : 'ies'} · length outlier`;
     return `<button type="button" class="sprint-unknown-chip${selected ? ' selected' : ''}${inScope ? '' : ' out-of-scope'}"
         data-sprint-id="${esc(sprint.sprint_id)}"
         data-sprint-start="${esc(sprint.band_start || '')}"
@@ -587,7 +592,7 @@ function outlierSprints(sprints, { focus = null, scopeKeys = null } = {}) {
         aria-pressed="${selected}"
         aria-label="${esc(label)}"
         title="select sprint ${esc(label)}: ${esc(sprintOutcomeLine(sprint))}"><span class="mono">${esc(sprintLabel(sprint))}</span>${
-        days != null ? ` <span class="muted num">${days} d</span>` : ''}</button>`;
+        planned != null ? ` <span class="muted num">${esc(planned)}</span>` : ''}</button>`;
   }).join('');
   return `<div class="sprint-unknown" role="group" aria-label="${sprints.length} outlier sprint object${sprints.length === 1 ? '' : 's'}">
     <span class="sprint-unknown-title muted">length outlier</span>

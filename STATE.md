@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1686** (`tests/`) + **99** (`scrape/tests`) + **679** (node `app/test`) green.
+Tests: **1712** (`tests/`) + **99** (`scrape/tests`) + **723** (node `app/test`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,37 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.27.0 — the epic page: a story Gantt, a now column, and a portfolio
+
+- **`GET /api/epic/{key}`** returns the epic and all of its children in one
+  payload — boundaries, segments, cycle benchmark, PR summary, sprints, links —
+  so the page needs **no per-child fan-out**. Warm: **18 ms** for the 17-child
+  epic, **0.7 ms** for `/api/epics` (71 rows); cold: one shared bundle build
+  (1.4 s) once per store version, the same one `/api/ticket` uses.
+- **`app/gantt.js`** is the shared, pure Gantt: `ganttGeometry` /`ganttMarkup`/
+  `ganttText`/`orderRows`/`ganttWindow`, an **axis option** (`day|week|month`,
+  label function) so prd/85 can draw sprint days without a fork, SVG below 80
+  rows and a stated virtual window above it. Colours are the `SEGMENT_PHASE`
+  vocabulary; a missing boundary is a dotted line, never a bar.
+- **The page**: head (state, created, owner, target window or "no target
+  window"), KPI strip, the Gantt with a **pinned now column** (segment · age ·
+  assignee · risk dot), the two-bar decomposition (sum of story-hours vs
+  wall-clock span, with `n` and the overlap sentence), a burn-up that refuses
+  below 8 stories / 28 days (it refused today: 6 stories), the ranked at-risk
+  table, the two inverse gaps, and the review inset. Verified live at
+  1600×1000: 17 SVG rows and 17 now-column rows at the same `y`, no horizontal
+  scroll, `#ticket/<epic>` lands on the epic view.
+- **`?view=epics`**: the 71-epic portfolio, default sort = open points × oldest
+  wait, rows open the epic.
+- Two defects found in my own review and fixed before release: the at-risk
+  table read `row.assignee` and printed `—` on a pre-86 store while the now
+  column beside it named the actor (both now use one `rowOwner` rule, and
+  `unassigned` appears only when `owner_kind` says so); and my v0.26.0 outlier
+  chip wrote an ad-hoc `N d` string that the conformance suite rejects — the
+  release had skipped the full suite after that last edit, which is the actual
+  bug. Full suite is now run **after** the final edit, not before it.
+- 1,712 tests / 426 subtests, 723 node, 99 scrape.
 
 ## v0.26.0 — target window, dependencies, and a windowed sprint strip
 

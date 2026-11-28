@@ -588,3 +588,42 @@ test('prd/84: the page, the route and the redirect are wired', () => {
   // the portfolio is one aggregate call
   assert.match(main, /getJSON\(withTenant\('\/api\/epics'\)\)/);
 });
+
+/* ---- prd/86 + prd/84 §4.5: one owner rule on the whole page ----
+ *
+ * The at-risk table used to read `row.assignee` directly, so on the live
+ * pre-Monday store (actor only, no assignee) it printed "—" while the now column
+ * beside it named the actor. Two renderings of the same fact must not disagree.
+ */
+test('the at-risk table names the actor on a pre-86 store, never a dash', () => {
+  const html = epicAtRisk(payload());
+  // the fixture's open rows carry `actor` and no `owner_kind`
+  const rows = payload().stories.filter((row) => row.censored);
+  assert.ok(rows.some((row) => row.actor && !row.owner_kind), 'fixture needs a pre-86 row');
+  for (const row of rows.filter((r) => r.actor && !r.owner_kind)) {
+    assert.match(html, new RegExp(`>${row.actor}<`), `${row.key} shows its actor`);
+  }
+  assert.doesNotMatch(html, /<td class="c-who"[^>]*>—<\/td>/);
+});
+
+test('with the split in the store, no assignee is "unassigned" and the reporter is not promoted', () => {
+  const data = payload({
+    stories: payload().stories.map((row) => (row.censored
+      ? { ...row, actor: 'RePo', owner_kind: 'reporter', assignee: undefined }
+      : row)),
+  });
+  const html = epicAtRisk(data);
+  assert.match(html, />unassigned</);
+  assert.doesNotMatch(html, />RePo</);
+});
+
+test('with the split in the store, the assignee is the owner', () => {
+  const data = payload({
+    stories: payload().stories.map((row) => (row.censored
+      ? { ...row, actor: 'AsSi', owner_kind: 'assignee', assignee: 'AsSi' }
+      : row)),
+  });
+  const html = epicAtRisk(data);
+  assert.match(html, />AsSi</);
+  assert.doesNotMatch(html, />unassigned</);
+});
