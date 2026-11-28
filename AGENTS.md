@@ -13,3 +13,7 @@ Follow these on every task in this repo.
    and the design language (prd/10).
 4. **Scoped commits.** `git add <paths>` only, never `git add -A`. Do not push to origin unless asked
    (the orchestrator pushes).
+5. **UI work starts at `docs/ui-rules.md`.** Those are the cross-cutting requirements every page owes
+   (titles beside keys, one YAH location bar, values on every visual, toggleable typed sorts, visible
+   toggle state, stated-once environment). A PRD for a page cannot override them; cite the rules you
+   touch in the dispatch, and add the test each rule names.

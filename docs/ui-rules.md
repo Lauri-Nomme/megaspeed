@@ -1,0 +1,144 @@
+# UI rules — the cross-cutting requirements every page owes
+
+**Read this before implementing any UI change in this repo.** A PRD describes a
+page; these rules describe what *every* page owes regardless of its PRD. They
+exist because a page can satisfy its own PRD and still be wrong in the same way
+as the last one: keys without titles, an in-page backlink beside a location bar,
+a chart you cannot read a value from, a sort that only goes one way, a toggle
+you cannot see the state of.
+
+Each rule states what it forbids, what it looks like when satisfied, and **how it
+is tested**. A rule without a test is a suggestion; these are requirements.
+
+---
+
+## UI-1 — A ticket key never appears without its title
+
+**When titles are on** (prd/80: the browser-local cache, `state.titles`), every
+place that renders a ticket key renders the title too: Gantt row labels, page
+heads, list cells, chips, inline mentions. When titles are off, output is
+byte-identical to a store with no titles.
+
+- **Inline, never widening**: the label is clipped to the width the column
+  already had (ellipsis), so a title can never resize a table or a Gantt.
+- **Common prefixes are stripped, auto-detected**: if ≥ 60 % of the visible
+  titles share a prefix ending at `:` / `-` / `|` / `—` (≥ 3 chars), strip it
+  (`extLoad: Fix the retry` → `Fix the retry`). Never a hand-maintained list.
+- **Hover/focus shows the full title** through the same popover the ticket page
+  uses (`wireTitlePopover`, keyed by `data-ticket`); the element also carries a
+  native `title` with the full text.
+- The **epic/sprint page head** shows it too: `DEMO-56715 · Extend the loader`.
+
+**Tested by**: node tests on the label builder (prefix stripped, truncated to the
+same character budget, `data-ticket` present), and a harness check that a row
+label's width is unchanged with titles on vs off.
+
+## UI-2 — One location bar, no in-page backlinks
+
+The YAH bar (prd/48) owns "where am I": `tenant · view · entity · PR`. It must
+register **every** page's entity — ticket **and epic and sprint** — as a level
+with its own href. A page that adds its own `← back to X` link next to the YAH
+bar is a duplicate; remove it. Deep pages are reachable upward through YAH.
+
+**Tested by**: `yahPath` unit tests for each entity kind, plus a source guard
+that no view module renders a `← …` backlink.
+
+## UI-3 — Every visual exposes its values
+
+No chart, bar, sparkline, burn-up or Gantt segment may show a shape without a
+readable value.
+
+- Hover **and** keyboard focus give a tooltip with the exact numbers and their
+  unit (`scope 61 pts at 27 Nov · done 38 of 61`).
+- The SVG carries `role="img"` plus an `aria-label` per series/row, and a
+  `<details>` text table repeats the values (the "as text" block).
+- A visual with no text alternative is a defect even if the picture is pretty.
+
+**Tested by**: node tests that each visual's builder emits a `<title>`/tooltip
+per data point and that the text alternative has one line per point.
+
+## UI-4 — Sortable means toggleable, and typed
+
+A sortable column is a `<button>` in the `<th>` with `aria-sort` cycling
+`ascending` ⇄ `descending` (**never stuck at descending**), and the comparator is
+**typed**: ticket keys compare by project then **numeric** id (`DEMO-9` before
+`DEMO-10`), dates by timestamp, numbers numerically, text with a collator.
+
+**Tested by**: unit tests per comparator (`DEMO-9 < DEMO-10`) and a test that a
+second click flips `aria-sort`.
+
+## UI-5 — Every toggle shows its state
+
+`aria-pressed` is necessary and not sufficient: a toggle must be **visibly**
+different when on (background, border, or accent — not only its tooltip). This
+covers `Tt` (titles), theme, density, and every page-level toggle.
+
+**Tested by**: a node test that the state class is toggled, and a harness check
+that the computed background differs between on and off.
+
+## UI-6 — Say the environment once (prd/83)
+
+Tenant, snapshot age, hours mode, units and dataset counts are stated once per
+session (the context panel), not repeated in every view's meta line. A view keeps
+only what changes *its* reading (censoring, cohort n, a clock mismatch).
+
+**Tested by**: the measured acceptance in prd/83 (`#meta` ≤ 120 chars, tenant
+once per screen, `1 d = 8 h` only in the panel).
+
+## UI-7 — A number never travels alone
+
+A percentage carries its **n**; a duration carries its **clock** (business vs
+calendar); a benchmark carries its **cohort size**; an estimate carries `≈`. If
+the data cannot supply the companion, the number is not shown.
+
+**Tested by**: existing conformance tests (`test_a_self_calibrated_threshold…`)
+plus the metric-level tests.
+
+## UI-8 — Absent data is stated once, never faked
+
+No `—` repeated down a column for a field the store does not have; say it once
+above the table, or omit the column. Never fabricate an owner (reporter ≠
+assignee), a target, or a dependency. A pre-ingest store must render the page
+without the field, not with a placeholder pretending to be one.
+
+**Tested by**: the "graceful absence" fixtures (prd/84 §7b, prd/85 §10b).
+
+## UI-9 — Keyboard parity
+
+Every interactive element is reachable, activatable (Enter/Space), and closable
+(Esc for overlays); focus is visible; the tab order follows the reading order.
+Canvas/SVG surfaces always have a focusable, label-bearing fallback.
+
+## UI-10 — Nothing overflows its container
+
+At 1280 and 1600 px, no element's right edge exceeds the viewport
+(`getBoundingClientRect().right > innerWidth`), no table clips a column, and long
+text ellipsizes with the full value on hover.
+
+**Tested by**: the harness probe `overflow === 0` on every view (already used in
+the prd/84–85 reviews).
+
+## UI-11 — Palette discipline
+
+Colours come from the existing tokens (`--cat-*`, `--phase-*`, `--series-*`,
+`--info-accent`). A new hex value in a view module needs a reason and a token.
+
+**Tested by**: a source guard on `#rrggbb` literals outside `style.css`/`theme.js`.
+
+## UI-12 — An empty state says what to do
+
+"Nothing blocked" names what blocked would mean and where the setting lives;
+"no titles" points at the Titles panel. An empty state is a sentence with a next
+step, not a shrug.
+
+---
+
+## How these are enforced
+
+1. **AGENTS.md** points here; every UI dispatch cites the rules it touches.
+2. **Tests**: each rule above names its test. The rules that cannot be asserted
+   in `node --test` are measured by the harness probe in `UI-10`/`UI-5`.
+3. **QA pass**: the browser QA agent walks this list per page (titles on/off,
+   YAH levels, hover values, sort toggle, toggle states, overflow) — not only the
+   PRD's questions. A finding that does not reproduce with a render-wait is
+   recorded as unreproduced, never fixed blind.

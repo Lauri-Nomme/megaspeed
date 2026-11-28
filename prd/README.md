@@ -142,4 +142,5 @@ Draft. Iterating in committed slices. **No implementation yet.**
 | `85-sprint-surface.md` | The sprint surface: a commitment instrument, not a zoomed timeline (draft) |
 | `86-ticket-target-end.md` | Ingest the target end (due date); split assignee from reporter (draft) |
 | `87-ticket-dependencies.md` | Ingest ticket dependencies (issue links with a class) (draft) |
-| `88-timeline-sprint-strip.md` | The Timeline sprint strip: windowed, collapsible, with LOD (draft) |
+| `88-timeline-sprint-strip.md` | The Timeline sprint strip: windowed, collapsible, with LOD (v0.26.0) |
+| `89-ui-conformance.md` | UI conformance: titles, YAH, hover values, sort, toggle state |
