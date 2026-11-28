@@ -124,6 +124,27 @@ in the page footer and again inside both Markdown exports. The page keeps one
 short version; **the exports keep the long form** (a pasted export must stand
 alone).
 
+## Cross-check with the UI QA (`docs/qa-ui-2026-11-28.md`)
+
+The browser QA found four *noise* defects that belong in this PRD (the rest are functional
+gaps, below):
+
+- **Blocking map:** single-line rows render **178 px** tall (measured), and `WIP now` appears
+  **3 times** in the DOM — a duplicated header. Both are pure noise: the table's density hides
+  the data it exists to show.
+- **"Blocked" is overloaded.** Delivery says `Blocked 0 / Nothing blocked — good`, while 7 of
+  8 rows are waiting on a person; the Blocking map means dependency-blocked, the Queue means
+  person-waiting. The definition appears **only in the empty state**. One word, three meanings:
+  name the kind (`dependency-blocked` vs `waiting on X`) or pick one and say so in T2.
+- **`WHO OWES —`** (already in this PRD) — a dash where "unassigned" is meant.
+- **Epic child table:** the `CYCLE` column prints the identical censored `23 d 2 h` for all 11
+  open stories. Honest, but it distinguishes nothing; show the *current segment* or nothing.
+
+Out of scope here, and the honest headline of that QA pass: **there is no epic-level or
+sprint-level status surface** — 71 epics, no index; the active sprint is card 103 of 134 inside
+Timeline, and the only "who owes what" table sits 5,417 px down. That is a functional gap, not
+chrome, and belongs in its own PRD (84).
+
 ## Acceptance
 
 Measured on the running app, per view (the same probe that produced the table
