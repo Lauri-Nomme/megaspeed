@@ -156,7 +156,7 @@ than asserted.
 | PR size / rounds / merge | `/api/ticket/<story>` → `prs` | **available** |
 | cohort benchmark per child | `epic.stories[].cycle_benchmark` | **available** |
 | **epic owner** | the EPIC object's `actor` (`assignee or reporter`) | **available, but conflated** — prd/86 splits `assignee`/`reporter` and adds `owner_kind`, so the page can say *unassigned* instead of naming the reporter |
-| **epic target / due date** | — | **prd/86** (ingest `duedate` + `due_changed` history) |
+| **epic target window** (`target_start` → `target_end`) | — | **prd/86** (probed on the live site: `customfield_17802`/`17803`, present on epics *and* stories; `target_changed` history) |
 | **story → story dependencies** | `/api/blocking` is person/role only; `level=ticket` is rejected | **prd/87** (issue links with a closed class) |
 | one call per child | — | 17 calls today, 100+ later → needs `/api/epic/{key}` (one payload, cached) |
 
@@ -167,9 +167,12 @@ dash per row:
   unassigned, say **`unassigned`** (with the reporter as secondary context).
   Until prd/86 lands, the field is `actor`, which is `assignee or reporter`, so
   the page must label it "owner (assignee or reporter)" rather than pretend.
-- **target** — no line, no chip, until prd/86 lands; then a target line on the
-  Gantt and the slip arithmetic become available (a **separate** decision, not
-  implied here).
+- **target window** — until prd/86 lands: no band, no chip, no `—`. Once it
+  lands, the epic's own `target_start → target_end` is a **band** across the
+  whole Gantt (not a single line), and each story's own target window is a thin
+  band inside its row — the actual segment bar sits *inside or over* the plan,
+  which is the comparison a reader makes without arithmetic. No "on track"
+  verdict is added: that would need a forecast the store does not always have.
 - **dependencies** — no `blocks` column until prd/87 lands; then the at-risk
   table gains "blocks N / blocked by N" with the same censoring rules.
 
@@ -216,8 +219,10 @@ present asserts they appear. Additive data, additive UI.
 - The two bars disagree on purpose; both carry `n` and the overlap sentence.
 - The owner is rendered as `unassigned` when there is no assignee — never as the
   reporter — and the label says which field it is until prd/86 lands.
-- No target date and no dependency edge is rendered until prd/86 / prd/87
+- No target band and no dependency edge is rendered until prd/86 / prd/87
   supply them; the gap is stated once, not per row.
+- A target window with only one end present draws a single edge marker, never a
+  band from an invented bound.
 - Keyboard: ↑/↓/←/→ traverse rows and segments; every row has an `aria-label`
   sentence; the Gantt exposes a text summary (a `<details>` list) for screen
   readers and for "copy as Markdown".

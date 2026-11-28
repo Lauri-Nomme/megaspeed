@@ -1,4 +1,4 @@
-# 86 — Ingest and store the target end (due date), and split assignee from reporter
+# 86 — Ingest the target window (start + end), and split assignee from reporter
 
 Status: **draft; needs one answer (§8 Q1) before dispatch.**
 
@@ -6,10 +6,12 @@ Status: **draft; needs one answer (§8 Q1) before dispatch.**
 
 Two facts a delivery manager asks for on every ticket are not in the store:
 
-1. **The target end** ("when is this due"). Jira holds it on the ticket; the
-   scrape does not read the field, so no view can show it and no metric can
-   compare it against a forecast. prd/84 had to design an epic page with no
-   target line because of this.
+1. **The target window** — "when is this due" *and* "when was it meant to
+   start". Jira holds both on the ticket; the scrape reads neither, so no view
+   can show them and no metric can compare them against actuals. prd/84 had to
+   design an epic page with no target line because of this. The pair is worth
+   ingesting together: a deadline without a planned start cannot say whether the
+   work began late or simply ran long.
 2. **Who owns it, as opposed to who reported it.** The reducer stores
    `actor = assignee or reporter` (`ingest/jira_pipeline.py::_reduce_story`
    and `_reduce_epic`). That is fine for "who touched this" but it makes
@@ -29,13 +31,15 @@ fields once they exist. No metric, no target-vs-forecast rule.
 
 | item | decision |
 |---|---|
-| Jira field | **`MEGASPEED_JIRA_DUE_FIELD`, a comma-separated list, first non-empty wins** (ids or names, resolved like the epic-link/points fields). Probed on the live site: `duedate` exists but is **null**, and the real value lives in **`customfield_17803` ("Target end")**. Deployment default for this tenant: `customfield_17803,duedate` |
-| source | the attribute `due_field` records which field supplied the date (`customfield_17803` vs `duedate`), so a view can say where the target came from — and a mixed dataset is visible instead of silently merged |
+| fields | **two, each a comma-separated fallback list, first non-empty wins** (ids or names, resolved like the epic-link/points fields). `MEGASPEED_JIRA_TARGET_END_FIELD` and `MEGASPEED_JIRA_TARGET_START_FIELD` |
+| end | probed on the live site: `duedate` exists but is **null**, the value lives in **`customfield_17803` ("Target end")**. Tenant config: `customfield_17803,duedate` |
+| start | **`customfield_17802` ("Target start")** — no standard Jira field, so its default is empty and this tenant sets it explicitly |
+| attributes | `target_end`, `target_start` (ISO date, omitted when absent) and `target_end_field` / `target_start_field` (which field supplied each) — a mixed dataset stays visible instead of silently merged |
 | stored form | ISO date string `YYYY-MM-DD`, **no time, no timezone** — inventing an end-of-day time would make it a timestamp and invite a false "hours late" |
 | where | `STORY` and `EPIC` object attributes: `due` (string or absent) |
-| history | changelog items on `duedate` become a **`due_changed`** event: `{from, to}` (both `YYYY-MM-DD`), natural key `changelog:<history id>:duedate:<index>` — the same pattern as `status`/`assignee`/`points` |
+| history | changelog items on either field become a **`target_changed`** event: `{field: "start"|"end", from, to}` (dates or null), natural key `changelog:<history id>:<field>:<index>` — the same pattern as `status`/`assignee`/`points`. One activity, not two: the closed vocabulary stays small and `field` says which |
 | emptiness | absent field ⇒ attribute omitted, never `null`, never `""` (the store's existing convention) |
-| vocabulary | `due_changed` added to `ingest/taxonomy.py:ACTIVITIES` (the closed set the API's `?activity=` filter validates) |
+| vocabulary | `target_changed` added to `ingest/taxonomy.py:ACTIVITIES` (the closed set the API's `?activity=` filter validates); no `due_changed` |
 
 Why the event matters: a target that moved has a *date it moved*, and "the
 target slipped twice" is a different fact from "the target is in three weeks".
@@ -93,10 +97,13 @@ Reducer (fixtures, no live Jira):
   assignee exists;
 - a ticket with no assignee → `assignee` absent, `owner_kind` = `reporter`,
   `actor` = the reporter (the existing behaviour, now explained);
-- a `duedate` changelog item → one `due_changed` event with `from`/`to`, and a
-  re-run writes none;
-- a `duedate` in a non-ISO shape (a custom field returning a sentence) → dropped,
-  counted in stats, not stored;
+- a changelog item on either field → one `target_changed` with `field` and
+  `from`/`to`, and a re-run writes none;
+- a target value in a non-ISO shape (a custom field returning a sentence) →
+  dropped, counted in stats, not stored;
+- target **start** set and end absent (and the reverse) → each attribute is
+  independent; a start after its end is stored as-is and reported by `--verify`
+  as a shape problem (a planner error is data, not something to silently fix);
 - an epic and a story produce identical field shapes.
 
 Verify/contract: a store with the new attributes passes `--verify`; a due value
@@ -126,27 +133,26 @@ no "0 dependencies" invented for a store that has never seen a link.
 
 ## 8c. Probed on the live site (2026-11-29)
 
-| candidate | id | result |
-|---|---|---|
-| Due date | `duedate` | field exists, **`null`** on the sample story |
-| **Target end** | **`customfield_17803`** | **`"2026-08-07"`** — this is the target end |
-| Target start | `customfield_17802` | `null` (out of scope now, but a planned-start for the Gantt later) |
-| Baseline end date | `customfield_16006` | `null` — a different concept (baseline, not target) |
+| candidate | id | story | epic |
+|---|---|---|---|
+| Due date | `duedate` | **null** | — |
+| **Target end** | **`customfield_17803`** | `"2026-08-07"` | **`"2026-12-14"`** |
+| **Target start** | **`customfield_17802`** | `null` | **`"2026-09-18"`** |
+| Baseline end date | `customfield_16006` | `null` | — |
 
-So the code default stays `duedate` (portable), and **this tenant's config is
-`customfield_17803,duedate`**. Still unanswered: whether **epics** carry a value
-in `17803` — the probe ran on a story. If they do not, the epic page derives
-"latest child target" and **labels it derived** (never presents it as the epic's
-own field).
+**Both issue types carry both fields**, so the epic page needs no derivation: an
+epic has its own target window (`2026-09-18 → 2026-12-14` in the sample) and its
+children have theirs. Code default for the end stays `duedate` (portable); this
+tenant's config is `customfield_17803,duedate` for the end and
+`customfield_17802` for the start.
 
 ## 9. Open questions
 
 1. ~~Is it `duedate` or a custom field?~~ **Answered: `customfield_17803`
-   ("Target end")**; `duedate` is unused on this site. Config:
-   `customfield_17803,duedate`.
-2. **Still open:** do epics carry `customfield_17803` too? One more run of the
-   probe on an epic key answers it. If not, the epic page derives "latest child
-   target" and says so.
+   ("Target end")**, and **`customfield_17802` ("Target start")**, both present
+   on stories **and epics**.
+2. ~~Do epics carry it?~~ **Answered: yes** (probed: `2026-09-18 → 2026-12-14`).
+   No derivation needed.
 3. Should `due_changed` also fire when the field is *cleared*? (Proposed: yes,
    `to: null` — a cleared deadline is a fact.)
 
