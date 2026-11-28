@@ -103,6 +103,18 @@ test('prd/37 §4: the sprint lens round-trips id + range', () => {
   assert.equal(parseRoute('?sprint=2&from=abc&to=def', '').from, null);
 });
 
+test('prd/88 §3: the sprint strip fold round-trips as ?strip=open|closed', () => {
+  assert.equal(serializeRoute({ view: 'timeline', strip: 'closed' }), '?view=timeline&strip=closed');
+  assert.equal(serializeRoute({ view: 'timeline', strip: 'open' }), '?view=timeline&strip=open');
+  const { search } = split(serializeRoute({ tenant: 'del-combined', view: 'timeline', strip: 'closed' }));
+  assert.equal(parseRoute(search, '').strip, 'closed');
+  // no explicit choice costs no characters, so old links stay byte-identical
+  assert.equal(serializeRoute({ view: 'timeline', strip: null }), '?view=timeline');
+  // an unknown value is not trusted
+  assert.equal(parseRoute('?strip=sideways', '').strip, null);
+  assert.equal(serializeRoute({ view: 'timeline', strip: 'sideways' }), '?view=timeline');
+});
+
 test('prd/37 §4: the sprint lens filters the story lanes and marks its band', () => {
   const timeline = read('timeline.js');
   assert.match(timeline, /setSprintFocus/);
@@ -149,6 +161,8 @@ test('P-2: unknown or absent parameters are ignored, not trusted', () => {
     metric: null, bucket: null, policy: null,
     // prd/59: the Delivery subset is route state (`?tab=aging`).
     tab: null,
+    // prd/88 §3: the Timeline strip's fold (`?strip=open|closed`).
+    strip: null,
     // prd/80: titles are on unless the link says `?titles=off`.
     titles: null,
   });

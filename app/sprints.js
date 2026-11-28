@@ -7,11 +7,12 @@
  *     the stories that belong to each (the lens filter);
  *   - `sprintScopeLine` — the one-line disclosure: how many stories the window
  *     committed to a sprint and how many it did not;
- *   - `sprintStrip` — a dense strip under the timeline: one row per sprint with
- *     its own scope, its **done-by-end / done-late / never** breakdown, and its
- *     carry-over counts. A row selects that sprint (`data-sprint-start`/`-end`,
- *     handled by main.js): the window, the story filter, the band highlight and
- *     the URL are one action.
+ *   - `sprintStrip` — a dense strip under the timeline, **windowed to the
+ *     canvas view** (prd/88): one row per sprint inside the timeframe, a
+ *     collapsed header with the window's count and range, and — above 20 rows —
+ *     a density strip of one bar per sprint instead of a wall of cards. A row
+ *     selects that sprint (`data-sprint-start`/`-end`, handled by main.js): the
+ *     window, the story filter, the band highlight and the URL are one action.
  *
  * Everything here is pure so it can be unit-tested without a browser.
  */
@@ -331,78 +332,338 @@ function focusLine(data, focus) {
     <button type="button" class="chip" data-sprint-clear>clear</button></span>`;
 }
 
-/** The sprint strip: one row per sprint, plus the out-of-scope and carry lists. */
+/* ------------------------------------------------------------------------- */
+/* prd/88: the strip is a windowed view of the sprint lens.                   */
+/* ------------------------------------------------------------------------- */
+
+/** More than 8 rows and the block starts collapsed (prd/88 §3). */
+export const SPRINT_STRIP_COLLAPSE_ROWS = 8;
+/** More than 20 windowed sprints and one card per sprint is a wall (§4). */
+export const SPRINT_STRIP_DENSITY_ROWS = 20;
+
+/** The minimum and maximum bar height of the density strip, in pixels. */
+const BAR_MIN = 6;
+const BAR_MAX = 28;
+
+/**
+ * The visible window in milliseconds, from `{from, to}` or the canvas'
+ * `{start, end}`. A missing bound is unbounded (prd/88 §2); a window with both
+ * bounds absent means "no window" and the whole store is listed.
+ */
+export function sprintWindow(win) {
+  if (!win) return { from: null, to: null };
+  const from = Number.isFinite(win.from) ? win.from
+    : Number.isFinite(win.start) ? win.start : null;
+  const to = Number.isFinite(win.to) ? win.to
+    : Number.isFinite(win.end) ? win.end : null;
+  return { from, to };
+}
+
+/** A sprint's measured band in ms, and whether the store actually knows it. */
+function sprintBand(sprint) {
+  const start = Date.parse(sprint && sprint.band_start);
+  const end = Date.parse(sprint && sprint.band_end);
+  const known = Boolean(sprint) && sprint.dates_known !== false
+    && Number.isFinite(start) && Number.isFinite(end);
+  return {
+    start: Number.isFinite(start) ? start : null,
+    end: Number.isFinite(end) ? end : null,
+    known,
+  };
+}
+
+function inWindow(band, { from, to }) {
+  if (!band.known) return true;          // unknown dates never hide a sprint
+  if (from != null && band.end != null && band.end < from) return false;
+  if (to != null && band.start != null && band.start > to) return false;
+  return true;
+}
+
+/** Is this sprint in the current scope? `scopeKeys` is the set of story keys
+ * the scope's events touch; without it every sprint is in scope. A sprint with
+ * no stories is never dismissed as "out of scope" — it is simply empty. */
+export function sprintInScope(sprint, scopeKeys) {
+  if (!scopeKeys) return true;
+  const keys = (sprint && sprint.stories) || [];
+  if (!keys.length) return true;
+  return keys.some((key) => scopeKeys.has(String(key)));
+}
+
+/** The delivery-share colour class of a bar (the existing semantic palette). */
+export function sprintShareClass(share, target = 0.8) {
+  if (share == null || !Number.isFinite(Number(share))) return 'unmeasured';
+  const value = Number(share);
+  if (value >= target) return 'healthy';
+  // a rounded floor, so a share exactly 20 points below target is not pushed
+  // to "critical" by floating point (0.8 − 0.2 === 0.6000000000000001).
+  const floor = Math.round((target - 0.2) * 100) / 100;
+  if (value >= floor) return 'warning';
+  return 'critical';
+}
+
+function shareOf(sprint) {
+  if (sprint.done_share != null && Number.isFinite(Number(sprint.done_share))) {
+    return Number(sprint.done_share);
+  }
+  const total = sprint.story_count || 0;
+  const done = sprint.done_by_end ?? sprint.done;
+  if (!total || done == null) return null;
+  return done / total;
+}
+
+/** One sprint card, as the strip has always drawn it (prd/37, prd/55). */
+function sprintCard(sprint, { focus = null, scopeKeys = null, outside = false } = {}) {
+  const start = Date.parse(sprint.band_start);
+  const end = Date.parse(sprint.band_end);
+  // prd/63 F24: an active sprint's band ends at the snapshot, but the plan
+  // ends later. Say both, so the strip's `8 Oct → 18 Nov` cannot be read as
+  // contradicting the ticket page's "plan ends 27 Nov".
+  const windowText = sprint.open && sprint.planned_end
+    ? `${windowLabel(sprint)} · plan ${sprint.planned_end}`
+    : windowLabel(sprint);
+  const plan = sprint.open && sprint.planned_end
+    ? `<span class="sprint-plan" title="the band ends at the snapshot; the plan ends on ${esc(sprint.planned_end)}">snapshot band · plan ${esc(sprint.planned_end)}</span>`
+    : '';
+  const state = sprintStateLabel(sprint);
+  const planned = sprint.planned_days ?? sprint.plannedDays;
+  const outlier = Boolean(sprint.length_outlier ?? sprint.lengthOutlier);
+  const days = outlier && planned != null
+    ? `${planned} calendar days planned · outlier`
+    : (sprint.days == null ? '' : `${sprint.days} calendar days`);
+  const selected = focus != null && String(focus) === String(sprint.sprint_id);
+  const late = sprint.done_late || 0;
+  const never = sprint.never_done || 0;
+  const unmerged = sprint.unmerged || 0;
+  const added = sprint.added_after_start || 0;
+  const adopted = sprint.adopted == null ? added : sprint.adopted;
+  const committed = sprint.committed == null ? null : sprint.committed;
+  // prd/88 §2: the sprint exists in this timeframe; the scope excludes it. It
+  // is dimmed and says why, never hidden.
+  const inScope = sprintInScope(sprint, scopeKeys);
+  return `<button type="button" class="sprint-row${sprint.open ? ' open' : ''}${selected ? ' selected' : ''}${inScope ? '' : ' out-of-scope'}${outside ? ' outside-window' : ''}"
+      data-sprint-id="${esc(sprint.sprint_id)}"
+      data-sprint-row="${esc(sprint.sprint_id)}"
+      data-sprint-start="${Number.isFinite(start) ? start : ''}"
+      data-sprint-end="${Number.isFinite(end) ? end : ''}"
+      aria-pressed="${selected}"
+      title="select sprint ${esc(sprintLabel(sprint))} (${esc(windowText)}): ${esc(sprintOutcomeLine(sprint))}">
+    <span class="sprint-id mono">${esc(sprintLabel(sprint))}</span>
+    <span class="sprint-state">${esc(state)}</span>
+    <span class="sprint-window mono">${esc(windowText)}</span>
+    <span class="sprint-days num muted">${esc(days)}</span>
+    ${outlier ? `<span class="sprint-length-flag" title="${esc(sprint.length_note || 'a sprint whose planned length is an outlier')}">length outlier</span>` : ''}
+    <span class="sprint-scope-count num">${sprint.story_count || 0} stor${(sprint.story_count || 0) === 1 ? 'y' : 'ies'} · ${sprint.points || 0} pts${
+      committed != null ? ` · <span class="sprint-committed" title="stories in the sprint when it started — the commitment it was planned with">${committed} committed at start</span>` : ''}${
+      adopted ? ` · <span class="sprint-added" title="stories added after the sprint's start — adopted scope, not the plan it was committed to">${adopted} adopted</span>` : ''}</span>
+    <span class="sprint-done num" title="done by this sprint's close — not done by today; the points are its own delivered share">${
+      sprint.done_by_end ?? sprint.done ?? 0} of ${sprint.story_count || 0} by end${
+      sprint.done_points ? ` · ${sprint.done_points} pts` : ''}</span>
+    ${sprint.window_done != null ? `<span class="sprint-velocity num"
+      data-sprint-velocity="${esc(sprint.window_done)}"
+      title="every story that reached done inside this sprint's dates — the team's velocity for the window, including carry-overs nobody re-committed">${sprint.window_done} finished in the window${
+        sprint.window_points ? ` · ${sprint.window_points} pts` : ''}${
+        sprint.window_carry_in ? ` (${sprint.window_carry_in} carried in)` : ''}</span>` : ''}
+    ${late ? `<span class="sprint-late num" title="reached done after the sprint's close">${late} late</span>` : ''}
+    ${unmerged ? `<span class="sprint-unmerged num" title="Done in Jira while a PR the story names never merged — the code is not delivered">${unmerged} unmerged</span>` : ''}
+    ${never ? `<span class="sprint-never num muted" title="not done at the snapshot">${never} open</span>` : ''}
+    ${carryCell(sprint)}
+    ${inScope ? '' : '<span class="sprint-dim-reason" title="no story in this sprint is in the current scope">out of scope</span>'}
+    ${outside ? '<span class="sprint-outside" title="the selected sprint is outside this timeframe; it stays visible so the lens on the canvas is explained">‹outside the window›</span>' : ''}
+    ${plan}
+  </button>`;
+}
+
+/** `‹ S343 earlier` / `later S354 ›`: the sprint just outside each edge, with
+ * the existing lens click behaviour (select that sprint). */
+function edgeAnchor(sprint, side) {
+  const start = Date.parse(sprint.band_start);
+  const end = Date.parse(sprint.band_end);
+  const earlier = side === 'earlier';
+  return `<button type="button" class="sprint-edge ${side}"
+      data-sprint-edge="${side}"
+      data-sprint-id="${esc(sprint.sprint_id)}"
+      data-sprint-start="${Number.isFinite(start) ? start : ''}"
+      data-sprint-end="${Number.isFinite(end) ? end : ''}"
+      aria-pressed="false"
+      title="select sprint ${esc(sprintLabel(sprint))} (${esc(windowLabel(sprint))}): ${esc(sprintOutcomeLine(sprint))}">
+    ${earlier ? '<span aria-hidden="true">‹</span> ' : ''}<span class="sprint-id mono">${esc(sprintLabel(sprint))}</span> ${earlier ? 'earlier' : 'later'
+    }${earlier ? '' : ' <span aria-hidden="true">›</span>'}
+  </button>`;
+}
+
+/** The one-bar-per-sprint density strip (prd/88 §4). */
+function densityStrip(rows, { focus = null, scopeKeys = null, delivery = {} } = {}) {
+  const target = Number.isFinite(Number(delivery.target_share))
+    ? Number(delivery.target_share) : 0.8;
+  const maxCount = Math.max(1, ...rows.map((row) => row.sprint.story_count || 0));
+  const bars = rows.map(({ sprint }) => {
+    const count = sprint.story_count || 0;
+    const adopted = sprint.adopted == null
+      ? (sprint.added_after_start || 0) : sprint.adopted;
+    const done = sprint.done_by_end ?? sprint.done ?? 0;
+    const selected = focus != null && String(focus) === String(sprint.sprint_id);
+    const inScope = sprintInScope(sprint, scopeKeys);
+    const start = Date.parse(sprint.band_start);
+    const end = Date.parse(sprint.band_end);
+    const height = Math.round(BAR_MIN + (BAR_MAX - BAR_MIN) * (count / maxCount));
+    const label = `${sprintLabel(sprint)} · ${done}/${count} done${adopted ? ` · ${adopted} adopted` : ''}`;
+    return `<button type="button" class="sprint-bar ${sprintShareClass(shareOf(sprint), target)}${selected ? ' selected' : ''}${inScope ? '' : ' out-of-scope'}"
+        data-sprint-bar="${esc(sprint.sprint_id)}"
+        data-sprint-id="${esc(sprint.sprint_id)}"
+        data-sprint-start="${Number.isFinite(start) ? start : ''}"
+        data-sprint-end="${Number.isFinite(end) ? end : ''}"
+        style="height:${height}px"
+        aria-pressed="${selected}"
+        aria-label="${esc(label)}"
+        title="${esc(label)}"><span class="sprint-bar-label">${esc(label)}</span></button>`;
+  }).join('');
+  return `<div class="sprint-density" role="group" aria-label="sprints in this window">
+    <span class="sprint-density-key muted">one bar per sprint · height = stories · colour = done share</span>
+    <div class="sprint-density-bars">${bars}</div>
+  </div>`;
+}
+
+/** The always-listed sprints whose band the store does not know (prd/88 §6):
+ * one compact edge group, every sprint still a named, selectable row. */
+function unknownDates(sprints, { focus = null, scopeKeys = null } = {}) {
+  if (!sprints.length) return '';
+  const chips = sprints.map((sprint) => {
+    const selected = focus != null && String(focus) === String(sprint.sprint_id);
+    const inScope = sprintInScope(sprint, scopeKeys);
+    const stories = sprint.story_count || 0;
+    const label = `${sprintLabel(sprint)} · dates unknown · ${stories} stor${stories === 1 ? 'y' : 'ies'}`;
+    return `<button type="button" class="sprint-unknown-chip${selected ? ' selected' : ''}${inScope ? '' : ' out-of-scope'}"
+        data-sprint-id="${esc(sprint.sprint_id)}"
+        data-sprint-start=""
+        data-sprint-end=""
+        aria-pressed="${selected}"
+        aria-label="${esc(label)}"
+        title="select sprint ${esc(label)}: ${esc(sprintOutcomeLine(sprint))}"><span class="mono">${esc(sprintLabel(sprint))}</span>${
+        stories ? ` <span class="muted num">${stories}</span>` : ''}</button>`;
+  }).join('');
+  return `<div class="sprint-unknown" role="group" aria-label="${sprints.length} sprint${sprints.length === 1 ? '' : 's'} with unknown dates">
+    <span class="sprint-unknown-title muted">dates unknown</span>
+    ${chips}
+  </div>`;
+}
+
+/** The strip: windowed rows (or the density strip), an edge anchor each side,
+ * the unknown-date group, and a collapsible header (prd/88). */
 export function sprintStrip(data, { base = '', focus = null, forecast = null,
-  forecastTarget = null } = {}) {
+  forecastTarget = null, window: win = null, strip = null,
+  scopeKeys = null } = {}) {
   if (!data || !data.available) return '';
   // prd/60: the forecast card answers the page's question first ("Will we land
   // what we committed?"); the sprint strip below is the same lens, item by item.
   // A store with no sprint layer (or a failed forecast fetch) draws no card
   // rather than a permanent "reading…" panel.
   const card = forecast ? forecastCard(forecast, { target: forecastTarget, base }) : '';
-  const sprints = data.sprints || [];
-  const rows = sprints.map((sprint) => {
-    const start = Date.parse(sprint.band_start);
-    const end = Date.parse(sprint.band_end);
-    // prd/63 F24: an active sprint's band ends at the snapshot, but the plan
-    // ends later. Say both, so the strip's `8 Oct → 18 Nov` cannot be read as
-    // contradicting the ticket page's "plan ends 27 Nov".
-    const windowText = sprint.open && sprint.planned_end
-      ? `${windowLabel(sprint)} · plan ${sprint.planned_end}`
-      : windowLabel(sprint);
-    const plan = sprint.open && sprint.planned_end
-      ? `<span class="sprint-plan" title="the band ends at the snapshot; the plan ends on ${esc(sprint.planned_end)}">snapshot band · plan ${esc(sprint.planned_end)}</span>`
-      : '';
-    const state = sprintStateLabel(sprint);
-    const planned = sprint.planned_days ?? sprint.plannedDays;
-    const outlier = Boolean(sprint.length_outlier ?? sprint.lengthOutlier);
-    const days = outlier && planned != null
-      ? `${planned} calendar days planned · outlier`
-      : (sprint.days == null ? '' : `${sprint.days} calendar days`);
-    const selected = focus != null && String(focus) === String(sprint.sprint_id);
-    const late = sprint.done_late || 0;
-    const never = sprint.never_done || 0;
-    const unmerged = sprint.unmerged || 0;
-    const added = sprint.added_after_start || 0;
-    const adopted = sprint.adopted == null ? added : sprint.adopted;
-    const committed = sprint.committed == null ? null : sprint.committed;
-    return `<button type="button" class="sprint-row${sprint.open ? ' open' : ''}${selected ? ' selected' : ''}"
-        data-sprint-id="${esc(sprint.sprint_id)}"
-        data-sprint-start="${Number.isFinite(start) ? start : ''}"
-        data-sprint-end="${Number.isFinite(end) ? end : ''}"
-        aria-pressed="${selected}"
-        title="select sprint ${esc(sprintLabel(sprint))} (${esc(windowText)}): ${esc(sprintOutcomeLine(sprint))}">
-      <span class="sprint-id mono">${esc(sprintLabel(sprint))}</span>
-      <span class="sprint-state">${esc(state)}</span>
-      <span class="sprint-window mono">${esc(windowText)}</span>
-      <span class="sprint-days num muted">${esc(days)}</span>
-      ${outlier ? `<span class="sprint-length-flag" title="${esc(sprint.length_note || 'a sprint whose planned length is an outlier')}">length outlier</span>` : ''}
-      <span class="sprint-scope-count num">${sprint.story_count || 0} stor${(sprint.story_count || 0) === 1 ? 'y' : 'ies'} · ${sprint.points || 0} pts${
-        committed != null ? ` · <span class="sprint-committed" title="stories in the sprint when it started — the commitment it was planned with">${committed} committed at start</span>` : ''}${
-        adopted ? ` · <span class="sprint-added" title="stories added after the sprint's start — adopted scope, not the plan it was committed to">${adopted} adopted</span>` : ''}</span>
-      <span class="sprint-done num" title="done by this sprint's close — not done by today; the points are its own delivered share">${
-        sprint.done_by_end ?? sprint.done ?? 0} of ${sprint.story_count || 0} by end${
-        sprint.done_points ? ` · ${sprint.done_points} pts` : ''}</span>
-      ${sprint.window_done != null ? `<span class="sprint-velocity num"
-        data-sprint-velocity="${esc(sprint.window_done)}"
-        title="every story that reached done inside this sprint's dates — the team's velocity for the window, including carry-overs nobody re-committed">${sprint.window_done} finished in the window${
-          sprint.window_points ? ` · ${sprint.window_points} pts` : ''}${
-          sprint.window_carry_in ? ` (${sprint.window_carry_in} carried in)` : ''}</span>` : ''}
-      ${late ? `<span class="sprint-late num" title="reached done after the sprint's close">${late} late</span>` : ''}
-      ${unmerged ? `<span class="sprint-unmerged num" title="Done in Jira while a PR the story names never merged — the code is not delivered">${unmerged} unmerged</span>` : ''}
-      ${never ? `<span class="sprint-never num muted" title="not done at the snapshot">${never} open</span>` : ''}
-      ${carryCell(sprint)}
-      ${plan}
-    </button>`;
-  }).join('');
+  const sprints = (data.sprints || []).filter((sprint) => sprint && sprint.sprint_id != null);
+  if (!sprints.length) return card;
+  const span = sprintWindow(win);
+  const hasWindow = span.from != null || span.to != null;
+  const activeId = data.active == null ? null : String(data.active);
+  const focusId = focus == null ? null : String(focus);
+
+  const entries = sprints.map((sprint, order) => {
+    const band = sprintBand(sprint);
+    const isActive = activeId != null && String(sprint.sprint_id) === activeId;
+    const isFocus = focusId != null && String(sprint.sprint_id) === focusId;
+    return {
+      sprint, band, order, isActive, isFocus,
+      inWindow: !hasWindow || inWindow(band, span),
+    };
+  });
+
+  const rows = hasWindow
+    ? entries.filter((entry) => entry.band.known && entry.inWindow)
+    : entries;                                             // no window: the full list
+  // prd/88 §2: a lens that is on screen must be explained on screen.
+  const outside = hasWindow
+    ? entries.filter((entry) => !entry.inWindow && (entry.isActive || entry.isFocus))
+    : [];
+  const dropped = hasWindow
+    ? entries.filter((entry) => !entry.inWindow && !entry.isActive && !entry.isFocus)
+    : [];
+  // prd/88 §6: an unknown date must never hide a sprint. With a window they
+  // are a compact edge group (every id still named and selectable); without
+  // one they are ordinary rows, exactly as before.
+  const unknown = hasWindow
+    ? entries.filter((entry) => !entry.band.known)
+    : [];
+  const listed = [...rows, ...outside];
+
+  // The edge anchors: the nearest sprint before / after the window.
+  const earliest = dropped.filter((entry) => span.from != null
+    && entry.band.end != null && entry.band.end < span.from)
+    .sort((a, b) => b.band.end - a.band.end)[0];
+  const latest = dropped.filter((entry) => span.to != null
+    && entry.band.start != null && entry.band.start > span.to)
+    .sort((a, b) => a.band.start - b.band.start)[0];
+
+  // prd/88 §4: > 20 windowed sprints is a density strip, not a wall.
+  const density = rows.length > SPRINT_STRIP_DENSITY_ROWS;
+  const byId = new Map(sprints.map((sprint) => [String(sprint.sprint_id), sprint]));
+  let body = '';
+  if (density) {
+    // at most three expanded cards: the active, the lens, and (never both) the
+    // selected one — the wall cannot come back.
+    const expanded = [];
+    for (const id of [activeId, focusId]) {
+      if (id != null && !expanded.includes(id) && byId.has(id)) expanded.push(id);
+    }
+    const cards = expanded.slice(0, 3).map((id) => {
+      const entry = entries.find((row) => String(row.sprint.sprint_id) === id);
+      return sprintCard(byId.get(id), {
+        focus, scopeKeys, outside: Boolean(entry && hasWindow && !entry.inWindow),
+      });
+    }).join('');
+    body = `${densityStrip(rows, { focus, scopeKeys, delivery: data.delivery })}
+      <div class="sprint-rows sprint-rows-compact">${cards}</div>`;
+  } else {
+    body = `<div class="sprint-rows">${listed.map((entry) => sprintCard(entry.sprint, {
+      focus, scopeKeys, outside: Boolean(hasWindow && !entry.inWindow),
+    })).join('')}</div>`;
+  }
+  const unknownMarkup = unknownDates(unknown.map((entry) => entry.sprint), { focus, scopeKeys });
+
+  // prd/88 §3: the header states the window's count and range; the scope line
+  // stays outside the collapse so a collapsed block never hides the disclosure.
+  const dated = rows.map((entry) => entry.sprint);
+  const range = dated.length
+    ? (dated.length > 1
+      ? `${sprintLabel(dated[0])}–${sprintLabel(dated[dated.length - 1])}`
+      : sprintLabel(dated[0]))
+    : '';
+  const titleBits = [
+    hasWindow ? 'Sprints in this window' : 'Sprints',
+    String(rows.length),
+    range,
+    unknown.length ? `${unknown.length} with dates unknown` : '',
+    outside.length ? `${outside.length} outside the window` : '',
+  ].filter((bit) => bit !== '');
+  const title = titleBits.join(' · ');
+
+  // prd/88 §3: collapsed by default above 8 rendered rows; an explicit choice
+  // (a preference, or `?strip=`) always wins.
+  const explicit = strip === true || strip === 'open' ? true
+    : strip === false || strip === 'closed' ? false : null;
+  const open = explicit == null ? listed.length <= SPRINT_STRIP_COLLAPSE_ROWS : explicit;
+
   const delivery = data.delivery || {};
   const onTime = delivery.measured_sprints
     ? `<span class="sprint-ontime" title="done by end ÷ committed, per closed sprint; target ${Math.round((delivery.target_share || 0) * 100)} %">${
       delivery.on_time_sprints || 0}/${delivery.measured_sprints} sprints on time</span>`
     : '';
-  return `${card}<div class="sprint-strip" role="group" aria-label="sprints">
+  return `${card}<div class="sprint-strip" role="group" aria-label="sprints"
+      data-strip-from="${span.from == null ? '' : span.from}"
+      data-strip-to="${span.to == null ? '' : span.to}">
     <div class="sprint-strip-head">
-      <span class="sprint-strip-title">sprints</span>
+      <button type="button" class="sprint-strip-toggle" data-strip-toggle
+        aria-expanded="${open}" aria-controls="sprint-strip-body">
+        <span class="sprint-strip-chevron" aria-hidden="true">${open ? '▾' : '▸'}</span>
+        <span class="sprint-strip-title">${esc(title)}</span>
+      </button>
       <span class="sprint-scope-line">${esc(sprintScopeLine(data))}</span>
       ${onTime}
       ${(data.carry_over && data.carry_over.count)
@@ -412,7 +673,12 @@ export function sprintStrip(data, { base = '', focus = null, forecast = null,
       <span class="hint">click a sprint to filter the timeline to it</span>
     </div>
     ${focus != null ? focusLine(data, focus) : ''}
-    <div class="sprint-rows">${rows}</div>
+    <div class="sprint-strip-body" id="sprint-strip-body"${open ? '' : ' hidden'}>
+      ${earliest ? edgeAnchor(earliest.sprint, 'earlier') : ''}
+      ${body}
+      ${latest ? edgeAnchor(latest.sprint, 'later') : ''}
+      ${unknownMarkup}
+    </div>
     ${atRiskMarkup(data, { base })}
     ${carriedOver(data, base)}
     ${outOfScope(data, base)}

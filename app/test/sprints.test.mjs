@@ -246,3 +246,206 @@ test('the at-risk table rides the sprint strip', () => {
   assert.match(html, /href="http:\/\/x\/#ticket\/DEL-176"/);
   assert.match(html, /stuck on FrMo/);
 });
+
+/* ------------------------------------------------------------------------- */
+/* prd/88: the strip is a windowed, collapsible view with a density level.    */
+/* ------------------------------------------------------------------------- */
+const DAY = 86400000;
+const BASE = Date.parse('2026-01-05T09:00:00Z');
+
+/** A store of consecutive closed sprints, five days each, seven apart. */
+function chain(n, { active = null, overrides = () => ({}) } = {}) {
+  const sprints = Array.from({ length: n }, (_, i) => ({
+    sprint_id: i + 1,
+    sprint_no: i + 1,
+    state: 'closed',
+    open: false,
+    closed: true,
+    band_start: new Date(BASE + i * 7 * DAY).toISOString(),
+    band_end: new Date(BASE + i * 7 * DAY + 5 * DAY).toISOString(),
+    story_count: 5 + (i % 5),
+    points: 10,
+    done_by_end: 3,
+    done_late: 1,
+    never_done: 1,
+    done_share: 0.6,
+    adopted: 2,
+    stories: [`DEMO-${i + 1}`],
+    ...overrides(i),
+  }));
+  return {
+    available: true,
+    count: n,
+    active,
+    sprints,
+    scope: { stories: n, in_sprint: n, out_of_sprint: 0, unplanned: [] },
+    carry_over: { count: 0, rows: [] },
+    delivery: {},
+    rows: [],
+  };
+}
+
+/** The window that contains every sprint of `chain(n)`. */
+function fullWindow(n) {
+  return { from: BASE - DAY, to: BASE + n * 7 * DAY + DAY };
+}
+
+test('prd/88 §2: a sprint outside the window is absent, one straddling stays', () => {
+  const data = payload({ active: null });
+  // sprint 2 (11 Sep → 7 Oct) alone; 1 ends before, 3 starts after
+  const around = {
+    from: Date.parse('2026-09-12T00:00:00Z'),
+    to: Date.parse('2026-10-06T00:00:00Z'),
+  };
+  const html = sprintStrip(data, { window: around });
+  assert.match(html, /data-sprint-row="2"/);
+  assert.doesNotMatch(html, /data-sprint-row="1"/);
+  assert.doesNotMatch(html, /data-sprint-row="3"/);
+  // the window edge still says the dataset continues on both sides
+  assert.match(html, /data-sprint-edge="earlier"/);
+  assert.match(html, /S1<\/span> earlier/);
+  assert.match(html, /data-sprint-edge="later"/);
+  assert.match(html, /S3<\/span> later/);
+  // a sprint that straddles an edge is inside the window
+  const straddle = {
+    from: Date.parse('2026-09-09T00:00:00Z'),
+    to: Date.parse('2026-09-12T00:00:00Z'),
+  };
+  const both = sprintStrip(data, { window: straddle });
+  assert.match(both, /data-sprint-row="1"/);
+  assert.match(both, /data-sprint-row="2"/);
+  assert.doesNotMatch(both, /data-sprint-row="3"/);
+});
+
+test('prd/88 §2: the active and the focused sprint are always present', () => {
+  const data = payload();
+  // the active sprint (3, 8 Oct → 17 Nov) is outside a September window
+  const html = sprintStrip(data, {
+    window: { from: Date.parse('2026-09-01T00:00:00Z'), to: Date.parse('2026-09-30T00:00:00Z') },
+  });
+  assert.match(html, /data-sprint-row="3"/);
+  assert.match(html, /outside the window/);
+  // the focused sprint (1) is outside an October window and still explained
+  const focused = sprintStrip(data, {
+    focus: 1,
+    window: { from: Date.parse('2026-10-09T00:00:00Z'), to: Date.parse('2026-10-20T00:00:00Z') },
+  });
+  assert.match(focused, /data-sprint-row="1"/);
+  assert.match(focused, /S1 lens/);
+  assert.match(focused, /outside the window/);
+  // both are still only one row each, never a duplicate
+  assert.equal((focused.match(/data-sprint-row="1"/g) || []).length, 1);
+});
+
+test('prd/88 §6: a dateless sprint is always listed, at the window edge', () => {
+  const data = payload({
+    active: null,
+    sprints: [
+      ...payload().sprints,
+      {
+        sprint_id: 9, state: null, open: false, dates_known: false,
+        band_start: null, band_end: null, story_count: 2,
+        stories: ['DEL-900'], points: 5,
+      },
+    ],
+  });
+  const html = sprintStrip(data, {
+    window: { from: Date.parse('2026-09-12T00:00:00Z'), to: Date.parse('2026-10-06T00:00:00Z') },
+  });
+  // the window hides sprints 1 and 3, but never the dateless 9
+  assert.doesNotMatch(html, /data-sprint-row="1"/);
+  assert.match(html, /data-sprint-id="9"/);
+  assert.match(html, /dates unknown/);
+  assert.doesNotMatch(html, /NaN/);
+  assert.doesNotMatch(html, /undefined →/);
+});
+
+test('prd/88 §2: an out-of-scope sprint is dimmed with its reason, not hidden', () => {
+  const data = payload({ active: null });
+  const html = sprintStrip(data, {
+    window: { from: Date.parse('2026-09-12T00:00:00Z'), to: Date.parse('2026-10-06T00:00:00Z') },
+    scopeKeys: new Set(['DEL-999']),
+  });
+  assert.match(html, /data-sprint-row="2"/);
+  assert.match(html, /class="sprint-row[^"]*out-of-scope/);
+  assert.match(html, /out of scope/);
+  // in scope: no dim mark on the row
+  const inScope = sprintStrip(data, {
+    window: { from: Date.parse('2026-09-12T00:00:00Z'), to: Date.parse('2026-10-06T00:00:00Z') },
+    scopeKeys: new Set(['DEL-110']),
+  });
+  assert.doesNotMatch(inScope, /sprint-dim-reason/);
+});
+
+test('prd/88 §4: 20 windowed sprints are cards, 21 are one density strip', () => {
+  const cards = sprintStrip(chain(20), { window: fullWindow(20) });
+  assert.doesNotMatch(cards, /class="sprint-density"/);
+  assert.equal((cards.match(/data-sprint-row=/g) || []).length, 20);
+
+  const dense = sprintStrip(chain(21, { active: 21 }), { window: fullWindow(21) });
+  assert.match(dense, /class="sprint-density"/);
+  assert.equal((dense.match(/data-sprint-bar=/g) || []).length, 21);
+  // at most three expanded cards: active + focus + the selected one
+  assert.ok((dense.match(/data-sprint-row=/g) || []).length <= 3);
+  // a bar names its sprint and the numbers the label promises
+  assert.match(dense, /aria-label="S21 · 3\/\d+ done · 2 adopted"/);
+  assert.match(dense, /sprint-bar warning/);
+  // the density strip never re-creates the wall
+  assert.doesNotMatch(dense, /data-sprint-row="1"/);
+});
+
+test('prd/88 §4: the expanded cards inside the density strip cap at three', () => {
+  const data = chain(25, { active: 1 });
+  const html = sprintStrip(data, { window: fullWindow(25), focus: 2 });
+  const cards = html.match(/data-sprint-row=/g) || [];
+  assert.ok(cards.length <= 3, `got ${cards.length} cards`);
+  assert.equal((html.match(/data-sprint-bar=/g) || []).length, 25);
+  assert.match(html, /data-sprint-row="1"/);
+  assert.match(html, /data-sprint-row="2"/);
+});
+
+test('prd/88 §3: the strip collapses above 8 rows unless told otherwise', () => {
+  const eight = sprintStrip(chain(8), { window: fullWindow(8) });
+  assert.match(eight, /aria-expanded="true"/);
+  assert.doesNotMatch(eight, /sprint-strip-body hidden/);
+  const nine = sprintStrip(chain(9), { window: fullWindow(9) });
+  assert.match(nine, /aria-expanded="false"/);
+  assert.match(nine, /id="sprint-strip-body" hidden/);
+  // the scope line and the header stay outside the fold
+  assert.match(nine, /sprint-scope-line/);
+  // an explicit choice — the preference or ?strip= — always wins
+  assert.match(sprintStrip(chain(9), { window: fullWindow(9), strip: 'open' }), /aria-expanded="true"/);
+  assert.match(sprintStrip(chain(2), { window: fullWindow(2), strip: 'closed' }), /aria-expanded="false"/);
+  assert.match(sprintStrip(chain(2), { window: fullWindow(2), strip: true }), /aria-expanded="true"/);
+});
+
+test('prd/88 §3: the header states the windowed count and range', () => {
+  const html = sprintStrip(chain(6), { window: fullWindow(6) });
+  assert.match(html, /Sprints in this window · 6 · S1–S6/);
+  assert.match(html, /data-strip-toggle/);
+  assert.doesNotMatch(html, /<details/);
+});
+
+test('prd/88 §6: empty, dateless and empty windows never throw or print NaN', () => {
+  const empty = sprintStrip({ available: true, sprints: [] });
+  assert.equal(empty, '');
+  const dateless = sprintStrip({
+    available: true,
+    active: null,
+    sprints: [{ sprint_id: 7, dates_known: false, band_start: null, band_end: null, stories: [] }],
+    scope: {},
+    carry_over: {},
+  }, { window: { from: BASE, to: BASE + DAY } });
+  assert.doesNotMatch(dateless, /NaN|undefined/);
+  assert.match(dateless, /data-sprint-id="7"/);
+  // a window with zero intersections: both edge anchors and the active sprint
+  const noHits = sprintStrip(payload(), {
+    window: { from: Date.parse('2027-01-01T00:00:00Z'), to: Date.parse('2027-02-01T00:00:00Z') },
+  });
+  assert.match(noHits, /data-sprint-edge="earlier"/);
+  assert.match(noHits, /S2<\/span> earlier/);
+  assert.doesNotMatch(noHits, /data-sprint-edge="later"/);
+  assert.match(noHits, /data-sprint-row="3"/);
+  assert.match(noHits, /outside the window/);
+  assert.doesNotMatch(noHits, /NaN|undefined/);
+});

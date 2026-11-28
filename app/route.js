@@ -44,6 +44,9 @@ export const ROUTE_THEMES = THEMES;
 /** prd/59: the Delivery subsets a `?tab=` link can name. */
 export const ROUTE_TABS = ['blocked', 'oldest', 'aging', 'all'];
 
+/** prd/88 §3: the Timeline sprint strip's collapse is shareable. */
+export const ROUTE_STRIP = ['open', 'closed'];
+
 export const TITLE_SUFFIX = ' — megaspeed';
 export const FALLBACK_TITLE = 'megaspeed';
 
@@ -88,6 +91,7 @@ export function serializeRoute({
   tenant = null, view = null, ticket = null, timeframe = null, scope = null,
   sprint = null, from = null, to = null, theme = null, titles = null,
   trendMetric = null, trendBucket = null, policy = null, tab = null,
+  strip = null,
 } = {}) {
   const params = new URLSearchParams();
   if (tenant) params.set('tenant', String(tenant));
@@ -95,6 +99,9 @@ export function serializeRoute({
   // prd/59: the Delivery subset; only a known id is written so a stale state
   // cannot mint a link this build does not understand.
   if (tab && ROUTE_TABS.includes(String(tab))) params.set('tab', String(tab));
+  // prd/88 §3: the collapse of the Timeline sprint strip, so a shared link
+  // shows the same page; only the two known states are written.
+  if (strip && ROUTE_STRIP.includes(String(strip))) params.set('strip', String(strip));
   if (timeframe) params.set('tf', String(timeframe));
   // prd/63 F30: the Trend tab pair is view state, not a session-local setting;
   // a shared link opens the same metric and granularity.
@@ -161,6 +168,10 @@ export function parseRoute(search = '', hash = '') {
     // (the default tab shows) rather than trusted into a broken view.
     tab: ROUTE_TABS.includes(params.get('tab') || '')
       ? params.get('tab') : null,
+    // prd/88 §3: `?strip=closed` is a deliberate, shareable fold; an unknown
+    // value means "no opinion" (the row count decides).
+    strip: ROUTE_STRIP.includes(params.get('strip') || '')
+      ? params.get('strip') : null,
     // prd/63 F30: unknown values are ignored (the default tab shows), never
     // trusted into a broken request.
     metric: ROUTE_TREND_METRICS.includes(params.get('metric') || '')

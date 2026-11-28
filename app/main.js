@@ -199,6 +199,11 @@ const state = {
   // persisted "show all rules" toggle that restores the full list.
   verdict: null,
   showAllRules: false,
+  // prd/88 §3: the Timeline sprint strip's fold — `null` means "let the row
+  // count decide"; a boolean is the user's remembered choice. `strip` is the
+  // view on screen (a `?strip=` link can set it without touching the pref).
+  strip: null,
+  stripPref: null,
   // prd/39: the two PR-size distributions the Rules panel draws.
   prSize: null,
   policy: null,
@@ -641,6 +646,10 @@ function routeFields() {
     // prd/37 §4: a selected sprint travels with its measured range, so the lens
     // (filter + band + window) is shareable, not just the window.
     sprint: usesSprint ? state.sprint : null,
+    // prd/88 §3: the strip's fold is view state on the Timeline only, and only
+    // an explicit choice costs characters (null lets the row count decide).
+    strip: state.page === 'timeline' && state.strip != null
+      ? (state.strip ? 'open' : 'closed') : null,
     from: Number.isFinite(sprint.start) ? sprint.start : null,
     to: Number.isFinite(sprint.end) ? sprint.end : null,
     // prd/63 F30: the Trend metric + bucket; prd/63 F21: the lab scenario.
@@ -1343,7 +1352,6 @@ function renderSelection(range) {
 function renderTimelinePage() {
   renderLegend();
   renderPhaseLegend();
-  renderSprintStrip();
   const band = state.sprint != null ? sprintById(state.sprint) : null;
   if (band) {
     // prd/37 §4: the selected sprint filters the lanes and marks the band; its
@@ -1359,12 +1367,45 @@ function renderTimelinePage() {
     // a custom brush/zoom window is the user's window and is left alone (B6).
     applyTimeframeToTimeline();
   }
+  // prd/88: the strip is windowed to the canvas view, so it is rendered *after*
+  // the preset / sprint window has been applied — never one view behind.
+  renderSprintStrip();
   timeline.schedule();
 }
 
 /* prd/26 P6: the sprint strip under the timeline — the sprint view without a
  * second page. Each row sets the timeframe to that sprint's measured band, so
  * "what was in sprint 2" is one click from the bands. */
+/* prd/88: the strip is the same windowed view as the canvas — one definition.
+ * The timeline's own view when it has one (a preset, a brush, a sprint band),
+ * else the preset the timeframe describes from the snapshot. */
+function stripWindow() {
+  const view = timeline.captureView() || state.tfWindow || presetWindow();
+  if (!view) return null;
+  return { from: view.start, to: view.end };
+}
+
+/* prd/88 §2: the story keys the current scope touches. A sprint whose stories
+ * are all outside the scope is dimmed, not hidden (the sprint exists in this
+ * timeframe; the scope excludes it). `null` means "everything in scope". */
+function stripScopeKeys() {
+  if (state.scope.kind === 'all') return null;
+  const keys = new Set();
+  const prs = new Map();
+  for (const object of state.objects || []) {
+    if (object.object_type === 'PR' && object.object_id) prs.set(String(object.object_id), object);
+  }
+  for (const event of scopedEvents()) {
+    for (const id of event.objects || []) {
+      const raw = String(id);
+      if (raw.startsWith('STORY:') || raw.startsWith('TICKET:')) keys.add(ticketKey(raw));
+      const pr = prs.get(raw);
+      for (const key of (pr && pr.ticket_keys) || []) keys.add(String(key));
+    }
+  }
+  return keys;
+}
+
 function renderSprintStrip() {
   const host = $('sprint-strip');
   if (!host) return;
@@ -1372,6 +1413,7 @@ function renderSprintStrip() {
     ? sprintStrip(state.sprints, {
       base: appBase(), focus: state.sprint,
       forecast: state.forecast, forecastTarget: state.forecastTarget,
+      window: stripWindow(), strip: state.strip, scopeKeys: stripScopeKeys(),
     })
     : '';
   host.innerHTML = markup;
@@ -1985,6 +2027,10 @@ async function applyRoute() {
       state.tab = route.tab;
       state.tabPinned = true;
     }
+    // prd/88 §3: `?strip=` is a destination like `?theme=`, not a preference
+    // flip — the stored fold is only rewritten by the header's own toggle.
+    if (route.strip === 'open') state.strip = true;
+    else if (route.strip === 'closed') state.strip = false;
     if (route.metric && route.metric !== state.trendMetric) state.trendMetric = route.metric;
     if (route.bucket && route.bucket !== state.trendBucket) state.trendBucket = route.bucket;
     if (route.policy) {
@@ -4856,6 +4902,19 @@ document.addEventListener('click', async (event) => {
     await copyText(state.ticket ? ticketMarkdown(state.ticket, appBase()) : '');
     return;
   }
+  // prd/88 §3: the sprint strip's header is the fold — a preference (like
+  // density) mirrored as `?strip=`. The scope line and the forecast card stay
+  // outside it, so a folded block hides rows, never the disclosure.
+  const stripToggle = event.target.closest('[data-strip-toggle]');
+  if (stripToggle) {
+    state.strip = stripToggle.getAttribute('aria-expanded') !== 'true';
+    // the header's own toggle *is* the preference (a `?strip=` link is not)
+    state.stripPref = state.strip;
+    renderSprintStrip();
+    saveUI();
+    syncUrl();
+    return;
+  }
   // prd/26 P6: a sprint row (or a band, via the canvas callback) sets the
   // timeframe to that sprint's measured window.
   if (event.target.closest('[data-sprint-clear]')) {
@@ -5258,6 +5317,8 @@ function saveUI() {
       rulesLevel: state.rulesLevel,
       // prd/58: the "show all rules" disclosure state is a preference too.
       showAllRules: state.showAllRules,
+      // prd/88 §3: the Timeline sprint strip's fold is remembered per browser.
+      strip: state.stripPref,
       policyScenario: state.policyScenario,
       // prd/50: the trend tab; prd/57: the benchmark contrast preference.
       trendMetric: state.trendMetric,
@@ -5329,6 +5390,12 @@ function restoreUI() {
     state.rulesLevel = stored.rulesLevel;
   }
   if (typeof stored.showAllRules === 'boolean') state.showAllRules = stored.showAllRules;
+  // prd/88 §3: null (never folded/unfolded by this browser) lets the row count
+  // decide; an explicit boolean survives reloads.
+  if (typeof stored.strip === 'boolean') {
+    state.strip = stored.strip;
+    state.stripPref = stored.strip;
+  }
   if (['flow_efficiency', 'cycle_median', 'on_time', 'wait_hours', 'merged', 'open']
     .includes(stored.trendMetric)) {
     state.trendMetric = stored.trendMetric;
@@ -5409,6 +5476,10 @@ if (initialRoute.tab) {
   state.tab = initialRoute.tab;
   state.tabPinned = true;
 }
+// prd/88 §3: a `?strip=open|closed` link shows the same fold, and wins over
+// the stored preference for this view without rewriting it.
+if (initialRoute.strip === 'open') state.strip = true;
+else if (initialRoute.strip === 'closed') state.strip = false;
 // prd/63 F30/F21: the Trend tab pair and the lab scenario win over storage.
 if (initialRoute.metric) state.trendMetric = initialRoute.metric;
 if (initialRoute.bucket) state.trendBucket = initialRoute.bucket;
@@ -5514,6 +5585,9 @@ load().then(async () => {
   connect();
   // a sprint lens already set its measured window; a preset must not override it
   if (state.sprint == null) applyTimeframeToTimeline();
+  // prd/88: the canvas has only now settled on the timeframe's window, so the
+  // strip is re-windowed to the same one instead of the view it first painted.
+  if (state.page === 'timeline') renderSprintStrip();
 }).finally(() => {
   // the first view is on screen: from here on, a URL change is a real step
   restoringRoute = false;

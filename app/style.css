@@ -841,12 +841,99 @@ button:focus-visible, select:focus-visible, canvas:focus-visible, tr:focus-visib
   display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
   font-size: 11px; color: var(--text-secondary);
 }
-.sprint-strip-title {
-  font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em;
-  color: var(--text-tertiary);
+/* prd/88 §3: the header is the collapse control — a button with a chevron, not
+ * a <details>, because the strip carries links. The scope line stays beside it
+ * and outside the collapsed body, so a folded block never hides the disclosure. */
+.sprint-strip-toggle {
+  display: inline-flex; align-items: baseline; gap: 4px;
+  border: 0; background: transparent; color: var(--text-secondary);
+  padding: 0; margin: 0; font: inherit; font-size: 10.5px;
+  text-transform: uppercase; letter-spacing: .06em; cursor: pointer;
+  border-radius: 3px;
 }
+.sprint-strip-toggle:hover { color: var(--text-primary); }
+.sprint-strip-toggle:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: 2px; }
+.sprint-strip-chevron { color: var(--text-tertiary); width: 9px; }
+.sprint-strip-title { font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; }
 .sprint-scope-line { color: var(--text-primary); }
+.sprint-strip-body[hidden] { display: none; }
 .sprint-rows { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+/* prd/88 §2: the sprint exists in this timeframe; the scope excludes it. */
+.sprint-row.out-of-scope { opacity: .55; }
+.sprint-dim-reason {
+  font-size: 10px; color: var(--text-tertiary); font-style: italic;
+}
+/* prd/88 §2: a lens outside the window is still explained where it is shown. */
+.sprint-row.outside-window { border-style: dashed; }
+.sprint-outside { font-size: 10px; color: var(--warning); }
+/* prd/88 §2: the boundary rows ‹ S343 earlier / later S354 › are the same lens
+ * action as a row, so they look like a row and select the sprint. */
+.sprint-edge {
+  display: inline-flex; align-items: baseline; gap: 4px;
+  margin: 4px 0 0; padding: 2px 8px;
+  border: 1px dashed var(--border-control); border-radius: var(--radius-control);
+  background: transparent; color: var(--text-secondary);
+  font-size: 11px; cursor: pointer;
+}
+.sprint-edge:hover { background: var(--bg-hover); color: var(--text-primary); }
+.sprint-edge:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: 1px; }
+/* prd/88 §4: above 20 windowed sprints the cards become one row of bars —
+ * height = stories, colour = delivery share (the semantic palette). */
+.sprint-density { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
+/* the expanded cards inside a density strip sit below the bars; an opaque
+ * surface keeps a long bar row from showing through the card text */
+.sprint-rows-compact { margin-top: 6px; }
+.sprint-rows-compact .sprint-row { background: var(--bg-surface); }
+.sprint-density-key { font-size: 10px; }
+.sprint-density-bars {
+  display: flex; align-items: flex-end; gap: 3px;
+  min-height: 46px; padding-top: 18px;
+  overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: thin;
+}
+.sprint-bar {
+  position: relative; flex: 0 0 auto; width: 10px; min-height: 6px;
+  padding: 0; border: 0; border-radius: 2px 2px 0 0;
+  background: var(--text-tertiary); opacity: .85; cursor: pointer;
+}
+.sprint-bar.healthy { background: var(--healthy); }
+.sprint-bar.warning { background: var(--warning); }
+.sprint-bar.critical { background: var(--critical); }
+.sprint-bar.unmeasured { background: var(--text-tertiary); }
+.sprint-bar.out-of-scope { opacity: .4; }
+.sprint-bar.selected { outline: 1px solid var(--primary-tint-fg); outline-offset: 1px; opacity: 1; }
+.sprint-bar:hover, .sprint-bar:focus-visible {
+  outline: 1px solid var(--focus-ring); outline-offset: 1px; opacity: 1;
+}
+.sprint-bar-label {
+  display: none; position: absolute; left: 50%; bottom: calc(100% + 4px);
+  transform: translateX(-50%); z-index: 2;
+  padding: 1px 6px; border: 1px solid var(--border-hairline);
+  border-radius: 4px; background: var(--popover-bg); color: var(--text-primary);
+  font-size: 10.5px; white-space: nowrap; pointer-events: none;
+}
+.sprint-bar:hover .sprint-bar-label,
+.sprint-bar:focus-visible .sprint-bar-label { display: block; }
+/* prd/88 §6: a dateless sprint is always listed — a compact edge group, every
+ * id named and selectable, never silently dropped by the window. */
+.sprint-unknown {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px;
+  margin-top: 4px;
+}
+.sprint-unknown-title { font-size: 10px; font-style: italic; }
+.sprint-unknown-chip {
+  display: inline-flex; align-items: baseline; gap: 4px;
+  padding: 1px 6px; border: 1px solid var(--border-hairline);
+  border-radius: 999px; background: transparent;
+  color: var(--text-secondary); font-size: 10.5px; cursor: pointer;
+}
+.sprint-unknown-chip:hover { background: var(--bg-hover); color: var(--text-primary); }
+.sprint-unknown-chip:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: 1px; }
+.sprint-unknown-chip.selected {
+  border-color: var(--primary-tint-fg); background: var(--primary-tint-bg);
+  color: var(--text-primary);
+}
+.sprint-unknown-chip.out-of-scope { opacity: .55; }
 .sprint-row {
   display: inline-flex; align-items: baseline; gap: 8px;
   /* prd/63 V-A9: the window-velocity chip made the single line wider than a
