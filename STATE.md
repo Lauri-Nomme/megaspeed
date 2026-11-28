@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1712** (`tests/`) + **99** (`scrape/tests`) + **723** (node `app/test`) green.
+Tests: **1756** (`tests/`) + **99** (`scrape/tests`) + **746** (node `app/test`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,36 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.28.0 — the sprint surface: a commitment instrument
+
+- **`GET /api/sprint/{id}`** (and `…/active`) in one payload: the sprint, its 41
+  member stories with boundaries/segments/PR summaries, the ranked at-risk rows,
+  the forecast **or its refusal**, carry-over and the 12-sprint history.
+  **18–27 ms warm**; cold once per store version (court 1.2 s + Jira 0.3 s +
+  benchmarks 0.3 s + forecast series 0.9 s).
+- **`?view=sprint`** (defaults to the active sprint, rewrites to its id):
+  head with the clock (`day 10 of 15 · 5 business days left`, and "ran N days vs
+  M planned" when it overruns), KPI in **stories** with points secondary (and
+  the r ≈ −0.05 reason), the **burn-up** with the **adoption staircase**, the
+  scope strip, the **sprint Gantt** on a day axis (grey lead-in before the
+  sprint, hatched future, adopted ticks, done rows collapsed), the risk table
+  grouped by segment with an optional owner grouping, carry-over in/out, and the
+  history strip. Text alternative and `Copy as Markdown` included.
+- **Honesty:** the forecast refusal is printed verbatim ("Throughput is erratic
+  (CV 0.87)…"), never a percentage; `business_days_left` exists only when the
+  tenant has a calendar; on a pre-86 store the owner column is headed
+  **assigned?** and says it is the store's actor, not an assignee.
+- `app/gantt.js` was **extended, not forked**: day-axis ticks (day 1 = the
+  sprint start, not midnight) and four opt-in row markings (`lead_in`,
+  `adopted_at`, `future`, `collapsed`); the epic page's geometry is unchanged.
+- **Reviewed, no defect shipped:** the header briefly read `committed 30` against
+  its own section's 33 — a **stale render** before the restart; a reload shows
+  `33 committed · 8 adopted (20%) = 41`. The `/24`-shaped arithmetic the agent
+  mentioned was checked: the only `86400` uses are week-count arithmetic and
+  calendar-day spans, and business days go through `calendar.working_days` — no
+  conformance rule dodged, no ad-hoc duration string in the UI.
+- 1,756 tests / 426 subtests, 746 node, 99 scrape.
 
 ## v0.27.0 — the epic page: a story Gantt, a now column, and a portfolio
 

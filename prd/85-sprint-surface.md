@@ -1,15 +1,16 @@
 # 85 — The sprint surface: a commitment instrument, not a zoomed timeline
 
-Status: **draft; design for sign-off.** Depends on prd/84 for the shared
-`storyGantt` component.
+Status: **implemented (v0.28.0).** Depends on prd/84 for the shared
+`storyGantt` component (extended, not forked: day-axis ticks plus opt-in row
+markings).
 
 ## Problem
 
 Sprint status exists only as a card list inside Timeline: **134 cards, 5,691 px**,
 the active sprint at card 103, and the one table that names who owes what 5,417 px
 down the page. A sprint is the unit a team commits to, and it has no surface of
-its own. `S353` today: 41 stories, 61 points, 30 committed / 11 adopted (27%),
-2 done, **39 at risk**, forecast refusing at 3 weeks of history.
+its own. `S353` today: 41 stories, 61 points, **33 committed / 8 adopted (20%)**,
+2 done, **39 at risk**, forecast refusing (throughput CV 0.87).
 
 ## First question: is this "Timeline scoped to a sprint", or its own view?
 
