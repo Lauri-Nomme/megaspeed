@@ -12,6 +12,12 @@ Identifiers are substituted (prd/02): the epic, its stories and the repository a
 > It is not slow per story — it is slow to *start*, and when it starts it lands in
 > PRs too large to review, at twice the team's review-round rate.
 
+The queue is not "unrefined work waiting for a sprint": every story that was
+sprinted had been **refined first** (see the boundary trace below). All eleven
+open stories were created on the **same day**, and the epic then drip-fed them
+through refinement and sprint intake over the following four weeks. The cost is
+the *throughput of those two queues*, not a discipline problem.
+
 1,821 business hours across 17 stories (6 done, 11 open at the snapshot).
 
 | segment | hours | share | team share |
@@ -53,11 +59,38 @@ remark team-wide is 4 h, not days. Size is.
 | `DEMO/widget#11091` (MaRa) — 1,307 lines | 1.8 days, 5 rounds |
 | `DEMO/widget#11088` (FuSu) — 1,104 lines | 2.6 days, 1 round |
 
-Eleven stories are open. Four have **no PR and 33–105 h in refinement**
-(`DEMO-58516`, `DEMO-58517`, `DEMO-58512`, `DEMO-58513`) — 578 of the 647
-refinement hours. Three are **ready but never scheduled** (`DEMO-58509`,
-`DEMO-58510`, `DEMO-58514`, 80–112 h). Two are in review rounds
-(`DEMO-58511`, `DEMO-58515`).
+**Boundary trace for the eleven open stories** (from `/api/ticket/<key>`
+`segments.boundaries`; `–` means the boundary does not exist in the store):
+
+| story | created | ready | sprint | started | PR open |
+|---|---|---|---|---|---|
+| DEMO-58509 | 10-20 | 10-26 | 11-13 | 11-18 | 11-19 |
+| DEMO-58510 | 10-20 | 10-30 | 11-13 | 11-18 | – |
+| DEMO-58511 | 10-20 | 10-26 | 11-04 | 11-05 | 11-12 |
+| DEMO-58514 | 10-20 | 10-30 | 11-13 | 11-20 | 11-20 |
+| DEMO-58512 | 10-20 | 10-26 | – | – | – |
+| DEMO-58513 | 10-20 | 10-26 | – | – | – |
+| DEMO-58516 | 10-20 | **11-06** | – | – | – |
+| DEMO-58517 | 10-20 | **11-06** | – | – | – |
+| DEMO-58518 | 10-20 | 11-06 | – | – | 11-10 (merged) |
+| DEMO-58515 | 10-20 | – | – | – | 11-10 (merged) |
+| DEMO-58519 | 10-20 | – | – | – | – |
+
+What this trace says, and three corrections to an earlier reading of the same
+table:
+
+1. **The stories were refined before they were sprinted, not committed
+   unrefined.** `DEMO-58509` was ready on 10-26 and sprinted on 11-13; every
+   sprinted story has a `ready` before its `sprint`. There is no evidence of
+   unrefined commitments in this epic.
+2. **The refinement wait is real and long**: 6 days for most, **17 days** for
+   `DEMO-58516`/`DEMO-58517`, never for `DEMO-58519`. That wait *is* the 647 h
+   `created → ready` bucket, measured to the day someone pointed/readied the
+   story — not an "unrefined backlog" that persists now.
+3. **Two stories are refined and still unscheduled** (`DEMO-58512`,
+   `DEMO-58513`: ready 10-26, no sprint four weeks later). Their post-ready time
+   is **not measured at all** — no `sprint_added`, so the `ready → sprint`
+   segment is missing, and the epic total is an *undercount*, not an overcount.
 
 Three stories (`DEMO-58514`, `DEMO-58515`, `DEMO-58518`) have **merged PRs while
 still open**: the epic's progress figure reads worse than the shipped code, and
@@ -70,8 +103,12 @@ the gap pads carry-over.
   elapsed-per-story, not effort. Summing it as effort would double-count.
 - **Snapshot, not live.** Six days of state are not in this store; a Jira
   refresh moves the open-item numbers.
-- **Verification ≈ 0%** here against 6.9% team-wide: either these stories skip
-  the verification stage or the workflow stage is not mapped for this project.
+- **Verification ≈ 0% is a configuration gap, not a process skip.** This
+  project has no `[jira.stages]` map, so `in_review` and `in_verification` never
+  exist as boundaries ("a [jira.stages] map must name the workflow's review
+  status"); the store collapsed those stages into three categories. The 6.9%
+  team-wide figure comes from projects that do map them — the two are not
+  comparable until the map is configured.
 - **First review means a human review remark** (prd/81): bots, `admin`,
   `bot_request` and CI notices are excluded. Before v0.25.2 this metric priced a
   CI bot and reported a 1.8-minute median — those figures are retired.
@@ -84,5 +121,9 @@ the gap pads carry-over.
    not churn — a different failure from the fat PRs.
 3. **Close the three stories whose PRs merged**, then decide whether the four
    unrefined stories belong in the epic at all.
-4. **Refine before committing.** 31% of the time is "ready but never scheduled";
-   committing more stories does not help if readiness is the constraint.
+4. **Fix the two queue hand-offs, not the discipline.** Refinement takes 6–17
+   days after creation, and `ready → sprint` another 2–3 weeks. Committing more
+   stories cannot help while intake is the constraint. Two stories
+   (`DEMO-58512`, `DEMO-58513`) have been refined and unscheduled for four
+   weeks — that wait is currently invisible in the metric because the segment
+   has no `sprint` boundary.
