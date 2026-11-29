@@ -26,6 +26,15 @@ import {
 } from './format.js';
 import { ticketHref, ticketLink, rowTicket } from './tickets.js';
 
+/** How much of `KEY · title` the re-plan cell shows (UI-1, inline mode).
+ *
+ * Measured on the live tab at 1280: the ticket column is 220 px — 204 px of
+ * content — and holds a 10-character key (`DEMO-8050`, ≈72 px), so 26
+ * characters of `KEY · title` is what fits before the cell's own ellipsis takes
+ * over; a longer cap prints two ellipses, and a shorter one drops the fragment
+ * that identifies the work. */
+export const AGING_REPLAN_CHARS = 26;
+
 export const BANDS = ['normal', 'watch', 'aging', 'very_old', 'insufficient'];
 
 export const BAND_LABEL = {
@@ -341,18 +350,38 @@ export function agingTable(payload, { base = '', onlyLive = false, rowFilter = n
     '<th class="c-holder">Holder</th><th class="c-live">State</th></tr></thead>'}<tbody>${body}</tbody></table>`;
 }
 
-/** The abandoned tail: no live PR, so a nudge changes nothing. */
-export function replanList(payload) {
+/**
+ * The abandoned tail: no live PR, so a nudge changes nothing.
+ *
+ * `titles`/`prefix` are the caller's cache and its visible-set prefix (UI-1);
+ * the key column is the only place this tab bakes a label, and the panel head
+ * is the one statement of how many items are here (UI-13).
+ */
+export function replanList(payload, { base = '', titles = null, prefix = null } = {}) {
   const items = (payload && payload.feed && payload.feed.replan) || [];
   if (!items.length) return '';
-  const rows = items.map((item) => `<tr data-replan="${esc(item.object_id)}">
-      <td class="c-id" data-label="ticket">${item.href
-        ? `<a class="keys" href="${esc(item.href)}">${esc(item.ticket || item.pr || item.object_id)}</a>`
-        : esc(item.ticket || item.object_id)}${
+  const rows = items.map((item) => {
+    // UI-1 (2026-11-29 QA §3.2): this cell was a hand-built `<a class="keys">`
+    // with no `data-ticket`, no native title and no label — 99 anchors on the
+    // live store, 33 of them cached, 0 titled. The shared `ticketLink` path
+    // emits the anchor the popover and the hydrator both key on, and — because
+    // the cell holds the key alone — bakes the title inline.
+    const key = item.ticket || item.object_id;
+    const link = ticketLink(key, {
+      base,
+      cls: 'keys',
+      titles: 'inline',
+      budget: AGING_REPLAN_CHARS,
+      titleMap: titles,
+      prefix,
+    });
+    return `<tr data-replan="${esc(item.object_id)}">
+      <td class="c-id" data-label="ticket">${link || esc(item.ticket || item.pr || item.object_id)}${
         item.pr ? ` <span class="mono id">${esc(item.pr)}</span>` : ''}</td>
       <td class="c-age num" data-label="age">${esc(fmtHours(item.age_hours))}</td>
       <td class="c-who" data-label="why">${esc(item.reason || 'no live PR')}</td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
   return `<section class="panel wide aging-replan" id="aging-replan">
     <div class="panel-head"><h2>No live PR — close or re-plan</h2>
       <span class="muted">${items.length} item${items.length === 1 ? '' : 's'} not waiting on a nudge</span></div>
@@ -450,7 +479,7 @@ export function scopedAgingPayload(payload, { onlyLive = false, rowFilter = null
 /** The whole tab: controls, strip, ranked list and the honesty lines. */
 export function agingMarkup(payload, {
   base = '', phone = false, onlyLive = false, view = 'story:cycle',
-  source = 'self', rowFilter = null,
+  source = 'self', rowFilter = null, titles = null, prefix = null,
 } = {}) {
   if (!payload) return '<div class="empty-row">Loading the aging view…</div>';
   // prd/65 N-05: one scoped payload for the whole tab — the chip, the dots, the
@@ -460,6 +489,10 @@ export function agingMarkup(payload, {
   const block = thresholdOf(scoped);
   const options = agingViewOptions(scoped);
   const counts = scoped.counts || {};
+  // UI-13 (2026-11-29 final pass): `N no live PR` was stated three times on this
+  // tab — in the chip row, in the honesty line beside #meta, and in the re-plan
+  // panel's own head. The panel that owns the list states it (its head reads
+  // `N items not waiting on a nudge`); the chip row drops it.
   const controls = `<div class="aging-controls" data-aging-controls>
     <label class="aging-control"><span>Stage</span>
       <select data-aging-view aria-label="aging cohort">${options.map((option) => `
@@ -475,7 +508,7 @@ export function agingMarkup(payload, {
       </select></label>
     <span class="grow"></span>
     <span class="aging-counts" data-aging-counts>${counts.open || 0} open · ${counts.over_p85 || 0} past p85${
-      counts.no_live_pr ? ` · ${counts.no_live_pr} no live PR` : ''}${counts.insufficient ? ` · ${counts.insufficient} insufficient` : ''}</span>
+      counts.insufficient ? ` · ${counts.insufficient} insufficient` : ''}</span>
   </div>`;
   const sourceLine = block && block.source_label
     ? `<span class="aging-source" data-threshold-source>${esc(block.source)} · ${esc(block.source_label)}</span>`
@@ -499,7 +532,7 @@ export function agingMarkup(payload, {
     <p class="aging-censor">An age is a censored duration — the item has not finished yet; compare it with
       finished work, never add it to a cycle-time median.</p>
     ${agingTable(scoped, { base, onlyLive })}
-    ${replanList(scoped)}
+    ${replanList(scoped, { base, titles, prefix })}
   </div>`;
 }
 

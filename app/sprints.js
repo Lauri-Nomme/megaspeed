@@ -185,6 +185,12 @@ export function riskReasonText(row) {
   if (!row) return '';
   const who = riskWho(row);
   if (row.reason === 'stuck-on') {
+    // UI-8 (2026-11-29 QA): the store has open PRs but names no holder on
+    // them, so the short set was rendered as `stuck on 0 people` beside a `—`.
+    // A count of zero people is a number that reads as "nobody is stuck" next
+    // to a wait that is real; the state is `unassigned` and the who column says
+    // what is missing in words (`no reviewer named`).
+    if (!who.length) return 'unassigned';
     return who.length === 1
       ? `stuck on ${who[0]}`
       : `stuck on ${who.length} people`;
@@ -261,7 +267,9 @@ export function atRiskMarkup(data, { base = '' } = {}) {
       <td class="c-state" data-label="reason"><span class="pill ${
         row.reason === 'done-but-unmerged' ? 'blocked' : 'warning'
       }" title="${esc(RISK_LABELS[row.reason] || '')}">${esc(riskReasonText(row))}</span></td>
-      <td class="c-who" data-label="who owes">${esc(who.join(' + ') || '—')}</td>
+      <td class="c-who" data-label="who owes">${esc(who.join(' + ')
+        // UI-8: never a `—` for a field this row does state the absence of.
+        || (row.reason === 'stuck-on' ? 'no reviewer named' : '—'))}</td>
       <td class="c-dur num" data-label="waiting">${esc(fmtHours(row.waiting_hours))}</td>
       <td class="c-note" data-label="note" title="${esc(riskDetailText(row))}">${esc(riskDetailText(row))}</td>
     </tr>`;

@@ -51,6 +51,7 @@ import {
   TITLE_TTL_DAYS, ageDays, coverage as titleCoverage, formatAge, forgetTitlePrefix,
   messageLine, normalizeKey, readTitlesConfig, readTitlesPref, rememberTitlePrefix,
   restoreTitlePrefix, storeTitlesConfig, storeTitlesPref, titlePrefix, titlesEnabled,
+  visibleTitlePrefix,
 } from '/titles.js';
 import { getTitles, mergeTitles, openCache } from '/titles-cache.js';
 import {
@@ -1825,6 +1826,11 @@ function renderDeliveryPage() {
         onlyLive: state.agingOnly,
         view: state.agingView,
         source: state.agingSource,
+        // UI-1 (2026-11-29 QA §3.2): the re-plan list's tickets are cells of
+        // their own, so the cache rides into the builder and the label is baked
+        // — a repaint cannot lose it the way the hydration-only path did.
+        titles: state.titlesEnabled ? state.titles : null,
+        prefix: agingTitlePrefix(),
         // the table follows the same scope + sprint lens as the tab count, so
         // the number and the rows below it cannot disagree
         rowFilter: agingFilter,
@@ -1909,9 +1915,11 @@ function renderDeliveryPage() {
       // (`.aging-meta`), where the ranked list is; the line keeps the counts.
       const a = scopedAgingPayloadNow(sprintKeys) || {};
       const c = a.counts || {};
+      // UI-13 (2026-11-29 QA): the no-live-PR count is a fact the re-plan panel
+      // owns and states in its own head ("N items not waiting on a nudge");
+      // repeating it here beside #meta made the same number appear three times.
       setHonesty(
-        `${c.open || 0} in flight · ${c.live || 0} live · ${c.over_p85 || 0} past p85` +
-        `${c.no_live_pr ? ` · ${c.no_live_pr} no live PR` : ''} · ` +
+        `${c.open || 0} in flight · ${c.live || 0} live · ${c.over_p85 || 0} past p85 · ` +
         `${a.kind === 'pr' ? 'PR clock' : 'story clock'} · ` +
         (filtered ? `filtered to ${scopeSuffix}` : 'whole team'),
       );
@@ -1934,7 +1942,10 @@ function renderDeliveryPage() {
   renderDeliveryDetail();
   // prd/80: a tab/filter/sort repaint is a render too — re-annotate the new
   // anchors (the cache is already in memory, so this is a Map lookup each).
-  renderTitles();
+  // UI-1 (2026-11-29 final pass): the tail, not the whole pass — the Aging tab's
+  // baked labels are rebuilt by `renderTitledViews()`, and `renderTitles()` from
+  // here would recurse through it.
+  paintTitles();
   // prd/83: the "Done in Jira, PR open" definition is panel context and only
   // this payload carries it, so refresh the panel once the data is here.
   if (state.delivery) renderContext();
@@ -2012,6 +2023,26 @@ function scopedAgingPayloadNow(sprintKeys = null) {
     onlyLive: state.agingOnly,
     rowFilter: agingRowFilter(sprintKeys),
   });
+}
+
+/**
+ * The shared title prefix the Aging tab strips (UI-1).
+ *
+ * The re-plan list bakes `KEY · title` into its anchors, and the prefix has to
+ * be the page's own — a one-title cell cannot detect one. `aging.js` stays
+ * title-blind (prd/80's rule: no export renderer knows titles exist), so the
+ * caller that holds the cache hands the builder the verdict, computed over the
+ * keys the tab actually labels.
+ */
+function agingTitlePrefix() {
+  if (!state.titlesEnabled || !state.titles.size) return null;
+  const payload = scopedAgingPayloadNow();
+  const keys = [
+    ...((payload && payload.feed && payload.feed.replan) || [])
+      .map((item) => item.ticket || item.object_id),
+    ...((payload && payload.rows) || []).map((row) => row.ticket || rowTicket(row)),
+  ];
+  return visibleTitlePrefix(keys, state.titles);
 }
 
 /** The aging rows the active scope and sprint lens keep (prd/59 tab count). */
@@ -3734,6 +3765,11 @@ function renderTitledViews() {
     renderSprintPage();
   } else if (state.page === 'overview' && state.verdict) {
     renderOverviewPage();
+  } else if (state.page === 'delivery' && (state.delivery || state.aging)) {
+    // UI-1 (2026-11-29 final pass): the Aging tab bakes `KEY · title` into the
+    // re-plan anchors. A rebuild is what makes Tt-off byte-identical there —
+    // the tail alone would paint the gloss on and off a list it cannot unbake.
+    renderDeliveryPage();
   }
 }
 

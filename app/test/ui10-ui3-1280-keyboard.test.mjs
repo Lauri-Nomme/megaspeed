@@ -39,15 +39,23 @@ function widthOf(css, selector) {
 
 /* --------------------------------------------------------- the arithmetic -- */
 
-test('UI-10: the widest fixed panel table fits inside 1024', () => {
+test('UI-10: the widest fixed panel table fits inside the 1280 grid', () => {
   const css = read('style.css');
   // the layout the arithmetic rests on, from the stylesheet itself
   const sidebar = parseFloat(widthOf(css, '.sidebar'));            // 180
   assert.equal(sidebar, 180);
   assert.match(css, /\.overview-grid \{\s*\n\s*display: grid;\s*\n\s*grid-template-columns: repeat\(3, minmax\(0, 1fr\)\);/);
-  // at 1024 the main column is 1024 − sidebar, split three ways
-  const panel = Math.floor((1024 - sidebar) / 3);
-  assert.equal(panel, 281);
+  // the three-column grid only exists above 1180: at 1024 the panels stack, so
+  // the narrow case is a *full-width* panel, not a 281 px third. (This test's
+  // anchor was the 281 px third until the 2026-11-29 final pass; the rule's
+  // floor is a viewport, and the grid's own breakpoint decides the panel.)
+  const collapse = css.indexOf('.overview-grid { grid-template-columns: minmax(0, 1fr); }');
+  assert.ok(collapse > 0, 'no single-column overview');
+  assert.ok(css.lastIndexOf('@media (max-width: 1180px)', collapse) > 0,
+    'the single-column grid is not inside the 1180 breakpoint');
+  // at 1280 the main column is 1280 − sidebar, split three ways
+  const panel = Math.floor((1280 - sidebar) / 3);
+  assert.equal(panel, 366);
 
   // the diagnosis table: id and number content-sized, the text takes the rest
   const who = parseFloat(widthOf(css, '.panel .table.diagnosis .c-who'));
@@ -63,6 +71,10 @@ test('UI-10: the widest fixed panel table fits inside 1024', () => {
   assert.ok(who + dur < panel, `${who} + ${dur} exceeds the ${panel} px panel`);
   assert.ok((panel - who - dur) / panel >= 0.4,
     `the diagnosis column is ${Math.round(((panel - who - dur) / panel) * 100)} % of the panel`);
+  // UI-10 (2026-11-29 final pass): the number column holds the widest value the
+  // store writes — `≈7 h 36 min` measured at 102 px — so it cannot clip at the
+  // rule's wide floor (1600) either.
+  assert.ok(dur >= 102, `the mean-wait column is ${dur} px for 102 px of content`);
 
   // the widest *fixed* table anywhere else is the triage table, and it lives in
   // a horizontal scroller (`.table-wrap`), which UI-10 allows for 1024

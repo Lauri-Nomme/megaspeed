@@ -136,6 +136,11 @@ const SITES = [
     why: '0–11 characters of room beside the PR number and repo',
   },
   {
+    file: 'aging.js', what: 'Aging re-plan id cell', mode: 'inline',
+    re: /titles: 'inline',\s*\n\s*budget: AGING_REPLAN_CHARS,\s*\n\s*titleMap: titles,\s*\n\s*prefix,/,
+    why: 'one key per cell (220 px at 1280), no badge beside it',
+  },
+  {
     file: 'epic.js', what: 'epic at-risk id cell', mode: 'inline',
     re: /titles: 'inline', budget: EPIC_ATRISK_CHARS/,
     why: '190 px, key alone',

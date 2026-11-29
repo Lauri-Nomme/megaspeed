@@ -208,7 +208,13 @@ test('prd/65 N-01: a repo scope keeps the story rows the server already filtered
   assert.equal(agingRows(data).filter(rowFilter).length, 7, 'tab badge');
   assert.equal((html.match(/class="aging-row"/g) || []).length, 7, 'table rows');
   assert.equal((html.match(/data-aging-dot=/g) || []).length, 7, 'strip dots');
-  assert.match(html, /data-aging-counts>7 open · 5 past p85 · 4 no live PR</);
+  // UI-13 (2026-11-29 final pass): the chip row states the in-flight counts and
+  // no longer repeats the no-live-PR population, which the re-plan panel's own
+  // head owns (`4 items not waiting on a nudge`). This assertion used to read
+  // `… · 4 no live PR`.
+  assert.match(html, /data-aging-counts>7 open · 5 past p85</);
+  assert.doesNotMatch(html, /data-aging-counts>[^<]*no live PR/);
+  assert.match(html, /4 items not waiting on a nudge/);
   assert.doesNotMatch(html, /data-aging-empty/);
   assert.equal(scopedAgingPayload(data, { rowFilter }).counts.open, 7);
 });

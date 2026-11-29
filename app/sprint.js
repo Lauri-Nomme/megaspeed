@@ -44,7 +44,7 @@ import {
   crosshairReadoutMarkup, crosshairSentence, crosshairSvgMarkup,
 } from './crosshair.js';
 import {
-  ganttGeometry, ganttMarkup, ganttText, ganttTs, ganttWindow, orderRows,
+  ganttGeometry, ganttMarkup, ganttText, ganttTs, ganttWindow, nowLabelX, orderRows,
   rowOwner, spanLabel,
 } from './gantt.js';
 
@@ -564,11 +564,13 @@ function burnupMarkup(series, cone, pointList = null) {
       + `<title>${esc(`${step.key} done ${fmtDay(step.at)} · ${step.value} ${series.unit}`)}</title>`
       + `</circle>`);
   }
-  // the now line
+  // the now line. UI-10 (2026-11-29 QA): the label is centred on the snapshot,
+  // so a snapshot at the plot's right edge hangs half its width outside — the
+  // same clamp the Gantt uses.
   if (series.now != null && series.now > series.start && series.now < series.end) {
     parts.push(`<line class="burnup-now" x1="${x(series.now).toFixed(1)}" y1="${top}"`
       + ` x2="${x(series.now).toFixed(1)}" y2="${bottom}"></line>`);
-    parts.push(`<text class="burnup-label burnup-now-label" x="${x(series.now).toFixed(1)}"`
+    parts.push(`<text class="burnup-label burnup-now-label" x="${nowLabelX(x(series.now), width)}"`
       + ` y="${top + 8}" text-anchor="middle">now</text>`);
   }
   // prd/89 §D5 (ui-rules UI-3): ONE hit target per plotted point, drawn last so

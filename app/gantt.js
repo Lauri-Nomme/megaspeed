@@ -150,6 +150,24 @@ function round1(value) {
   return Math.round(num(value) * 10) / 10;
 }
 
+/**
+ * The `now` label's x, pulled inside the frame (UI-10).
+ *
+ * The label is `text-anchor="middle"` on the snapshot line. The line itself is
+ * clamped to the frame, so a window that *ends* at the snapshot (the epic's
+ * `quarter` zoom) puts the line at the right edge and the label hangs half its
+ * width past it — measured at 1280: the label's right edge 1050 against a frame
+ * that ends at 1048. Half the label's width plus the frame's own padding keeps
+ * it inside without moving the line.
+ */
+export const GANTT_NOW_LABEL_PAD = 12;
+
+export function nowLabelX(x, width) {
+  const frame = num(width, 0);
+  const at = num(x, 0);
+  return round1(Math.max(0, Math.min(at, frame - GANTT_NOW_LABEL_PAD)));
+}
+
 function phaseOf(key) {
   return SEGMENT_PHASE[key] || { color: '', phase: 'waiting', label: key };
 }
@@ -756,8 +774,8 @@ export function ganttMarkup(geometry, {
   if (geometry.now) {
     parts.push(`<line class="gantt-now" x1="${geometry.now.x}" y1="${y0 - 14}"`
       + ` x2="${geometry.now.x}" y2="${bottom}"></line>`);
-    parts.push(`<text class="gantt-now-label" x="${geometry.now.x}" y="${y0 - 17}"`
-      + ` text-anchor="middle">now</text>`);
+    parts.push(`<text class="gantt-now-label" x="${nowLabelX(geometry.now.x, geometry.width)}"`
+      + ` y="${y0 - 17}" text-anchor="middle">now</text>`);
   }
 
   for (const row of rows) {
