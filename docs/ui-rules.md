@@ -178,6 +178,23 @@ Implemented once (`app/crosshair.js`, prd/90) and used by every line/step chart.
 stepping with `aria-live`, and a render counter that does not move while
 scrubbing.
 
+## UI-15 — Column widths follow content, not an even split
+
+A table's numeric columns are sized to their content (≤ 10 ch + padding) and the
+flexible text column takes the remainder — **at least 40 % of the table**. Short
+headers with the full meaning in `title`/`aria-label` (`done` →
+"stories done / total stories"), and each numeric cell carries its own
+`title` ("16 of 31 stories"). If the budget still starves the text column, merge
+two related numerics into one cell rather than clipping a third of the text.
+
+Measured on `view=epics` (v0.31.0): three 250 px columns held ≈ 40 px of digits
+each — ~630 px of air — while TITLE, the only long content, was truncated at
+250 px. Every table gets this audit, not just that one.
+
+**Tested by**: a class → width map in the page's node test, `title`/`aria-label`
+on every numeric header and cell, and a title column ≥ 40 % of the table measured
+in the harness.
+
 ---
 
 ## How these are enforced
