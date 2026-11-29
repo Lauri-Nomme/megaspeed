@@ -35,6 +35,8 @@ import {
 } from './format.js';
 import { ticketHref, ticketLink } from './tickets.js';
 import { SEGMENT_PHASE } from './ticket.js';
+import { compareTicketKeys } from './keys.js';
+import { rowLabel, titleEntry, titlePrefix } from './titles.js';
 import {
   GANTT_ROW_HEIGHT, GANTT_TOP, GANTT_ZOOMS, ganttGeometry, ganttMarkup,
   ganttText, ganttWindow, nowPhrase, orderRows, rowOwner, sprintBandsFrom,
@@ -73,6 +75,8 @@ export function epicLink(key, { base = '', cls = 'ticket-link' } = {}) {
 
 /** The PR-size cap the review inset reads against (prd/39's default). */
 export const EPIC_SIZE_CAP = 400;
+/** prd/89 §D2: the head's label budget — the page head is wide, not infinite. */
+export const EPIC_HEAD_CHARS = 88;
 /** prd/84 §4.4: a projection needs this many completed stories ... */
 export const BURNUP_MIN_STORIES = 8;
 /** ... and this much history. */
@@ -83,6 +87,14 @@ export const BURNUP_MODES = ['stories', 'points'];
 export const AT_RISK_LIMIT = 12;
 /** The portfolio's sortable columns; the default is the trouble score. */
 export const PORTFOLIO_SORTS = ['trouble', 'wait', 'points', 'done', 'key'];
+/**
+ * The default direction per column (prd/89 §D6): a score reads "worst first",
+ * a key reads "smallest number first". A click flips it; a second flip returns
+ * to the default order, which the header's `title` says out loud.
+ */
+export const PORTFOLIO_DIRS = {
+  trouble: 'desc', wait: 'desc', points: 'desc', done: 'desc', key: 'asc',
+};
 
 function num(value, fallback = 0) {
   const parsed = Number(value);
@@ -185,7 +197,17 @@ function targetCell(epic) {
 }
 
 /* ------------------------------------------------------------------ head -- */
-export function epicHead(payload) {
+/**
+ * The shared title prefix over the keys this payload *shows* (prd/89 §D1).
+ *
+ * The prefix is a property of the visible set, not of the whole cache: the
+ * Gantt's rows and the head must agree on what to strip.
+ */
+export function visibleTitlePrefix(keys, titles) {
+  return titlePrefix((keys || []).map((key) => titleEntry(titles, key)).filter(Boolean));
+}
+
+export function epicHead(payload, { titles = null } = {}) {
   const epic = (payload && payload.epic) || {};
   const key = (payload && payload.key) || epic.key || '';
   const bits = [];
@@ -201,9 +223,20 @@ export function epicHead(payload) {
   const gaps = [];
   if (notes.owner) gaps.push(notes.owner);
   if (notes.target) gaps.push(notes.target);
+  // prd/89 §D2 (UI-1): the head carries the title too — `DEMO-56715 · Extend
+  // the loader`, clipped like every other key/title label. With titles off the
+  // `<h2>` is the key alone, exactly as before.
+  const prefix = visibleTitlePrefix(
+    [...((payload && payload.stories) || []).map((row) => row.key), key], titles,
+  );
+  const label = rowLabel(key, titles, { budget: EPIC_HEAD_CHARS, prefix });
+  const heading = label.hasTitle
+    ? `<span class="epic-head-title" data-ticket="${esc(label.key)}"`
+      + ` title="${esc(`${label.key} — ${label.summary}`)}">${esc(label.text)}</span>`
+    : esc(key);
   return `<div class="epic-head">
     <span class="overline">EPIC</span>
-    <h2 class="mono">${esc(key)}</h2>
+    <h2 class="mono">${heading}</h2>
     ${bits.length ? `<p class="context">${esc(bits.join(' · '))}</p>` : ''}
     ${(owner || target) ? `<p class="context">${owner}${owner && target ? ' ' : ''}${target}</p>` : ''}
     ${gaps.length ? `<p class="clock-note epic-gap" data-epic-missing="${esc(gaps.length)}">${esc(gaps.join(' · '))}</p>` : ''}
@@ -253,7 +286,7 @@ export function epicWindow(payload, zoom = 'epic') {
  * sits outside the plot's horizontal scroller, so it never scrolls away.
  */
 export function epicGantt(payload, {
-  order = 'now', zoom = 'epic', window = null, from = 0, to = null,
+  order = 'now', zoom = 'epic', window = null, from = 0, to = null, titles = null,
 } = {}) {
   const rows = orderRows((payload && payload.stories) || [], order);
   const geometry = ganttGeometry({
@@ -261,6 +294,7 @@ export function epicGantt(payload, {
     window: window || epicWindow(payload, zoom),
     bands: sprintBandsFrom(payload),
     now: payload && payload.snapshot,
+    titles,
     plan: {
       start: (payload && payload.epic && payload.epic.target_start) || null,
       end: (payload && payload.epic && payload.epic.target_end) || null,
@@ -469,7 +503,7 @@ function cumulative(rows, mode) {
   const done = rows
     .map((row) => ({ ms: ts(row.closed), points: num(row.points), key: row.key }))
     .filter((item) => item.ms != null)
-    .sort((a, b) => (a.ms - b.ms) || String(a.key).localeCompare(String(b.key)));
+    .sort((a, b) => (a.ms - b.ms) || compareTicketKeys(a.key, b.key));
   let count = 0;
   let points = 0;
   return done.map((item) => {
@@ -542,16 +576,40 @@ export function epicBurnup(payload, { mode = 'stories' } = {}) {
       + `the rule needs ${BURNUP_MIN_STORIES} stories and `
       + `${esc(fmtCalendarDays(BURNUP_MIN_MS / DAY))}.</p>`;
   }
+  const chartPoints = epicBurnupPoints(series, { mode, total });
   return `${head}${burnupChart(series, {
-    from, now, total, mode, last,
-  })}${projection}
+    from, now, total, mode, last, points: chartPoints,
+  })}${epicBurnupText(chartPoints)}${projection}
     <p class="panel-note">no target line is drawn: the store has no epic due date, and `
     + `the plan window on the Gantt is the target. The default is <b>stories</b> — points `
     + `do not track time in this store (r ≈ −0.05), so the toggle says why.</p></section>`;
 }
 
+/**
+ * The points the epic burn-up plots (prd/89 §D5, ui-rules UI-3): one record per
+ * cumulative completion, with the sentence its hit target and text line share.
+ *
+ * The epic has no scope line — its total is the story (or point) count — so the
+ * readout is `27 Nov · 38 of 61 stories` rather than the sprint's scope sentence.
+ */
+export function epicBurnupPoints(series, { mode = 'stories', total = 0 } = {}) {
+  const list = series || [];
+  return list.map((item) => {
+    const done = num(item[mode]);
+    return {
+      ms: item.ms,
+      done,
+      total: num(total),
+      mode,
+      text: `${fmtDay(item.ms)} · ${done} of ${num(total)} ${mode}`,
+    };
+  });
+}
+
 /** A small inline SVG step chart; no axes library, no DOM. */
-function burnupChart(series, { from, now, total, mode, last }) {
+function burnupChart(series, {
+  from, now, total, mode, last, points = [],
+}) {
   const width = 520;
   const height = 120;
   const left = 34;
@@ -564,19 +622,36 @@ function burnupChart(series, { from, now, total, mode, last }) {
   const x = (ms) => left + ((ms - start) / span) * (right - left);
   const yMax = Math.max(1, num(total));
   const y = (value) => bottom - (num(value) / yMax) * (bottom - top);
-  const points = [`${left},${y(0)}`];
-  for (const item of series) points.push(`${x(item.ms)},${y(item[mode])}`);
-  points.push(`${x(end)},${y(series[series.length - 1][mode])}`);
+  const poly = [`${left},${y(0)}`];
+  for (const item of series) poly.push(`${x(item.ms)},${y(item[mode])}`);
+  poly.push(`${x(end)},${y(series[series.length - 1][mode])}`);
+  // prd/89 §D5: one invisible, focusable hit target per plotted point, so the
+  // chart's values are reachable by hover *and* by keyboard.
+  const hits = points.map((point, index) => `<circle class="epic-burnup-hit"`
+    + ` data-burnup-point="${index}" cx="${x(point.ms).toFixed(1)}"`
+    + ` cy="${y(point.done).toFixed(1)}" r="9" fill="transparent"`
+    + ` pointer-events="all" tabindex="0" role="img"`
+    + ` aria-label="${esc(point.text)}"><title>${esc(point.text)}</title></circle>`).join('');
   return `<svg class="epic-burnup-svg" viewBox="0 0 ${width} ${height}"`
     + ` width="100%" height="${height}" role="img"`
     + ` aria-label="cumulative ${esc(mode)} delivered: ${num(last)} of ${total}">`
     + `<line class="burnup-axis" x1="${left}" y1="${bottom}" x2="${right}" y2="${bottom}"></line>`
     + `<line class="burnup-axis" x1="${left}" y1="${top}" x2="${left}" y2="${bottom}"></line>`
-    + `<polyline class="burnup-line" points="${points.join(' ')}"></polyline>`
+    + `<polyline class="burnup-line" points="${poly.join(' ')}"></polyline>`
+    + `${hits}`
     + `<text class="burnup-label" x="${left}" y="${height - 4}">${esc(fmtDay(start))}</text>`
     + `<text class="burnup-label" x="${right}" y="${height - 4}" text-anchor="end">${esc(fmtDay(end))}</text>`
     + `<text class="burnup-label" x="2" y="${top + 8}">${esc(String(total))}</text>`
     + '</svg>';
+}
+
+/** The epic burn-up as text: one line per plotted point (prd/89 §D5). */
+export function epicBurnupText(points) {
+  const list = points || [];
+  return `<details class="epic-burnup-text" data-burnup-lines="${list.length}">
+    <summary>the burn-up as text · ${list.length} point${list.length === 1 ? '' : 's'}</summary>
+    <pre class="mono">${list.map((point) => esc(point.text)).join('\n')}</pre>
+  </details>`;
 }
 
 /* --------------------------------------------------------------- at risk -- */
@@ -596,7 +671,7 @@ export function epicAtRisk(payload, { base = '' } = {}) {
       return { row, hours, score: (row.active_sprint ? 1 : 0) * hours };
     })
     .sort((a, b) => (b.score - a.score) || (b.hours - a.hours)
-      || String(a.row.key).localeCompare(String(b.row.key)));
+      || compareTicketKeys(a.row.key, b.row.key));
   if (!open.length) {
     return `<section class="epic-panel epic-atrisk" data-epic-atrisk="0">
       <h2 class="policy-h">what to chase</h2>
@@ -774,13 +849,13 @@ export function epicText(payload, { order = 'now', zoom = 'epic' } = {}) {
  */
 export function epicMarkup(payload, {
   base = '', order = 'now', zoom = 'epic', burnup = 'stories',
-  from = 0, to = null, expanded = null, sizeCap = EPIC_SIZE_CAP,
+  from = 0, to = null, expanded = null, sizeCap = EPIC_SIZE_CAP, titles = null,
 } = {}) {
   if (!payload) return '<p class="empty-row">Loading the epic…</p>';
-  return `${epicHead(payload)}
+  return `${epicHead(payload, { titles })}
     ${epicKpis(payload)}
     ${epicToolbar({ order, zoom })}
-    ${epicGantt(payload, { order, zoom, from, to })}
+    ${epicGantt(payload, { order, zoom, from, to, titles })}
     ${expanded ? epicExpanded(payload, expanded, { base }) : ''}
     ${epicDecomposition(payload)}
     ${epicBurnup(payload, { mode: burnup })}
@@ -810,43 +885,105 @@ export function troubleScore(row) {
 }
 
 /** Sort the portfolio rows without mutating the payload. */
-export function portfolioRows(payload, sort = 'trouble') {
+/**
+ * Sort the portfolio rows without mutating the payload (prd/84 §4.1, prd/89 §D6).
+ *
+ * `sort` names the column, `dir` the direction. The default direction is per
+ * column: keys read ascending (smallest number first — the point of the typed
+ * comparator), every score reads descending ("worst first"). Ties break on the
+ * **typed** key, never `localeCompare` (`DEMO-9 < DEMO-10`).
+ */
+export function portfolioRows(payload, sort = 'trouble', { dir = null } = {}) {
   const rows = [...((payload && payload.rows) || [])];
-  const key = (row) => String(row.key || '');
-  if (sort === 'key') return rows.sort((a, b) => key(a).localeCompare(key(b)));
-  if (sort === 'wait') {
-    return rows.sort((a, b) => (num(b.oldest_wait_hours) - num(a.oldest_wait_hours))
-      || key(a).localeCompare(key(b)));
+  const key = (a, b) => compareTicketKeys(a.key, b.key);
+  const wanted = sort || 'trouble';
+  const descending = (dir || PORTFOLIO_DIRS[wanted] || 'desc') === 'desc';
+  // The comparators below are written "b - a" (worst/largest first); ascending
+  // is the negation of that, descending leaves it alone.
+  const flip = (value) => (descending ? value : -value);
+  const byNumeric = (field) => (a, b) => flip(
+    num(b[field]) - num(a[field]),
+  ) || key(a, b);
+  if (wanted === 'key') {
+    return rows.sort((a, b) => (descending ? key(b, a) : key(a, b)));
   }
-  if (sort === 'points') {
-    return rows.sort((a, b) => ((num(b.points_total) - num(b.points_done))
-      - (num(a.points_total) - num(a.points_done))) || key(a).localeCompare(key(b)));
+  if (wanted === 'wait') {
+    return rows.sort((a, b) => flip(num(b.oldest_wait_hours) - num(a.oldest_wait_hours))
+      || key(a, b));
   }
-  if (sort === 'done') {
-    return rows.sort((a, b) => (num(b.stories_done) - num(a.stories_done))
-      || key(a).localeCompare(key(b)));
+  if (wanted === 'points') {
+    return rows.sort((a, b) => flip(
+      (num(b.points_total) - num(b.points_done)) - (num(a.points_total) - num(a.points_done)),
+    ) || key(a, b));
   }
-  return rows.sort((a, b) => (troubleScore(b) - troubleScore(a))
-    || key(a).localeCompare(key(b)));
+  if (wanted === 'done') {
+    return rows.sort(byNumeric('stories_done'));
+  }
+  return rows.sort((a, b) => flip(troubleScore(b) - troubleScore(a)) || key(a, b));
+}
+
+/**
+ * prd/89 §D6–D7: the sort state machine, in one place so the test and the click
+ * handler agree.
+ *
+ *   - a new column sorts in its default direction;
+ *   - a second click flips it;
+ *   - a third click returns to the default order (`trouble`, descending).
+ *
+ * That third state is stated in every sortable header's `title`, so nobody has
+ * to guess what one more click does.
+ */
+export function nextSortState({ sort = 'trouble', dir = null } = {}, clicked = 'key') {
+  const column = PORTFOLIO_SORTS.includes(clicked) ? clicked : 'trouble';
+  const current = sort || 'trouble';
+  const currentDir = dir || PORTFOLIO_DIRS[current] || 'desc';
+  if (column !== current) {
+    return { sort: column, dir: PORTFOLIO_DIRS[column] || 'desc' };
+  }
+  const flipped = currentDir === 'asc' ? 'desc' : 'asc';
+  // The click that would land back on this column's default direction is the
+  // click that returns the table to its default order.
+  if (flipped === (PORTFOLIO_DIRS[column] || 'desc')) {
+    return { sort: 'trouble', dir: PORTFOLIO_DIRS.trouble };
+  }
+  return { sort: column, dir: flipped };
 }
 
 /** The Epics index (prd/84 §4.1): a sortable portfolio table. */
-export function portfolioMarkup(payload, { sort = 'trouble', base = '' } = {}) {
-  const rows = portfolioRows(payload, sort);
+export function portfolioMarkup(payload, {
+  sort = 'trouble', dir = null, base = '', titles = null,
+} = {}) {
+  const direction = dir || PORTFOLIO_DIRS[sort] || 'desc';
+  const rows = portfolioRows(payload, sort, { dir: direction });
   const ownerKnown = Boolean(payload && payload.owner_kind_known);
   if (!rows.length) {
     return `<p class="empty-row">this store holds no EPIC object, so there is no
       portfolio to list</p>`;
   }
+  const prefix = visibleTitlePrefix(rows.map((row) => row.key), titles);
+  const titleHead = Boolean(titles) && rows.some((row) => titleEntry(titles, row.key));
   const head = [
     ['key', 'epic'],
     ['done', 'stories done'],
     ['points', 'points'],
     ['wait', 'oldest wait'],
-  ].map(([id, label]) => `<th class="c-${esc(id)}${sort === id ? ' on' : ''}"`
-    + ` aria-sort="${sort === id ? 'descending' : 'none'}">`
-    + `<button type="button" class="sort-btn" data-epic-sort="${esc(id)}">${esc(label)}`
-    + `${sort === id ? ' ↓' : ''}</button></th>`).join('')
+  ].map(([id, label]) => {
+    const active = sort === id;
+    const state = active ? (direction === 'asc' ? 'ascending' : 'descending') : 'none';
+    const next = active
+      ? (direction === (PORTFOLIO_DIRS[id] || 'desc')
+        ? `click again for ${direction === 'asc' ? 'descending' : 'ascending'}, `
+          + 'a third click returns to the default order'
+        : 'click to return to the default order')
+      : 'click to sort ascending, then descending';
+    return `<th class="c-${esc(id)}${active ? ' on' : ''}" aria-sort="${state}">`
+      + `<button type="button" class="sort-btn" data-epic-sort="${esc(id)}"`
+      + ` data-epic-dir="${active ? direction : ''}"`
+      + ` title="${esc(`sort by ${label} — ${next}`
+        + ' (default: open points × oldest wait)')}">${esc(label)}`
+      + `${active ? (direction === 'asc' ? ' ↑' : ' ↓') : ''}</button></th>`;
+  }).join('')
+    + (titleHead ? '<th class="c-title">title</th>' : '')
     + (ownerKnown ? '<th class="c-who">owner</th>' : '')
     + '<th class="c-state">state</th>';
   const body = rows.map((row) => {
@@ -856,10 +993,24 @@ export function portfolioMarkup(payload, { sort = 'trouble', base = '' } = {}) {
     const owner = ownerKnown
       ? (row.assignee ? esc(row.assignee) : '<span class="muted">unassigned</span>')
       : '';
+    // prd/89 §D3 (UI-1): the title has its own cell after the key, ellipsized
+    // by CSS, annotated by the same popover (`data-ticket`). With titles off
+    // the cell is not emitted at all; with titles on it exists in *every* row
+    // (empty when the key has no cached title), so the columns stay aligned.
+    const label = rowLabel(row.key, titles, { prefix });
+    const titleCell = titleHead
+      ? '<td class="c-title">'
+        + (label.hasTitle
+          ? `<span class="epic-title-cell" data-ticket="${esc(label.key)}"`
+            + ` title="${esc(`${label.key} — ${label.summary}`)}">${esc(label.text)}</span>`
+          : '')
+        + '</td>'
+      : '';
     return `<tr class="row" data-epic="${esc(row.key)}" tabindex="0">`
       + `<td class="c-key">${epicLink(row.key, { base })}
         <span class="bar-mini" title="${esc(`${done} of ${total} stories done`)}">
         <span style="width:${Math.round(share(done, total) * 100)}%"></span></span></td>`
+      + titleCell
       + `<td class="c-done num">${done}/${total}</td>`
       + `<td class="c-points num">${num(row.points_done)}/${num(row.points_total)}</td>`
       + `<td class="c-wait num">${wait == null ? (total && done === total ? 'settled' : 'no open wait')
@@ -868,10 +1019,10 @@ export function portfolioMarkup(payload, { sort = 'trouble', base = '' } = {}) {
       + `<td class="c-state">${esc(row.state || 'unknown')}</td></tr>`;
   }).join('');
   return `<table class="table compact epic-table" data-epic-count="${rows.length}"
-      data-epic-sorted="${esc(sort)}">
+      data-epic-sorted="${esc(sort)}" data-epic-dir="${esc(direction)}">
     <thead><tr>${head}</tr></thead>
     <tbody>${body}</tbody></table>
     <p class="panel-note">default order: open points × oldest wait — the trouble score.
-      ${ownerKnown ? '' : 'This store does not split assignee from reporter, so no owner column is shown. '}
+      ${titleHead ? 'The title cell repeats the label beside the key, clipped to its column. ' : ''}${ownerKnown ? '' : 'This store does not split assignee from reporter, so no owner column is shown. '}
       A row opens the epic.</p>`;
 }

@@ -77,7 +77,9 @@ import {
 import { pageTitle, parseRoute, SCOPE_KINDS, serializeRoute, ticketFromHash } from '/route.js';
 // prd/84: the epic page and its portfolio. Pure markup, so every rule is
 // node-tested; main.js owns the fetch, the route and the interactions.
-import { epicGantt, epicMarkup, epicText, portfolioMarkup, portfolioRows } from '/epic.js';
+import {
+  epicGantt, epicMarkup, epicText, nextSortState, portfolioMarkup, portfolioRows,
+} from '/epic.js';
 // prd/85: the sprint surface. Pure markup in sprint.js; main.js owns the fetch,
 // the route, the interaction state and the timeline hand-off.
 import {
@@ -260,6 +262,8 @@ const state = {
   // prd/84 §4.1: the epic portfolio and its sort.
   epics: null,
   epicsSort: 'trouble',
+  // prd/89 §D6: the sort's direction (null = the column's own default).
+  epicsDir: null,
   // prd/85: the sprint surface. `sprintPage` is the sprint the page shows (null
   // = the sprint in flight), `sprintData` the last payload, and the rest is the
   // view state the toggles own.
@@ -844,13 +848,30 @@ function drawerPr() {
 function yahSteps() {
   const onTicket = state.page === 'ticket' && Boolean(state.ticketKey);
   const onEpic = state.page === 'epic' && Boolean(state.epicKey);
-  const view = onTicket ? (state.ticketFrom || 'overview') : state.page;
+  const onSprint = state.page === 'sprint';
+  // prd/89 §D4 (UI-2): the epic and the sprint are entities *under a view*, so
+  // the bar reads `dataset · Epics · DEMO-56715` / `dataset · Sprint · S353`
+  // and the view segment is the way up — no in-page backlink is needed.
+  const view = onTicket ? (state.ticketFrom || 'overview')
+    : (onEpic ? 'epics' : state.page);
+  const entity = onEpic
+    ? { kind: 'epic', key: state.epicKey }
+    : (onSprint
+      ? {
+        kind: 'sprint',
+        no: state.sprintData && state.sprintData.sprint
+          ? state.sprintData.sprint.sprint_no : null,
+        id: state.sprintPage,
+      }
+      : null);
   return yahPath({
     tenant: state.tenant,
     view,
     viewLabel: PAGES[view] ? PAGES[view].title : view,
-    // prd/84: the epic key is a location in the same path the ticket key is.
-    ticket: onTicket ? state.ticketKey : (onEpic ? state.epicKey : null),
+    // prd/84: a ticket key is a level; prd/89 keeps the epic/sprint keys out of
+    // the ticket level, where they would read as a ticket.
+    ticket: onTicket ? state.ticketKey : null,
+    entity,
     pr: drawerPr(),
     timeframe: state.timeframe,
     scope: state.scope,
@@ -2065,7 +2086,13 @@ function renderEpicsPage() {
   const body = $('epics-body');
   const data = state.epics;
   body.innerHTML = data
-    ? portfolioMarkup(data, { sort: state.epicsSort, base: appBase() })
+    ? portfolioMarkup(data, {
+      sort: state.epicsSort,
+      dir: state.epicsDir,
+      base: appBase(),
+      // prd/89 §D3 (UI-1): the title cell, from the browser-local cache.
+      titles: state.titlesEnabled ? state.titles : null,
+    })
     : '<p class="empty-row">Loading the epic portfolio…</p>';
   const held = (data && data.rows) || [];
   const open = held.filter((row) => !row.closed).length;
@@ -2116,6 +2143,8 @@ function renderEpicPage() {
         expanded: state.epicExpanded,
         from: state.epicWindow.from,
         to: state.epicWindow.to,
+        // prd/89 §D1–D2: row labels and the head carry the title.
+        titles: state.titlesEnabled ? state.titles : null,
       })
       : '<p class="empty-row">Loading the epic…</p>';
     const scroller = $('epic-gantt-scroll');
@@ -2127,7 +2156,6 @@ function renderEpicPage() {
     }
   }
   $('epic-stats').innerHTML = state.epic ? epicStatsLine(state.epic) : '';
-  $('epic-back').textContent = `← ${PAGES[state.epicFrom] ? PAGES[state.epicFrom].title : 'Epics'}`;
   if (data) {
     const rows = data.stories || [];
     const done = rows.filter((row) => !row.censored).length;
@@ -2181,6 +2209,7 @@ function onEpicGanttScroll(event) {
     zoom: state.epicZoom,
     from: state.epicWindow.from,
     to: state.epicWindow.to,
+    titles: state.titlesEnabled ? state.titles : null,
   });
   const next = $('epic-gantt-scroll');
   if (next) {
@@ -2305,7 +2334,7 @@ function renderSprintPage() {
       <p>${esc(state.sprintError)}</p>
       <p class="muted">A sprint page opens a SPRINT object the store holds, or the
         sprint in flight. Check the id, or open the Timeline's sprint list.</p>
-      <p><button type="button" class="chip" data-sprint-timeline>← Timeline</button></p>
+      <p><button type="button" class="chip" data-sprint-timeline>open the Timeline</button></p>
     </div>`;
   } else {
     body.innerHTML = data
@@ -2317,13 +2346,13 @@ function renderSprintPage() {
         query: state.sprintQuery,
         from: state.sprintGanttWindow.from,
         to: state.sprintGanttWindow.to,
+        // prd/89 §D1: the sprint Gantt's row labels carry the title too.
+        titles: state.titlesEnabled ? state.titles : null,
       })
       : '<p class="empty-row">Loading the sprint…</p>';
   }
   const stats = $('sprint-stats');
   if (stats) stats.innerHTML = state.sprintData ? sprintStatsLine(state.sprintData) : '';
-  const back = $('sprint-back');
-  if (back) back.textContent = `← ${state.sprintFrom === 'timeline' ? 'Timeline' : PAGES[state.sprintFrom] ? PAGES[state.sprintFrom].title : 'back'}`;
   if (data) {
     const sprint = data.sprint || {};
     const clock = data.clock || {};
@@ -3401,6 +3430,11 @@ function renderTitles() {
   // A render replaces the anchors the popover was anchored to, and a closed
   // popover keeps no title text (rule 8).
   if (titlesPopover) titlesPopover.close();
+  // prd/89: rebuild first, annotate second. The three views that *bake* the
+  // label into their markup (the Gantt row label, the epic head, the portfolio
+  // cell, the Gantt `<title>`) are rebuilt — a re-hydration alone cannot reach
+  // an SVG `<text>`. Every other view keeps the prd/80 path untouched.
+  renderTitledViews();
   if (!state.titlesEnabled) {
     // Rule 8: off means off. Remove every annotation and return before a
     // single title is read — not even a Map lookup.
@@ -3420,6 +3454,24 @@ function renderTitles() {
     title: key && state.titles.size ? state.titles.get(key) || null : null,
     enabled: true,
   });
+}
+
+/**
+ * Repaint the views whose labels are built from the cache (prd/89).
+ *
+ * The Gantt's row label is an SVG `<text>`, so it cannot be annotated after the
+ * fact the way an HTML anchor can: the markup is rebuilt with the titles map.
+ * Only the three affected views do this, and only when they hold data — every
+ * other view keeps the prd/80 hydration path untouched.
+ */
+function renderTitledViews() {
+  if (state.page === 'epic' && (state.epic || state.epicError)) {
+    renderEpicPage();
+  } else if (state.page === 'epics' && state.epics) {
+    renderEpicsPage();
+  } else if (state.page === 'sprint' && (state.sprintData || state.sprintError)) {
+    renderSprintPage();
+  }
 }
 
 /** Coverage/freshness straight from the hydrated map (the panel's status block). */
@@ -5780,10 +5832,6 @@ document.addEventListener('click', async (event) => {
     await copySprintMarkdown();
     return;
   }
-  if (event.target.closest('#sprint-back')) {
-    await showPage(state.sprintFrom || 'timeline');
-    return;
-  }
   const riskRow = event.target.closest('tr[data-risk-key]');
   if (riskRow && state.page === 'sprint') {
     await openTicket(riskRow.dataset.riskKey);
@@ -5833,7 +5881,15 @@ document.addEventListener('click', async (event) => {
   }
   const epicSort = event.target.closest('[data-epic-sort]');
   if (epicSort && state.page === 'epics') {
-    state.epicsSort = epicSort.dataset.epicSort;
+    // prd/89 §D6 (UI-4): a new column sorts by its default direction, a second
+    // click flips it, a third returns to the default order — the machine is in
+    // epic.js so the node test and this handler cannot disagree.
+    const next = nextSortState(
+      { sort: state.epicsSort, dir: state.epicsDir },
+      epicSort.dataset.epicSort,
+    );
+    state.epicsSort = next.sort;
+    state.epicsDir = next.dir;
     renderEpicsPage();
     saveUI();
     return;
@@ -5853,10 +5909,6 @@ document.addEventListener('click', async (event) => {
   }
   if (event.target.closest('#epics-copy')) {
     await copyEpicsMarkdown();
-    return;
-  }
-  if (event.target.closest('#epic-back')) {
-    await showPage(state.epicFrom || 'epics');
     return;
   }
   const legend = event.target.closest('[data-activity]');
@@ -6193,6 +6245,7 @@ function saveUI() {
       epicZoom: state.epicZoom,
       epicBurnup: state.epicBurnup,
       epicsSort: state.epicsSort,
+      epicsDir: state.epicsDir,
       // prd/85: the sprint surface's unit, grouping and show-done toggle.
       sprintUnit: state.sprintUnit,
       sprintGroup: state.sprintGroup,
@@ -6271,6 +6324,7 @@ function restoreUI() {
   if (['trouble', 'wait', 'points', 'done', 'key'].includes(stored.epicsSort)) {
     state.epicsSort = stored.epicsSort;
   }
+  if (stored.epicsDir === 'asc' || stored.epicsDir === 'desc') state.epicsDir = stored.epicsDir;
   // prd/85: the sprint surface's preferences (the page itself is the URL's).
   if (SPRINT_UNITS.includes(stored.sprintUnit)) state.sprintUnit = stored.sprintUnit;
   if (SPRINT_GROUPS.includes(stored.sprintGroup)) state.sprintGroup = stored.sprintGroup;

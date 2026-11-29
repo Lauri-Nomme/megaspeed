@@ -36,6 +36,7 @@ import {
   esc, fmtDay, fmtDaySpan, fmtHours, sprintLabel,
 } from './format.js';
 import { ticketLink } from './tickets.js';
+import { compareTicketKeys } from './keys.js';
 import { firstClause } from './epic.js';
 import { forecastTargetView } from './forecast.js';
 import {
@@ -288,7 +289,7 @@ export function burnupSeries(payload, { unit = 'stories' } = {}) {
       points: num(row.points),
     }))
     .sort((a, b) => ((a.at == null ? start : a.at) - (b.at == null ? start : b.at))
-      || String(a.key).localeCompare(String(b.key)));
+      || compareTicketKeys(a.key, b.key));
   const committedValue = rows
     .filter((row) => row.at_start !== false && (committedSet.size === 0 || committedSet.has(row.key)))
     .reduce((sum, row) => sum + weigh(row), 0);
@@ -306,7 +307,7 @@ export function burnupSeries(payload, { unit = 'stories' } = {}) {
   const doneSteps = rows
     .map((row) => ({ key: row.key, at: ts((row.boundaries || {}).done), value: weigh(row) }))
     .filter((item) => item.at != null)
-    .sort((a, b) => (a.at - b.at) || String(a.key).localeCompare(String(b.key)));
+    .sort((a, b) => (a.at - b.at) || compareTicketKeys(a.key, b.key));
   const done = [{ at: start, value: 0, key: null }];
   let delivered = 0;
   for (const item of doneSteps) {
@@ -344,6 +345,54 @@ export function burnupCone(payload, series) {
 }
 
 /**
+ * The points the burn-up plots, in one list (prd/89 §D5, ui-rules UI-3).
+ *
+ * One record per plotted step: the committed scope at day 1, then one per
+ * adoption (scope moved) and one per story done (done moved). Each record knows
+ * **both** series at that instant, which is what makes the readout honest:
+ * `27 Nov · scope 61 · done 38 of 61` — the date, what was committed by then,
+ * and how much of it had landed. The hit targets, the `<title>`s and the text
+ * table all read this list, so their counts cannot drift.
+ */
+export function burnupPoints(series) {
+  if (!series || !series.scope || !series.done) return [];
+  const steps = [];
+  for (const step of series.scope) {
+    steps.push({
+      at: step.at, key: step.key, kind: step.key ? 'scope' : 'start', value: step.value,
+    });
+  }
+  // The done series starts at zero on day 1; that instant is already the scope's
+  // start point, so it is not a second point on the same day.
+  for (const step of series.done) {
+    if (step.key == null) continue;
+    steps.push({ at: step.at, key: step.key, kind: 'done', value: step.value });
+  }
+  steps.sort((a, b) => (a.at - b.at)
+    || ((a.kind === 'done' ? 1 : 0) - (b.kind === 'done' ? 1 : 0))
+    || compareTicketKeys(a.key, b.key));
+  let scope = 0;
+  let done = 0;
+  const total = num(series.total);
+  const unit = series.unit || 'stories';
+  return steps.map((step) => {
+    if (step.kind === 'done') done = Math.max(done, num(step.value));
+    else scope = Math.max(scope, num(step.value));
+    return {
+      at: step.at,
+      key: step.key,
+      kind: step.kind,
+      scope,
+      done,
+      total,
+      unit,
+      // The one sentence a tooltip, an aria-label and a text line share.
+      text: `${fmtDay(step.at)} · scope ${scope} · done ${done} of ${total}`,
+    };
+  });
+}
+
+/**
  * The burn-up (prd/85 §4): scope, done, ideal — or a cone when the forecast
  * exists. No target line is drawn when it does not: a sprint's *plan* is the
  * ideal line, and an invented "will land" line is what the refusal forbids.
@@ -365,9 +414,11 @@ export function sprintBurnup(payload, { unit = 'stories' } = {}) {
       + `is no axis to burn up against</p></section>`;
   }
   const cone = burnupCone(payload, series);
+  const points = burnupPoints(series);
   return `<section class="sprint-panel sprint-burnup" data-sprint-burnup="${esc(mode)}"`
-    + ` data-cone="${cone ? 'true' : 'false'}">${head}`
-    + `${burnupMarkup(series, cone)}`
+    + ` data-cone="${cone ? 'true' : 'false'}" data-burnup-points="${points.length}">${head}`
+    + `${burnupMarkup(series, cone, points)}`
+    + burnupTextTable(points)
     + `<p class="panel-note">the scope line is a step per adoption at its adoption `
     + `time (${series.scope.length - 1} adopted); done is cumulative; `
     + `${cone ? 'the cone replaces the ideal line' : 'the ideal is the committed scope '
@@ -378,7 +429,8 @@ export function sprintBurnup(payload, { unit = 'stories' } = {}) {
 }
 
 /** The burn-up as one inline SVG; steps are real steps, hovers are titles. */
-function burnupMarkup(series, cone) {
+function burnupMarkup(series, cone, pointList = null) {
+  const points = pointList || burnupPoints(series);
   const width = 640;
   const height = 168;
   const left = 42;
@@ -454,12 +506,37 @@ function burnupMarkup(series, cone) {
     parts.push(`<text class="burnup-label burnup-now-label" x="${x(series.now).toFixed(1)}"`
       + ` y="${top + 8}" text-anchor="middle">now</text>`);
   }
+  // prd/89 §D5 (ui-rules UI-3): ONE hit target per plotted point, drawn last so
+  // it sits above the marks. It is invisible (transparent fill, pointer-events
+  // all) but focusable, so hover *and* keyboard focus both read the value.
+  for (const [index, point] of points.entries()) {
+    const value = point.kind === 'done' ? point.done : point.scope;
+    parts.push(`<circle class="burnup-hit" data-burnup-point="${index}"`
+      + ` cx="${x(point.at).toFixed(1)}" cy="${y(value).toFixed(1)}" r="9"`
+      + ` fill="transparent" pointer-events="all" tabindex="0" role="img"`
+      + ` aria-label="${esc(point.text)}"><title>${esc(point.text)}</title></circle>`);
+  }
   parts.push(`<text class="burnup-axis-title" x="${left + 4}" y="${top + 8}">${esc(series.unit)}</text>`);
   parts.push('</svg>');
   parts.push(`<p class="sprint-legend"><span class="legend-key scope">scope</span>`
     + `<span class="legend-key done">done</span>`
     + `<span class="legend-key ideal">${cone ? 'cone (P15–P85)' : 'ideal'}</span></p>`);
   return parts.join('');
+}
+
+/**
+ * The burn-up as text: one line per plotted point, the same sentence the hit
+ * target carries (prd/89 §D5: `<title>` alone is not enough — the values are
+ * also selectable text, and a screen reader reaches them without hovering).
+ */
+export function burnupTextTable(points) {
+  const list = points || [];
+  const body = list.length
+    ? list.map((point) => esc(point.text)).join('\n')
+    : 'no plotted point: the sprint has no adoption and no close date';
+  return `<details class="sprint-burnup-text" data-burnup-lines="${list.length}">
+    <summary>the burn-up as text · ${list.length} point${list.length === 1 ? '' : 's'}</summary>
+    <pre class="mono">${body}</pre></details>`;
 }
 
 /* ---------------------------------------------------------- scope strip -- */
@@ -501,17 +578,22 @@ export function sprintScopeStrip(payload) {
     const at = ts(a.added);
     const bt = ts(b.added);
     return ((at == null ? start : at) - (bt == null ? start : bt))
-      || String(a.key).localeCompare(String(b.key));
+      || compareTicketKeys(a.key, b.key);
   });
-  const ticks = sorted.map((row) => {
+  // prd/89 §D5: a tick is a value too — a `<title>`, an aria-label and a focus
+  // stop, reading `19 Oct · DEMO-56577 adopted · scope 27` where 27 is how many
+  // stories the sprint held once this one joined.
+  const ticks = sorted.map((row, index) => {
     const at = ts(row.added);
     const when = at == null ? start : at;
     const height2 = 8 + Math.min(18, num(row.points) * 3);
-    return `<g class="scope-tick" data-scope-key="${esc(row.key)}">`
+    const scope = committed.length + index + 1;
+    const text = `${fmtDay(when)} · ${row.key} adopted · scope ${scope}`;
+    return `<g class="scope-tick" data-scope-key="${esc(row.key)}" tabindex="0"`
+      + ` role="img" aria-label="${esc(text)}">`
       + `<rect x="${(x(when) - 1.5).toFixed(1)}" y="${(height - 18 - height2).toFixed(1)}"`
-      + ` width="3" height="${height2.toFixed(1)}"></rect>`
-      + `<title>${esc(`${row.key} · ${num(row.points)} pts · added `
-        + `${fmtDay(when)}`)}</title></g>`;
+      + ` width="3" height="${height2.toFixed(1)}" pointer-events="all"></rect>`
+      + `<title>${esc(text)}</title></g>`;
   }).join('');
   const count = adopted.length;
   return `<section class="sprint-panel sprint-scope" data-sprint-scope="${count}"`
@@ -579,7 +661,7 @@ export function sprintGanttRows(payload, { showDone = false } = {}) {
 }
 
 /** The geometry: `ganttGeometry` with the sprint-day axis (prd/84's option). */
-export function sprintGanttGeometry(payload, { showDone = false } = {}) {
+export function sprintGanttGeometry(payload, { showDone = false, titles = null } = {}) {
   const win = sprintWindow(payload);
   const rows = sprintGanttRows(payload, { showDone });
   const start = win ? win.from : null;
@@ -597,6 +679,7 @@ export function sprintGanttGeometry(payload, { showDone = false } = {}) {
     window: win,
     now: payload && payload.snapshot,
     medians: (payload && payload.segment_medians) || {},
+    titles,
     axis: {
       step: 'day',
       ticks,
@@ -610,7 +693,9 @@ export function sprintGanttGeometry(payload, { showDone = false } = {}) {
 }
 
 /** The Gantt block: the SVG, the "show done" toggle and the row count. */
-export function sprintGantt(payload, { showDone = false, from = 0, to = null } = {}) {
+export function sprintGantt(payload, {
+  showDone = false, from = 0, to = null, titles = null,
+} = {}) {
   const win = sprintWindow(payload);
   if (!win) {
     return `<section class="sprint-panel sprint-gantt-block" data-sprint-gantt="0">`
@@ -618,7 +703,7 @@ export function sprintGantt(payload, { showDone = false, from = 0, to = null } =
       + `<p class="empty-row">this sprint has no window in the store, so there is no `
       + `axis to clip the rows to</p></section>`;
   }
-  const geometry = sprintGanttGeometry(payload, { showDone });
+  const geometry = sprintGanttGeometry(payload, { showDone, titles });
   const slice = ganttWindow(geometry, { from, to });
   const svg = ganttMarkup(geometry, {
     from: slice.from, to: slice.to,
@@ -709,7 +794,7 @@ function byChase(a, b) {
   const ah = a.hours == null ? -1 : a.hours;
   const bh = b.hours == null ? -1 : b.hours;
   if (bh !== ah) return bh - ah;
-  return String(a.key).localeCompare(String(b.key));
+  return compareTicketKeys(a.key, b.key);
 }
 
 /** The groups the table draws: by now-segment (default) or by owner. */
@@ -1017,13 +1102,13 @@ export function sprintDetails(payload, { unit = 'stories', showDone = false } = 
  */
 export function sprintMarkup(payload, {
   base = '', unit = 'stories', groupBy = 'segment', showDone = false,
-  query = '', from = 0, to = null,
+  query = '', from = 0, to = null, titles = null,
 } = {}) {
   if (!payload) return '<p class="empty-row">Loading the sprint…</p>';
   return `${sprintHead(payload)}
     ${sprintBurnup(payload, { unit })}
     ${sprintScopeStrip(payload)}
-    ${sprintGantt(payload, { showDone, from, to })}
+    ${sprintGantt(payload, { showDone, from, to, titles })}
     ${sprintRisk(payload, { base, groupBy })}
     ${sprintCarry(payload, { base })}
     ${sprintHistory(payload, { query })}

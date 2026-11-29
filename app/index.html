@@ -340,8 +340,9 @@
 
       <!-- One epic (prd/84): the story Gantt with its now column -->
       <section class="page" id="page-epic" aria-labelledby="page-title" hidden>
+        <!-- prd/89 §D4 (UI-2): no in-page backlink — the YAH registers the
+             epic as a level, so its view segment is the way up. -->
         <div class="toolbar">
-          <button type="button" class="chip" id="epic-back">← epics</button>
           <span class="grow"></span>
           <div class="stats-strip" id="epic-stats"></div>
         </div>
@@ -352,8 +353,8 @@
       <!-- One sprint (prd/85): a commitment instrument — burn-up, adoption
            staircase, sprint Gantt, the ranked risk table, carry-over. -->
       <section class="page" id="page-sprint" aria-labelledby="page-title" hidden>
+        <!-- prd/89 §D4 (UI-2): the YAH owns "where am I" here too; no backlink. -->
         <div class="toolbar">
-          <button type="button" class="chip" id="sprint-back">← timeline</button>
           <span class="grow"></span>
           <div class="stats-strip" id="sprint-stats"></div>
           <button type="button" class="chip" id="sprint-copy">Copy as Markdown</button>

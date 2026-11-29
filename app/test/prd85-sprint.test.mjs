@@ -376,7 +376,8 @@ test('prd/85 §3: the scope strip ticks each adopted story at its adoption date'
   assert.match(html, /data-sprint-scope="2"/);
   assert.match(html, /data-scope-key="DEMO-105"/);
   assert.match(html, /data-scope-key="DEMO-106"/);
-  assert.match(html, /DEMO-105 · 5 pts · added 18 Nov/);
+  // prd/89 §D5: a tick reads date · key · what happened · the scope after it
+  assert.match(html, /18 Nov · DEMO-105 adopted · scope 5/);
   assert.doesNotMatch(html, /data-scope-key="DEMO-101"/);
   // a sprint with no adoption is one flat line, not an empty chart
   const data = payload();

@@ -332,6 +332,172 @@ export function messageLine(described) {
 }
 
 
+/* ------------------------------------------------------- inline annotations */
+
+/* prd/89 §D1–D3 (ui-rules UI-1): a key never appears without its title.
+ *
+ * Three rules, one implementation, used by every renderer that prints a key:
+ *
+ *   - the title follows the key inline (`DEMO-56715 · Extend the loader`), so
+ *     a row is still one line and a column never grows;
+ *   - the label is **clipped** to the width the column already had, so turning
+ *     titles on cannot resize a Gantt or a table;
+ *   - a prefix shared by most of the visible titles is stripped, auto-detected
+ *     (the live tenant's titles all began `extLoad:`), never a hand-kept list.
+ *
+ * Titles off must stay byte-identical to the pre-89 markup, so every helper
+ * returns `''`/the key unchanged when there is no title — nothing here invents
+ * a placeholder.
+ */
+
+/** The prefixes that end a "project-ish" prefix, as the rule spells them. */
+export const TITLE_PREFIX_DELIMITERS = [':', '-', '|', '—'];
+/** A prefix shorter than this is noise ("A: "), not a shared prefix. */
+export const TITLE_PREFIX_MIN_CHARS = 3;
+/** ... and it must be shared by at least this share of the visible titles. */
+export const TITLE_PREFIX_SHARE = 0.6;
+/** The clipping glyph (one character, so a budget is a real character count). */
+export const LABEL_ELLIPSIS = '…';
+
+function safeText(value) {
+  return String(value == null ? '' : value).trim();
+}
+
+/** A `Map<KEY, {summary}>` / array of rows / array of strings → summaries. */
+function summariesOf(titles) {
+  if (!titles) return [];
+  const list = [];
+  const push = (value) => {
+    if (typeof value === 'string') {
+      const text = safeText(value);
+      if (text) list.push(text);
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    const text = safeText(value.summary != null ? value.summary : value.title);
+    if (text) list.push(text);
+  };
+  if (Array.isArray(titles)) {
+    for (const value of titles) {
+      // `[KEY, {summary}]` entries are what `[...map]` yields.
+      if (Array.isArray(value)) push(value[1]);
+      else push(value);
+    }
+  } else if (typeof titles.values === 'function') {
+    for (const value of titles.values()) push(value);
+  } else if (typeof titles === 'object') {
+    for (const value of Object.values(titles)) push(value);
+  }
+  return list;
+}
+
+/** Every prefix of `summary` that ends at a delimiter, longest last. */
+function prefixCandidates(summary) {
+  const out = [];
+  for (let index = 0; index < summary.length; index += 1) {
+    if (TITLE_PREFIX_DELIMITERS.includes(summary[index])
+      && summary.slice(0, index + 1).trim().length >= TITLE_PREFIX_MIN_CHARS) {
+      out.push(summary.slice(0, index + 1));
+    }
+  }
+  return out;
+}
+
+/**
+ * The longest shared prefix the visible titles agree on, or `''`.
+ *
+ * "Longest common prefix" is counted over the titles that *carry* it, not over
+ * all of them: the rule allows 40 % of titles to differ. A candidate counts only
+ * when it leaves a non-empty remainder (a prefix that is the whole title says
+ * nothing to strip) and at least `TITLE_PREFIX_SHARE` of the visible titles
+ * carry it.
+ *
+ * `titlePrefix(['extLoad: fix the retry', 'extLoad: drop the cache'])`
+ * → `'extLoad:'`.
+ */
+export function titlePrefix(titles) {
+  const summaries = summariesOf(titles);
+  const total = summaries.length;
+  if (!total) return '';
+  const counts = new Map();
+  for (const summary of summaries) {
+    const seen = new Set();
+    for (const candidate of prefixCandidates(summary)) {
+      if (seen.has(candidate)) continue;
+      seen.add(candidate);
+      // Only a candidate that leaves a remainder is a prefix worth stripping.
+      if (!summary.slice(candidate.length).trim()) continue;
+      counts.set(candidate, (counts.get(candidate) || 0) + 1);
+    }
+  }
+  let best = '';
+  for (const [candidate, count] of counts) {
+    if (count / total < TITLE_PREFIX_SHARE) continue;
+    if (candidate.length <= best.length) continue;
+    // Prefer the longest; on equal length keep the first seen (stable).
+    best = candidate;
+  }
+  return best;
+}
+
+/** `'extLoad: Fix the retry'`, `'extLoad:'` → `'Fix the retry'`. */
+export function stripTitlePrefix(summary, prefix) {
+  const text = safeText(summary);
+  const head = safeText(prefix);
+  if (!head || !text.startsWith(head)) return text;
+  return text.slice(head.length).trim();
+}
+
+/** Clip to `budget` characters, ending in an ellipsis (never mid-glyph). */
+export function clipLabel(value, budget = null) {
+  const text = String(value == null ? '' : value);
+  if (budget == null || !Number.isFinite(Number(budget))) return text;
+  const limit = Math.max(1, Math.floor(Number(budget)));
+  if (text.length <= limit) return text;
+  return `${text.slice(0, Math.max(0, limit - 1))}${LABEL_ELLIPSIS}`;
+}
+
+/** The cached row for one key, or null (the Map, a plain object, or nothing). */
+export function titleEntry(titles, key) {
+  const wanted = normalizeKey(key);
+  if (!wanted || !titles) return null;
+  const entry = typeof titles.get === 'function'
+    ? titles.get(wanted)
+    : (titles[wanted] || null);
+  if (!entry || !safeText(entry.summary)) return null;
+  return entry;
+}
+
+/**
+ * The one row label: `KEY · <title without the shared prefix>`, clipped.
+ *
+ * Used by the epic Gantt rows, the sprint Gantt rows, the epic head and every
+ * Epics-index row — so the four surfaces cannot drift. `prefix` is computed
+ * once over the *visible* titles by the caller (`titlePrefix`), because a
+ * per-row prefix over a one-title map would strip nothing.
+ *
+ * Returns `{key, hasTitle, text, full, summary, clipped}`; with no title,
+ * `text === key` and `full === key` (the byte-identical case).
+ */
+export function rowLabel(key, titles, { budget = null, prefix = '' } = {}) {
+  const clean = normalizeKey(key) || String(key == null ? '' : key).trim();
+  const entry = titleEntry(titles, clean);
+  if (!entry) {
+    return { key: clean, hasTitle: false, text: clean, full: clean, summary: '', clipped: false };
+  }
+  const summary = safeText(entry.summary);
+  const short = stripTitlePrefix(summary, prefix) || summary;
+  const text = clipLabel(`${clean} · ${short}`, budget);
+  return {
+    key: clean,
+    hasTitle: true,
+    text,
+    full: `${clean} · ${short}`,
+    summary,
+    clipped: text !== `${clean} · ${short}`,
+  };
+}
+
 /* -------------------------------------------------------------- arithmetic */
 
 /** Days since `fetchedAt`, floored, or null. */

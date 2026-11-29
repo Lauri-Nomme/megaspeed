@@ -63,6 +63,8 @@
 
 import { fmtCalendarDuration, fmtDay, fmtDayYear, fmtHours, esc } from './format.js';
 import { SEGMENT_PHASE } from './ticket.js';
+import { compareTicketKeys } from './keys.js';
+import { rowLabel, titleEntry, titlePrefix } from './titles.js';
 
 /** Below this many rows the SVG draws every row; above it, a virtual window. */
 export const GANTT_SVG_ROWS = 80;
@@ -73,6 +75,16 @@ export const GANTT_BAR_HEIGHT = 10;
 export const GANTT_LABEL_WIDTH = 112;
 export const GANTT_TOP = 30;
 export const GANTT_WIDTH = 1120;
+
+/* prd/89 §D1 (ui-rules UI-1): the row label keeps the gutter it always had.
+ * `.gantt-key` is 10.5 px monospace (~6.5 px per character) and starts at x=6,
+ * so 16 characters fit in the 106 px that are left — the character budget the
+ * label is clipped to when a title is appended. The SVG additionally clips the
+ * text to the gutter, so a font with wider glyphs still cannot overrun the
+ * plot. Both numbers are asserted in app/test/prd89-ui.test.mjs. */
+export const GANTT_LABEL_CHARS = 16;
+/** ~px per 10.5 px monospace character, used to prove the budget fits. */
+export const GANTT_LABEL_CHAR_PX = 6.5;
 
 /** The nine boundary stamps, in lifecycle order (mirrors analysis/tickets.py). */
 export const GANTT_BOUNDARIES = [
@@ -213,7 +225,7 @@ export function riskTitle(row, medians = {}) {
 
 /** The tie-break every order uses: the key, so a sort is stable and explicit. */
 function byKey(a, b) {
-  return String(a.key || '').localeCompare(String(b.key || ''));
+  return compareTicketKeys(a.key, b.key);
 }
 
 function nullLast(value) {
@@ -376,8 +388,15 @@ export function ganttGeometry({
   medians = {}, axis = {}, rowHeight = GANTT_ROW_HEIGHT,
   barHeight = GANTT_BAR_HEIGHT, labelWidth = GANTT_LABEL_WIDTH,
   width = GANTT_WIDTH, top = GANTT_TOP,
+  titles = null, labelChars = GANTT_LABEL_CHARS,
 } = {}) {
   const list = rows || [];
+  // prd/89 §D1: the shared title prefix is computed once over the *visible*
+  // titles (a per-row prefix over one title strips nothing), then every row
+  // label reads the same decision.
+  const prefix = titlePrefix(list
+    .map((row) => titleEntry(titles, row && row.key))
+    .filter(Boolean));
   const nowMs = ganttTs(now);
   const win = safeWindow(window, list, nowMs);
   const x0 = labelWidth;
@@ -454,6 +473,8 @@ export function ganttGeometry({
     const bounds = row.boundaries || {};
     const done = ganttTs(bounds.done);
     const censored = row.censored != null ? Boolean(row.censored) : done == null;
+    // prd/89 §D1: `KEY · title`, clipped to the gutter the key always had.
+    const label = rowLabel(row.key, titles, { budget: labelChars, prefix });
     const out = {
       index, key: row.key, state: row.state || null,
       assignee: row.assignee || null,
@@ -461,7 +482,9 @@ export function ganttGeometry({
       points: row.points == null ? null : num(row.points),
       done: !censored, censored,
       current: row.current || null,
-      label: row.key || '',
+      label: label.text,
+      labelFull: label.full,
+      hasTitle: label.hasTitle,
       risk: riskFor(row, medians),
       riskTitle: riskTitle(row, medians),
       segments: [], missing: [], tail: null, plan: null, prs: [],
@@ -608,6 +631,8 @@ export function ganttGeometry({
 
 /** The hatch pattern id: one defs block per SVG, referenced by every tail. */
 const HATCH_ID = 'gantt-hatch';
+/** prd/89 §D1: the label gutter's clip, so an appended title cannot overrun it. */
+const LABEL_CLIP_ID = 'gantt-label-clip';
 
 function styleOf(color) {
   return color ? ` style="fill:${esc(color)}"` : '';
@@ -667,6 +692,15 @@ export function ganttMarkup(geometry, {
     + ` data-offset="${round1(boxTop)}">`);
   parts.push(`<defs><pattern id="${HATCH_ID}" width="6" height="6" patternUnits="userSpaceOnUse"`
     + ` patternTransform="rotate(45)"><line class="gantt-hatch-line" x1="0" y1="0" x2="0" y2="6"/></pattern></defs>`);
+  /* prd/89 §D1: with titles on, the row label is clipped to the gutter. The
+   * clip is only emitted when a title is drawn, so titles-off markup is the
+   * pre-89 string byte for byte. */
+  const titled = rows.some((row) => row.hasTitle);
+  if (titled) {
+    parts.push(`<defs><clipPath id="${LABEL_CLIP_ID}" clipPathUnits="userSpaceOnUse">`
+      + `<rect x="0" y="0" width="${round1(geometry.labelWidth)}" height="${round1(geometry.height)}"></rect>`
+      + '</clipPath></defs>');
+  }
 
   /* the sprint bands, behind everything */
   for (const band of geometry.bands || []) {
@@ -705,7 +739,17 @@ export function ganttMarkup(geometry, {
       + ` aria-label="${esc(row.aria)}">`);
     parts.push(`<rect class="gantt-row-bg" x="0" y="${round1(row.y)}"`
       + ` width="${round1(geometry.width)}" height="${geometry.rowHeight}"></rect>`);
-    parts.push(`<text class="gantt-key" x="6" y="${round1(row.barY + row.barHeight - 2)}">`
+    // prd/89 §D1: the row label carries the title beside the key. `data-ticket`
+    // is the key the one delegated popover is keyed by (prd/80), the `<title>`
+    // child is the native tooltip, and the clip keeps the text inside the
+    // gutter the key always had.
+    const labelAttrs = row.hasTitle
+      ? ` data-ticket="${esc(row.key)}" aria-label="${esc(row.labelFull)}"`
+        + ` clip-path="url(#${LABEL_CLIP_ID})"`
+      : '';
+    parts.push(`<text class="gantt-key${row.hasTitle ? ' titled' : ''}" x="6"`
+      + ` y="${round1(row.barY + row.barHeight - 2)}"${labelAttrs}>`
+      + `${row.hasTitle ? `<title>${esc(row.labelFull)}</title>` : ''}`
       + `${esc(row.label)}</text>`);
     if (row.plan) {
       parts.push(`<rect class="gantt-row-plan${row.plan.single ? ' single' : ''}"`

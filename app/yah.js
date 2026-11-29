@@ -13,11 +13,39 @@
 
 import { serializeRoute } from './route.js';
 
-/** The levels, shallowest first. */
-export const YAH_LEVELS = ['tenant', 'view', 'ticket', 'pr'];
+/** The levels, shallowest first. `entity` is prd/89's epic/sprint level. */
+export const YAH_LEVELS = ['tenant', 'view', 'ticket', 'entity', 'pr'];
 
 function step(level, label, title, href) {
   return { level, label, title, href };
+}
+
+/** `{kind:'epic', key}` / `{kind:'sprint', no, id}` → the one entity level. */
+function entityStep(entity, { tenant, timeframe, scope }) {
+  if (!entity || typeof entity !== 'object') return null;
+  if (entity.kind === 'epic') {
+    const key = String(entity.key || '').toUpperCase();
+    if (!key) return null;
+    return step(
+      'entity',
+      key,
+      `epic ${key}`,
+      `/${serializeRoute({ tenant, view: 'epic', epic: key, timeframe })}`,
+    );
+  }
+  if (entity.kind === 'sprint') {
+    const no = entity.no == null ? '' : String(entity.no);
+    const id = entity.id == null ? null : entity.id;
+    const label = entity.label || (no ? `S${no}` : '');
+    if (!label) return null;
+    return step(
+      'entity',
+      label,
+      `sprint ${label}`,
+      `/${serializeRoute({ tenant, view: 'sprint', sprint: id, timeframe, scope })}`,
+    );
+  }
+  return null;
 }
 
 /**
@@ -31,7 +59,7 @@ function step(level, label, title, href) {
  */
 export function yahPath({
   tenant = null, view = null, viewLabel = null,
-  ticket = null, pr = null,
+  ticket = null, entity = null, pr = null,
   timeframe = null, scope = null, sprint = null,
 } = {}) {
   const steps = [];
@@ -67,6 +95,13 @@ export function yahPath({
       `/${serializeRoute({ tenant, view: 'ticket', ticket, timeframe, scope })}`,
     ));
   }
+
+  // prd/89 §D4 (ui-rules UI-2): the epic and sprint pages are locations too, so
+  // their entity is a level with its own href — `dataset · Epics · DEMO-56715`,
+  // `dataset · Sprint · S353`. The level above stays the *view* (its href
+  // unchanged), which is how a deep page is reached upward without a backlink.
+  const entityLevel = entityStep(entity, { tenant, timeframe, scope });
+  if (entityLevel) steps.push(entityLevel);
 
   if (pr && pr.number != null) {
     const repo = pr.repo || null;
