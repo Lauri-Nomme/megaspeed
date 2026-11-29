@@ -78,13 +78,17 @@ import { pageTitle, parseRoute, SCOPE_KINDS, serializeRoute, ticketFromHash } fr
 // prd/84: the epic page and its portfolio. Pure markup, so every rule is
 // node-tested; main.js owns the fetch, the route and the interactions.
 import {
-  epicGantt, epicMarkup, epicText, nextSortState, portfolioMarkup, portfolioRows,
+  epicBurnupCrosshair, epicGantt, epicMarkup, epicText, nextSortState,
+  portfolioMarkup, portfolioRows,
 } from '/epic.js';
 // prd/85: the sprint surface. Pure markup in sprint.js; main.js owns the fetch,
 // the route, the interaction state and the timeline hand-off.
 import {
-  SPRINT_GROUPS, SPRINT_UNITS, sprintMarkup, sprintRailChips, sprintText,
+  SPRINT_GROUPS, SPRINT_UNITS, sprintCrosshair, sprintMarkup, sprintRailChips,
+  sprintText,
 } from '/sprint.js';
+// prd/90 (UI-14): one crosshair layer for every line/step chart.
+import { wireCrosshair } from '/crosshair.js';
 import { GANTT_ROW_HEIGHT, GANTT_SVG_ROWS, GANTT_WIDTH } from '/gantt.js';
 import { createHistory, planSync, routeKey } from '/history.js';
 import { collapseYah, yahPath } from '/yah.js';
@@ -2220,6 +2224,25 @@ function ganttFrameWidth(nowColumn = 0) {
 /* The epic page. `epicMarkup` builds the whole body from the one payload; this
  * function only owns the loading/error state, the virtualised Gantt window and
  * the honesty line. */
+/** The crosshair of the page on screen (prd/90/UI-14): one at a time. */
+let crosshairHandle = null;
+
+/**
+ * Wire the burn-up crosshair after a repaint. A repaint replaces the SVG, so
+ * the previous handle is destroyed first; the move handler only moves nodes, it
+ * never asks the chart to render again.
+ */
+function wireBurnupCrosshair(scope, geometry) {
+  if (crosshairHandle) crosshairHandle.destroy();
+  crosshairHandle = null;
+  if (!scope || !geometry) return;
+  const svg = scope.querySelector('[data-crosshair-svg]');
+  if (!svg) return;
+  crosshairHandle = wireCrosshair(svg, geometry, {
+    readout: scope.querySelector('[data-crosshair-readout]'),
+  });
+}
+
 function renderEpicPage() {
   const body = $('epic-body');
   const data = state.epic;
@@ -2253,6 +2276,9 @@ function renderEpicPage() {
       if (keep) scroller.scrollTop = keep;
     }
   }
+  // prd/90 (UI-14): the burn-up is read with a crosshair, not by hitting dots.
+  wireBurnupCrosshair(body, data && !state.epicError
+    ? epicBurnupCrosshair(data, { mode: state.epicBurnup }) : null);
   if (data) {
     // UI-13: the head card's KPI row owns stories/points/open/wait/PRs, so the
     // `#honesty` line carries only the caveat the card does not state — rows
@@ -2443,6 +2469,9 @@ function renderSprintPage() {
       })
       : '<p class="empty-row">Loading the sprint…</p>';
   }
+  // prd/90 (UI-14): the burn-up is read with a crosshair, not by hitting dots.
+  wireBurnupCrosshair(body, data && !state.sprintError
+    ? sprintCrosshair(data, { unit: state.sprintUnit }) : null);
   if (data) {
     // UI-13: the `.sprint-head` card owns every count on this page (stories,
     // points, committed/adopted, done, at risk), so `#honesty` carries nothing
