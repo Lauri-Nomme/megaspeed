@@ -16,8 +16,36 @@ import { serializeRoute } from './route.js';
 /** The levels, shallowest first. `entity` is prd/89's epic/sprint level. */
 export const YAH_LEVELS = ['tenant', 'view', 'ticket', 'entity', 'pr'];
 
+/* The list an entity is a row of — the level *above* it. An entity page's view
+ * level therefore points at the owning list, never at the entity's own view:
+ * `epic → Epics`, `sprint → Timeline` (the timeline keeps the sprint as its
+ * lens, prd/85). The label and the href come from this one table, so a crumb
+ * cannot say "Epics" and land somewhere else. */
+export const ENTITY_PARENT = {
+  epic: { view: 'epics', label: 'Epics' },
+  sprint: { view: 'timeline', label: 'Timeline' },
+};
+
 function step(level, label, title, href) {
   return { level, label, title, href };
+}
+
+function entityKind(entity) {
+  return entity && typeof entity === 'object' ? entity.kind : null;
+}
+
+/** The sprint id an entity names — the timeline lens' own spelling (prd/85). */
+function entitySprintId(entity) {
+  if (entityKind(entity) !== 'sprint') return null;
+  return entity.id == null || entity.id === '' ? null : entity.id;
+}
+
+/** The view level: the entity's owning list, otherwise what the caller named. */
+function parentLevel(view, viewLabel, entity) {
+  const owning = ENTITY_PARENT[entityKind(entity)];
+  if (owning) return { view: owning.view, label: owning.label };
+  if (!view) return null;
+  return { view, label: viewLabel || view };
 }
 
 /** `{kind:'epic', key}` / `{kind:'sprint', no, id}` → the one entity level. */
@@ -54,8 +82,11 @@ function entityStep(entity, { tenant, timeframe, scope }) {
  * `view`/`viewLabel` are the level *above* the ticket: on a ticket page the
  * caller passes the view the ticket was opened from, so the path reads
  * `del-combined · Delivery list · DEL-167` and that segment is a real jump
- * back to the list. `pr` is `{ number, repo }` while a PR drawer is open; the
- * drawer is not in the URL, so its segment lands on the ticket (or the view).
+ * back to the list. An entity page names its own view in `view` and gets the
+ * owning list instead (`ENTITY_PARENT`), so the crumb's label and href agree.
+ * `pr` is `{ number, repo }` while a PR drawer is open; the drawer is not in
+ * the URL, so its segment lands on the page underneath — the ticket, else the
+ * entity, else the view.
  */
 export function yahPath({
   tenant = null, view = null, viewLabel = null,
@@ -63,56 +94,57 @@ export function yahPath({
   timeframe = null, scope = null, sprint = null,
 } = {}) {
   const steps = [];
-  const sprintParam = view === 'timeline' ? sprint : null;
+  const entityLevel = entityStep(entity, { tenant, timeframe, scope });
+  const parent = parentLevel(view, viewLabel, entity);
+  // The timeline's lens (prd/37 §4): the sprint the page is (prd/85), or the one
+  // the caller named. Only the timeline carries it — the same rule the router
+  // applies, so the crumb and the page it lands on agree.
+  const named = sprint != null && sprint !== '' ? sprint : entitySprintId(entity);
+  const sprintParam = parent && parent.view === 'timeline' ? named : null;
 
   // prd/83 rule 3: the tenant is shown once per screen — the picker. This
   // level is still the dataset's front page (a jump), but it names the level,
-  // not the identity; the picker above says which dataset that is.
+  // not the identity; the picker above says which dataset that is. The href is
+  // the overview even with no dataset loaded: a crumb is always a destination.
   steps.push(step(
     'tenant',
     tenant ? 'dataset' : 'no dataset',
     tenant ? 'the dataset’s front page — the picker names it' : 'no dataset loaded',
     // A tenant level is the dataset's front page: a scope is per tenant
     // (prd/12), so it must not ride along into another identity space.
-    `/${serializeRoute({ tenant, view: tenant ? 'overview' : null, timeframe })}`,
+    `/${serializeRoute({ tenant, view: 'overview', timeframe })}`,
   ));
 
-  if (view) {
-    const label = viewLabel || view;
-    steps.push(step(
-      'view',
-      label,
-      `the ${label} view`,
-      `/${serializeRoute({ tenant, view, timeframe, scope, sprint: sprintParam })}`,
-    ));
+  let viewHref = null;
+  if (parent) {
+    viewHref = `/${serializeRoute({
+      tenant, view: parent.view, timeframe, scope, sprint: sprintParam,
+    })}`;
+    steps.push(step('view', parent.label, `the ${parent.label} view`, viewHref));
   }
 
+  let ticketHref = null;
   if (ticket) {
-    steps.push(step(
-      'ticket',
-      ticket,
-      `ticket ${ticket}`,
-      `/${serializeRoute({ tenant, view: 'ticket', ticket, timeframe, scope })}`,
-    ));
+    ticketHref = `/${serializeRoute({ tenant, view: 'ticket', ticket, timeframe, scope })}`;
+    steps.push(step('ticket', ticket, `ticket ${ticket}`, ticketHref));
   }
 
   // prd/89 §D4 (ui-rules UI-2): the epic and sprint pages are locations too, so
   // their entity is a level with its own href — `dataset · Epics · DEMO-56715`,
-  // `dataset · Sprint · S353`. The level above stays the *view* (its href
+  // `dataset · Timeline · S353`. The level above stays the *view* (its href
   // unchanged), which is how a deep page is reached upward without a backlink.
-  const entityLevel = entityStep(entity, { tenant, timeframe, scope });
   if (entityLevel) steps.push(entityLevel);
 
   if (pr && pr.number != null) {
     const repo = pr.repo || null;
-    // The drawer has no route of its own: its level is the page underneath.
+    const below = ticketHref || (entityLevel ? entityLevel.href : viewHref);
+    // The drawer has no route of its own: its level is the page underneath —
+    // the ticket, else the entity page, else the view.
     steps.push(step(
       'pr',
       `#${pr.number}`,
       repo ? `PR #${pr.number} in ${repo}` : `PR #${pr.number}`,
-      ticket
-        ? `/${serializeRoute({ tenant, view: 'ticket', ticket, timeframe, scope })}`
-        : `/${serializeRoute({ tenant, view, timeframe, scope, sprint: sprintParam })}`,
+      below || `/${serializeRoute({ tenant, view, timeframe, scope, sprint: sprintParam })}`,
     ));
   }
 

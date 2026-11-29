@@ -38,7 +38,7 @@ label's width is unchanged with titles on vs off.
 The YAH bar (prd/48) owns "where am I": `<dataset> · <view> · <entity> · <PR>`.
 It must register **every** page's entity — ticket **and epic and sprint** — as a
 level with its own href (`dataset · Epics · DEMO-56715`,
-`dataset · Sprint · S353`). The first level is a *dataset* level, not the tenant's
+`dataset · Timeline · S353`). The first level is a *dataset* level, not the tenant's
 name repeated: UI-6 says the tenant is named once, in the picker, so that segment
 reads `dataset` with the tenant's href. A page that adds its own `← back to X`
 link next to the YAH bar is a duplicate; remove it. Deep pages are reachable
@@ -47,14 +47,17 @@ upward through YAH.
 **Every level routes by its own `href`.** A crumb is a link, not decoration: the
 click handler reads the level's serialized route instead of re-deriving it from
 `state`, and the *view* level of an entity page points at the owning list
-(`epic → epics`, `sprint → timeline`), never at the entity view without its id.
-A level whose click does nothing — measured on v0.31.0 for the epic/sprint entity
-crumb, which had no handler branch at all — is a violation, not a cosmetic gap.
+(`epic → epics`, `sprint → timeline`), never at the entity view without its id —
+so the crumb that says `Epics` lands on the portfolio, and the one that says
+`Timeline` lands on the timeline with that sprint as its lens. A level whose
+click does nothing — measured on v0.32.0 for the `Epics` crumb on an epic page,
+which re-opened the epic it sat on — is a violation, not a cosmetic gap.
 
 **Tested by**: `yahPath` unit tests for each entity kind; a harness test that
 clicks **every** crumb on the ticket, epic and sprint pages and asserts the URL
-changes (and lands on the expected view); plus a source guard that no view module
-renders a `← …` backlink.
+changes (and lands on the expected view); a source guard that `yahJump` routes
+by href (so no `data-yah` level can lack a handler); plus a guard that no view
+module renders a `← …` backlink.
 
 ## UI-3 — Every visual exposes its values
 

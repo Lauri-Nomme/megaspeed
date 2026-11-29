@@ -582,13 +582,16 @@ test('UI-2: the location bar registers the epic and the sprint as levels', () =>
     viewLabel: 'Sprint',
     entity: { kind: 'sprint', no: 353, id: 4201 },
   });
-  assert.deepEqual(sprint.map((step) => step.label), ['dataset', 'Sprint', 'S353']);
+  // the sprint's own page names its parent list, never the sprint again: the
+  // timeline, whose lens is this sprint (v0.32.1 YAH routing)
+  assert.deepEqual(sprint.map((step) => step.label), ['dataset', 'Timeline', 'S353']);
+  assert.match(sprint[1].href, /view=timeline&sprint=4201/);
   assert.match(sprint[2].href, /view=sprint&sprint=4201/);
   // the entity level is the current one, so nothing below it is drawn
   assert.equal(sprint[sprint.length - 1].level, 'entity');
   // a malformed entity is no level at all, never a blank segment
   assert.equal(yahPath({ tenant: 'demo-tlla', view: 'epics', entity: { kind: 'epic', key: '' } }).length, 2);
-  assert.equal(yahPath({ tenant: 'demo-tlla', view: 'sprint', entity: { kind: 'sprint' } }).length, 2);
+  assert.equal(yahPath({ tenant: 'demo-tlla', view: 'timeline', entity: { kind: 'sprint' } }).length, 2);
 });
 
 test('UI-2: no view module renders a `← …` backlink; the shell has exactly the history control', () => {
