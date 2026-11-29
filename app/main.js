@@ -914,10 +914,13 @@ function yahSteps() {
   const onEpic = state.page === 'epic' && Boolean(state.epicKey);
   const onSprint = state.page === 'sprint';
   // prd/89 §D4 (UI-2): the epic and the sprint are entities *under a view*, so
-  // the bar reads `dataset · Epics · DEMO-56715` / `dataset · Sprint · S353`
-  // and the view segment is the way up — no in-page backlink is needed.
+  // the bar reads `dataset · Epics · DEMO-56715` / `dataset · Timeline · S353`
+  // and the view segment is the way up — no in-page backlink is needed. The
+  // view level names the *owning list* (epic → the portfolio, sprint → the
+  // timeline that keeps its lens), never the entity's own page: `yahPath`
+  // enforces the same table, so the label and the href cannot disagree.
   const view = onTicket ? (state.ticketFrom || 'overview')
-    : (onEpic ? 'epics' : state.page);
+    : (onEpic ? 'epics' : (onSprint ? 'timeline' : state.page));
   const entity = onEpic
     ? { kind: 'epic', key: state.epicKey }
     : (onSprint
@@ -956,32 +959,38 @@ function renderYah() {
     if (index === shown.length - 1) {
       return `${sep}<span class="yah-here" aria-current="location" title="${esc(step.title)}">${label}</span>`;
     }
+    // The crumb carries the destination it already computed (`step.href`): the
+    // jump reads it back instead of re-deriving a target from `state.page`.
     return `${sep}<button type="button" class="yah-step" data-yah="${esc(step.level)}"`
       + ` data-yah-href="${esc(step.href)}" title="${esc(step.title)}">${label}</button>`;
   }).join('');
   syncChromeHeight();
 }
 
+/* The crumb's href is the destination — one path for every level. A jump goes
+ * through the address bar exactly like a pasted link (`applyRoute()`), so no
+ * level can be left without a handler and no crumb can claim a place it does
+ * not land on. */
+async function navigateHref(href) {
+  if (!href || typeof location === 'undefined' || typeof history === 'undefined') return;
+  const at = href.indexOf('#');
+  // `?query#hash`, the spelling `serializeRoute` writes; the path is the app's.
+  const query = (at < 0 ? href : href.slice(0, at)).replace(/^[^?]*/, '');
+  const hash = at < 0 ? '' : href.slice(at);
+  const target = `${location.pathname}${query}${hash}`;
+  if (target === locationHref()) return;
+  // prd/48: a jump is a new step, never a rewrite of the current one.
+  nav.push(target, routeKey(parseRoute(query, hash)));
+  history.pushState({ ms: nav.index }, '', target);
+  renderBack();
+  await applyRoute();
+}
+
 /* A jump up the path is a new step (never Back): the history keeps both where
  * the user was and where they went. */
-async function yahJump(level) {
+async function yahJump(href) {
   closeDrawer();
-  if (level === 'tenant') {
-    await showPage('overview');
-    return;
-  }
-  if (level === 'view') {
-    const view = state.page === 'ticket' ? (state.ticketFrom || 'overview') : state.page;
-    await showPage(view);
-    return;
-  }
-  if (level === 'ticket' && state.page === 'epic' && state.epicKey) {
-    await openEpic(state.epicKey);
-    return;
-  }
-  if (level === 'ticket' && state.ticketKey) {
-    await openTicket(state.ticketKey);
-  }
+  await navigateHref(href);
 }
 
 // -------------------------------------------------------------------- views
@@ -5723,7 +5732,9 @@ document.addEventListener('click', async (event) => {
   }
   const yahStep = event.target.closest('#yah [data-yah]');
   if (yahStep) {
-    await yahJump(yahStep.dataset.yah);
+    // The crumb's own serialized href is the destination (prd/48/prd/89): no
+    // level is routed by name, so no level can be a dead button.
+    await yahJump(yahStep.dataset.yahHref);
     return;
   }
   // prd/83: the context panel opens from its ⓘ and closes on an outside click.

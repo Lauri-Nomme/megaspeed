@@ -302,11 +302,13 @@ test('prd/48: the page wires the Back stack, the Back button and the YAH bar', (
   // a restore is flagged; it can never push a duplicate entry
   assert.match(main, /restoringRoute = true/);
   assert.match(main, /window\.addEventListener\('popstate', \(event\) => \{\n  restoreFromLocation\(event\);\n  applyRoute\(\);/);
-  // the YAH bar renders from the path and jumps by level
+  // the YAH bar renders from the path and jumps by the crumb's own href
   assert.match(main, /function renderYah\(\)/);
   assert.match(main, /collapseYah\(steps\)/);
   assert.match(main, /data-yah="\$\{esc\(step\.level\)\}"/);
-  assert.match(main, /function yahJump\(level\)/);
+  assert.match(main, /data-yah-href="\$\{esc\(step\.href\)\}"/);
+  assert.match(main, /yahJump\(yahStep\.dataset\.yahHref\)/);
+  assert.match(main, /function yahJump\(href\)/);
   assert.match(main, /syncTitle\(\);\n  syncUrl\(\);\n  renderYah\(\);/);
 
   const css = read('style.css');
