@@ -73,6 +73,34 @@ write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
 
+## v0.33.0 — crosshair charts, and a YAH that actually navigates
+
+- **prd/90 — the burn-up reads like a financial chart.** One transparent overlay
+  covers the **plot rect**; the pointer (or ←/→, Home/End) selects an **x**, a
+  vertical rule snaps to the nearest sample, every series marks its intersection
+  with its own coloured circle, and one readout states the values with units.
+  Measured on a closed sprint (85 points): `5 Dec · scope 31 stories · done 1 of
+  55 stories · ideal 4 stories` at 15 %, `15 Dec · scope 40 …` at 50 %, `22 Dec ·
+  scope 53 …` at 85 %, 3 markers each, `elementFromPoint` hitting the overlay at
+  every position. Keyboard steps the sample, `aria-live` announces it, Esc
+  clears, `pointerleave` leaves the last-sample marker. The overlay is 100 % of
+  the plot rect (92 % of the SVG's width, 79 % of its height — the rest is axis
+  margin, not a smaller target). Scrubbing moves nodes only; the SVG is not
+  re-rendered. `app/crosshair.js` is shared by the sprint and epic burn-ups; Trend
+  is ready for it.
+- **UI-2 — every YAH crumb routes by its own `href`.** `yahJump` no longer
+  branches on a level name or re-derives a target from `state`; the crumb's
+  serialized route is pushed and replayed through `applyRoute`, so Back returns
+  to where you were. `ENTITY_PARENT` makes the parent explicit: on an epic the
+  view crumb is **Epics** → `?view=epics` (it was a dead button that re-opened
+  the same epic), on a sprint it is **Timeline** → `?view=timeline&sprint=<id>`
+  (it was `?view=sprint` without the id). Measured before/after on ticket, epic
+  and sprint pages, plus a guard that no `data-yah` level can be handler-less.
+- Left: `#ticket/<EPIC>` still leaves `?view=ticket#ticket/<EPIC>` in the address
+  bar after the redirect (pre-existing, unchanged by this merge) — a papercut for
+  the next round.
+- 861 node tests, 1,766 pytest / 426 subtests, 99 scrape.
+
 ## v0.32.0 — one fact per screen, titles that survive a click, 1280
 
 - **UI-13 (a fact once per screen).** Measured on the sprint page before: `41
