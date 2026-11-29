@@ -39,7 +39,7 @@ import { REWORK_KEY_CHARS, reworkPanel } from '../rework.js';
 import {
   EPIC_ATRISK_CHARS, EPIC_GAP_CHARS, epicAtRisk, epicGaps,
 } from '../epic.js';
-import { SPRINT_CARRY_CHARS, sprintRisk } from '../sprint.js';
+import { SPRINT_CARRY_CHARS, sprintCarry, sprintRisk } from '../sprint.js';
 import {
   SPRINT_CARRY_TABLE_CHARS, SPRINT_SCOPE_CHARS, sprintStrip,
 } from '../sprints.js';
@@ -147,12 +147,12 @@ const SITES = [
   },
   {
     file: 'epic.js', what: 'epic row detail head', mode: 'hover',
-    re: /\$\{ticketLink\(key, \{ base \}\)\}/,
+    re: /\$\{ticketLink\(key, \{ base, titleMap: titles, prefix \}\)\}/,
     why: 'the key is printed by the span beside the link',
   },
   {
     file: 'sprint.js', what: 'sprint risk id cell', mode: 'hover',
-    re: /ticketLink\(row\.key, \{ base \}\)/,
+    re: /ticketLink\(row\.key, \{ base, titleMap: titles, prefix \}\)/,
     why: '190 px with a points badge beside it',
   },
   {
@@ -523,4 +523,137 @@ test('UI-1/F17: Trend rows are one line, and the marker keeps its full value', (
   assert.doesNotMatch(css, /\.trend-table td \{ height: auto; white-space: normal; \}/);
   // a value column wide enough for the longest marker the view emits
   assert.match(css, /\.table\.compact\.trend-table th:nth-child\(2\),\n\.table\.compact\.trend-table td:nth-child\(2\) \{ width: 344px; \}/);
+});
+
+/* --------------------------------------------------------------------------
+ * UI-1 (2026-11-29 QA F3): the label is **baked**, so a repaint cannot lose it.
+ *
+ * The regression: the inline label was applied only by `renderTitles()`, so a
+ * sprint unit/group/show-done click dropped 96 of 137 labels to the bare key
+ * (and 0/137 kept the native `KEY — title`); an epic order/zoom click dropped
+ * the 5 at-risk labels, and the Delivery Aging tab lost all 5 because its
+ * branch returned before the title pass.
+ *
+ * Two mechanisms, both tested here: a builder that holds the cache emits the
+ * finished label (`rowLabel` through `titledLabelMarkup`), and every repaint
+ * ends with the title tail (`paintTitles()`), which `node --test` asserts by
+ * source. The DOM simulation — dispatch the click, then read the DOM for bare
+ * keys — is the harness measurement recorded with the commit: 0 of 137 bare,
+ * 137 of 137 with the native title, on all three interactions.
+ * ------------------------------------------------------------------------ */
+
+const CACHE = new Map([['DEMO-1', { summary: 'extLoad: Fix the retry', type: 'bug' }]]);
+const INLINE_PLAIN = '<a class="ticket-link" href="#ticket/DEMO-1" data-ticket="DEMO-1"'
+  + ' title="open the ticket detail page for DEMO-1" data-title-inline="1">DEMO-1</a>';
+
+test('UI-1: a builder holding the cache bakes the label and the native title', () => {
+  const baked = ticketLink('DEMO-1', {
+    titles: 'inline', budget: 40, titleMap: CACHE, prefix: 'extLoad:',
+  });
+  // the visible label is the one `rowLabel` string: key, then `· title`
+  assert.match(baked, />DEMO-1<span class="key-title"> · Fix the retry<\/span><\/a>$/);
+  assert.match(baked, /^<a class="ticket-link key-titled" /);
+  // the native tooltip is the full `KEY — summary`, the same one hydration sets
+  assert.match(baked, / title="DEMO-1 — extLoad: Fix the retry"/);
+  // nothing is left for hydration to do, so a second pass cannot double it
+  assert.doesNotMatch(baked, /data-title-inline/);
+  // hover mode keeps the key alone but bakes the reachable title
+  const hover = ticketLink('DEMO-1', { titleMap: CACHE, prefix: 'extLoad:' });
+  assert.match(hover, / title="DEMO-1 — extLoad: Fix the retry"/);
+  assert.match(hover, />DEMO-1<\/a>$/);
+  assert.doesNotMatch(hover, /key-titled|data-title-inline/);
+  // no cache row for the key, or titles off (no map): the pre-title anchor
+  assert.equal(ticketLink('DEMO-1', { titles: 'inline', titleMap: new Map() }), INLINE_PLAIN);
+  assert.equal(ticketLink('DEMO-1', { titles: 'inline', titleMap: null }), INLINE_PLAIN);
+  assert.equal(ticketLink('DEMO-1'), PLAIN_LINK);
+});
+
+test('UI-1: the sprint carry list and risk cell bake their labels', () => {
+  const carry = sprintCarry({
+    carry_over: {
+      in: [{ key: 'DEMO-1', first_sprint: 352, first_sprint_no: 352 }],
+      out: [],
+    },
+  }, { titles: CACHE, prefix: 'extLoad:' });
+  assert.match(carry, />DEMO-1<span class="key-title"> · Fix the retry<\/span><\/a>/);
+  assert.match(carry, / title="DEMO-1 — extLoad: Fix the retry"/);
+  assert.doesNotMatch(carry, /data-title-inline/);
+  // titles off is the unannotated list, unchanged
+  const off = sprintCarry({
+    carry_over: { in: [{ key: 'DEMO-1', first_sprint: 352, first_sprint_no: 352 }], out: [] },
+  });
+  assert.match(off, /data-title-inline="1"/);
+  assert.doesNotMatch(off, /key-title|extLoad:/);
+
+  const riskOf = (options) => sprintRisk({
+    sprint: { sprint_id: 4201, sprint_no: 353, state: 'active' },
+    stories: [{
+      key: 'DEMO-1', state: 'open', censored: true, points: 3,
+      current: { segment: 'pr_open_first_review', hours: 12 },
+      boundaries: {}, answer: 'waiting on the sentinel',
+    }],
+  }, options);
+  const on = riskOf({ titles: CACHE, prefix: 'extLoad:' });
+  assert.match(on, / title="DEMO-1 — extLoad: Fix the retry"/);
+  assert.doesNotMatch(on, /data-title-inline|key-title/);
+  assert.doesNotMatch(riskOf({}), /extLoad:/);
+});
+
+test('UI-1: the epic at-risk cell and gap lists bake their labels too', () => {
+  const stories = [
+    {
+      key: 'DEMO-1', state: 'open', censored: true, points: 3,
+      current: { segment: 'pr_open_first_review', hours: 240 },
+      answer: 'waiting on the sentinel', prs: { count: 1, merged: 0, rows: [] },
+      last_event: '2026-11-20T09:00:00Z',
+    },
+    {
+      key: 'DEMO-1', state: 'closed', censored: false,
+      prs: { count: 2, merged: 0, rows: [] },
+    },
+  ];
+  const atRisk = epicAtRisk({ stories }, { titles: CACHE, prefix: 'extLoad:' });
+  assert.match(atRisk, />DEMO-1<span class="key-title"> · Fix the retry<\/span>/);
+  assert.match(atRisk, / title="DEMO-1 — extLoad: Fix the retry"/);
+  assert.doesNotMatch(atRisk, /data-title-inline/);
+  const gaps = epicGaps({ stories }, { titles: CACHE, prefix: 'extLoad:' });
+  assert.match(gaps, />DEMO-1<span class="key-title"> · Fix the retry<\/span>/);
+  // off: hydration's contract, byte for byte
+  assert.match(epicAtRisk({ stories }), /data-title-inline="1"/);
+  assert.doesNotMatch(epicAtRisk({ stories }), /key-title/);
+});
+
+/** The body of one `function name(` declaration. */
+function bodyOf(source, name) {
+  const at = source.indexOf(`function ${name}(`);
+  assert.ok(at >= 0, `no ${name}`);
+  const end = source.indexOf('\nfunction ', at + 1);
+  return source.slice(at, end < 0 ? source.length : end);
+}
+
+test('UI-1: the title tail is separate, and every repaint ends with it', () => {
+  const main = read('main.js');
+  assert.match(main, /function paintTitles\(\)/);
+  const tail = bodyOf(main, 'paintTitles');
+  // the tail annotates; it must not rebuild a view (that recurses through
+  // renderTitles → renderTitledViews → renderSprintPage → paintTitles)
+  assert.doesNotMatch(tail, /renderTitledViews|renderSprintPage|renderEpicPage/);
+  // renderTitles is the rebuild plus the tail
+  const whole = bodyOf(main, 'renderTitles');
+  assert.match(whole, /renderTitledViews\(\);\s*\n\s*paintTitles\(\);/);
+  // the two views whose own handlers repaint them carry the tail inside the
+  // render, so a click cannot forget it
+  assert.match(bodyOf(main, 'renderSprintPage'), /paintTitles\(\);/);
+  assert.match(bodyOf(main, 'renderEpicPage'), /paintTitles\(\);/);
+  assert.match(bodyOf(main, 'renderEpicsPage'), /paintTitles\(\);/);
+  assert.match(bodyOf(main, 'renderRulesPage'), /paintTitles\(\);/);
+  // Delivery: the Aging branch returns before the page's own renderTitles()
+  const aging = main.slice(main.indexOf('if (aging) {'));
+  const branch = aging.slice(0, aging.indexOf('return;'));
+  assert.match(branch, /paintTitles\(\);/);
+  // the sprint/epic controls still call their own render (which now ends in the
+  // tail), never `renderTitles()` — that one would rebuild and recurse
+  const sprintUnit = main.slice(main.indexOf("closest('[data-sprint-unit]')"));
+  assert.match(sprintUnit.slice(0, 400), /renderSprintPage\(\)/);
+  assert.doesNotMatch(sprintUnit.slice(0, 400), /renderTitles\(\)/);
 });

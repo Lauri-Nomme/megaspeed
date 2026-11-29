@@ -1859,6 +1859,10 @@ function renderDeliveryPage() {
         (filtered ? `filtered to ${scopeSuffix}` : 'whole team'),
       );
       renderDeliveryDetail();
+      // UI-1 (2026-11-29 QA F3): the Aging tab is a branch of this render, and
+      // it used to return before the title pass — all five cached keys lost
+      // their label and the `KEY — title` native tooltip. The tail runs here.
+      paintTitles();
       return;
     }
     // prd/83: the tiles already show the counts, so the line carries only what
@@ -2143,19 +2147,8 @@ function renderEpicsPage() {
   if (data) {
     setHonesty(`${data.count || held.length} epics · ${open} still open`);
   }
-}
-
-/** The epic page's stats strip: the facts that fit one line above the chart. */
-function epicStatsLine(data) {
-  if (!data) return '';
-  const epic = data.epic || {};
-  const rows = data.stories || [];
-  const done = rows.filter((row) => !row.censored).length;
-  const open = rows.length - done;
-  return `<span class="stat-inline"><b>${done}</b>/${rows.length} done</span>`
-    + `<span class="stat-inline"><b>${open}</b> open</span>`
-    + `<span class="stat-inline">${epic.points_done == null ? 0 : epic.points_done}`
-    + `/${epic.points == null ? 0 : epic.points} pts</span>`;
+  // UI-1 (2026-11-29 QA F3): a column sort repaints this page from a handler.
+  paintTitles();
 }
 
 /* The epic page. `epicMarkup` builds the whole body from the one payload; this
@@ -2192,17 +2185,18 @@ function renderEpicPage() {
       if (keep) scroller.scrollTop = keep;
     }
   }
-  $('epic-stats').innerHTML = state.epic ? epicStatsLine(state.epic) : '';
   if (data) {
+    // UI-13: the head card's KPI row owns stories/points/open/wait/PRs, so the
+    // `#honesty` line carries only the caveat the card does not state — rows
+    // whose current segment has no measured boundary. `#meta` keeps the
+    // snapshot chip alone (prd/83).
     const rows = data.stories || [];
-    const done = rows.filter((row) => !row.censored).length;
     const missing = rows.filter(
       (row) => row.censored && !(row.current && row.current.segment),
     ).length;
-    setHonesty(
-      `${rows.length} stor${rows.length === 1 ? 'y' : 'ies'} · ${done} done · ` +
-      `${missing} with no measured boundary`,
-    );
+    setHonesty(missing
+      ? `${missing} stor${missing === 1 ? 'y has' : 'ies have'} no measured boundary`
+      : '');
     $('epic-assumption').textContent =
       'a segment needs both boundaries; an absent one is a dotted line, never a bar. '
       + 'The now column prices each row from its last measured boundary.';
@@ -2210,6 +2204,10 @@ function renderEpicPage() {
     setHonesty('the store cannot answer for this epic');
     $('epic-assumption').textContent = '';
   }
+  // UI-1 (2026-11-29 QA F3): the epic page repaints on an order/zoom/burn-up
+  // click; the title tail keeps every label hydrated. It is the tail of
+  // `renderTitles()` and not the whole function, which would recurse here.
+  paintTitles();
 }
 
 /** The scroll offset of the virtualised Gantt (0 when it is not scrolling). */
@@ -2349,19 +2347,6 @@ async function copyEpicsMarkdown() {
  * (unit, grouping, show-done, rail search) and the hand-off to the timeline's
  * existing sprint lens. */
 
-function sprintStatsLine(data) {
-  if (!data) return '';
-  const sprint = data.sprint || {};
-  const rows = data.stories || [];
-  const done = rows.filter((row) => row.boundaries && row.boundaries.done).length;
-  return [
-    `<span class="stat-inline"><b>${rows.length}</b> stories</span>`,
-    `<span class="stat-inline"><b>${sprint.points == null ? 0 : sprint.points}</b> pts</span>`,
-    `<span class="stat-inline"><b>${done}</b> done</span>`,
-    `<span class="stat-inline"><b>${(data.at_risk || {}).count || 0}</b> at risk</span>`,
-  ].join('');
-}
-
 function renderSprintPage() {
   const body = $('sprint-body');
   if (!body) return;
@@ -2388,16 +2373,13 @@ function renderSprintPage() {
       })
       : '<p class="empty-row">Loading the sprint…</p>';
   }
-  const stats = $('sprint-stats');
-  if (stats) stats.innerHTML = state.sprintData ? sprintStatsLine(state.sprintData) : '';
   if (data) {
-    const sprint = data.sprint || {};
-    const clock = data.clock || {};
-    setHonesty(
-      `${sprintLabel(sprint)} · ${(data.stories || []).length} member stories · `
-      + `${clock.day == null ? 'dates unknown' : `day ${clock.day} of ${clock.days}`} · `
-      + ((data.at_risk || {}).count || 0) + ' at risk',
-    );
+    // UI-13: the `.sprint-head` card owns every count on this page (stories,
+    // points, committed/adopted, done, at risk), so `#honesty` carries nothing
+    // it already says. It is for a caveat the card does not state, and there is
+    // none here; `#meta` keeps the snapshot chip alone (prd/83). The page's own
+    // `sprint-assumption` carries the band's rule.
+    setHonesty('');
     $('sprint-assumption').textContent =
       'the band is the sprint object\'s own window; a segment needs both '
       + 'boundaries, and an absent one is a dotted line, never a bar.';
@@ -2405,6 +2387,12 @@ function renderSprintPage() {
     setHonesty('the store cannot answer for this sprint');
     $('sprint-assumption').textContent = '';
   }
+  // UI-1 (2026-11-29 QA F3): every repaint ends with the title tail, so the
+  // native `KEY — title` (and the inline labels of any builder that did not
+  // bake them) cannot be lost by a unit/group/show-done click. This is the tail
+  // of `renderTitles()`, not `renderTitles()` itself: that one rebuilds this
+  // page and would recurse.
+  paintTitles();
 }
 
 /**
@@ -3016,6 +3004,8 @@ function renderRulesPage() {
         ? ' Diff size is not captured yet, so the size metric uses commit count only.'
         : '')
     : '';
+  // UI-1 (2026-11-29 QA F3): a level switch repaints this page from a handler.
+  paintTitles();
 }
 
 async function setRulesLevel(level) {
@@ -3475,21 +3465,41 @@ async function loadTitles() {
  * Annotate what is on screen. The ticket keys stay the only visible text in an
  * inline table cell; only the epic page's ticket list asks for the muted second
  * line (`data-ticket-line`), so column widths and row heights do not move.
+ *
+ * This is the *whole* paint: rebuild the views that bake a label into their
+ * markup (prd/89), then annotate everything below. A repaint that only replaces
+ * DOM never needs the rebuild, so the two halves are separable — see
+ * `paintTitles()`.
  */
 function renderTitles() {
-  const page = $('page-title');
-  // A render replaces the anchors the popover was anchored to, and a closed
-  // popover keeps no title text (rule 8).
-  if (titlesPopover) titlesPopover.close();
   // UI-1 (2026-11-29 QA §3.3): a `#ticket/KEY` deep link is a cold start — the
   // session has detected nothing yet — so load this tenant's persisted prefix
   // *before* the first label is built. A detection made this session wins.
   restoreTitlePrefix(state.tenant);
-  // prd/89: rebuild first, annotate second. The three views that *bake* the
-  // label into their markup (the Gantt row label, the epic head, the portfolio
-  // cell, the Gantt `<title>`) are rebuilt — a re-hydration alone cannot reach
-  // an SVG `<text>`. Every other view keeps the prd/80 path untouched.
+  // prd/89: rebuild first, annotate second. The views that *bake* the label
+  // into their markup (the Gantt row label, the epic head, the portfolio cell,
+  // the Gantt `<title>`, every `ticketLink` a builder was given the cache for)
+  // are rebuilt — a re-hydration alone cannot reach an SVG `<text>`. Every
+  // other view keeps the prd/80 path untouched.
   renderTitledViews();
+  paintTitles();
+}
+
+/**
+ * The title tail: annotate the markup that is already on screen.
+ *
+ * UI-1's regression (2026-11-29 QA F3) was that only `renderTitles()` ran the
+ * tail, so a view that repainted itself — a sprint unit/group/show-done click,
+ * an epic order/zoom click, the Delivery Aging tab — replaced annotated anchors
+ * with bare keys. Every view render now ends here, so a repaint cannot lose a
+ * title even if a handler forgets. It cannot call `renderTitledViews()`: the
+ * sprint/epic renders call this, and the rebuild would recurse.
+ */
+function paintTitles() {
+  const page = $('page-title');
+  // A render replaces the anchors the popover was anchored to, and a closed
+  // popover keeps no title text (rule 8).
+  if (titlesPopover) titlesPopover.close();
   if (!state.titlesEnabled) {
     // Rule 8: off means off. Remove every annotation and return before a
     // single title is read — not even a Map lookup.

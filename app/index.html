@@ -340,27 +340,24 @@
         <p class="assumption" id="epics-assumption"></p>
       </section>
 
-      <!-- One epic (prd/84): the story Gantt with its now column -->
+      <!-- One epic (prd/84): the story Gantt with its now column.
+           prd/89 §D4 (UI-2): no in-page backlink — the YAH registers the epic
+           as a level, so its view segment is the way up.
+           UI-13: no page toolbar either — the head card's KPI row is the one
+           owner of the counts (a stats strip here printed them a second time),
+           and the Markdown export lives in the Gantt's own toolbar. -->
       <section class="page" id="page-epic" aria-labelledby="page-title" hidden>
-        <!-- prd/89 §D4 (UI-2): no in-page backlink — the YAH registers the
-             epic as a level, so its view segment is the way up. -->
-        <div class="toolbar">
-          <span class="grow"></span>
-          <div class="stats-strip" id="epic-stats"></div>
-        </div>
         <div id="epic-body"></div>
         <p class="assumption" id="epic-assumption"></p>
       </section>
 
       <!-- One sprint (prd/85): a commitment instrument — burn-up, adoption
-           staircase, sprint Gantt, the ranked risk table, carry-over. -->
+           staircase, sprint Gantt, the ranked risk table, carry-over.
+           UI-13: the `.sprint-head` card owns the counts; the page toolbar that
+           restated them and floated the copy button is gone. `Copy as Markdown`
+           now sits in the head card's own action row. The YAH owns "where am
+           I" here too (prd/89 §D4) — no backlink. -->
       <section class="page" id="page-sprint" aria-labelledby="page-title" hidden>
-        <!-- prd/89 §D4 (UI-2): the YAH owns "where am I" here too; no backlink. -->
-        <div class="toolbar">
-          <span class="grow"></span>
-          <div class="stats-strip" id="sprint-stats"></div>
-          <button type="button" class="chip" id="sprint-copy">Copy as Markdown</button>
-        </div>
         <div id="sprint-body"></div>
         <p class="assumption" id="sprint-assumption"></p>
       </section>

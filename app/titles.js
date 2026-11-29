@@ -594,6 +594,40 @@ export function titleLabel(key, titles, { prefix = null } = {}) {
   return { key: clean, hasTitle: true, text: short, full: `${clean} · ${short}`, summary };
 }
 
+/**
+ * The shared title prefix over one *visible* set of keys (UI-1).
+ *
+ * The prefix is a property of the set a page shows, not of one row: a
+ * single-title map strips nothing. Every builder that bakes a label computes
+ * it once here, over the keys its markup will label, and passes it down — the
+ * Gantt, the epic head, the portfolio and the list cells cannot disagree.
+ */
+export function visibleTitlePrefix(keys, titles) {
+  return titlePrefix((keys || []).map((key) => titleEntry(titles, key)).filter(Boolean));
+}
+
+/**
+ * The titled label as **markup**, baked by the builder that emits the anchor.
+ *
+ * UI-1's regression after an in-page control was that the inline label lived
+ * only in the DOM, put there by `renderTitles()`; a repaint replaced the anchor
+ * and the label vanished. A builder that holds the cache can therefore emit the
+ * finished label, and no re-render can lose it. Same string as
+ * `annotateLabel()` paints (the key, then `· title` in its own span), from the
+ * one `rowLabel`.
+ *
+ * Returns `''` when the key has no cached title, so the caller keeps the bare
+ * key and the markup is byte-identical with titles off.
+ */
+export function titledLabelMarkup(key, titles, { budget = null, prefix = null } = {}) {
+  const label = rowLabel(key, titles, { budget, prefix });
+  if (!label.hasTitle) return '';
+  const at = label.text.indexOf(' · ');
+  if (at <= 0) return esc(label.text);
+  return `${esc(label.text.slice(0, at))}`
+    + `<span class="key-title">${esc(label.text.slice(at))}</span>`;
+}
+
 /** The cached row for one key, or null (the Map, a plain object, or nothing). */
 export function titleEntry(titles, key) {
   const wanted = normalizeKey(key);

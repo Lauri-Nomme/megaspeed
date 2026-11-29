@@ -36,12 +36,18 @@ import {
 import { ticketHref, ticketLink } from './tickets.js';
 import { SEGMENT_PHASE } from './ticket.js';
 import { compareTicketKeys } from './keys.js';
-import { rowLabel, titleEntry, titleLabel, titlePrefix } from './titles.js';
+import {
+  rowLabel, titleEntry, titleLabel, visibleTitlePrefix,
+} from './titles.js';
 import {
   GANTT_ROW_HEIGHT, GANTT_TOP, GANTT_ZOOMS, ganttGeometry, ganttMarkup,
   ganttText, ganttWindow, nowPhrase, orderRows, rowOwner, sprintBandsFrom,
   zoomWindow,
 } from './gantt.js';
+
+/* One rule for the shared prefix, in titles.js: this module re-exports it so
+ * the epic's own call sites and tests keep their name. */
+export { visibleTitlePrefix };
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -201,16 +207,6 @@ function targetCell(epic) {
 }
 
 /* ------------------------------------------------------------------ head -- */
-/**
- * The shared title prefix over the keys this payload *shows* (prd/89 §D1).
- *
- * The prefix is a property of the visible set, not of the whole cache: the
- * Gantt's rows and the head must agree on what to strip.
- */
-export function visibleTitlePrefix(keys, titles) {
-  return titlePrefix((keys || []).map((key) => titleEntry(titles, key)).filter(Boolean));
-}
-
 export function epicHead(payload, { titles = null } = {}) {
   const epic = (payload && payload.epic) || {};
   const key = (payload && payload.key) || epic.key || '';
@@ -388,7 +384,7 @@ export function epicToolbar({ order = 'now', zoom = 'epic' } = {}) {
 }
 
 /** One row's boundary chips, inline under the chart (prd/84 §4.2 "row click"). */
-export function epicExpanded(payload, key, { base = '' } = {}) {
+export function epicExpanded(payload, key, { base = '', titles = null, prefix = null } = {}) {
   const rows = (payload && payload.stories) || [];
   const row = rows.find((item) => item.key === key);
   if (!row) return '';
@@ -414,7 +410,7 @@ export function epicExpanded(payload, key, { base = '' } = {}) {
   return `<div class="epic-row-detail" data-epic-row="${esc(key)}">
     <div class="epic-row-head">
       <span class="mono">${esc(key)}</span>
-      ${ticketLink(key, { base })}
+      ${ticketLink(key, { base, titleMap: titles, prefix })}
       <span class="muted">${esc(row.state || 'unknown state')}${row.censored ? ' · still open' : ''}</span>
       <button type="button" class="chip" data-epic-close="1" aria-label="close the row detail">×</button>
     </div>
@@ -671,7 +667,7 @@ export function epicBurnupText(points) {
  * never a sentence invented here, and there is **no `blocks` column**: issue
  * links exist in the store but the customer for them is a later unit.
  */
-export function epicAtRisk(payload, { base = '' } = {}) {
+export function epicAtRisk(payload, { base = '', titles = null, prefix = null } = {}) {
   const rows = (payload && payload.stories) || [];
   const open = rows
     .filter((row) => row.censored)
@@ -699,7 +695,9 @@ export function epicAtRisk(payload, { base = '' } = {}) {
     // UI-1: title-mode `inline` — this 190 px cell holds the key alone, so the
     // label is `KEY · title` and the cell's own ellipsis clips the tail.
     return `<tr data-key="${esc(row.key)}" class="row">`
-      + `<td class="c-id">${ticketLink(row.key, { base, titles: 'inline', budget: EPIC_ATRISK_CHARS })}</td>`
+      + `<td class="c-id">${ticketLink(row.key, {
+        base, titles: 'inline', budget: EPIC_ATRISK_CHARS, titleMap: titles, prefix,
+      })}</td>`
       + `<td class="c-phase">${esc(label)}</td>`
       + `<td class="c-dur num">${current.segment ? esc(fmtHours(hours)) : '—'}</td>`
       // prd/86: one owner rule for the whole page. Before the split reaches the
@@ -732,7 +730,7 @@ export function epicAtRisk(payload, { base = '' } = {}) {
  * and code is not the only thing a Done story delivered — both, with their
  * lists, so the page never quietly rounds "done" to "delivered".
  */
-export function epicGaps(payload, { base = '' } = {}) {
+export function epicGaps(payload, { base = '', titles = null, prefix = null } = {}) {
   const rows = (payload && payload.stories) || [];
   const mergedOpen = rows.filter((row) => row.censored && num(row.prs && row.prs.merged) > 0);
   // prd/84 §4.6: a done story with **no merged PR** — including one with no PR
@@ -745,7 +743,9 @@ export function epicGaps(payload, { base = '' } = {}) {
       const merged = num(row.prs && row.prs.merged);
       // UI-1: title-mode `inline` — a gap list item is the key, a suffix and a
       // whole column of room, so the title goes in the label (one line, capped).
-      return `<li>${ticketLink(row.key, { base, titles: 'inline', budget: EPIC_GAP_CHARS })}`
+      return `<li>${ticketLink(row.key, {
+        base, titles: 'inline', budget: EPIC_GAP_CHARS, titleMap: titles, prefix,
+      })}`
         + `<span class="muted"> · ${esc(row.state || 'unknown')} · `
         + `${count === 0 ? 'no PR names it' : `${merged} merged of ${count} PRs`}</span></li>`;
     }).join('')
@@ -866,15 +866,22 @@ export function epicMarkup(payload, {
   from = 0, to = null, expanded = null, sizeCap = EPIC_SIZE_CAP, titles = null,
 } = {}) {
   if (!payload) return '<p class="empty-row">Loading the epic…</p>';
+  // UI-1: one shared prefix over every key this page labels, so the baked
+  // labels below (at-risk cell, gap lists, the expanded row) agree with the
+  // head and the Gantt about what to strip.
+  const prefix = visibleTitlePrefix(
+    [...((payload && payload.stories) || []).map((row) => row.key), (payload && payload.key) || ''],
+    titles,
+  );
   return `${epicHead(payload, { titles })}
     ${epicKpis(payload)}
     ${epicToolbar({ order, zoom })}
     ${epicGantt(payload, { order, zoom, from, to, titles })}
-    ${expanded ? epicExpanded(payload, expanded, { base }) : ''}
+    ${expanded ? epicExpanded(payload, expanded, { base, titles, prefix }) : ''}
     ${epicDecomposition(payload)}
     ${epicBurnup(payload, { mode: burnup })}
-    ${epicAtRisk(payload, { base })}
-    ${epicGaps(payload, { base })}
+    ${epicAtRisk(payload, { base, titles, prefix })}
+    ${epicGaps(payload, { base, titles, prefix })}
     ${epicReview(payload, { sizeCap })}
     ${epicDetails(payload, { order, zoom })}`;
 }

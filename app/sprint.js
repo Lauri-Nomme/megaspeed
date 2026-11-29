@@ -37,6 +37,7 @@ import {
 } from './format.js';
 import { ticketLink } from './tickets.js';
 import { compareTicketKeys } from './keys.js';
+import { visibleTitlePrefix } from './titles.js';
 import { firstClause } from './epic.js';
 import { forecastTargetView } from './forecast.js';
 import {
@@ -234,11 +235,19 @@ export function sprintHead(payload) {
         + ` · <b>${adopted}</b> adopted (${pct(adopted, total)})</span>`)
     + `<span class="kpi" data-kpi="done"><b>${done}</b> done (${pct(done, total)})`
     + ` · ${openPoints} pts open</span>`
+    // UI-13: the card owns this number once — `41 stories` in the row above is
+    // the total, so the at-risk tile says `of 41` and not `of 41 stories` a
+    // second time. The percentage still carries its n (UI-7).
     + `<span class="kpi ${riskCount ? 'warn' : ''}" data-kpi="at-risk">`
-    + `at risk <b>${riskCount}</b> of ${total} stories (${pct(riskCount, total)})`
+    + `at risk <b>${riskCount}</b> of ${total} (${pct(riskCount, total)})`
     + ` · ${riskPoints} pts</span>`
     + sprintForecastTile(payload)
     + `</p>`
+    // UI-13: the export sits with the card that it exports, not alone in a
+    // page toolbar that only existed to repeat the counts above.
+    + `<p class="sprint-head-actions"><button type="button" class="chip" id="sprint-copy"`
+    + ` title="the head, every story as a sentence and the carry-over, as Markdown"`
+    + `>Copy as Markdown</button></p>`
     + `<p class="clock-note sprint-honesty" data-sprint-points-note="1">`
     + `${esc(pointsToggleNote)}. &ldquo;Done&rdquo; is done at the snapshot while the `
     + `sprint is in flight, and done by its close once it has ended.</p>`
@@ -609,10 +618,10 @@ export function sprintScopeStrip(payload) {
     + `<text class="burnup-label" x="${left}" y="${height - 4}">${esc(fmtDay(start))}</text>`
     + `<text class="burnup-label" x="${right}" y="${height - 4}" text-anchor="end">`
     + `${esc(fmtDay(end))}</text>${ticks}</svg>`
-    + `<p class="panel-note">${count} of ${rows.length} stories were added after the `
-    + `sprint started (the tick's height is its points); ${committed.length} were `
-    + `committed at the start. Adopted is a fact with a date, never folded into `
-    + `the committed number.</p></section>`;
+    + `<p class="panel-note">${count} stories were added after the sprint started, `
+    + `of ${rows.length} in it (the tick's height is its points); `
+    + `${committed.length} were committed at the start. Adopted is a fact with a `
+    + `date, never folded into the committed number.</p></section>`;
 }
 
 /* ----------------------------------------------------------------- gantt -- */
@@ -874,7 +883,9 @@ export function riskGroups(payload, { groupBy = 'segment' } = {}) {
  * actually split the two owners; a pre-86 store says `assigned?` and prints the
  * actor with its honest label.
  */
-export function sprintRisk(payload, { base = '', groupBy = 'segment' } = {}) {
+export function sprintRisk(payload, {
+  base = '', groupBy = 'segment', titles = null, prefix = null,
+} = {}) {
   const groups = riskGroups(payload, { groupBy });
   const total = rowsOf(payload).length;
   const risks = groups.reduce((sum, group) => sum + group.count, 0);
@@ -910,7 +921,7 @@ export function sprintRisk(payload, { base = '', groupBy = 'segment' } = {}) {
         // UI-1: title-mode `hover` — the cell is 190 px and already carries the
         // points badge beside the key (a measured 6 characters of room), so an
         // inline title would both clip the badge and show a four-letter stub.
-        + `<td class="c-id">${ticketLink(row.key, { base })}`
+        + `<td class="c-id">${ticketLink(row.key, { base, titleMap: titles, prefix })}`
         + `${num(row.points) ? `<span class="muted"> ${num(row.points)} pts</span>` : ''}</td>`
         + `<td class="c-phase">${esc(item.segmentLabel)}</td>`
         + `<td class="c-dur num">${item.hours == null ? '—' : esc(fmtHours(item.hours))}</td>`
@@ -946,7 +957,7 @@ export function sprintRisk(payload, { base = '', groupBy = 'segment' } = {}) {
 /* ------------------------------------------------------------ carry-over -- */
 
 /** Carry-over (prd/85 §8): counted and named, in and out, never inferred. */
-export function sprintCarry(payload, { base = '' } = {}) {
+export function sprintCarry(payload, { base = '', titles = null, prefix = null } = {}) {
   if (!payload) return '';
   const carry = payload.carry_over || {};
   const into = carry.in || [];
@@ -964,7 +975,7 @@ export function sprintCarry(payload, { base = '' } = {}) {
           + `${item.hours == null ? '' : ` for ${esc(fmtHours(item.hours))}`}</span>`
         : '';
       return `<li>${ticketLink(item.key, {
-        base, titles: 'inline', budget: SPRINT_CARRY_CHARS,
+        base, titles: 'inline', budget: SPRINT_CARRY_CHARS, titleMap: titles, prefix,
       })}${withOwner ? from : stuck}</li>`;
     }).join('')}${list.length > 60
       ? `<li class="muted">+${list.length - 60} more</li>` : ''}</ul>`
@@ -1155,12 +1166,22 @@ export function sprintMarkup(payload, {
   query = '', from = 0, to = null, titles = null,
 } = {}) {
   if (!payload) return '<p class="empty-row">Loading the sprint…</p>';
+  // UI-1: the one shared prefix over every key this page labels, so the baked
+  // labels (risk cell, carry list) strip the same words the Gantt's rows do.
+  const prefix = visibleTitlePrefix(
+    [
+      ...rowsOf(payload).map((row) => row.key),
+      ...(((payload.carry_over || {}).in) || []).map((item) => item.key),
+      ...(((payload.carry_over || {}).out) || []).map((item) => item.key),
+    ],
+    titles,
+  );
   return `${sprintHead(payload)}
     ${sprintBurnup(payload, { unit })}
     ${sprintScopeStrip(payload)}
     ${sprintGantt(payload, { showDone, from, to, titles })}
-    ${sprintRisk(payload, { base, groupBy })}
-    ${sprintCarry(payload, { base })}
+    ${sprintRisk(payload, { base, groupBy, titles, prefix })}
+    ${sprintCarry(payload, { base, titles, prefix })}
     ${sprintHistory(payload, { query })}
     ${sprintDetails(payload, { unit, showDone })}`;
 }

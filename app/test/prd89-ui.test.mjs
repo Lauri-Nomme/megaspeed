@@ -844,7 +844,11 @@ test('UI-1: the sprint page renders with and without titles', () => {
   assert.ok(off.length > 0);
   assert.ok(on.length > off.length);
   assert.match(on, /DEMO-105 · Adopted late/);
-  assert.doesNotMatch(on, /extLoad:/);
+  // UI-1: the *visible* label strips the shared prefix. The native tooltip is
+  // the raw summary (`KEY — extLoad: …`), which is the documented behaviour
+  // hydration has always had (`annotateLabel`), so the guard reads the text
+  // with the attribute values removed.
+  assert.doesNotMatch(on.replace(/ title="[^"]*"/g, ''), /extLoad:/);
   for (const page of [off, on]) {
     assert.doesNotMatch(page, /undefined|NaN|null/);
   }

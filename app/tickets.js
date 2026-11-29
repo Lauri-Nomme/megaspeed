@@ -16,6 +16,8 @@
  * These functions are pure so they can be unit-tested without a browser.
  */
 
+import { titleEntry, titledLabelMarkup } from './titles.js';
+
 export const EPIC_SHARE = 0.25;
 export const EPIC_MIN_PRS = 3;
 
@@ -288,19 +290,35 @@ export const TITLE_MODES = ['hover', 'inline'];
  * `budget` is the row label's character cap on an inline surface, chosen by the
  * caller from the column it sits in. Neither changes the markup with titles
  * off: `hover` is the default, so every existing call site is untouched.
+ *
+ * `titleMap` is the browser-local cache (prd/80). A builder that holds it bakes
+ * the title into the anchor, so a re-render cannot lose it (UI-1, 2026-11-29 QA
+ * F3): inline surfaces get `KEY · title` from the one `rowLabel`, every mode
+ * gets the native `KEY — title`. With no entry — or with titles off, when the
+ * caller passes `null` — the markup is the pre-title string byte for byte.
  */
 export function ticketLink(key, {
   base = '', cls = 'ticket-link', label = null, titles = 'hover', budget = null,
+  titleMap = null, prefix = null,
 } = {}) {
   const clean = ticketKey(key);
   if (!clean) return '';
   const mode = TITLE_MODES.includes(titles) ? titles : 'hover';
-  const inline = mode === 'inline'
-    ? ` data-title-inline="1"${Number.isFinite(Number(budget)) && budget != null
-      ? ` data-title-budget="${Math.max(1, Math.floor(Number(budget)))}"` : ''}`
+  const entry = titleMap ? titleEntry(titleMap, clean) : null;
+  const baked = mode === 'inline' && entry
+    ? titledLabelMarkup(clean, titleMap, { budget, prefix })
     : '';
-  return `<a class="${cls}" href="${esc(ticketHref(clean, base))}" data-ticket="${esc(clean)}"` +
-    ` title="open the ticket detail page for ${esc(clean)}"${inline}>${esc(label || clean)}</a>`;
+  const inline = mode !== 'inline' || baked
+    ? ''
+    : ` data-title-inline="1"${Number.isFinite(Number(budget)) && budget != null
+      ? ` data-title-budget="${Math.max(1, Math.floor(Number(budget)))}"` : ''}`;
+  const native = entry
+    ? ` title="${esc(`${clean} — ${String(entry.summary || '').trim()}`)}"`
+    : ` title="open the ticket detail page for ${esc(clean)}"`;
+  const body = baked || esc(label || clean);
+  const classes = `${cls}${baked ? ' key-titled' : ''}`;
+  return `<a class="${classes}" href="${esc(ticketHref(clean, base))}" data-ticket="${esc(clean)}"` +
+    `${native}${inline}>${body}</a>`;
 }
 
 /** Escape plain text and turn any whole ticket-key token into a link. */

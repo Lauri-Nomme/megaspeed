@@ -3732,6 +3732,9 @@ a[data-ticket]:focus-visible {
 .sprint-counts .kpi b { color: var(--text-primary); font-family: var(--font-mono); font-weight: 600; }
 .sprint-counts .kpi.warn { color: var(--warning); }
 .sprint-counts .kpi.warn b { color: var(--warning); }
+/* UI-13: the export sits with the card it exports; the page toolbar that held
+   it (and a second copy of the counts) is gone. */
+.sprint-head-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 8px; }
 .sprint-forecast {
   display: inline-flex; flex-wrap: wrap; gap: 0 6px; align-items: baseline;
   border-left: 1px solid var(--border-hairline); padding-left: 14px;

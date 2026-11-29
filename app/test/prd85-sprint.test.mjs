@@ -285,7 +285,9 @@ test('prd/85 §3: the head counts stories, states the day and the forecast refus
   assert.match(html, /<b>6<\/b> stories · 21 pts/);
   assert.match(html, /<b>4<\/b> committed · <b>2<\/b> adopted \(33%\)/);
   assert.match(html, /<b>2<\/b> done \(33%\) · 19 pts open/);
-  assert.match(html, /at risk <b>5<\/b> of 6 stories \(83%\) · 19 pts/);
+  // UI-13 (2026-11-29): the card prints the total ("6 stories") once, so the
+  // at-risk tile says "of 6" — the percentage still carries its n (UI-7).
+  assert.match(html, /at risk <b>5<\/b> of 6 \(83%\) · 19 pts/);
   // the reason the headline is stories, in the page's own words
   assert.match(html, /points do not track time in this store \(r ≈ −0\.05\)/);
   // the refusal is the endpoint's sentence, verbatim, and carries no number
