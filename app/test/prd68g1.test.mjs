@@ -131,8 +131,11 @@ test('prd/68 F-06: `only=live` still renders the window-scoped re-plan feed it p
   assert.match(html, /No live PR — close or re-plan/);
   assert.match(html, /103 items not waiting on a nudge/);
   assert.equal((html.match(/data-replan=/g) || []).length, 103);
-  // and the chip names the same population as the table below it
-  assert.match(html, /data-aging-counts>0 open · 0 past p85 · 103 no live PR</);
+  // UI-13 (2026-11-29 final pass): the chip states the in-flight counts; the
+  // no-live-PR population is stated once, in the panel head that owns the list.
+  // This assertion used to read `… · 0 past p85 · 103 no live PR`.
+  assert.match(html, /data-aging-counts>0 open · 0 past p85</);
+  assert.doesNotMatch(html, /data-aging-counts>[^<]*no live PR/);
 });
 
 test('prd/68 F-06: a person scope filters the re-plan feed even under `only=live`', () => {
@@ -151,11 +154,13 @@ test('prd/68 F-06: a person scope filters the re-plan feed even under `only=live
   const html = agingMarkup(data, { onlyLive: true, rowFilter });
   assert.match(html, /id="aging-replan"/);
   assert.equal((html.match(/data-replan=/g) || []).length, 1);
-  assert.match(html, /data-aging-counts>0 open · 0 past p85 · 1 no live PR</);
+  // UI-13: the panel head states the population (1 item here), the chip does not
+  assert.match(html, /1 item not waiting on a nudge/);
+  assert.match(html, /data-aging-counts>0 open · 0 past p85</);
 });
 
 /* ------------------------------------------------------------------ F-08 */
-test('prd/68 F-08: the chip says "no live PR" for dead + unobserved, not dead alone', () => {
+test('prd/68 F-08: "no live PR" is dead + unobserved, not dead alone', () => {
   const dead = Array.from({ length: 50 }, (_, index) => storyRow(`DEL-${100 + index}`, 400));
   const unobserved = Array.from({ length: 53 }, (_, index) => storyRow(
     `DEL-${300 + index}`, 200, { live: 'unobserved', holders: HOLDER('MiMe') },
@@ -167,9 +172,14 @@ test('prd/68 F-08: the chip says "no live PR" for dead + unobserved, not dead al
     replan,
     counts: { open: 103, live: 0, dead: 50, no_live_pr: 103, over_p85: 21, insufficient: 0 },
   });
+  // UI-13 (2026-11-29 final pass): the population is stated once per screen, in
+  // the head of the panel that lists it — 103, not `dead` alone (50), and not
+  // again in the chip row or the honesty line. This test used to read the
+  // number off `data-aging-counts` and off main.js's honesty template.
   const html = agingMarkup(data);
-  assert.match(html, /103 no live PR/);
-  assert.doesNotMatch(html, /50 no live PR/);
+  assert.match(html, /103 items not waiting on a nudge/);
+  assert.doesNotMatch(html, /50 items not waiting on a nudge/);
+  assert.doesNotMatch(html, /data-aging-counts>[^<]*no live PR/);
   // the abandoned-only number is still available under its own name
   assert.equal(data.counts.dead, 50);
 
@@ -178,9 +188,11 @@ test('prd/68 F-08: the chip says "no live PR" for dead + unobserved, not dead al
   assert.equal(counted.dead, 50);
   assert.equal(counted.no_live_pr, 103);
 
-  // the tab's honesty line reads the same field
-  assert.match(main(), /c\.no_live_pr/);
-  assert.doesNotMatch(main(), /c\.dead[^\n]*no live PR/);
+  // the tab's honesty line states the in-flight counts only; the population is
+  // the re-plan panel's fact and lives in that panel's head
+  const mainSource = main();
+  assert.doesNotMatch(mainSource, /no live PR/);
+  assert.match(mainSource, /in flight · \$\{c\.live/);
 });
 
 /* ------------------------------------------------------------------ F-13 */

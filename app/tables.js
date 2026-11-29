@@ -827,17 +827,23 @@ export function overviewMarkup({ delivery, queues, blocking, queueLevel = 'queue
       <section class="panel">
         <div class="panel-head"><h2>Needs attention</h2>
           <button type="button" class="link" data-go="delivery">Delivery list →</button></div>
-        ${rows.length ? `<table class="table compact"><tbody>${rows.map((row) => `
+        ${rows.length ? `<table class="table compact"><tbody>${rows.map((row) => {
+          // UI-10 (2026-11-29 QA §3.7): at 1280 this cell is 106 px for
+          // `KEY #123 repo`, so it ellipsizes — the row's own title names the
+          // drawer, not the value, so the cell states its full text here.
+          const idText = `${rowTicket(row)} #${row.number} ${row.repo_short}`.trim();
+          return `
           <tr tabindex="0" data-id="${esc(row.object_id)}" data-pr="${esc(row.object_id)}"
               class="row" role="button"
               title="open PR #${esc(row.number)} ${esc(row.repo_short)} in the drawer"
               aria-label="open PR #${esc(row.number)} ${esc(row.repo_short)} in the drawer">
             <td class="c-state" data-label="status">${rowState(row)}</td>
-            <td class="c-id" data-label="">${ticketLink(rowTicket(row), { base })}
+            <td class="c-id" data-label="" title="${esc(idText)}">${ticketLink(rowTicket(row), { base })}
               <span class="mono id">#${esc(row.number)}</span>
               <span class="repo">${esc(row.repo_short)}</span></td>
             <td class="c-dur num" data-label="waiting">${esc(fmtHours(row.waiting_hours))}</td>
-          </tr>`).join('')}</tbody></table>${
+          </tr>`;
+        }).join('')}</tbody></table>${
             hidden > 0
               ? `<p class="panel-note attention-more"><button type="button" class="link"
                    data-go="delivery">+${hidden} more open item${hidden === 1 ? '' : 's'} →</button>
@@ -849,13 +855,22 @@ export function overviewMarkup({ delivery, queues, blocking, queueLevel = 'queue
         <div class="panel-head"><h2>Where waits accumulate</h2>
           <span class="muted">queue-wait hours by handover</span>
           <button type="button" class="link" data-go="blocking">Blocking map →</button></div>
-        ${topBlocking.length ? `<table class="table compact"><tbody>${topBlocking.map((edge) => `
-          <tr title="${esc(edge.to === 'ready' ? jargonTitle('sentinel waited on ready') : '')}"><td class="c-who" data-label="handover">${
+        ${topBlocking.length ? `<table class="table compact"><tbody>${topBlocking.map((edge) => {
+          // UI-10/UI-15 (2026-11-29 QA §3.6): at 1280 this cell ellipsizes —
+          // `PRs waited for merge after approval` measured 251 px in 222 px — and
+          // the row's jargon title explains the phrase without being the value,
+          // so the cell states its own full text here.
+          const handover = edge.to === 'ready'
+            ? 'PRs waited for merge after approval'
+            : `${edge.from} waited on ${edge.to}`;
+          return `
+          <tr title="${esc(edge.to === 'ready' ? jargonTitle('sentinel waited on ready') : '')}"><td class="c-who" data-label="handover" title="${esc(handover)}">${
             edge.to === 'ready'
-              ? '<span>PRs waited for merge after approval</span>'
+              ? `<span>${esc(handover)}</span>`
               : `<span class="mono">${esc(edge.from)}</span> waited on <span class="mono">${esc(edge.to)}</span>`
           }</td>
-          <td class="c-dur num" data-label="wait">${esc(fmtHours(edge.hours))}</td></tr>`).join('')}</tbody></table>`
+          <td class="c-dur num" data-label="wait">${esc(fmtHours(edge.hours))}</td></tr>`;
+        }).join('')}</tbody></table>`
     : '<div class="empty-row">No measured handover in this window.</div>'}
       </section>
       <section class="panel">

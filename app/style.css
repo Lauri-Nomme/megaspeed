@@ -1440,13 +1440,18 @@ button:focus-visible, select:focus-visible, canvas:focus-visible, tr:focus-visib
 .panel .table .c-dur { width: 110px; }
 .panel .table tr:first-child td { padding-top: 2px; }
 /* UI-10/UI-15 (2026-11-29 QA F20): the People-diagnosis panel is one grid third
-   — 367 px at 1280, **281 px at 1024**. Its three declared columns (170 + 150 +
-   110 = 430) made the table wider than the panel, and `overflow: hidden` on
-   `.panel` cut the mean-wait column with no scroller. The id and the number are
-   content-sized (≤ 10 ch + padding); the diagnosis text takes the remainder,
-   which is ≥ 40 % of the panel at 1024. Every value stays reachable. */
+   — 366 px at 1280 (the grid is three columns above 1180, one column below). Its
+   three declared columns (170 + 150 + 110 = 430) made the table wider than the
+   panel, and `overflow: hidden` on `.panel` cut the mean-wait column with no
+   scroller. The id and the number are content-sized; the diagnosis text takes
+   the remainder, which is ≥ 40 % of the panel.
+   The 2026-11-29 final pass measured the number column again at 1600: the
+   widest value the store writes is `≈7 h 36 min` (102 px with the cell's own
+   padding) inside 88 px, so 5 of 8 rows clipped by 14 px at the rule's *wide*
+   floor. 104 px is that value plus the hairline; the 16 px comes out of the
+   auto text column, which still holds 51 % of the panel at 1280. */
 .panel .table.diagnosis .c-who { width: 72px; }
-.panel .table.diagnosis .c-dur { width: 88px; }
+.panel .table.diagnosis .c-dur { width: 104px; }
 .panel .table.diagnosis .c-state { width: auto; }
 
 /* prd/46 §6: the delivery split must scroll, not paint over its inspector,

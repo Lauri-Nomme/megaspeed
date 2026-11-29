@@ -105,6 +105,9 @@ export function reworkPanel(rework, { base = '' } = {}) {
       // UI-1: the id cell holds the key alone (551 px measured on the live
       // page, 57 characters of room), so its title is inline and capped only
       // to keep one row one line.
+      // UI-10 (2026-11-29 final pass): the detail column is the flexible one —
+      // it ellipsized with no title at 1280 — so the cell states its whole
+      // sentence as its tooltip.
       ? `<div class="table-wrap"><table class="table compact rework-table"><thead><tr>
           <th class="c-id">ticket${unit === 'PR' ? ' / PR' : ''}</th>
           <th class="c-note">detail</th>
@@ -114,7 +117,7 @@ export function reworkPanel(rework, { base = '' } = {}) {
             data-rework-row="${esc(row.key)}" data-rework-group="${esc(key)}"
             data-rework-count="${Number(row.count) || 1}">
           <td class="c-id" data-label="ticket">${ticketLink(row.key, { base, titles: 'inline', budget: REWORK_KEY_CHARS })}</td>
-          <td class="c-note" data-label="detail">${esc(detailCell(key, row))}</td>
+          <td class="c-note" data-label="detail" title="${esc(detailCell(key, row))}">${esc(detailCell(key, row))}</td>
           <td class="c-dur num" data-label="${unit === 'PR' ? 'pr' : 'count'}">${countCell(key, row)}</td>
           <td class="c-dur num" data-label="hours">${esc(fmtHours(row.hours))}</td>
         </tr>`).join('')}</tbody></table></div>`
