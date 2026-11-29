@@ -71,20 +71,34 @@ export const GANTT_SVG_ROWS = 80;
 /** Row pitch in px, and the bar inside it. The now column uses the same pitch. */
 export const GANTT_ROW_HEIGHT = 22;
 export const GANTT_BAR_HEIGHT = 10;
-/** The row-label gutter and the band/tick strip above the first row. */
+/* prd/89 §D1 (ui-rules UI-1): the row label carries `KEY · title`, clipped.
+ *
+ * The **SVG width is fixed** — the card must not grow and the page must not
+ * scroll — so the width the title needs comes out of the *plot*, not out of the
+ * page. With titles off the gutter is the 112 px it always was (byte-identical
+ * output); with titles on it grows to fit an 11-character key, the separator
+ * and a readable fragment of the title.
+ *
+ * `.gantt-key` is 10.5 px monospace (~6.5 px per character) and starts at x=6:
+ *   112 px → 16 characters   (the key alone)
+ *   248 px → 37 characters   (`DEMO-567015 · 23 title characters…`)
+ * The plot keeps ≥ 60 % of the SVG width: 1120 − 248 − 8 = 864 px = 77 %.
+ * The SVG clips each label to the gutter as well, so a wider font cannot
+ * overrun the plot. Every number is asserted in app/test/prd89-ui.test.mjs. */
 export const GANTT_LABEL_WIDTH = 112;
-export const GANTT_TOP = 30;
-export const GANTT_WIDTH = 1120;
-
-/* prd/89 §D1 (ui-rules UI-1): the row label keeps the gutter it always had.
- * `.gantt-key` is 10.5 px monospace (~6.5 px per character) and starts at x=6,
- * so 16 characters fit in the 106 px that are left — the character budget the
- * label is clipped to when a title is appended. The SVG additionally clips the
- * text to the gutter, so a font with wider glyphs still cannot overrun the
- * plot. Both numbers are asserted in app/test/prd89-ui.test.mjs. */
+/** ... and the gutter when a title is drawn beside the key (prd/89 follow-up). */
+export const GANTT_LABEL_WIDTH_TITLED = 248;
 export const GANTT_LABEL_CHARS = 16;
+export const GANTT_LABEL_CHARS_TITLED = 37;
 /** ~px per 10.5 px monospace character, used to prove the budget fits. */
 export const GANTT_LABEL_CHAR_PX = 6.5;
+/** The plot never shrinks below this share of the SVG width (prd/89). */
+export const GANTT_PLOT_MIN_SHARE = 0.6;
+/** The fewest title characters a titled label must show (prd/89 follow-up). */
+export const GANTT_TITLE_MIN_CHARS = 14;
+/** The band/tick strip above the first row, and the SVG's own width. */
+export const GANTT_TOP = 30;
+export const GANTT_WIDTH = 1120;
 
 /** The nine boundary stamps, in lifecycle order (mirrors analysis/tickets.py). */
 export const GANTT_BOUNDARIES = [
@@ -386,9 +400,9 @@ function measuredHours(row, key) {
 export function ganttGeometry({
   rows = [], window = null, bands = [], now = null, plan = null,
   medians = {}, axis = {}, rowHeight = GANTT_ROW_HEIGHT,
-  barHeight = GANTT_BAR_HEIGHT, labelWidth = GANTT_LABEL_WIDTH,
+  barHeight = GANTT_BAR_HEIGHT, labelWidth = null,
   width = GANTT_WIDTH, top = GANTT_TOP,
-  titles = null, labelChars = GANTT_LABEL_CHARS,
+  titles = null, labelChars = null,
 } = {}) {
   const list = rows || [];
   // prd/89 §D1: the shared title prefix is computed once over the *visible*
@@ -397,9 +411,21 @@ export function ganttGeometry({
   const prefix = titlePrefix(list
     .map((row) => titleEntry(titles, row && row.key))
     .filter(Boolean));
+  // The gutter spends *plot* width on the title, never page width: the SVG is
+  // the same size with titles on and off, and the plot keeps ≥ 60 % of it.
+  // A caller may pin `labelWidth` (a test, a future surface); otherwise the
+  // gutter follows whether this chart has a title to draw at all.
+  const titled = list.some((row) => Boolean(titleEntry(titles, row && row.key)));
+  const wanted = labelWidth != null
+    ? labelWidth
+    : (titled ? GANTT_LABEL_WIDTH_TITLED : GANTT_LABEL_WIDTH);
+  const gutter = Math.max(0, Math.min(wanted, Math.round(width * (1 - GANTT_PLOT_MIN_SHARE))));
+  const budget = labelChars != null
+    ? labelChars
+    : (titled ? GANTT_LABEL_CHARS_TITLED : GANTT_LABEL_CHARS);
   const nowMs = ganttTs(now);
   const win = safeWindow(window, list, nowMs);
-  const x0 = labelWidth;
+  const x0 = gutter;
   const x1 = Math.max(x0 + 40, width - 8);
   const scale = { from: win.from, to: win.to, x0, x1 };
   const at = (ms) => {
@@ -409,7 +435,7 @@ export function ganttGeometry({
   };
   const clampX = (x) => Math.max(x0, Math.min(x1, x));
   const geometry = {
-    width, top, rowHeight, barHeight, labelWidth,
+    width, top, rowHeight, barHeight, labelWidth: gutter, labelChars: budget,
     window: win, scale, now: null,
     rows: [], bands: [], axis: { ticks: [] },
   };
@@ -474,7 +500,7 @@ export function ganttGeometry({
     const done = ganttTs(bounds.done);
     const censored = row.censored != null ? Boolean(row.censored) : done == null;
     // prd/89 §D1: `KEY · title`, clipped to the gutter the key always had.
-    const label = rowLabel(row.key, titles, { budget: labelChars, prefix });
+    const label = rowLabel(row.key, titles, { budget, prefix });
     const out = {
       index, key: row.key, state: row.state || null,
       assignee: row.assignee || null,

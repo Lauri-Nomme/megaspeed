@@ -24,8 +24,9 @@ import {
   LABEL_ELLIPSIS, clipLabel, rowLabel, stripTitlePrefix, titlePrefix,
 } from '../titles.js';
 import {
-  GANTT_LABEL_CHARS, GANTT_LABEL_CHAR_PX, GANTT_LABEL_WIDTH,
-  ganttGeometry, ganttMarkup, ganttText,
+  GANTT_LABEL_CHARS, GANTT_LABEL_CHAR_PX, GANTT_LABEL_CHARS_TITLED,
+  GANTT_LABEL_WIDTH, GANTT_LABEL_WIDTH_TITLED, GANTT_PLOT_MIN_SHARE,
+  GANTT_TITLE_MIN_CHARS, GANTT_WIDTH, ganttGeometry, ganttMarkup, ganttText,
 } from '../gantt.js';
 import {
   PORTFOLIO_DIRS, epicBurnup, epicGantt, epicHead, epicMarkup, nextSortState,
@@ -199,29 +200,50 @@ function epicTitles() {
   ]);
 }
 
-test('UI-1: the Gantt label column keeps its width, titles on or off', () => {
+test('UI-1: the titled gutter spends plot width, never page width', () => {
   const payload = epicPayload();
   const off = epicGantt(payload);
   const on = epicGantt(payload, { titles: epicTitles() });
+  const window = { from: NOW - 40 * DAY, to: NOW };
 
-  // the label gutter and the plot's origin are unchanged: the title is inline
-  const plain = ganttGeometry({ rows: payload.stories, window: { from: NOW - 40 * DAY, to: NOW }, now: NOW });
-  const titled = ganttGeometry({
-    rows: payload.stories,
-    window: { from: NOW - 40 * DAY, to: NOW },
-    now: NOW,
-    titles: epicTitles(),
-  });
-  assert.equal(plain.labelWidth, GANTT_LABEL_WIDTH);
-  assert.equal(titled.labelWidth, GANTT_LABEL_WIDTH);
-  assert.equal(plain.scale.x0, titled.scale.x0);
-  assert.equal(plain.width, titled.width);
+  const plain = ganttGeometry({ rows: payload.stories, window, now: NOW });
+  const titled = ganttGeometry({ rows: payload.stories, window, now: NOW, titles: epicTitles() });
+
+  // The SVG is the *same size* either way — the card never grows and the page
+  // never scrolls. Only the split between gutter and plot moves (prd/89
+  // follow-up). The row pitch is untouched.
+  assert.equal(plain.width, GANTT_WIDTH);
+  assert.equal(titled.width, GANTT_WIDTH);
   assert.equal(titled.height, plain.height);
+  assert.equal(titled.rowHeight, plain.rowHeight);
 
-  // the character budget actually fits the gutter (10.5 px monospace, x = 6)
+  // Titles off: the gutter the key always had, byte-identical output.
+  assert.equal(plain.labelWidth, GANTT_LABEL_WIDTH);
+  assert.equal(plain.scale.x0, GANTT_LABEL_WIDTH);
+  assert.doesNotMatch(off, /data-ticket/);
+  assert.doesNotMatch(off, /gantt-label-clip/);
+  assert.doesNotMatch(off, /class="gantt-key titled"/);
+  assert.match(off, /<text class="gantt-key" x="6"/);
+  assert.equal(off, epicGantt(payload, { titles: new Map() }));
+
+  // Titles on: the gutter grows and the plot still owns ≥ 60 % of the SVG.
+  assert.equal(titled.labelWidth, GANTT_LABEL_WIDTH_TITLED);
+  const plot = titled.scale.x1 - titled.scale.x0;
+  assert.ok(plot >= GANTT_PLOT_MIN_SHARE * titled.width,
+    `plot ${plot}px is below ${GANTT_PLOT_MIN_SHARE * 100} % of ${titled.width}px`);
+  assert.ok(titled.labelWidth < titled.width * (1 - GANTT_PLOT_MIN_SHARE) + 1);
+  // the plot starts where the gutter ends, and the SVG is clipped to it
+  assert.equal(titled.scale.x0, GANTT_LABEL_WIDTH_TITLED);
+  assert.match(on, new RegExp(`<rect x="0" y="0" width="${GANTT_LABEL_WIDTH_TITLED}"`));
+
+  // the character budget fits *this* gutter too (10.5 px mono, x = 6)
   assert.ok(
     GANTT_LABEL_CHARS * GANTT_LABEL_CHAR_PX <= GANTT_LABEL_WIDTH - 6,
     `${GANTT_LABEL_CHARS} chars at ${GANTT_LABEL_CHAR_PX}px overflows ${GANTT_LABEL_WIDTH}px`,
+  );
+  assert.ok(
+    GANTT_LABEL_CHARS_TITLED * GANTT_LABEL_CHAR_PX <= GANTT_LABEL_WIDTH_TITLED - 6,
+    `${GANTT_LABEL_CHARS_TITLED} chars at ${GANTT_LABEL_CHAR_PX}px overflows ${GANTT_LABEL_WIDTH_TITLED}px`,
   );
 
   // every labelled row carries the key *and* a title fragment, within budget
@@ -229,7 +251,7 @@ test('UI-1: the Gantt label column keeps its width, titles on or off', () => {
   assert.equal(labelled.length, payload.stories.length);
   for (const row of labelled) {
     assert.ok(row.label.startsWith(row.key), row.label);
-    assert.ok(row.label.length <= GANTT_LABEL_CHARS, row.label);
+    assert.ok(row.label.length <= GANTT_LABEL_CHARS_TITLED, row.label);
   }
   assert.ok(labelled[0].label.includes('·'));
   // the shared prefix is gone from every row
@@ -247,15 +269,48 @@ test('UI-1: the Gantt label column keeps its width, titles on or off', () => {
   }
   assert.match(on, /<clipPath id="gantt-label-clip"/);
 
-  // titles off is the pre-89 string: no title, no anchor, no clip
-  assert.doesNotMatch(off, /data-ticket/);
-  assert.doesNotMatch(off, /gantt-label-clip/);
-  assert.doesNotMatch(off, /class="gantt-key titled"/);
-  assert.match(off, /<text class="gantt-key" x="6"/);
   // ... and the text alternative is unchanged either way
   assert.equal(
-    ganttText(ganttGeometry({ rows: payload.stories, window: { from: NOW - 40 * DAY, to: NOW }, now: NOW })),
+    ganttText(ganttGeometry({ rows: payload.stories, window, now: NOW })),
     ganttText(titled),
+  );
+});
+
+test('UI-1: an 11-character key still shows a readable title, not a stub', () => {
+  // The live keys are 11 characters (`DEMO-567015`); the titled gutter must fit
+  // the key, the separator and a real fragment of the title — the whole point of
+  // the follow-up. Asserted on the produced *text*, not on a pixel guess.
+  const rows = [
+    story({ key: 'DEMO-567015' }),
+    story({ key: 'DEMO-567016' }),
+  ];
+  const titles = new Map([
+    ['DEMO-567015', { summary: 'extLoad: Extend the loader for the retry path', type: 'epic' }],
+    ['DEMO-567016', { summary: 'extLoad: Drop the stale cache on restart', type: 'story' }],
+  ]);
+  for (const key of rows.map((row) => row.key)) {
+    assert.equal(key.length, 11);
+  }
+  const geometry = ganttGeometry({
+    rows, window: { from: NOW - 40 * DAY, to: NOW }, now: NOW, titles,
+  });
+  const first = geometry.rows[0];
+  assert.equal(first.key.length, 11);
+  const shown = first.label.slice('DEMO-567015 · '.length);
+  const body = shown.endsWith(LABEL_ELLIPSIS) ? shown.slice(0, -1) : shown;
+  // the floor the follow-up names ...
+  assert.ok(body.length >= 8, `only ${body.length} title characters: ${first.label}`);
+  // ... and the budget this gutter is sized for
+  assert.ok(body.length >= GANTT_TITLE_MIN_CHARS,
+    `only ${body.length} title characters: ${first.label}`);
+  assert.equal(body, 'Extend the loader for');
+  assert.equal(first.label, 'DEMO-567015 · Extend the loader for…');
+  // the prefix is stripped, and both rows get the same treatment
+  assert.doesNotMatch(geometry.rows.map((row) => row.label).join('|'), /extLoad:/);
+  assert.match(geometry.rows[1].label, /DEMO-567016 · Drop the stale cache/);
+  // and the plot is still the majority of the chart
+  assert.ok(
+    geometry.scale.x1 - geometry.scale.x0 >= GANTT_PLOT_MIN_SHARE * geometry.width,
   );
 });
 

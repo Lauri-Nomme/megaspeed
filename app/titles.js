@@ -454,7 +454,10 @@ export function clipLabel(value, budget = null) {
   if (budget == null || !Number.isFinite(Number(budget))) return text;
   const limit = Math.max(1, Math.floor(Number(budget)));
   if (text.length <= limit) return text;
-  return `${text.slice(0, Math.max(0, limit - 1))}${LABEL_ELLIPSIS}`;
+  // A cut that lands on a space would print "word …": trim it, so the ellipsis
+  // hugs the last word and the label never looks like it swallowed a gap.
+  const head = text.slice(0, Math.max(0, limit - 1)).replace(/\s+$/, '');
+  return `${head}${LABEL_ELLIPSIS}`;
 }
 
 /** The cached row for one key, or null (the Map, a plain object, or nothing). */
