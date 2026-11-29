@@ -518,7 +518,7 @@ export function responseTable(data, { benchmark = true, scope = null } = {}) {
         title="click to scope the queue view to ${esc(row.person)}">
       <td class="c-who" data-label="person"><span class="mono">${esc(row.person)}</span>
         ${row.role === 'sentinel' ? '<span class="pill warning" title="mandatory approver on every PR">sentinel</span>' : ''}</td>
-      <td class="c-dur num" data-label="median response" title="${esc(clock)}">${
+      <td class="c-dur c-median num" data-label="median response" title="${esc(clock)}">${
         row.median_hours == null ? '—' : esc(fmtHours(row.median_hours))}${
         benchmarkInline(row.response_benchmark, { enabled: benchmark })}${
         ratio ? ` <span class="muted" title="the sentinel's median ÷ the peer reviewers' median response">${ratio} peers</span>` : ''}</td>
@@ -526,7 +526,7 @@ export function responseTable(data, { benchmark = true, scope = null } = {}) {
         row.mean_hours == null ? '—' : `≈${esc(fmtHours(row.mean_hours))}`}</td>
       <td class="c-dur num" data-label="p90">${
         row.p90_hours == null ? '—' : esc(fmtHours(row.p90_hours))}</td>
-      <td class="c-dur num" data-label="never" title="${esc(neverTitle)}">${neverText}${
+      <td class="c-dur c-never num" data-label="never" title="${esc(neverTitle)}">${neverText}${
         row.never_oldest_hours != null
           // prd/64 F-16: the age belongs to the *total*, not to the "+5" it sat
           // beside; "(oldest of 8: 21 d 4 h)" cannot be read as "+5 aged 21 d 4 h".
@@ -553,9 +553,9 @@ export function responseTable(data, { benchmark = true, scope = null } = {}) {
       : ''}
     ${lagNote}
     <table class="table compact response-table"><thead><tr>
-      <th class="c-who">person</th><th class="c-dur num">median</th>
+      <th class="c-who">person</th><th class="c-dur c-median num">median</th>
       <th class="c-dur num">mean</th><th class="c-dur num">p90</th>
-      <th class="c-dur num" title="asked but never answered — only open PRs whose gate opened">never</th>
+      <th class="c-dur c-never num" title="asked but never answered — only open PRs whose gate opened">never</th>
       ${lagged ? '<th class="c-dur num" title="last peer approval → sentinel approval">peer → sentinel</th>' : ''}
     </tr></thead><tbody>${rows}</tbody></table>
     <p class="panel-note">${esc((response && response.basis) || '')}. ${

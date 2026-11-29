@@ -1468,23 +1468,36 @@ button:focus-visible, select:focus-visible, canvas:focus-visible, tr:focus-visib
 /* UI-10 (2026-11-29 QA §3.7): the table was 1120 px inside a 1048 px pane, so
  * the IMPACT column was cut at 1600 × 1000. The columns below total 1018 px and
  * still fit every cell: the id keeps the key and ellipsises the repo name, and
- * the impact cell's longest value is `≈54 min`. */
+ * the impact cell's longest value is `≈54 min`.
+ * prd/91 (UI-15, 2026-11-29 QA): WAITING SINCE was 136 px for a 125 px
+ * timestamp and clipped every row's last 5 px (`2026-11-20 14:0…`). It takes
+ * 14 px from TICKET / PR, which had 35 px of air; the total stays 1018. */
 .delivery { min-width: 1018px; }
 .delivery .c-state { width: 186px; white-space: normal; }
-.delivery .c-id { width: 236px; }
+.delivery .c-id { width: 222px; }
 .delivery .c-who { width: 170px; white-space: normal; }
 .delivery .c-phase { width: 92px; }
-.delivery .c-since { width: 136px; }
+.delivery .c-since { width: 150px; }
 .delivery .c-dur { width: 100px; }
 .delivery .c-impact { width: 98px; }
 /* prd/46 §6: the response table's "6 h 2 min" / "24 (63 d 0 h)" cells were
    clipped at 1600 px by the panel's 96 px number column. */
 #queue-response { overflow-x: auto; }
-.response-panel .response-table { min-width: 900px; }
-/* prd/63 D: "6 h 2 min (median 3 h 2 min · 2.0×) ×3.1" was clipped by a
- * 120 px cell. The panel has the room; widen it and let a long contrast wrap. */
-.response-panel .response-table .c-dur { width: 190px; white-space: normal; }
-.response-panel .response-table .c-who { width: 180px; }
+/* prd/91 (UI-15, 2026-11-29 QA): the response table had the same even split the
+ * portfolio did — 5 declared columns in a 1420 px panel, so each number column
+ * absorbed 287 px for ≤ 90 px of digits (≈ 700 px of air) while the one column
+ * with long text (`median · (median 1 h 58 min · 2.5×)`, 290 px) stayed at 287.
+ * The table is fixed and now shrink-wraps to its content instead of stretching:
+ * person 200 (the pseudonym + the role pill), median 310 (the explanatory
+ * cell), mean/p90 130, never 240 (`1 (oldest of 1: 3 h 44 min)` is 211). The
+ * digits stay right-aligned and each column now fits its widest cell.
+ * `min-width: 900` keeps the phone card and the narrow-pane scroller honest.
+ * prd/63 D kept: a long contrast still wraps rather than clipping. */
+.response-panel .response-table { width: auto; min-width: 900px; }
+.response-panel .response-table .c-dur { width: 130px; white-space: normal; }
+.response-panel .response-table .c-median { width: 310px; }
+.response-panel .response-table .c-never { width: 240px; }
+.response-panel .response-table .c-who { width: 200px; }
 .empty-row { padding: 18px 14px; color: var(--text-secondary); font-size: var(--body-font); }
 
 .split {
@@ -2980,7 +2993,12 @@ tr.response-row:hover td, tr.response-row:focus-visible td { background: var(--b
 }
 .aging-insufficient p { margin: 0 0 4px; }
 .aging-insufficient p:last-child { margin-bottom: 0; }
-.aging .c-band { width: 112px; }
+/* prd/91 (UI-15, 2026-11-29 QA): the audit measured HOLDER at 114 px for a 307
+ * px holder list — it wrapped to four lines (`(review) +` / `JaKu`) while BAND
+ * and STAGE carried 80 and 30 px of air. Those two hand 33 px over and HOLDER
+ * fits a two-line list instead of a word-per-line column. The total stays
+ * 1048 px, the 1600×1000 delivery panel, so the table does not scroll. */
+.aging .c-band { width: 96px; }
 /* prd/65 N-08: 58 px clipped `story` to `sto…` (scrollWidth 59 > clientWidth
  * 58) and 170 px clipped `64 d 4 h · 91 calendar days`; the columns now fit
  * their content instead of truncating it. */
@@ -2999,10 +3017,10 @@ tr.response-row:hover td, tr.response-row:focus-visible td { background: var(--b
  * clipped at 100/195 px; `unobserved`/`very old` pills clipped at 120 px. The
  * widths below fit every cell and still total ≤ 1048 px (the 1600×1000
  * delivery panel), so the aging table does not scroll. */
-.aging .c-stage { width: 135px; }
+.aging .c-stage { width: 118px; }
 .aging .c-age { width: 212px; }
 .aging .c-mult { width: 56px; }
-.aging .c-holder { width: 114px; white-space: normal; }
+.aging .c-holder { width: 148px; white-space: normal; }
 .aging .c-live { width: 150px; white-space: normal; }
 /* prd/70 F-13: this table is not inside a `.panel`, so it inherited the
  * full-width table's 10 px cell padding. 8 px matches the panel tables and is
@@ -3657,7 +3675,13 @@ a[data-ticket]:focus-visible {
 .epic-atrisk-table .c-id { width: 190px; white-space: nowrap; }
 .epic-atrisk-table .c-phase { width: 190px; white-space: normal; }
 .epic-atrisk-table .c-why { width: auto; white-space: normal; color: var(--text-secondary); }
-.epic-atrisk-table .c-sprint { width: 90px; }
+/* prd/91 (UI-15): the audit measured ASSIGNEE 170 px for a 36 px pseudonym (114
+ * px of air), LAST EVENT 156 px for `18 Nov` (90 px of air) and SPRINT 90 px
+ * for `S352, S353` (74 px, clipped in one row) — so the two air columns hand
+ * their slack to WHY, the text column, and SPRINT fits its widest value. */
+.epic-atrisk-table .c-who { width: 90px; }
+.epic-atrisk-table .c-since { width: 110px; }
+.epic-atrisk-table .c-sprint { width: 100px; }
 .epic-gap-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
 .epic-gap-col h3 { font-size: 12px; margin: 4px 0 2px; color: var(--text-secondary); }
 .epic-gap-col ul { margin: 4px 0 0; padding-left: 16px; font-size: 12px; }
@@ -3676,14 +3700,33 @@ a[data-ticket]:focus-visible {
 .epic-text { margin-top: 18px; font-size: 12px; }
 .epic-text pre { white-space: pre-wrap; font-size: 11.5px; color: var(--text-secondary);
   margin: 6px 0 0; }
-.epic-table .bar-mini { display: inline-block; width: 60px; height: 4px; margin-left: 8px;
-  background: var(--bg-surface); border-radius: 2px; vertical-align: middle; }
-.epic-table .bar-mini span { display: block; height: 4px; background: var(--series-default);
-  border-radius: 2px; }
 .epic-table .sort-btn { background: none; border: 0; padding: 0; font: inherit;
   color: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; }
 .epic-table th.on .sort-btn { color: var(--text-primary); }
 .epic-table tr.row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+
+/* prd/91 (UI-15): the portfolio's width budget, not an even split.
+ *
+ * The five fixed columns are sized to their widest content (≤ 10 ch + the
+ * cell's 20 px padding): EPIC 120 = a 12-ch mono key, done/pts 95 = `16/31`,
+ * wait 120 = `23 d 2 h`, state 90 = the chip. TITLE is the only flexible
+ * column, so `width: auto` gives it every remaining pixel: 900 px / 63.4 % of
+ * the 1420 px table at 1600, 49 % at a 1024 px table. `table-layout: fixed`
+ * makes those exact and means a title can never widen the table (UI-1).
+ *
+ * The numbers live in `PORTFOLIO_WIDTHS` (app/epic.js); the node test asserts
+ * the two agree, and that TITLE keeps ≥ 40 % (PORTFOLIO_TITLE_FLOOR).
+ *
+ * The key column no longer carries the 60 px mini progress bar: 120 px is the
+ * key's budget, and the bar repeated the done cell's own `6/17` and its title.
+ */
+.epic-table { table-layout: fixed; width: 100%; }
+.epic-table .c-key { width: 120px; }
+.epic-table .c-title { width: auto; }
+.epic-table .c-done, .epic-table .c-points { width: 95px; }
+.epic-table .c-wait { width: 120px; }
+.epic-table .c-who { width: 86px; }
+.epic-table .c-state { width: 90px; }
 
 /* prd/89 §D1–D3 (UI-1): a key carries its title inline and *clipped*, so the
  * head and the portfolio's extra cell can never widen a column or a table. */
@@ -3695,10 +3738,13 @@ a[data-ticket]:focus-visible {
   white-space: nowrap;
   vertical-align: bottom;
 }
-.epic-table .c-title { max-width: 34ch; }
+/* prd/91 (UI-15): the title cell is the flexible column now, so it is clipped
+ * by the column it was given (100 %), never by its own 32 ch cap — a title
+ * that fits the column renders whole; a longer one ellipsizes at the edge and
+ * keeps the full `KEY · title` in its native tooltip and the popover. */
 .epic-title-cell {
   display: block;
-  max-width: 32ch;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3843,7 +3889,8 @@ a[data-ticket]:focus-visible {
   text-overflow: ellipsis; }
 .sprint-risk-table .c-why { width: auto; white-space: normal; color: var(--text-secondary);
   overflow-wrap: anywhere; }
-.sprint-risk-table .c-carry { width: 66px; }
+/* prd/91 (UI-15): 66 px clipped `yes · S351` (68 px) in 17 of 44 rows. */
+.sprint-risk-table .c-carry { width: 84px; }
 .sprint-risk-table th, .sprint-risk-table td { padding: 3px 6px; }
 .sprint-risk-table tr.row { cursor: pointer; }
 .sprint-risk-table tr.row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }

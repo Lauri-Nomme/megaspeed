@@ -109,6 +109,19 @@ export const PORTFOLIO_DIRS = {
   trouble: 'desc', wait: 'desc', points: 'desc', done: 'desc', key: 'asc',
 };
 
+/**
+ * prd/91 (UI-15) rule 2: the header's **short label** and its **full meaning**.
+ * `done` is what fits in a 95 px column; `stories done / total stories` is what
+ * the sort button's `title` and the header's `aria-label` say. EPIC/TITLE/STATE
+ * are unchanged — they already fit.
+ */
+export const PORTFOLIO_HEADS = {
+  key: { label: 'epic', full: 'epic' },
+  done: { label: 'done', full: 'stories done / total stories' },
+  points: { label: 'pts', full: 'points done / total points' },
+  wait: { label: 'wait', full: 'oldest current wait' },
+};
+
 function num(value, fallback = 0) {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -1032,6 +1045,42 @@ export function nextSortState({ sort = 'trouble', dir = null } = {}, clicked = '
   return { sort: column, dir: flipped };
 }
 
+/**
+ * prd/91 (UI-15): the wait cell's text and its full-meaning tooltip. A settled
+ * epic says so in words; a measured wait names its clock (UI-7) in the tooltip
+ * while the cell keeps the duration.
+ */
+export function waitText(wait, { total = 0, done = 0 } = {}) {
+  if (wait != null) return fmtHours(wait);
+  return total && done === total ? 'settled' : 'no open wait';
+}
+
+export function waitTitle(wait, { total = 0, done = 0, clock = 'business hours' } = {}) {
+  if (wait != null) return `oldest current wait — ${fmtHours(wait)}, ${clock}`;
+  return total && done === total
+    ? `settled — all ${total} stories done, nothing is waiting`
+    : 'no open story has a measured wait';
+}
+
+/**
+ * prd/91 (UI-15): the portfolio's width budget, in px. The stylesheet holds the
+ * same numbers (`.epic-table .c-*`); the node test asserts they agree.
+ */
+export const PORTFOLIO_WIDTHS = {
+  key: 120, done: 95, points: 95, wait: 120, who: 86, state: 90,
+};
+
+/** UI-15's floor: the flexible text column is at least this share of the table. */
+export const PORTFOLIO_TITLE_FLOOR = 0.4;
+
+/**
+ * The characters a title can hold at 1600 before CSS ellipsizes it: 900 px of
+ * 11.5 px text at the measured ≈ 5.8 px/char, minus the cell's padding. The
+ * node test uses it as the character budget; the harness measures the real
+ * `scrollWidth ≤ clientWidth` boundary on three live titles.
+ */
+export const PORTFOLIO_TITLE_CHARS = 150;
+
 /** The Epics index (prd/84 §4.1): a sortable portfolio table. */
 export function portfolioMarkup(payload, {
   sort = 'trouble', dir = null, base = '', titles = null,
@@ -1045,7 +1094,14 @@ export function portfolioMarkup(payload, {
   }
   const prefix = visibleTitlePrefix(rows.map((row) => row.key), titles);
   const titleHead = Boolean(titles) && rows.some((row) => titleEntry(titles, row.key));
-  const sortHead = ([id, label]) => {
+  const clock = (payload && payload.hours_mode) === 'business'
+    ? 'business hours' : 'wall-clock hours';
+  // prd/91 (UI-15) rule 2: a 95 px column cannot hold `STORIES DONE`, so the
+  // header is the short label and the full meaning rides in the button's
+  // `title` and the header's `aria-label`. The sort behaviour is unchanged
+  // (UI-4): same button, same `data-epic-sort`, same aria-sort cycle.
+  const sortHead = (id) => {
+    const { label, full } = PORTFOLIO_HEADS[id];
     const active = sort === id;
     const state = active ? (direction === 'asc' ? 'ascending' : 'descending') : 'none';
     const next = active
@@ -1054,10 +1110,16 @@ export function portfolioMarkup(payload, {
           + 'a third click returns to the default order'
         : 'click to return to the default order')
       : 'click to sort ascending, then descending';
-    return `<th class="c-${esc(id)}${active ? ' on' : ''}" aria-sort="${state}">`
+    // The EPIC header keeps its exact shape (prd/89 asserts it); the numeric
+    // ones also carry `aria-label`, the full meaning for a screen reader, and
+    // the `num` alignment so the label sits over the right-aligned value it
+    // names (as the body cell does).
+    const aria = id === 'key' ? '' : ` aria-label="${esc(full)}"`;
+    const align = id === 'key' ? '' : ' num';
+    return `<th class="c-${esc(id)}${align}${active ? ' on' : ''}"${aria} aria-sort="${state}">`
       + `<button type="button" class="sort-btn" data-epic-sort="${esc(id)}"`
       + ` data-epic-dir="${active ? direction : ''}"`
-      + ` title="${esc(`sort by ${label} — ${next}`
+      + ` title="${esc(`sort by ${full} — ${next}`
         + ' (default: open points × oldest wait)')}">${esc(label)}`
       + `${active ? (direction === 'asc' ? ' ↑' : ' ↓') : ''}</button></th>`;
   };
@@ -1065,11 +1127,11 @@ export function portfolioMarkup(payload, {
   // owner · state. The title header therefore sits at index 1, immediately
   // after the key — appended last it sat over the "stories done" cell, so
   // every number on the page was read under the wrong label (2026-11-29 QA).
-  const head = sortHead(['key', 'epic'])
+  const head = sortHead('key')
     + (titleHead ? '<th class="c-title">title</th>' : '')
-    + sortHead(['done', 'stories done'])
-    + sortHead(['points', 'points'])
-    + sortHead(['wait', 'oldest wait'])
+    + sortHead('done')
+    + sortHead('points')
+    + sortHead('wait')
     + (ownerKnown ? '<th class="c-who">owner</th>' : '')
     + '<th class="c-state">state</th>';
   const body = rows.map((row) => {
@@ -1098,14 +1160,17 @@ export function portfolioMarkup(payload, {
         + '</td>'
       : '';
     return `<tr class="row" data-epic="${esc(row.key)}" tabindex="0">`
-      + `<td class="c-key">${epicLink(row.key, { base })}
-        <span class="bar-mini" title="${esc(`${done} of ${total} stories done`)}">
-        <span style="width:${Math.round(share(done, total) * 100)}%"></span></span></td>`
+      + `<td class="c-key">${epicLink(row.key, { base })}</td>`
       + titleCell
-      + `<td class="c-done num">${done}/${total}</td>`
-      + `<td class="c-points num">${num(row.points_done)}/${num(row.points_total)}</td>`
-      + `<td class="c-wait num">${wait == null ? (total && done === total ? 'settled' : 'no open wait')
-        : esc(fmtHours(wait))}</td>`
+      // prd/91 (UI-15) rule 2: each numeric cell says what its two numbers are
+      // ("6 of 17 stories"), so `6/17` never has to be decoded — and a cell that
+      // ever does clip keeps its full value on hover (UI-10).
+      + `<td class="c-done num" title="${esc(`${done} of ${total} stories`)}">`
+      + `${done}/${total}</td>`
+      + `<td class="c-points num" title="${esc(`${num(row.points_done)} of `
+        + `${num(row.points_total)} points`)}">${num(row.points_done)}/${num(row.points_total)}</td>`
+      + `<td class="c-wait num" title="${esc(waitTitle(wait, { total, done, clock }))}">`
+      + `${esc(waitText(wait, { total, done }))}</td>`
       + (ownerKnown ? `<td class="c-who">${owner}</td>` : '')
       + `<td class="c-state">${esc(row.state || 'unknown')}</td></tr>`;
   }).join('');

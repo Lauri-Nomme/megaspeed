@@ -96,9 +96,15 @@ test('prd/46 §6: the delivery table and response numbers are not clipped', () =
   assert.match(css, /\.table-wrap \{[^}]*overflow-x: auto/);
   // UI-10 (2026-11-29 QA §3.7): the desktop minimum is now 1018 px — the eight
   // columns must fit the 1048 px pane at 1600 × 1000, not overflow it.
+  // prd/91 (UI-15): WAITING SINCE was 136 px and clipped a 125 px timestamp in
+  // every row; it took 14 px from the id column, which had the air. The response
+  // table is content-sized now (median 310 for the explanatory cell) instead of
+  // five ~287 px columns for ≤ 90 px of digits.
   assert.match(css, /\.delivery \{ min-width: 1018px; \}/);
-  assert.match(css, /\.delivery \.c-id \{ width: 236px; \}/);
-  assert.match(css, /\.response-panel \.response-table \.c-dur \{ width: 190px; white-space: normal; \}/);
+  assert.match(css, /\.delivery \.c-id \{ width: 222px; \}/);
+  assert.match(css, /\.delivery \.c-since \{ width: 150px; \}/);
+  assert.match(css, /\.response-panel \.response-table \.c-dur \{ width: 130px; white-space: normal; \}/);
+  assert.match(css, /\.response-panel \.response-table \.c-median \{ width: 310px; \}/);
   assert.match(css, /#queue-response \{ overflow-x: auto; \}/);
 });
 
