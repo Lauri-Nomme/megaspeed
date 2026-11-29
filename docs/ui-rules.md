@@ -135,6 +135,25 @@ Colours come from the existing tokens (`--cat-*`, `--phase-*`, `--series-*`,
 "no titles" points at the Titles panel. An empty state is a sentence with a next
 step, not a shrug.
 
+## UI-13 — A fact appears once per screen
+
+A page states each fact in exactly one place: the component that owns it. The
+page head (`h1` + question) frames the view; a view's own head card (the epic and
+sprint pages have one) owns its counts; `#meta` carries only **session context**
+(the snapshot chip, prd/83); `#honesty` carries a **caveat the owning component
+does not state** — never a copy of `#meta`.
+
+Measured on v0.31.0: the sprint page printed `41 stories` four times (meta,
+honesty — byte-identical to meta minus the chip — the head card, and the title
+line) and `S353` four times; the epic page printed `17 stories · 6 done` twice in
+adjacent lines and again in its head. Both pages set `#meta` and `#honesty` to the
+same sentence, which is the specific bug this rule names.
+
+**Tested by**: `#meta` text ≠ `#honesty` text on every view; on `view=epic` and
+`view=sprint`, `#meta` is the snapshot chip alone (≤ 60 chars, no story/point
+count); a per-view count of the head card's numbers in `document.body.innerText`
+is 1 (the card) and not 2+.
+
 ---
 
 ## How these are enforced
