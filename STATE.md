@@ -73,6 +73,35 @@ write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
 
+## v0.32.0 — one fact per screen, titles that survive a click, 1280
+
+- **UI-13 (a fact once per screen).** Measured on the sprint page before: `41
+  stories` **4×** (`#meta`, `#honesty` — byte-identical to meta — the head card,
+  and a separate stats strip) and `S353` 4×. After: `41 stories` **1×**, `S353`
+  3× (YAH, head, the history strip's own bar), `#meta` = the snapshot chip alone
+  (**33 chars**), `#honesty` **empty** — a caveat only, never a copy of meta. The
+  redundant `#sprint-stats` / `#epic-stats` strips are gone and `Copy as
+  Markdown` moved into the head card.
+- **Titles survive interaction.** They were re-applied only by `renderTitles()`,
+  so a Sprint unit/group/show-done click dropped **96 of 137** labels to the bare
+  key and lost every native title; an epic order/zoom click dropped 5 inline and
+  all 12 native; the Delivery **Aging** tab lost all 5 to an early return. Fixed
+  by construction (builders bake `KEY · title` through the one `rowLabel`, with
+  the page's visible prefix) plus the title tail on every repaint: **0 bare /
+  137 native** after each interaction; epic 12/12; Aging 5/5.
+- **UI-10 at 1280.** The Overview *People diagnosis* table was **1343 px inside a
+  367 px `overflow: hidden` panel** (last column gone, no scroller) → **367/367**
+  with columns 72/207/88, and **281/281** at 1024 with the text column at 43 %
+  (UI-15's 40 % floor). The epic/sprint Gantt now follows its pane: 1100 px at
+  1280, 868 + the 232 px now column, 844 at 1024.
+- **UI-3 keyboard path.** The Timeline canvas keeps its arrows, its label now ends
+  "every value here is in the text view below; press Enter to open it", and
+  Enter/Space opens the `<details>` twin and focuses its summary.
+- Left: the Overview verdict prose still prints one cached key with no inline
+  title; the Queue and Blocking canvases remain hover-only (their text twins are
+  the keyboard path); at 1024 one verdict row ends 14 px past the cap.
+- 840 node tests, 1,766 pytest / 426 subtests, 99 scrape.
+
 ## v0.31.0 — titles in every key cell (UI-1 complete)
 
 - **20 `ticketLink()` cell sites audited.** 15 render `KEY · <title fragment>`
