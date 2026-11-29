@@ -41,6 +41,9 @@ import { visibleTitlePrefix } from './titles.js';
 import { firstClause } from './epic.js';
 import { forecastTargetView } from './forecast.js';
 import {
+  crosshairReadoutMarkup, crosshairSentence, crosshairSvgMarkup,
+} from './crosshair.js';
+import {
   ganttGeometry, ganttMarkup, ganttText, ganttTs, ganttWindow, orderRows,
   rowOwner, spanLabel,
 } from './gantt.js';
@@ -356,16 +359,69 @@ export function burnupCone(payload, series) {
 }
 
 /**
- * The points the burn-up plots, in one list (prd/89 §D5, ui-rules UI-3).
+ * The burn-up's frame, in viewBox units (prd/90): the plot rect the crosshair
+ * overlay covers. One constant, so the picture and the hit area cannot drift.
+ */
+export const SPRINT_BURNUP_FRAME = Object.freeze({
+  width: 640, height: 168, left: 42, right: 628, top: 10, bottom: 142,
+});
+
+/** The chart's x/y mapping — the same one the crosshair snaps in. */
+export function burnupFrame(series, cone = null) {
+  const frame = SPRINT_BURNUP_FRAME;
+  const start = series.start;
+  const end = series.end;
+  const span = Math.max(1, end - start);
+  const max = Math.max(1, num(series.total), cone ? num(cone.p85) : 0);
+  const x = (at) => frame.left
+    + ((Math.max(start, Math.min(end, at)) - start) / span) * (frame.right - frame.left);
+  const y = (value) => frame.bottom
+    - (Math.max(0, num(value)) / max) * (frame.bottom - frame.top);
+  return { frame, x, y, max };
+}
+
+/** The committed scope the ideal line has reached by `at` (whole stories). */
+export function burnupIdealAt(series, at) {
+  if (!series || series.start == null || series.end == null) return null;
+  const span = Math.max(1, series.end - series.start);
+  const share = (Math.max(series.start, Math.min(series.end, at)) - series.start) / span;
+  return Math.round(num(series.committedTotal) * share);
+}
+
+/**
+ * The series at one plotted point, in the readout's own shape (prd/90 §3):
+ * `scope`, `done of total`, and `ideal` unless the cone has replaced it. The
+ * labels and units live here, once; the sentence builder below and the
+ * per-point `<title>` both read this list.
+ */
+export function burnupPointValues(point, { unit = 'stories', ideal = null } = {}) {
+  const values = [
+    { id: 'scope', label: 'scope', value: point.scope, unit, color: 'var(--link)' },
+    {
+      id: 'done', label: 'done', value: point.done, of: point.total, unit,
+      color: 'var(--healthy)',
+    },
+  ];
+  if (ideal != null) {
+    values.push({
+      id: 'ideal', label: 'ideal', value: ideal, unit, color: 'var(--text-tertiary)',
+    });
+  }
+  return values;
+}
+
+/**
+ * The points the burn-up plots, in one list (prd/89 §D5, ui-rules UI-3/UI-14).
  *
  * One record per plotted step: the committed scope at day 1, then one per
  * adoption (scope moved) and one per story done (done moved). Each record knows
  * **both** series at that instant, which is what makes the readout honest:
- * `27 Nov · scope 61 · done 38 of 61` — the date, what was committed by then,
- * and how much of it had landed. The hit targets, the `<title>`s and the text
- * table all read this list, so their counts cannot drift.
+ * `27 Nov · scope 61 stories · done 38 of 61 stories · ideal 52 stories` — the
+ * date, what was committed by then, how much of it had landed, and the plan's
+ * own position. The hit targets, the `<title>`s, the crosshair readout and the
+ * text table all read `point.text`, so their counts cannot drift.
  */
-export function burnupPoints(series) {
+export function burnupPoints(series, { cone = null } = {}) {
   if (!series || !series.scope || !series.done) return [];
   const steps = [];
   for (const step of series.scope) {
@@ -389,7 +445,7 @@ export function burnupPoints(series) {
   return steps.map((step) => {
     if (step.kind === 'done') done = Math.max(done, num(step.value));
     else scope = Math.max(scope, num(step.value));
-    return {
+    const point = {
       at: step.at,
       key: step.key,
       kind: step.kind,
@@ -397,9 +453,16 @@ export function burnupPoints(series) {
       done,
       total,
       unit,
-      // The one sentence a tooltip, an aria-label and a text line share.
-      text: `${fmtDay(step.at)} · scope ${scope} · done ${done} of ${total}`,
     };
+    point.values = burnupPointValues(point, {
+      unit,
+      // prd/85 §4: the cone replaces the ideal line, so it is not a series here
+      ideal: cone ? null : burnupIdealAt(series, step.at),
+    });
+    // The one sentence a tooltip, an aria-label, a text line and the crosshair
+    // readout share (prd/90: one formatter, so they cannot disagree).
+    point.text = crosshairSentence(point.at, point.values);
+    return point;
   });
 }
 
@@ -425,7 +488,7 @@ export function sprintBurnup(payload, { unit = 'stories' } = {}) {
       + `is no axis to burn up against</p></section>`;
   }
   const cone = burnupCone(payload, series);
-  const points = burnupPoints(series);
+  const points = burnupPoints(series, { cone });
   return `<section class="sprint-panel sprint-burnup" data-sprint-burnup="${esc(mode)}"`
     + ` data-cone="${cone ? 'true' : 'false'}" data-burnup-points="${points.length}">${head}`
     + `${burnupMarkup(series, cone, points)}`
@@ -439,20 +502,11 @@ export function sprintBurnup(payload, { unit = 'stories' } = {}) {
       + 'sprint, so no line is invented.'}</p></section>`;
 }
 
-/** The burn-up as one inline SVG; steps are real steps, hovers are titles. */
+/** The burn-up as one inline SVG; steps are real steps, the crosshair reads it. */
 function burnupMarkup(series, cone, pointList = null) {
-  const points = pointList || burnupPoints(series);
-  const width = 640;
-  const height = 168;
-  const left = 42;
-  const right = width - 12;
-  const top = 10;
-  const bottom = height - 26;
-  const span = Math.max(1, series.end - series.start);
-  const x = (at) => left + ((Math.max(series.start, Math.min(series.end, at)) - series.start) / span)
-    * (right - left);
-  const max = Math.max(1, series.total, cone ? cone.p85 : 0);
-  const y = (value) => bottom - (Math.max(0, num(value)) / max) * (bottom - top);
+  const points = pointList || burnupPoints(series, { cone });
+  const { frame, x, y, max } = burnupFrame(series, cone);
+  const { width, height, left, right, top, bottom } = frame;
   const stepPath = (points) => points.map((point, index) => {
     const px = x(point.at).toFixed(1);
     const py = y(point.value).toFixed(1);
@@ -461,8 +515,8 @@ function burnupMarkup(series, cone, pointList = null) {
     return `L${px} ${y(prev.value).toFixed(1)} L${px} ${py}`;
   }).join(' ');
 
-  const parts = [`<svg class="sprint-burnup-svg" viewBox="0 0 ${width} ${height}"`
-    + ` width="100%" height="${height}" role="img"`
+  const parts = [`<svg class="sprint-burnup-svg" data-crosshair-svg="sprint"`
+    + ` viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img"`
     + ` aria-label="${esc(`burn-up: scope ${series.total} ${series.unit}, `
       + `done ${series.doneTotal} ${series.unit}`)}">`];
   // grid: the total and the committed plan
@@ -527,13 +581,62 @@ function burnupMarkup(series, cone, pointList = null) {
       + ` fill="transparent" pointer-events="all" tabindex="0" role="img"`
       + ` aria-label="${esc(point.text)}"><title>${esc(point.text)}</title></circle>`);
   }
+  // prd/90 (UI-14): the crosshair layer and the one overlay that owns the plot
+  // rect. The resting marker is the last sample's done value, so leaving the
+  // chart still reads as a chart.
   parts.push(`<text class="burnup-axis-title" x="${left + 4}" y="${top + 8}">${esc(series.unit)}</text>`);
+  const seriesList = [
+    { id: 'scope', color: 'var(--link)' },
+    { id: 'done', color: 'var(--healthy)' },
+    ...(cone ? [] : [{ id: 'ideal', color: 'var(--text-tertiary)' }]),
+  ];
+  const lastPoint = points.length ? points[points.length - 1] : null;
+  const lastValue = lastPoint
+    ? (lastPoint.values.find((value) => value.id === 'done') || lastPoint.values[0])
+    : null;
+  parts.push(crosshairSvgMarkup({
+    plot: frame,
+    series: seriesList,
+    last: lastValue
+      ? { x: x(lastPoint.at), y: y(lastValue.value), color: lastValue.color }
+      : null,
+    label: `burn-up: ${points.length} points. Move the pointer over the plot, or focus `
+      + 'it and use the arrow keys, to read every series at a day.',
+    describedBy: 'sprint-burnup-readout',
+  }));
   parts.push('</svg>');
-  parts.push(`<p class="sprint-legend"><span class="legend-key scope">scope</span>`
+  return `<div class="crosshair-chart" data-crosshair-chart="sprint">${parts.join('')}`
+    + `${crosshairReadoutMarkup('sprint-burnup-readout')}</div>`
+    + `<p class="sprint-legend"><span class="legend-key scope">scope</span>`
     + `<span class="legend-key done">done</span>`
-    + `<span class="legend-key ideal">${cone ? 'cone (P15–P85)' : 'ideal'}</span></p>`);
-  return parts.join('');
+    + `<span class="legend-key ideal">${cone ? 'cone (P15–P85)' : 'ideal'}</span></p>`;
 }
+
+/**
+ * The crosshair's samples for the sprint burn-up (prd/90): one per plotted
+ * point, with the same x/y mapping the SVG used and the values `burnupPoints`
+ * already shaped. main.js wires it after the HTML is in the document, so
+ * scrubbing never re-renders the chart.
+ */
+export function sprintBurnupCrosshair(series, cone = null) {
+  const { frame, x, y } = burnupFrame(series, cone);
+  const points = burnupPoints(series, { cone });
+  const samples = points.map((point, index) => ({
+    index,
+    at: point.at,
+    x: x(point.at),
+    values: point.values.map((value) => ({ ...value, y: y(value.value) })),
+  }));
+  return { plot: frame, samples };
+}
+
+/** The same geometry from the page payload — what main.js wires after a paint. */
+export function sprintCrosshair(payload, { unit = 'stories' } = {}) {
+  const series = burnupSeries(payload, { unit });
+  if (series.start == null) return { plot: SPRINT_BURNUP_FRAME, samples: [] };
+  return sprintBurnupCrosshair(series, burnupCone(payload, series));
+}
+
 
 /**
  * The burn-up as text: one line per plotted point, the same sentence the hit

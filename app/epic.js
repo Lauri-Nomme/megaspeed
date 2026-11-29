@@ -37,6 +37,9 @@ import { ticketHref, ticketLink } from './tickets.js';
 import { SEGMENT_PHASE } from './ticket.js';
 import { compareTicketKeys } from './keys.js';
 import {
+  crosshairReadoutMarkup, crosshairSentence, crosshairSvgMarkup,
+} from './crosshair.js';
+import {
   rowLabel, titleEntry, titleLabel, visibleTitlePrefix,
 } from './titles.js';
 import {
@@ -532,18 +535,9 @@ function cumulative(rows, mode) {
  * and the range of the intervals it came from.
  */
 export function epicBurnup(payload, { mode = 'stories' } = {}) {
-  const rows = (payload && payload.stories) || [];
-  const epic = (payload && payload.epic) || {};
+  const geometry = epicBurnupSeries(payload, mode);
+  const { rows, series, now, total, last, span } = geometry;
   const done = rows.filter((row) => ts(row.closed) != null);
-  const series = cumulative(rows, mode);
-  const from = ts(epic.created) != null ? ts(epic.created)
-    : series.length ? series[0].ms : null;
-  const now = ts(payload && payload.snapshot);
-  const span = from != null && now != null && now > from ? now - from : 0;
-  const total = mode === 'points'
-    ? num(epic.points, rows.reduce((sum, row) => sum + num(row.points), 0))
-    : rows.length;
-  const last = series.length ? series[series.length - 1][mode] : 0;
   const intervals = [];
   for (let index = 1; index < series.length; index += 1) {
     intervals.push(series[index].ms - series[index - 1].ms);
@@ -586,17 +580,54 @@ export function epicBurnup(payload, { mode = 'stories' } = {}) {
       + `${esc(fmtCalendarDays(BURNUP_MIN_MS / DAY))}.</p>`;
   }
   const chartPoints = epicBurnupPoints(series, { mode, total });
-  return `${head}${burnupChart(series, {
-    from, now, total, mode, last, points: chartPoints,
-  })}${epicBurnupText(chartPoints)}${projection}
+  return `${head}${burnupChart(geometry, chartPoints)}${epicBurnupText(chartPoints)}${projection}
     <p class="panel-note">no target line is drawn: the store has no epic due date, and `
     + `the plan window on the Gantt is the target. The default is <b>stories</b> — points `
     + `do not track time in this store (r ≈ −0.05), so the toggle says why.</p></section>`;
 }
 
 /**
- * The points the epic burn-up plots (prd/89 §D5, ui-rules UI-3): one record per
- * cumulative completion, with the sentence its hit target and text line share.
+ * The epic's plotted series, its window and its total, in one place: the chart,
+ * the hit targets and the crosshair all read it, so they cannot drift.
+ */
+export function epicBurnupSeries(payload, mode = 'stories') {
+  const rows = (payload && payload.stories) || [];
+  const epic = (payload && payload.epic) || {};
+  const series = cumulative(rows, mode);
+  const from = ts(epic.created) != null ? ts(epic.created)
+    : series.length ? series[0].ms : null;
+  const now = ts(payload && payload.snapshot);
+  const start = from != null ? from : (series.length ? series[0].ms : null);
+  const end = now != null && start != null && now > start ? now
+    : (series.length ? series[series.length - 1].ms : start);
+  const total = mode === 'points'
+    ? num(epic.points, rows.reduce((sum, row) => sum + num(row.points), 0))
+    : rows.length;
+  const last = series.length ? series[series.length - 1][mode] : 0;
+  const span = from != null && now != null && now > from ? now - from : 0;
+  return { rows, epic, series, from, now, start, end, total, last, span, mode };
+}
+
+/** The epic chart's frame, in viewBox units (prd/90: the crosshair's plot rect). */
+export const EPIC_BURNUP_FRAME = Object.freeze({
+  width: 520, height: 120, left: 34, right: 510, top: 8, bottom: 102,
+});
+
+/** The epic chart's x/y mapping — the same one the crosshair snaps in. */
+export function epicBurnupFrame(geometry) {
+  const frame = EPIC_BURNUP_FRAME;
+  const span = Math.max(1, geometry.end - geometry.start);
+  const yMax = Math.max(1, num(geometry.total));
+  const x = (ms) => frame.left
+    + ((ms - geometry.start) / span) * (frame.right - frame.left);
+  const y = (value) => frame.bottom - (num(value) / yMax) * (frame.bottom - frame.top);
+  return { frame, x, y };
+}
+
+/**
+ * The points the epic burn-up plots (prd/89 §D5, ui-rules UI-3/UI-14): one
+ * record per cumulative completion, with the sentence its hit target, text line
+ * and crosshair readout share.
  *
  * The epic has no scope line — its total is the story (or point) count — so the
  * readout is `27 Nov · 38 of 61 stories` rather than the sprint's scope sentence.
@@ -605,35 +636,27 @@ export function epicBurnupPoints(series, { mode = 'stories', total = 0 } = {}) {
   const list = series || [];
   return list.map((item) => {
     const done = num(item[mode]);
+    const values = [{ id: 'done', label: null, value: done, of: num(total), unit: mode }];
     return {
       ms: item.ms,
       done,
       total: num(total),
       mode,
-      text: `${fmtDay(item.ms)} · ${done} of ${num(total)} ${mode}`,
+      values,
+      // prd/90: the one formatter, shared with `crosshairReadout`.
+      text: crosshairSentence(item.ms, values),
     };
   });
 }
 
 /** A small inline SVG step chart; no axes library, no DOM. */
-function burnupChart(series, {
-  from, now, total, mode, last, points = [],
-}) {
-  const width = 520;
-  const height = 120;
-  const left = 34;
-  const right = width - 10;
-  const top = 8;
-  const bottom = height - 18;
-  const start = from != null ? from : series[0].ms;
-  const end = now != null && now > start ? now : series[series.length - 1].ms;
-  const span = Math.max(1, end - start);
-  const x = (ms) => left + ((ms - start) / span) * (right - left);
-  const yMax = Math.max(1, num(total));
-  const y = (value) => bottom - (num(value) / yMax) * (bottom - top);
+function burnupChart(geometry, points = []) {
+  const { series, total, mode, last } = geometry;
+  const { frame, x, y } = epicBurnupFrame(geometry);
+  const { width, height, left, right, top, bottom } = frame;
   const poly = [`${left},${y(0)}`];
   for (const item of series) poly.push(`${x(item.ms)},${y(item[mode])}`);
-  poly.push(`${x(end)},${y(series[series.length - 1][mode])}`);
+  poly.push(`${x(geometry.end)},${y(last)}`);
   // prd/89 §D5: one invisible, focusable hit target per plotted point, so the
   // chart's values are reachable by hover *and* by keyboard.
   const hits = points.map((point, index) => `<circle class="epic-burnup-hit"`
@@ -641,17 +664,52 @@ function burnupChart(series, {
     + ` cy="${y(point.done).toFixed(1)}" r="9" fill="transparent"`
     + ` pointer-events="all" tabindex="0" role="img"`
     + ` aria-label="${esc(point.text)}"><title>${esc(point.text)}</title></circle>`).join('');
-  return `<svg class="epic-burnup-svg" viewBox="0 0 ${width} ${height}"`
-    + ` width="100%" height="${height}" role="img"`
+  // prd/90 (UI-14): the crosshair layer and the one overlay over the plot rect.
+  const lastPoint = points.length ? points[points.length - 1] : null;
+  const crosshair = crosshairSvgMarkup({
+    plot: frame,
+    series: [{ id: 'done', color: 'var(--series-default)' }],
+    last: lastPoint
+      ? { x: x(lastPoint.ms), y: y(lastPoint.done), color: 'var(--series-default)' }
+      : null,
+    label: `cumulative ${mode}: ${points.length} points. Move the pointer over the `
+      + 'plot, or focus it and use the arrow keys, to read a point.',
+    describedBy: 'epic-burnup-readout',
+  });
+  const svg = `<svg class="epic-burnup-svg" data-crosshair-svg="epic"`
+    + ` viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img"`
     + ` aria-label="cumulative ${esc(mode)} delivered: ${num(last)} of ${total}">`
     + `<line class="burnup-axis" x1="${left}" y1="${bottom}" x2="${right}" y2="${bottom}"></line>`
     + `<line class="burnup-axis" x1="${left}" y1="${top}" x2="${left}" y2="${bottom}"></line>`
     + `<polyline class="burnup-line" points="${poly.join(' ')}"></polyline>`
     + `${hits}`
-    + `<text class="burnup-label" x="${left}" y="${height - 4}">${esc(fmtDay(start))}</text>`
-    + `<text class="burnup-label" x="${right}" y="${height - 4}" text-anchor="end">${esc(fmtDay(end))}</text>`
+    + `<text class="burnup-label" x="${left}" y="${height - 4}">${esc(fmtDay(geometry.start))}</text>`
+    + `<text class="burnup-label" x="${right}" y="${height - 4}" text-anchor="end">${esc(fmtDay(geometry.end))}</text>`
     + `<text class="burnup-label" x="2" y="${top + 8}">${esc(String(total))}</text>`
+    + `${crosshair}`
     + '</svg>';
+  return `<div class="crosshair-chart" data-crosshair-chart="epic">${svg}`
+    + `${crosshairReadoutMarkup('epic-burnup-readout')}</div>`;
+}
+
+/**
+ * The crosshair's samples for the epic burn-up (prd/90): one per plotted
+ * completion, with the chart's own x/y mapping. main.js wires it after the HTML
+ * is in the document, so scrubbing never re-renders the SVG.
+ */
+export function epicBurnupCrosshair(payload, { mode = 'stories' } = {}) {
+  const geometry = epicBurnupSeries(payload, mode);
+  const { frame, x, y } = epicBurnupFrame(geometry);
+  const points = epicBurnupPoints(geometry.series, { mode, total: geometry.total });
+  const samples = points.map((point, index) => ({
+    index,
+    at: point.ms,
+    x: x(point.ms),
+    values: point.values.map((value) => ({
+      ...value, y: y(value.value), color: 'var(--series-default)',
+    })),
+  }));
+  return { plot: frame, samples };
 }
 
 /** The epic burn-up as text: one line per plotted point (prd/89 §D5). */

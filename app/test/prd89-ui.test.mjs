@@ -719,6 +719,11 @@ function sprintPayload(overrides = {}) {
   };
 }
 
+/* prd/90 (UI-14): the point sentence lists every series with its unit, so the
+ * crosshair readout and the `<title>` are the same string. */
+const BURNUP_SENTENCE = String.raw`\d{1,2} [A-Z][a-z]{2} · scope \d+ stories`
+  + String.raw` · done \d+ of \d+ stories · ideal \d+ stories`;
+
 test('UI-3: the burn-up has one hit target, one text line, one point', () => {
   const payload = sprintPayload();
   const series = burnupSeries(payload, { unit: 'stories' });
@@ -726,7 +731,7 @@ test('UI-3: the burn-up has one hit target, one text line, one point', () => {
   assert.ok(points.length >= series.scope.length, 'every scope step is a point');
   // both series at one instant: the sentence the reader gets
   for (const point of points) {
-    assert.match(point.text, /^\d{1,2} [A-Z][a-z]{2} · scope \d+ · done \d+ of \d+$/);
+    assert.match(point.text, new RegExp(`^${BURNUP_SENTENCE}$`));
   }
   const html = sprintBurnup(payload);
   const hits = html.match(/class="burnup-hit"/g) || [];
@@ -742,8 +747,8 @@ test('UI-3: the burn-up has one hit target, one text line, one point', () => {
   assert.equal(targets.length, points.length);
   for (const target of targets) {
     assert.match(target, /tabindex="0"/);
-    assert.match(target, /aria-label="\d{1,2} [A-Z][a-z]{2} · scope \d+ · done \d+ of \d+"/);
-    assert.match(target, /<title>\d{1,2} [A-Z][a-z]{2} · scope \d+ · done \d+ of \d+<\/title>/);
+    assert.match(target, new RegExp(`aria-label="${BURNUP_SENTENCE}"`));
+    assert.match(target, new RegExp(`<title>${BURNUP_SENTENCE}<\\/title>`));
     assert.match(target, /pointer-events="all"/);
   }
   // the text table repeats exactly the aria sentences (no second phrasing)

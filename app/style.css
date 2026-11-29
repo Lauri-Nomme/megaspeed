@@ -3788,6 +3788,36 @@ a[data-ticket]:focus-visible {
 .sprint-legend .done { color: var(--healthy); }
 .sprint-legend .ideal { color: var(--text-tertiary); }
 
+/* UI-14 (prd/90): a line chart is read with a crosshair. The overlay `rect` is
+   the only pointer target — the whole **plot rect**, not the dots — and the
+   readout is an HTML box over the SVG so it can be `aria-live` without becoming
+   part of the picture. Scrubbing moves a rule, the dots and this box; it never
+   re-renders the chart. */
+.crosshair-chart { position: relative; min-width: 0; }
+.crosshair-chart[data-crosshair-chart="sprint"] { max-width: 720px; margin-top: 6px; }
+.crosshair-chart[data-crosshair-chart="epic"] { max-width: 620px; }
+.crosshair-chart > svg { display: block; width: 100%; height: auto; max-width: 100%; margin: 0; }
+.crosshair-overlay { cursor: crosshair; outline: none; }
+.crosshair-overlay:focus-visible { stroke: var(--focus-ring); stroke-width: 1.5; }
+.crosshair-layer { pointer-events: none; }
+.crosshair-layer[data-active="0"] { display: none; }
+.crosshair-rule { stroke: var(--canvas-mean); stroke-width: 1; }
+.crosshair-dot, .crosshair-last { stroke: var(--bg-surface); stroke-width: 1.5; }
+.crosshair-readout {
+  --crosshair-dx: 10px;
+  --crosshair-dy: 8px;
+  position: absolute; z-index: 2; margin: 0; pointer-events: none;
+  padding: 4px 7px; border-radius: 3px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-surface-raised); color: var(--text-primary);
+  font-size: 11px; line-height: 1.4; white-space: normal; max-width: 300px;
+  width: max-content;
+  transform: translate(var(--crosshair-dx), var(--crosshair-dy));
+}
+.crosshair-readout[data-flip-x="1"] { --crosshair-dx: calc(-100% - 10px); }
+.crosshair-readout[data-flip-y="1"] { --crosshair-dy: calc(-100% - 8px); }
+.crosshair-readout[data-active="0"] { display: none; }
+
 .sprint-scope-svg { display: block; max-width: 720px; margin-top: 4px; }
 .scope-axis { stroke: var(--border-hairline); stroke-width: 0.6; }
 .scope-tick rect { fill: var(--warning); opacity: 0.85; }
