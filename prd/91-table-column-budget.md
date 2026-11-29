@@ -1,6 +1,10 @@
 # 91 — Column widths follow content, not an even split
 
-Status: **queued** (dispatch after the UI-13/title unit; same file, `app/epic.js`).
+Status: **implemented (v0.34.0).** One leftover: with titles **off** there is no
+flexible column, so the five columns spread evenly again (328/259/259/328/246 in
+the 1420 px table). Nothing clips and the defect this PRD names is the titles-on
+case, but UI-15 still applies — the table should shrink-wrap to its content budget
+like the Queue table now does, or grow the key column. Follow-up, not shipped.
 
 ## Problem
 

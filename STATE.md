@@ -73,6 +73,31 @@ write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
 
+## v0.34.0 — column widths follow content (UI-15)
+
+- **The Epics index was spending ~630 px of air on numbers** while the title — the
+  only long content — was ellipsized at 250 px. Measured before:
+  `250/250/250/250/250/168`; after: **`120/900/95/95/120/90`**, title **63.4 %**,
+  table 1420, page overflow 0. `table-layout: fixed` with the budget in CSS and
+  mirrored in `PORTFOLIO_WIDTHS`, with a test that the two cannot drift and that
+  the title clears 40 % at 1420 **and** 1024 (49 %).
+- Headers shorten to `done` / `pts` / `wait` with the full meaning in
+  `title`/`aria-label`; every numeric cell carries `title="16 of 31 stories"`; the
+  wait cell names its clock and words its empty states. Sorting is untouched:
+  `done` cycles descending → ascending → the default *trouble* order, `aria-sort`
+  flips, and `DEMO-990` sorts before `DEMO-1010`.
+- **The audit extended to every table**: Delivery `WAITING SINCE` was clipping
+  8/8 and gained 10 px; Queue's five 287 px columns became `200/310/130/130/240`
+  and the table shrink-wraps to 1010; Aging's holder went 4 → 2 lines; the epic
+  at-risk `ASSIGNEE` 170 → 90 and `WHY` 534 → 650; the sprint `CARRIED IN?` was
+  clipping 17/44 and gained 18 px. At 1280 every table has zero clipped cells and
+  every view reports `scrollWidth − innerWidth = 0`.
+- The 60 px mini progress bar left the key column (it re-stated the `6/17` cell);
+  no information lost.
+- Left: with titles **off** the five columns spread evenly again (no flexible
+  column) — nothing clips, and prd/91 records the follow-up.
+- 868 node tests, 1,766 pytest / 426 subtests, 99 scrape.
+
 ## v0.33.0 — crosshair charts, and a YAH that actually navigates
 
 - **prd/90 — the burn-up reads like a financial chart.** One transparent overlay
