@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1763** (`tests/`) + **99** (`scrape/tests`) + **781** (node `app/test`) green.
+Tests: **1764** (`tests/`) + **99** (`scrape/tests`) + **801** (node `app/test`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,39 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.30.0 — the UI-rules QA pass, fixed
+
+The QA pass against `docs/ui-rules.md` (`docs/qa-ui-2026-11-29.md`, 24 findings)
+is fixed in two slices:
+
+- **Wrong information (P0).** The **Epics portfolio header was one column left of
+  its data** — POINTS showed stories-done, OLDEST WAIT showed points, TITLE
+  showed the wait — because prd/89 added the title cell to the body and the
+  `<th>` to the end. Header and body now share
+  `epic · title · done · points · wait · state`, and a test asserts the two class
+  sequences are identical (the check that would have caught it). The
+  `← Delivery list` chip beside the YAH is gone; the shell's only `←` is the
+  PRD-48 history control.
+- **Your themes (P1).** The ticket head strips the learned `extLoad:` prefix
+  (session memory; a direct deep link is still the gap — see v0.30.1); Queue's
+  `PEER → SENTINEL` column is **removed** with one sentence saying the store does
+  not record it (19/19 dashes); Sprint `carried in?` reads `no` / `yes · S351`
+  (0 dashes, 39/39); Delivery `IMPACT` says `none` with the reason (no dependent
+  PR) instead of `–`; **Queue and Timeline canvases now have a text twin**
+  (`<details>` with one line per item, 23 WIP streams / 298 PR bars), Trend's 13
+  dots are focusable with `aria-label`; Blocking's text rows drop **178 → 26 px**
+  and the duplicated `WIP now` header is gone.
+- **Long tail (P2).** Delivery's table fits its 1048 px pane (was 1120, `IMPACT`
+  clipped at 1300); truncated cells carry their full value on hover; the
+  Overview wait states business hours, window and `n=3469`; the 31 % rule carries
+  `n=139`; `0/98 closed sprints on time` names its population (134 sprint ids,
+  106 SPRINT objects); `0 blocked` is defined; the Policy lab's `Run scenario`
+  is **disabled with the reason** instead of being inert.
+- 1,764 tests / 426 subtests, 801 node, 99 scrape. Four items deliberately left:
+  inline titles in list cells on 8 pages, the epic title cell repeating its key,
+  Trend's row heights, and a real 1280 px measurement (the harness is fixed at
+  1600).
 
 ## v0.29.0 — the chrome says it once, and the UI rules are a contract
 
