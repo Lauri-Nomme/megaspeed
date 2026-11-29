@@ -48,7 +48,9 @@ available to every renderer in `main.js`.
 
 - Extend `yahPath` with an **entity level** for `epic` and `sprint`
   (`{kind: 'epic', key}` / `{kind: 'sprint', no}`) so the bar reads
-  `demo-tlla · Epics · DEMO-56715`, and `demo-tlla · Sprint · S353`.
+  `dataset · Epics · DEMO-56715`, and `dataset · Sprint · S353`. The first
+  segment stays the **dataset** level (prd/83 renamed it so the tenant is not
+  named twice, UI-6) — its href is unchanged.
 - Remove the in-page `← Epics` / `← …` backlinks from the epic and sprint pages.
 - A source guard: no `app/*.js` view module may render `← ` backlinks except the
   PRD-48 history control.

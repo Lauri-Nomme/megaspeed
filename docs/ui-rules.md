@@ -35,10 +35,14 @@ label's width is unchanged with titles on vs off.
 
 ## UI-2 — One location bar, no in-page backlinks
 
-The YAH bar (prd/48) owns "where am I": `tenant · view · entity · PR`. It must
-register **every** page's entity — ticket **and epic and sprint** — as a level
-with its own href. A page that adds its own `← back to X` link next to the YAH
-bar is a duplicate; remove it. Deep pages are reachable upward through YAH.
+The YAH bar (prd/48) owns "where am I": `<dataset> · <view> · <entity> · <PR>`.
+It must register **every** page's entity — ticket **and epic and sprint** — as a
+level with its own href (`dataset · Epics · DEMO-56715`,
+`dataset · Sprint · S353`). The first level is a *dataset* level, not the tenant's
+name repeated: UI-6 says the tenant is named once, in the picker, so that segment
+reads `dataset` with the tenant's href. A page that adds its own `← back to X`
+link next to the YAH bar is a duplicate; remove it. Deep pages are reachable
+upward through YAH.
 
 **Tested by**: `yahPath` unit tests for each entity kind, plus a source guard
 that no view module renders a `← …` backlink.
