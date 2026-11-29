@@ -25,7 +25,8 @@
 
 import {
   describeMessage, messageLine, readTitlesMessage, TITLES_WINDOW_NAME, TITLE_FIELDS,
-  TITLE_TTL_DAYS, ageDays, formatAge, importLine, parseTitles, typeGlyph, typeLabel,
+  TITLE_TTL_DAYS, ageDays, formatAge, importLine, parseTitles, rememberedTitlePrefix,
+  stripTitlePrefix, typeGlyph, typeLabel,
 } from './titles.js';
 import { clearTitles, mergeTitles } from './titles-cache.js';
 import {
@@ -574,8 +575,15 @@ export function hydrateTitles(root, { enabled = true, titles = null } = {}) {
  * The ticket page's subtitle (prd/80 §Render): the key stays the `h1`, the
  * summary is a muted line under it. Returns the subtitle element, or null when
  * there is nothing to show — in which case the markup is exactly today's.
+ *
+ * prd/89 (UI-1): the subtitle is a *one-title* surface, so it cannot detect a
+ * shared prefix on its own; it strips the session's remembered one
+ * (`rememberedTitlePrefix`) when the summary starts with it. The `title`
+ * attribute keeps the full summary, so hover still shows the raw text.
  */
-export function annotateDetailTitle(h1, { key = '', title = null, enabled = true } = {}) {
+export function annotateDetailTitle(h1, {
+  key = '', title = null, enabled = true, prefix = null,
+} = {}) {
   if (!h1 || !h1.parentElement) return null;
   const parent = h1.parentElement;
   const existing = typeof parent.querySelector === 'function'
@@ -589,9 +597,11 @@ export function annotateDetailTitle(h1, { key = '', title = null, enabled = true
   }
   const doc = h1.ownerDocument || (typeof document === 'undefined' ? null : document);
   if (!doc || typeof doc.createElement !== 'function') return null;
+  const full = String(title.summary);
+  const short = stripTitlePrefix(full, prefix == null ? rememberedTitlePrefix() : prefix) || full;
   const node = existing || doc.createElement('p');
   node.className = 'ticket-title-sub';
-  node.setAttribute('title', `${wanted} — ${title.summary}`);
+  node.setAttribute('title', `${wanted} — ${full}`);
   node.setAttribute('data-title-kind', 'detail');
   node.textContent = '';
   const icon = doc.createElement('span');
@@ -599,7 +609,7 @@ export function annotateDetailTitle(h1, { key = '', title = null, enabled = true
   icon.innerHTML = typeGlyph(title.type);
   icon.setAttribute('aria-hidden', 'true');
   node.appendChild(icon);
-  node.appendChild(doc.createTextNode(title.summary));
+  node.appendChild(doc.createTextNode(short));
   if (!existing && typeof parent.insertBefore === 'function') {
     parent.insertBefore(node, h1.nextSibling || null);
   }

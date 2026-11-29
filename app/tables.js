@@ -177,10 +177,22 @@ function blockedReason(row) {
   return 'waiting on a change';
 }
 
-/** Impact is an estimate: dependents × current wait, marked with ≈. */
+/**
+ * Impact is an estimate: dependents × current wait, marked with ≈.
+ *
+ * UI-8 (2026-11-29 QA §3.5/§3.7): the live store sent `dependents: 0` on seven
+ * of eight rows and the cell printed `–`, which reads as "unknown" and turns
+ * the column into a dash column. Zero dependents is a measured fact — no other
+ * open PR shares the ticket — so it says so, and the one row with a dependent
+ * carries its formula on hover.
+ */
 export function impactCell(row) {
-  if (!row.dependents || !row.impact_hours) return '<span class="blank">–</span>';
-  return `<span class="num">≈${esc(fmtHours(row.impact_hours))}</span>`;
+  const dependents = Number(row.dependents) || 0;
+  if (!dependents) {
+    return '<span class="muted" title="impact = other open PRs on the same story ticket × current wait; no other open PR shares this ticket">none</span>';
+  }
+  return `<span class="num" title="${esc(`≈${fmtHours(row.impact_hours)} = ${dependents} other open PR${dependents === 1 ? '' : 's'} sharing the ticket × ${fmtHours(row.waiting_hours)} current wait`)}">`
+    + `≈${esc(fmtHours(row.impact_hours))}</span>`;
 }
 
 export function deliveryTable(data, tab, {

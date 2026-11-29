@@ -120,11 +120,12 @@ test('prd/64 F-01: the delivery list has no desktop minimum on a phone', () => {
     phoneDeclaration(/^\.delivery$/, 'min-width', '0'),
     'the ≤640px block must carry `.delivery { min-width: 0 }`',
   );
-  // the desktop table still needs its 1120px to lay eight columns out
+  // the desktop table still needs its minimum to lay eight columns out; UI-10
+  // (2026-11-29 QA §3.7) lowered it from 1120 to 1018 px so it fits the pane.
   assert.ok(
     RULES.some((rule) => !phone(rule) && matches(rule, /^\.delivery$/)
-      && value(rule, 'min-width') === '1120px'),
-    'the desktop `.delivery { min-width: 1120px }` must stay',
+      && value(rule, 'min-width') === '1018px'),
+    'the desktop `.delivery { min-width: 1018px }` must stay',
   );
 });
 
@@ -154,7 +155,7 @@ test('prd/64 F-01: no wide min-width on a table container escapes the phone bloc
   const wide = wideDeclarations();
   // prove the scan is not vacuous: it finds the three desktop minimums
   for (const [selector, raw] of [
-    ['.delivery', '1120px'],
+    ['.delivery', '1018px'],
     ['.response-panel .response-table', '900px'],
     ['.drill', 'min(760px, 100%)'],
   ]) {

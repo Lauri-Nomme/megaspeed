@@ -15,10 +15,10 @@
  *   policy     What should we change first? calibrated simulation + A/B
  */
 
-import { Timeline, ACTIVITY_ORDER, ACTIVITY_COLOR, PHASE, PHASE_ORDER } from '/timeline.js';
+import { Timeline, ACTIVITY_ORDER, ACTIVITY_COLOR, PHASE, PHASE_ORDER, timelineTextTable } from '/timeline.js';
 import { BlockingMap, LENSES, blockingText } from '/graph.js';
 import { QueueChart } from '/queues.js';
-import { legendMarkup, responseTable } from '/queues.js';
+import { legendMarkup, responseTable, wipTextTable } from '/queues.js';
 import {
   DAY, fmtAge, fmtBucket, fmtCalendarDuration, fmtCalendarHours, fmtCompact, fmtCount,
   fmtDay, fmtDaySpan, fmtHours, fmtRange, fmtStamp, esc, sprintLabel, whoLabel,
@@ -47,9 +47,9 @@ import { annotateRow, epicKeySet, keyListsOf, rowTicket, ticketFromQuery, ticket
  * this server. The pure vocabulary, the cache and the transports are imported
  * here; the hydrator runs at the end of every view render. */
 import {
-  TITLE_TTL_DAYS, ageDays, coverage as titleCoverage, formatAge, messageLine,
-  normalizeKey, readTitlesConfig, readTitlesPref, storeTitlesConfig,
-  storeTitlesPref, titlesEnabled,
+  TITLE_TTL_DAYS, ageDays, coverage as titleCoverage, formatAge, forgetTitlePrefix,
+  messageLine, normalizeKey, readTitlesConfig, readTitlesPref, rememberTitlePrefix,
+  storeTitlesConfig, storeTitlesPref, titlesEnabled,
 } from '/titles.js';
 import { getTitles, mergeTitles, openCache } from '/titles-cache.js';
 import {
@@ -357,6 +357,7 @@ const timeline = new Timeline({
     renderContextAggregation();
     renderLoadAll();
     updateTimelineEmpty(stats);
+    scheduleTimelineText(stats);
   },
   onSelect: (pr) => openPrDrawer(pr),
   onTicket: (key) => openTicket(key),
@@ -549,6 +550,41 @@ function syncRangeMeta() {
   if (phone) meta.textContent = $('range').textContent;
 }
 
+/**
+ * The canvas's text twin (UI-3). `onStats` fires on every pan/zoom frame, so
+ * the block is rebuilt after the interaction settles rather than per frame; the
+ * `<details>` open state survives a rebuild, because a reader who opened it
+ * should not have it snap shut when the window changes.
+ */
+let timelineTextTimer = 0;
+let timelineTextSignature = '';
+function scheduleTimelineText(stats) {
+  clearTimeout(timelineTextTimer);
+  timelineTextTimer = setTimeout(() => {
+    const host = $('timeline-text');
+    if (!host) return;
+    const view = timeline.view;
+    const signature = [
+      Math.round(view.start), Math.round(view.end), stats.lanes, stats.visible,
+      timeline.sprintFocus == null ? '' : timeline.sprintFocus,
+      timeline.sprints.length, timeline.prs.length,
+    ].join('|');
+    if (signature === timelineTextSignature) return;
+    timelineTextSignature = signature;
+    const wasOpen = Boolean(host.querySelector('details[open]'));
+    host.innerHTML = timelineTextTable({
+      sprints: timeline.sprints,
+      prs: timeline.prs,
+      view,
+      now: timeline.now,
+      lanes: stats.lanes,
+      events: stats.visible,
+    });
+    const details = host.querySelector('details');
+    if (wasOpen && details) details.open = true;
+  }, 250);
+}
+
 function noteTimelineView(stats) {
   // Nothing on the canvas: the preset is what the page asked for, and the empty
   // overlay (B10) explains the blank, so do not claim a custom window.
@@ -568,8 +604,7 @@ function noteTimelineView(stats) {
   }
 }
 
-/* B10: a zero-event timeline is a state, not a blank canvas. The fixture hint
- * only belongs to an empty store (B19); a scope or a zoom that hides everything
+/* B10: a zero-event timeline is a state, not a blank canvas. The fixture hint * only belongs to an empty store (B19); a scope or a zoom that hides everything
  * says what to do about it. */
 function updateTimelineEmpty(stats) {
   const empty = $('empty');
@@ -1443,6 +1478,9 @@ async function setTenant(name, { silent = false } = {}) {
   if (state.tenant) state.scopes[state.tenant] = state.scope;
   const previousScope = state.scope;
   state.tenant = name;
+  // UI-1: a prefix is a property of one dataset's titles, so a switch forgets
+  // the remembered one rather than stripping the next store's text.
+  forgetTitlePrefix();
   state.scope = state.scopes[name] || { kind: 'all', value: null, label: 'everything' };
   // prd/63 F14: datasets are independent identity spaces, so a person/role
   // scope cannot follow the switch. Say that instead of resetting silently.
@@ -2043,8 +2081,6 @@ function renderTicketPage() {
     }
     state.ticketSegment = null;
   }
-  $('ticket-back').textContent =
-    `← ${PAGES[state.ticketFrom] ? PAGES[state.ticketFrom].title : 'back'}`;
   const data = state.ticket;
   if (data) {
     if (data.kind === 'epic') {
@@ -2717,6 +2753,11 @@ function renderQueuePage() {
     emptyText = `No stream matches scope ${state.scope.label} at this level — switch level to ${other}.`;
   }
   queueChart.setData(data ? { ...data, streams, emptyText } : { streams: [], buckets: 1, window: { start: '', end: '' } });
+  // UI-3 (2026-11-29 QA §3.6): the canvas paints the numbers in its gutter and
+  // reveals per-bucket values on hover only; this closed `<details>` carries
+  // one line per stream with the same numbers, reachable without a mouse.
+  const wipHost = $('queue-wip-text');
+  if (wipHost) wipHost.innerHTML = data ? wipTextTable(streams, data) : '';
   // prd/42 M1/M7: the response-time column and the pseudonym legend sit under
   // the chart, so "who is the constraint" is answerable without the raw store.
   const responseHost = $('queue-response');
@@ -3446,6 +3487,10 @@ function renderTitles() {
     enabled: true,
     titles: state.titles,
   });
+  // UI-1 (2026-11-29 QA §3.3): remember the prefix the visible set evidences,
+  // so a one-title surface (the ticket head) can strip it too. A render with
+  // fewer than three titled keys cannot supply a prefix and changes nothing.
+  rememberTitlePrefix(visibleTitleEntries());
   // The ticket page keeps the key as its h1 and adds the summary as a subtitle,
   // so that page answers "where did the time go for *this* ticket".
   const key = state.page === 'ticket' ? String(state.ticketKey || '').toUpperCase() : '';
@@ -3454,6 +3499,33 @@ function renderTitles() {
     title: key && state.titles.size ? state.titles.get(key) || null : null,
     enabled: true,
   });
+}
+
+/**
+ * The cached titles for the keys this render actually shows: every
+ * `[data-ticket]` under `#main`, plus the open ticket's own key (the head's
+ * subtitle is not a `[data-ticket]` element). Used only to detect a shared
+ * prefix; nothing here renders.
+ */
+function visibleTitleEntries() {
+  const seen = new Set();
+  const main = document.getElementById('main');
+  if (main) {
+    for (const el of main.querySelectorAll('[data-ticket]')) {
+      const key = normalizeKey(el.getAttribute('data-ticket'));
+      if (key) seen.add(key);
+    }
+  }
+  if (state.page === 'ticket' && state.ticketKey) {
+    const key = normalizeKey(state.ticketKey);
+    if (key) seen.add(key);
+  }
+  const out = [];
+  for (const key of seen) {
+    const entry = state.titles.get(key);
+    if (entry) out.push(entry);
+  }
+  return out;
 }
 
 /**
@@ -5693,10 +5765,6 @@ document.addEventListener('click', async (event) => {
       const risk = $('sprint-at-risk');
       if (risk) risk.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-    return;
-  }
-  if (event.target.closest('#ticket-back')) {
-    await showPage(state.ticketFrom || 'overview');
     return;
   }
   const ticket = event.target.closest('[data-ticket]');

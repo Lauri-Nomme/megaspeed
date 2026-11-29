@@ -482,13 +482,22 @@ export function responseTable(data, { benchmark = true, scope = null } = {}) {
   if (!people.length) return '';
   const peer = response.reviewer_median_hours;
   const gateAware = response.sentinel_after_peers !== false;
+  // UI-8 (2026-11-29 QA §3.5): `peer → sentinel` was `—` on every row of the
+  // live store — the relationship is not in it. A column of dashes is not a
+  // column; it is dropped and the absence is stated once above the table. The
+  // column still exists for a store that does record both approvals.
+  const lagged = people.some((row) => row.sentinel_lag_median_hours != null);
+  const lagNote = lagged ? '' : `<p class="panel-note response-lag-absence">
+      this store records no peer approval followed by the sentinel's on the same
+      request, so the peer → sentinel column is not shown — each median below is
+      the holder's own answer.</p>`;
   const rows = people.map((row) => {
     const ratio = row.role === 'sentinel' && peer && row.median_hours
       ? `×${(row.median_hours / peer).toFixed(1)}`
       : '';
     const lag = row.sentinel_lag_median_hours != null
       ? `${esc(fmtHours(row.sentinel_lag_median_hours))}`
-      : '—';
+      : '';
     const clock = row.role === 'sentinel' && gateAware
       ? 'last peer answer → first response (the sentinel cannot act earlier)'
       : 'added as reviewer → first response';
@@ -522,7 +531,7 @@ export function responseTable(data, { benchmark = true, scope = null } = {}) {
           // prd/64 F-16: the age belongs to the *total*, not to the "+5" it sat
           // beside; "(oldest of 8: 21 d 4 h)" cannot be read as "+5 aged 21 d 4 h".
           ? ` <span class="muted">(oldest of ${row.never}: ${esc(fmtHours(row.never_oldest_hours))})</span>` : ''}</td>
-      <td class="c-dur num" data-label="peer → sentinel">${lag}</td>
+      ${lagged ? `<td class="c-dur num" data-label="peer → sentinel">${lag}</td>` : ''}
     </tr>`;
   }).join('');
   const canonical = response.sentinel_wait || {};
@@ -542,19 +551,50 @@ export function responseTable(data, { benchmark = true, scope = null } = {}) {
         canonical.median_hours == null ? '' : ` — median ${esc(fmtHours(canonical.median_hours))} over ${canonical.n} request${canonical.n === 1 ? '' : 's'}`}${
         excluded ? ` · ${excluded} unowed request${excluded === 1 ? '' : 's'} excluded (PR already closed or peer gate never opened)` : ''}.</p>`
       : ''}
+    ${lagNote}
     <table class="table compact response-table"><thead><tr>
       <th class="c-who">person</th><th class="c-dur num">median</th>
       <th class="c-dur num">mean</th><th class="c-dur num">p90</th>
       <th class="c-dur num" title="asked but never answered — only open PRs whose gate opened">never</th>
-      <th class="c-dur num" title="last peer approval → sentinel approval">peer → sentinel</th>
+      ${lagged ? '<th class="c-dur num" title="last peer approval → sentinel approval">peer → sentinel</th>' : ''}
     </tr></thead><tbody>${rows}</tbody></table>
     <p class="panel-note">${esc((response && response.basis) || '')}. ${
       esc((response && response.sentinel_lag_basis) || '')}.</p>
   </section>`;
 }
 
-/** prd/42 M7: a pseudonym legend by role — never a name (prd/02). */
-export function legendMarkup(data) {
+/**
+ * The WIP chart as text (UI-3, 2026-11-29 QA §3.6): one line per stream, the
+ * same numbers the canvas paints in each row's gutter — mean WIP, mean wait,
+ * throughput, items and peak — plus the diagnosis and the role. The canvas is
+ * a picture; this is its readable twin, closed by default.
+ */
+export function wipTextTable(streams, data = null) {
+  const list = streams || [];
+  const lines = list.map((stream) => {
+    const summary = stream.summary || {};
+    const diagnosis = DIAGNOSIS[summary.diagnosis] || DIAGNOSIS.healthy;
+    const meanWip = Number(summary.mean_wip);
+    const meanWait = Number(summary.mean_wait_hours);
+    const rate = Number(summary.throughput_per_day);
+    return `${stream.id} · ${streamRoleLabel(stream)} · ≈${diagnosis.label}`
+      + ` · mean ${Number.isFinite(meanWip) ? meanWip.toFixed(1) : '–'} wip`
+      + ` · ≈${Number.isFinite(meanWait) ? meanWait.toFixed(1) : '–'} h mean wait`
+      + ` · ${Number.isFinite(rate) ? rate.toFixed(2) : '–'}/d`
+      + ` · ${Number(summary.items) || 0} PRs · peak ${Number(summary.peak_wip) || 0}`;
+  });
+  const window = data && data.window
+    ? ` · ${data.bucket_hours} h buckets over ${data.window.days} calendar days`
+    : '';
+  const body = lines.length
+    ? lines.map((line) => esc(line)).join('\n')
+    : 'no measured stream in this window';
+  return `<details class="view-text wip-text" data-wip-lines="${list.length}">
+    <summary>the WIP chart as text · ${list.length} stream${list.length === 1 ? '' : 's'}${esc(window)}</summary>
+    <pre class="mono">${body}</pre></details>`;
+}
+
+/** prd/42 M7: a pseudonym legend by role — never a name (prd/02). */export function legendMarkup(data) {
   const legend = data && data.legend;
   const people = (legend && legend.people) || [];
   if (!people.length) return '';

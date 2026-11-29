@@ -94,8 +94,10 @@ test('prd/25: the ticket page is a route, and keys are links everywhere', () => 
 test('prd/46 §6: the delivery table and response numbers are not clipped', () => {
   const css = read('style.css');
   assert.match(css, /\.table-wrap \{[^}]*overflow-x: auto/);
-  assert.match(css, /\.delivery \{ min-width: 1120px; \}/);
-  assert.match(css, /\.delivery \.c-id \{ width: 250px; \}/);
+  // UI-10 (2026-11-29 QA §3.7): the desktop minimum is now 1018 px — the eight
+  // columns must fit the 1048 px pane at 1600 × 1000, not overflow it.
+  assert.match(css, /\.delivery \{ min-width: 1018px; \}/);
+  assert.match(css, /\.delivery \.c-id \{ width: 236px; \}/);
   assert.match(css, /\.response-panel \.response-table \.c-dur \{ width: 190px; white-space: normal; \}/);
   assert.match(css, /#queue-response \{ overflow-x: auto; \}/);
 });

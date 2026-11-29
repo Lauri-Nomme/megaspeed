@@ -180,8 +180,82 @@ export function laneHeader(dim, rows, { narrow = false } = {}) {
   return `${short} ${dim === 'story' ? storyCount : list.length}`;
 }
 
-/* ------------------------------------------------------- business hours */
-/** A calendar brief's working window, as minutes from local midnight.
+/**
+ * The canvas as text (UI-3, 2026-11-29 QA §3.6/§3.9).
+ *
+ * The timeline is a picture: sprint bands and PR lifecycle bars, both of which
+ * only answer on hover (`S351 · closed · band … · scope 26 stories · 46 points ·
+ * slip 129 d`). `timelineTextTable()` is the readable twin — every band and
+ * every PR bar that overlaps the window on one line, with the same numbers the
+ * tooltip carries. It is *not* an event log: a window can hold 8,950 events,
+ * and one line per event would be a different (unreadable) answer.
+ */
+export function timelineMarksText({ sprints = [], prs = [], view = null, now = Date.now() } = {}) {
+  const lines = [];
+  const from = view && Number.isFinite(Number(view.start)) ? Number(view.start) : null;
+  const to = view && Number.isFinite(Number(view.end)) ? Number(view.end) : null;
+  const overlaps = (start, end) => (from == null || to == null
+    ? true
+    : start <= to && (end == null || end >= from));
+  let bands = 0;
+  for (const sprint of sprints || []) {
+    if (!sprint || !sprint.hasBand) continue;
+    if (!overlaps(sprint.start, sprint.end)) continue;
+    const stories = Number(sprint.stories) || 0;
+    const bits = [
+      `${sprint.label || sprintLabel(sprint)} · ${sprint.state || (sprint.active ? 'active' : 'closed')}`,
+      `band ${fmtStamp(sprint.start)} → ${fmtStamp(sprint.end)}${sprint.open ? ' (at the snapshot)' : ''}`,
+      `scope ${stories} stor${stories === 1 ? 'y' : 'ies'} · ${Number(sprint.points) || 0} points`,
+      `done by end ${Number(sprint.doneByEnd) || 0}`
+        + `${sprint.doneLate ? ` · ${sprint.doneLate} late` : ''}`
+        + `${sprint.neverDone ? ` · ${sprint.neverDone} still open` : ''}`,
+    ];
+    if (sprint.doneLate && sprint.lateHours) {
+      bits.push(`slip ${fmtHours(sprint.lateHours)} after the close`);
+    }
+    if ((sprint.carriedIn || []).length) {
+      bits.push(`${sprint.carriedIn.length} carried in`);
+    }
+    lines.push(bits.join(' · '));
+    bands += 1;
+  }
+  let bars = 0;
+  for (const pr of prs || []) {
+    if (!pr) continue;
+    const created = Number(pr.created);
+    if (!Number.isFinite(created)) continue;
+    const closed = pr.closed == null ? null : Number(pr.closed);
+    if (!overlaps(created, closed)) continue;
+    const end = closed == null ? Number(now) : closed;
+    const span = Number.isFinite(end) && end > created ? end - created : 0;
+    lines.push(
+      `#${pr.number} ${pr.repo || ''}`.trim()
+      + `${pr.ticket ? ` · ${pr.ticket}` : ''} · ${pr.state || 'open'}`
+      + `${closed == null ? ' · right-censored at the snapshot' : ''}`
+      + ` · ${fmtStamp(created)} → ${closed == null ? 'the snapshot' : fmtStamp(closed)}`
+      + ` · ${fmtCalendarDuration(span)}`,
+    );
+    bars += 1;
+  }
+  return { lines, bands, bars };
+}
+
+export function timelineTextTable({
+  sprints = [], prs = [], view = null, now = Date.now(), lanes = 0, events = 0,
+} = {}) {
+  const { lines, bands, bars } = timelineMarksText({ sprints, prs, view, now });
+  const counts = `${bands} sprint band${bands === 1 ? '' : 's'} · ${bars} PR bar${bars === 1 ? '' : 's'}`;
+  const laneText = lanes ? ` · ${lanes} lane${lanes === 1 ? '' : 's'}` : '';
+  const eventText = events ? ` · ${fmtCompact(events)} events in the window` : '';
+  const body = lines.length ? lines.map((line) => esc(line)).join('\n')
+    : 'no sprint band and no PR bar overlaps this window';
+  return `<details class="view-text timeline-text" data-timeline-bands="${bands}"
+      data-timeline-bars="${bars}">
+    <summary>the canvas as text · ${counts}${laneText}${eventText}</summary>
+    <pre class="mono">${body}</pre></details>`;
+}
+
+/* ------------------------------------------------------- business hours *//** A calendar brief's working window, as minutes from local midnight.
  *
  * `"09:00–17:00"` (the config file's en dash) and `"09:00-17:00"`
  * (`/api/calendar`'s printed form) are the same window. `"off"` is a calendar

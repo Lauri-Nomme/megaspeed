@@ -39,6 +39,10 @@ export function blockingText(data, lensId = 'hours') {
     return '<p class="empty-row">No measured handover in this window.</p>';
   }
   const lens = LENSES[lensId] || LENSES.hours;
+  // UI-3 (2026-11-29 QA §3.6): the fixed `WIP now` column and the lens column
+  // were the same header twice when the lens *was* WIP. One column per fact:
+  // the lens value stands in for `wip_now` under the WIP lens.
+  const lensIsWip = lens.label === 'WIP now';
   const nodes = [...(data.nodes || [])]
     .sort((a, b) => (Number(b.hours) || 0) - (Number(a.hours) || 0));
   const edges = [...(data.edges || [])]
@@ -49,7 +53,7 @@ export function blockingText(data, lensId = 'hours') {
       <td class="num mono">${esc(fmtHours(node.hours))}</td>
       <td class="num mono">${esc(String(node.count ?? '–'))}</td>
       <td class="num mono">${esc(fmtHours(node.out_hours))}</td>
-      <td class="num mono">${esc(String(node.wip_now ?? '–'))}</td>
+      ${lensIsWip ? '' : `<td class="num mono">${esc(String(node.wip_now ?? '–'))}</td>`}
       <td class="num mono">${esc(lensText(lens, lens.value(node)))}</td>
     </tr>`).join('');
   const edgeRows = edges.map((edge) => `<tr>
@@ -59,19 +63,27 @@ export function blockingText(data, lensId = 'hours') {
       <td class="num mono">${esc(String(edge.count ?? '–'))}</td>
       <td class="num mono">${edge.mean_hours == null ? '–' : esc(fmtHours(edge.mean_hours))}</td>
     </tr>`).join('');
+  // UI-3 (2026-11-29 QA §3.6): the two tables used to share one grid row, so a
+  // 28-row node table was stretched to the 192-row edge table's height — 178 px
+  // for a single-line row. Each table is its own `<details>` now, with its own
+  // header, and grows to its own content.
   return `<details class="blocking-text" open>
     <summary>text view — ${nodes.length} node${nodes.length === 1 ? '' : 's'} · ${edges.length} edge${edges.length === 1 ? '' : 's'}</summary>
-    <div class="blocking-text-grid">
+    <details class="blocking-text-part" data-blocking-part="nodes" open>
+      <summary>nodes · ${nodes.length}</summary>
       <table class="table compact"><thead><tr>
         <th>node</th><th>kind</th><th class="num">waited on</th><th class="num">waits</th>
-        <th class="num">waits on others</th><th class="num">WIP now</th>
+        <th class="num">waits on others</th>${lensIsWip ? '' : '<th class="num">WIP now</th>'}
         <th class="num">${esc(lens.label)}</th>
       </tr></thead><tbody>${nodeRows}</tbody></table>
+    </details>
+    <details class="blocking-text-part" data-blocking-part="edges" open>
+      <summary>edges · ${edges.length}</summary>
       <table class="table compact"><thead><tr>
         <th>handover</th><th>edge</th><th class="num">wait</th><th class="num">waits</th>
         <th class="num">mean</th>
       </tr></thead><tbody>${edgeRows}</tbody></table>
-    </div>
+    </details>
     <p class="panel-note">person-hours charge every concurrent holder, so they
       are not the sentinel's response time.</p>
   </details>`;

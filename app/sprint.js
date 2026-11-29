@@ -758,7 +758,41 @@ export function riskScore(row, inSprint = true) {
  * owner, so a pre-86 store shows the actor with its honest label rather than a
  * dash (the prd/84 fix; not reintroduced here).
  */
+/**
+ * Which stories came into this sprint from an earlier one, and from where.
+ *
+ * UI-8 (2026-11-29 QA §3.5): the risk table's `carried in?` cell was `—` on
+ * every row, because it read `row.carried_in` — a field the sprint payload
+ * never puts on a member row. The payload *does* carry the fact twice: the
+ * band's `carried_in` key list and `carry_over.in[]` with the first sprint the
+ * story was committed to. The honest cell is therefore `no` (not carried in)
+ * or `yes · S352` (carried in, and from where) — never a dash.
+ */
+export function carryInIndex(payload) {
+  const index = new Map();
+  const carry = (payload && payload.carry_over) || {};
+  for (const item of carry.in || []) {
+    if (!item || !item.key) continue;
+    index.set(String(item.key).toUpperCase(), {
+      sprintNo: item.first_sprint_no == null ? null : item.first_sprint_no,
+    });
+  }
+  const band = (payload && payload.sprint) || {};
+  for (const key of band.carried_in || []) {
+    const norm = String(key).toUpperCase();
+    if (!index.has(norm)) index.set(norm, { sprintNo: null });
+  }
+  return index;
+}
+
+export function carryInCell(item) {
+  if (!item || !item.carriedIn) return 'no';
+  const no = item.carriedFrom;
+  return no == null ? 'yes' : `yes · S${no}`;
+}
+
 export function riskRows(payload) {
+  const carry = carryInIndex(payload);
   return rowsOf(payload)
     .filter((row) => {
       // `outcome` is the band's own verdict for this membership; an older
@@ -770,6 +804,7 @@ export function riskRows(payload) {
     const owner = rowOwner(row);
     const current = row.current || {};
     const hours = current.hours == null ? null : num(current.hours);
+    const carried = carry.get(String(row.key || '').toUpperCase()) || null;
     return {
       row,
       key: row.key,
@@ -780,7 +815,8 @@ export function riskRows(payload) {
       segment: current.segment || null,
       segmentLabel: current.segment ? spanLabel(current.segment) : 'unmeasured',
       why: firstClause(row.answer),
-      carriedIn: Boolean(row.carried_in),
+      carriedIn: Boolean(carried) || Boolean(row.carried_in),
+      carriedFrom: carried ? carried.sprintNo : null,
       done: ts((row.boundaries || {}).done) != null,
     };
   });
@@ -865,7 +901,7 @@ export function sprintRisk(payload, { base = '', groupBy = 'segment' } = {}) {
       const label = `${row.key}, ${row.state || 'unknown state'}, `
         + `${item.segmentLabel} for ${item.hours == null ? 'an unmeasured time' : fmtHours(item.hours)}`
         + `, ${item.owner ? `${item.owner.field === 'assignee' ? 'assignee' : 'actor (assignee or reporter)'} ${item.owner.value}` : 'unassigned'}`
-        + `${item.carriedIn ? ', carried in from an earlier sprint' : ''}`
+        + `${item.carriedIn ? `, carried in from ${item.carriedFrom == null ? 'an earlier sprint' : `S${item.carriedFrom}`}` : ''}`
         + `${item.why ? `, why: ${item.why}` : ''}`;
       return `<tr class="row" data-risk-key="${esc(row.key)}" tabindex="0"`
         + ` aria-label="${esc(label)}">`
@@ -875,7 +911,11 @@ export function sprintRisk(payload, { base = '', groupBy = 'segment' } = {}) {
         + `<td class="c-dur num">${item.hours == null ? '—' : esc(fmtHours(item.hours))}</td>`
         + `<td class="c-who">${who}</td>`
         + `<td class="c-why">${esc(item.why || '—')}</td>`
-        + `<td class="c-carry">${item.carriedIn ? 'yes' : '—'}</td></tr>`;
+        + `<td class="c-carry" title="${esc(item.carriedIn
+          ? (item.carriedFrom == null
+            ? 'committed to an earlier sprint and carried into this one'
+            : `committed to S${item.carriedFrom} and carried into this one`)
+          : 'committed in this sprint: not carried in from an earlier one')}">${esc(carryInCell(item))}</td></tr>`;
     }).join('');
     return `${head}${rows}`;
   }).join('');

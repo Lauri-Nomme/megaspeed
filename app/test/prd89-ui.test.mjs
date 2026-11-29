@@ -21,7 +21,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 
 import {
-  LABEL_ELLIPSIS, clipLabel, rowLabel, stripTitlePrefix, titlePrefix,
+  LABEL_ELLIPSIS, clipLabel, forgetTitlePrefix, rememberedTitlePrefix,
+  rememberTitlePrefix, rowLabel, stripTitlePrefix, titlePrefix,
 } from '../titles.js';
 import {
   GANTT_LABEL_CHARS, GANTT_LABEL_CHAR_PX, GANTT_LABEL_CHARS_TITLED,
@@ -128,6 +129,46 @@ test('UI-1: rowLabel is `KEY · title`, clipped to the budget it always had', ()
     assert.equal(off.text, 'DEMO-56715');
     assert.equal(off.full, 'DEMO-56715');
   }
+});
+
+test('UI-1: a session remembers the prefix a multi-title view detected', () => {
+  // 2026-11-29 QA §3.3: the ticket head is a one-title surface, so it never
+  // sees the 60 % of a set that detection needs. A multi-title view decides
+  // once, and the decision is reused — only where the title starts with it.
+  forgetTitlePrefix();
+  const one = new Map([['DEMO-58511', { summary: 'extLoad: sprint story 33' }]]);
+  // with nothing remembered, a single title is left alone
+  assert.equal(rememberedTitlePrefix(), '');
+  assert.equal(rowLabel('DEMO-58511', one).text, 'DEMO-58511 · extLoad: sprint story 33');
+
+  // three titles are a set: the shared prefix is detected and remembered
+  const many = new Map([
+    ['DEMO-1', { summary: 'extLoad: Fix the retry' }],
+    ['DEMO-2', { summary: 'extLoad: Drop the cache' }],
+    ['DEMO-3', { summary: 'extLoad: Rotate the shard' }],
+  ]);
+  assert.equal(rememberTitlePrefix(many), 'extLoad:');
+  assert.equal(rememberedTitlePrefix(), 'extLoad:');
+
+  // ... and the one-title context now strips it, with a single-title map
+  assert.equal(rowLabel('DEMO-58511', one).text, 'DEMO-58511 · sprint story 33');
+  // a title that does not start with it is never touched
+  const other = new Map([['DEMO-6', { summary: 'Loader — ship it' }]]);
+  assert.equal(rowLabel('DEMO-6', other).text, 'DEMO-6 · Loader — ship it');
+  // an explicit caller prefix still wins over the remembered one
+  assert.equal(
+    rowLabel('DEMO-58511', one, { prefix: 'Loader —' }).text,
+    'DEMO-58511 · extLoad: sprint story 33',
+  );
+
+  // fewer than three titles cannot supply a prefix (a set of one is not a set)
+  forgetTitlePrefix();
+  assert.equal(rememberTitlePrefix([...one.values()]), '');
+  assert.equal(rememberedTitlePrefix(), '');
+  // and detection over a set with no shared prefix remembers nothing
+  assert.equal(rememberTitlePrefix(['Fix the retry', 'Drop the cache', 'Ship it']), '');
+  assert.equal(rememberedTitlePrefix(), '');
+  forgetTitlePrefix();
 });
 
 /** A story row the Gantt can draw. */
@@ -361,6 +402,46 @@ function indexPayload() {
   };
 }
 
+test('UI-1: the portfolio header and its first row line up column for column', () => {
+  // 2026-11-29 QA §3.1: the title `<th>` was appended after the four sort
+  // headers while the body cell sat at index 1, so `POINTS` showed stories-done
+  // and `OLDEST WAIT` showed points. The check that would have caught it: the
+  // `<th>` class sequence equals the first row's `<td>` class sequence
+  // (ignoring the `num`/`on` modifiers, which describe rendering not identity).
+  const titles = new Map([
+    ['DEMO-1010', { summary: 'extLoad: portfolio epic 1', type: 'epic' }],
+    ['DEMO-999', { summary: 'extLoad: portfolio epic 2', type: 'epic' }],
+    ['DEMO-9', { summary: 'extLoad: portfolio epic 3', type: 'epic' }],
+    ['DEMO-10', { summary: 'extLoad: portfolio epic 4', type: 'epic' }],
+  ]);
+  const norm = (raw) => raw.split(/\s+/)
+    .filter((cls) => cls && cls !== 'num' && cls !== 'on')
+    .join(' ');
+  const check = (html, label) => {
+    const head = [...html.matchAll(/<th class="([^"]+)"/g)].map((m) => norm(m[1]));
+    const body = html.slice(html.indexOf('<tbody>'));
+    const firstRow = body.slice(0, body.indexOf('</tr>'));
+    const cells = [...firstRow.matchAll(/<td class="([^"]+)"/g)].map((m) => norm(m[1]));
+    assert.deepEqual(head, cells, `${label}: a header is over the wrong cell`);
+    // the reading order this page promises (no title column when titles are off)
+    const titled = head.includes('c-title');
+    const owned = head.includes('c-who');
+    assert.deepEqual(
+      head,
+      ['c-key', ...(titled ? ['c-title'] : []), 'c-done', 'c-points', 'c-wait',
+        ...(owned ? ['c-who'] : []), 'c-state'],
+      `${label}: epic · title · done · points · wait · owner · state`,
+    );
+  };
+  check(portfolioMarkup(indexPayload(), { sort: 'key', titles }), 'titles on');
+  check(portfolioMarkup(indexPayload(), { sort: 'trouble' }), 'titles off');
+  // an owner column, when the store splits the two owners, keeps the order
+  check(
+    portfolioMarkup({ ...indexPayload(), owner_kind_known: true }, { sort: 'key', titles }),
+    'owner known',
+  );
+});
+
 test('UI-1: titles off is byte-identical on both store shapes (pre-86 and modern)', () => {
   // prd/86 split assignee from reporter; the epic payload says which shape it is.
   const pre = epicPayload();
@@ -505,9 +586,8 @@ test('UI-2: the location bar registers the epic and the sprint as levels', () =>
   assert.equal(yahPath({ tenant: 'demo-tlla', view: 'sprint', entity: { kind: 'sprint' } }).length, 2);
 });
 
-test('UI-2: no view module renders a `← …` backlink (the history control excepted)', () => {
+test('UI-2: no view module renders a `← …` backlink; the shell has exactly the history control', () => {
   const files = readdirSync(APP).filter((file) => file.endsWith('.js') && file !== 'test');
-  let historyControl = 0;
   // comments explain the rule (this repo's `←/→` keyboard note); only emitted
   // markup counts, so comment lines are dropped before the scan.
   const codeOnly = (src) => src.split('\n')
@@ -517,17 +597,18 @@ test('UI-2: no view module renders a `← …` backlink (the history control exc
     const src = codeOnly(readApp(file));
     // a backlink is the arrow inside a template string the module emits
     for (const match of src.matchAll(/`[^`]*←[^`]*`/g)) {
-      const snippet = match[0];
-      if (file === 'main.js' && /← \$\{PAGES\[state\.ticketFrom\]/.test(snippet)) {
-        historyControl += 1;
-        continue;
-      }
-      assert.fail(`${file} renders a backlink beside the location bar: ${snippet.slice(0, 90)}`);
+      assert.fail(`${file} renders a backlink beside the location bar: ${match[0].slice(0, 90)}`);
     }
   }
-  assert.equal(historyControl, 1, 'exactly one ← remains: the PRD-48 history control');
-  // the epic and sprint pages have no back control left in the shell either
+  // The one ← left is the shell's PRD-48 history control, and it is the only
+  // one: the ticket page's `#ticket-back` chip duplicated the YAH's middle
+  // level and is gone (2026-11-29 QA §3.4).
   const html = read('index.html');
+  const arrows = [...html.matchAll(/←/g)];
+  assert.equal(arrows.length, 1, 'exactly one ← in the shell: the PRD-48 history control');
+  assert.match(html, /class="history-back" id="history-back"[\s\S]{0,120}←<\/button>/);
+  assert.doesNotMatch(html, /id="ticket-back"/);
+  // the epic and sprint pages have no back control left in the shell either
   assert.doesNotMatch(html, /id="epic-back"/);
   assert.doesNotMatch(html, /id="sprint-back"/);
 });

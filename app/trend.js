@@ -234,17 +234,24 @@ export function trendChart(payload) {
     // right-censored — its median is over the survivors. The dot is hollow and
     // titled so, instead of looking as settled as the others.
     const censored = Boolean(entry.point.censored);
+    // UI-3/UI-9 (2026-11-29 QA §3.9): the dot was hover-only. It is now a
+    // focusable mark with the same sentence in `aria-label` and `<title>` —
+    // the pattern `circle.burnup-hit` already uses.
+    const text = `${entry.point.label}: ${trendValue(entry.point.value, unit)}${
+      entry.point.in_progress ? ' (in progress)' : ''}${
+      censored
+        ? ` (right-censored: ${entry.point.censored} PR${entry.point.censored === 1 ? '' : 's'} opened in the bucket still open)` : ''}`;
     return `<circle
       cx="${entry.x}" cy="${entry.y}" r="${entry.point.in_progress ? 3 : 3.4}"
       class="trend-dot${censored ? ' censored' : ''}"
       data-trend-point="${esc(entry.point.label)}"
       data-in-progress="${entry.point.in_progress ? 'true' : 'false'}"
       data-censored="${censored ? 'true' : 'false'}"
+      tabindex="0" role="img" aria-label="${esc(text)}"
       ${entry.point.in_progress || censored
         ? `fill="none" stroke="${line}" stroke-width="${censored ? 1.2 : 2}"`
         : `fill="${line}"`}>
-      <title>${esc(`${entry.point.label}: ${trendValue(entry.point.value, unit)}${entry.point.in_progress ? ' (in progress)' : ''}${censored
-        ? ` (right-censored: ${entry.point.censored} PR${entry.point.censored === 1 ? '' : 's'} opened in the bucket still open)` : ''}`)}</title>
+      <title>${esc(text)}</title>
     </circle>`;
   }).join('');
   const stamps = geometry.points.map((entry) => Date.parse(entry.point.start));

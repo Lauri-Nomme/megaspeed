@@ -23,9 +23,9 @@ import { readFileSync } from 'node:fs';
 
 import {
   TITLES_WINDOW_NAME, TITLE_FIELDS, TITLE_TTL_DAYS, coverage, csvRecords,
-  describeMessage, formatAge, importLine, messageLine, normalizeTitlesPref,
-  normalizeType, parseCsv, parseJson, parseTitles, readTitlesMessage, typeGlyph,
-  typeLabel, titlesEnabled,
+  describeMessage, forgetTitlePrefix, formatAge, importLine, messageLine,
+  normalizeTitlesPref, normalizeType, parseCsv, parseJson, parseTitles,
+  readTitlesMessage, rememberTitlePrefix, typeGlyph, typeLabel, titlesEnabled,
 } from '../titles.js';
 import {
   cacheKey, clearTitles, getTitles, memoryStore, mergeTitles, openCache, stats,
@@ -731,6 +731,41 @@ test('the ticket page subtitle: summary under the h1, and off removes it', () =>
   assert.equal(annotateDetailTitle(h1, {
     key: 'DEMO-999', title: { summary: SUMMARY, type: 'bug' },
   }), null);
+});
+
+test('the ticket subtitle strips the session’s remembered prefix (UI-1)', () => {
+  // 2026-11-29 QA §3.3: `extLoad: sprint story 33` under the key is the raw
+  // Jira summary. A multi-title view detects the shared prefix once; the
+  // one-title head reuses it, and the `title` attribute keeps the full text.
+  const doc = fakeDoc();
+  const head = fakeElement(doc, 'div');
+  const h1 = fakeElement(doc, 'h1');
+  h1.textContent = 'DEMO-58511';
+  head.appendChild(h1);
+
+  forgetTitlePrefix();
+  const entry = { summary: 'extLoad: sprint story 33', type: 'story' };
+  const plain = annotateDetailTitle(h1, { key: 'DEMO-58511', title: entry });
+  assert.equal(plain.textContent.includes('extLoad:'), true, 'nothing detected yet');
+  assert.equal(plain.getAttribute('title'), 'DEMO-58511 — extLoad: sprint story 33');
+
+  // three titled rows elsewhere on the page decide the prefix
+  rememberTitlePrefix([
+    { summary: 'extLoad: Fix the retry' },
+    { summary: 'extLoad: Drop the cache' },
+    { summary: 'extLoad: Rotate the shard' },
+  ]);
+  const stripped = annotateDetailTitle(h1, { key: 'DEMO-58511', title: entry });
+  assert.equal(stripped, plain, 'the subtitle element is reused, not duplicated');
+  assert.equal(stripped.textContent, 'sprint story 33');
+  // the full title is still on hover
+  assert.equal(stripped.getAttribute('title'), 'DEMO-58511 — extLoad: sprint story 33');
+  // an explicit prefix overrides the remembered one
+  const other = annotateDetailTitle(h1, {
+    key: 'DEMO-58511', title: entry, prefix: 'Loader —',
+  });
+  assert.equal(other.textContent, 'extLoad: sprint story 33');
+  forgetTitlePrefix();
 });
 
 /* ============================================================ the panel */

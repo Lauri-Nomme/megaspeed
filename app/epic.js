@@ -962,12 +962,7 @@ export function portfolioMarkup(payload, {
   }
   const prefix = visibleTitlePrefix(rows.map((row) => row.key), titles);
   const titleHead = Boolean(titles) && rows.some((row) => titleEntry(titles, row.key));
-  const head = [
-    ['key', 'epic'],
-    ['done', 'stories done'],
-    ['points', 'points'],
-    ['wait', 'oldest wait'],
-  ].map(([id, label]) => {
+  const sortHead = ([id, label]) => {
     const active = sort === id;
     const state = active ? (direction === 'asc' ? 'ascending' : 'descending') : 'none';
     const next = active
@@ -982,8 +977,16 @@ export function portfolioMarkup(payload, {
       + ` title="${esc(`sort by ${label} — ${next}`
         + ' (default: open points × oldest wait)')}">${esc(label)}`
       + `${active ? (direction === 'asc' ? ' ↑' : ' ↓') : ''}</button></th>`;
-  }).join('')
+  };
+  // The reading order is the body's: epic · title · done · points · wait ·
+  // owner · state. The title header therefore sits at index 1, immediately
+  // after the key — appended last it sat over the "stories done" cell, so
+  // every number on the page was read under the wrong label (2026-11-29 QA).
+  const head = sortHead(['key', 'epic'])
     + (titleHead ? '<th class="c-title">title</th>' : '')
+    + sortHead(['done', 'stories done'])
+    + sortHead(['points', 'points'])
+    + sortHead(['wait', 'oldest wait'])
     + (ownerKnown ? '<th class="c-who">owner</th>' : '')
     + '<th class="c-state">state</th>';
   const body = rows.map((row) => {

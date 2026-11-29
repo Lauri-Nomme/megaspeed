@@ -448,6 +448,44 @@ export function stripTitlePrefix(summary, prefix) {
   return text.slice(head.length).trim();
 }
 
+/* ------------------------------------------------------ session prefix memory */
+
+/**
+ * The prefix the last *multi-title* view detected, for the session (UI-1).
+ *
+ * A prefix is a property of a page's visible set: the Gantt, the portfolio and
+ * the epic head each compute it over the rows they draw. A one-title surface —
+ * the ticket page's subtitle — has no set to measure, and a single title cannot
+ * evidence a team convention even though it is trivially 100 % of itself. So
+ * the detector's verdict is remembered here: the first view with at least
+ * `TITLE_PREFIX_MIN_TITLES` titled rows decides, and a single-title surface
+ * reuses that decision (only when the title actually starts with it).
+ *
+ * Module state, so it lives as long as the page session and resets on reload.
+ * `forgetTitlePrefix()` exists for tests and for a tenant switch.
+ */
+let sessionPrefix = '';
+/** Fewer than three titles is not a set, so no prefix is inferred from it. */
+export const TITLE_PREFIX_MIN_TITLES = 3;
+
+/** Detect a shared prefix over one visible set and remember it. */
+export function rememberTitlePrefix(titles) {
+  if (summariesOf(titles).length < TITLE_PREFIX_MIN_TITLES) return sessionPrefix;
+  const found = titlePrefix(titles);
+  if (found) sessionPrefix = found;
+  return sessionPrefix;
+}
+
+/** The remembered prefix, or `''` when no multi-title view has run yet. */
+export function rememberedTitlePrefix() {
+  return sessionPrefix;
+}
+
+/** Forget it (a tenant switch, a test). */
+export function forgetTitlePrefix() {
+  sessionPrefix = '';
+}
+
 /** Clip to `budget` characters, ending in an ellipsis (never mid-glyph). */
 export function clipLabel(value, budget = null) {
   const text = String(value == null ? '' : value);
@@ -477,19 +515,22 @@ export function titleEntry(titles, key) {
  * Used by the epic Gantt rows, the sprint Gantt rows, the epic head and every
  * Epics-index row — so the four surfaces cannot drift. `prefix` is computed
  * once over the *visible* titles by the caller (`titlePrefix`), because a
- * per-row prefix over a one-title map would strip nothing.
+ * per-row prefix over a one-title map would strip nothing. When the caller has
+ * no visible set (the ticket head path), the session's remembered prefix is
+ * used instead (`rememberTitlePrefix`, UI-1).
  *
  * Returns `{key, hasTitle, text, full, summary, clipped}`; with no title,
  * `text === key` and `full === key` (the byte-identical case).
  */
-export function rowLabel(key, titles, { budget = null, prefix = '' } = {}) {
+export function rowLabel(key, titles, { budget = null, prefix = null } = {}) {
   const clean = normalizeKey(key) || String(key == null ? '' : key).trim();
   const entry = titleEntry(titles, clean);
   if (!entry) {
     return { key: clean, hasTitle: false, text: clean, full: clean, summary: '', clipped: false };
   }
   const summary = safeText(entry.summary);
-  const short = stripTitlePrefix(summary, prefix) || summary;
+  const shared = prefix == null ? rememberedTitlePrefix() : prefix;
+  const short = stripTitlePrefix(summary, shared) || summary;
   const text = clipLabel(`${clean} · ${short}`, budget);
   return {
     key: clean,
