@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1764** (`tests/`) + **99** (`scrape/tests`) + **801** (node `app/test`) green.
+Tests: **1764** (1,743 passed, 21 skipped) + **99** (`scrape/tests`) + **824** (node `app/test`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,32 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.31.0 — titles in every key cell (UI-1 complete)
+
+- **20 `ticketLink()` cell sites audited.** 15 render `KEY · <title fragment>`
+  inline through the one `rowLabel`, clipped by the cell's own ellipsis or a
+  character budget; 5 stay **hover-only** where the column cannot hold a readable
+  fragment (the Delivery id cell at 243 px with key + PR + repo, the sprint risk
+  table at 190 px with the points badge, Rules' auto-layout drill cells) — there
+  the full `KEY — title` is on the anchor, the cell `title` and the `data-ticket`
+  popover, which is the reachable form UI-1 allows.
+- **Widths measured on/off: identical** for Delivery, Queue, Trend, Aging,
+  Blocking, Rules, the epic at-risk table, the sprint risk table and the ticket
+  page; `outerHTML` with titles off is **byte-equal** to v0.30.0 for three tables.
+- **The learned prefix persists per tenant** (`localStorage`, a tenant-keyed map,
+  ≤ 40 chars, display hint only, never a title). A fresh tab opened straight at
+  `#ticket/…` now shows `sprint story 33` — no `extLoad:`; a different tenant
+  restores nothing; `setTenant` forgets it and the next render loads the new
+  tenant's hint.
+- **Epics title cell** no longer repeats the key; **Trend rows are 26 px** on
+  every bucket (was 26/76.4/95.2) with the value column wide enough to keep
+  `90.9 % in progress right-censored (6 open)` on one line.
+- Known and left: **1280 px still overflows** on Overview/epic/sprint (a 1343 px
+  table and the Gantt's fixed 1300 px) — pre-existing, verified identical with
+  the change stashed; 1600 is the accepted width. Rules' drill and prose links
+  stay hover because `.drill` is auto-layout.
+- 824 node tests (23 new), 1,743 pytest / 21 skipped / 426 subtests, 99 scrape.
 
 ## v0.30.0 — the UI-rules QA pass, fixed
 
