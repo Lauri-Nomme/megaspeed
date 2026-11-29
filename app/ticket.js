@@ -588,11 +588,13 @@ export function benchmarkLine(payload, { benchmark = true } = {}) {
 }
 
 /**
- * prd/35 §2: state the clock once, where the numbers are.
+ * prd/35 §2: the clock, in the long form an export needs (prd/83 rule 8).
  *
  * Timestamps are UTC; every duration is business hours on the team's calendar
  * (Tallinn by default), so a 0 h span between two UTC stamps an hour apart is
- * an evening or a weekend, not a bug.
+ * an evening or a weekend, not a bug. The *page* prints the short form
+ * (`clockNoteShort`): the units are session context, once per session; a pasted
+ * export must stand alone, so its long form stays.
  */
 export function clockNote(payload) {
   if (!payload) return '';
@@ -603,6 +605,14 @@ export function clockNote(payload) {
   }
   return 'timestamps are UTC · no working-hours calendar is configured, so durations ' +
     'are wall-clock hours';
+}
+
+/** The page's one short line: which clock the numbers are on. */
+export function clockNoteShort(payload) {
+  if (!payload) return '';
+  return payload.hours_mode === 'business'
+    ? 'timestamps are UTC · durations are business hours'
+    : 'timestamps are UTC · durations are wall-clock hours';
 }
 
 /**
@@ -709,7 +719,7 @@ export function ticketMarkup(payload, { base = '', benchmark = true } = {}) {
         : 'no STORY object')}</p>
       ${endPills ? `<p class="context">${endPills}</p>` : ''}
       <p class="context muted">${esc(context)}</p>
-      <p class="clock-note" id="ticket-clock">${esc(clockNote(payload))}</p>
+      <p class="clock-note" id="ticket-clock" aria-describedby="ctx-hours">${esc(clockNoteShort(payload))}</p>
     </div>
     <p class="impact ticket-answer" id="ticket-answer" data-kind="${esc(payload.answer_kind || '')}">${esc(payload.answer || '')}</p>
     ${yieldPassLine(payload)}
@@ -730,11 +740,16 @@ export function ticketMarkup(payload, { base = '', benchmark = true } = {}) {
         ${payload.story
           ? `${segmentBar(payload, { benchmark })}
              ${boundaryChips(payload)}
-             <p class="panel-note">${esc(segments.heuristic || '')}${segments.hours_mode === 'business' ? '' : ' · wall-clock hours (no calendar configured)'}${
-               payload.active ? ` Active work: ${esc(segmentHours(payload.active.segment_hours))} inside the segments (${esc(payload.active.note)}), ${esc(segmentHours(payload.active.pr_hours))} on the PR clock.` : ''}${
+             ${(segments.heuristic || payload.active) ? `<details class="card-info ticket-heuristic">
+               <summary aria-label="how the segment hours are priced"
+                 title="how the segment hours are priced">ⓘ</summary>
+               ${segments.heuristic ? `<p class="panel-note">${esc(segments.heuristic)}</p>` : ''}
+               ${payload.active ? `<p class="panel-note">Active work: ${esc(segmentHours(payload.active.segment_hours))} inside the segments (${esc(payload.active.note)}), ${esc(segmentHours(payload.active.pr_hours))} on the PR clock.</p>` : ''}
+             </details>` : ''}
+             ${(segments.hours_mode !== 'business' || (segments.rework_segments || []).length) ? `<p class="panel-note">${segments.hours_mode === 'business' ? '' : 'wall-clock hours (no calendar configured).'}${
                (segments.rework_segments || []).length
                  ? ` The reopen loop is priced inside ${esc(segments.rework_segments.map((item) => item.label).join(', '))} (${esc(segmentHours(segments.rework_hours))}).`
-                 : ''}</p>`
+                 : ''}</p>` : ''}`
           : `<p class="empty-row">This dataset has no Jira story history for ${esc(key)}, so the eight story
                segments cannot exist — the PR rows below are the code's own measured lifecycle.
                That is why PR-side boundaries read “missing” here while a merged PR is listed.</p>`}
@@ -830,6 +845,9 @@ export function ticketMarkdown(payload, base = '') {
     '',
     `_${payload.hours_mode === 'business' ? 'business hours' : 'wall-clock hours'} · ` +
       `timestamps UTC · snapshot ${payload.snapshot || '—'} · [open in the app](${ticketHref(key, base)})_`,
+    // prd/83 rule 8: a pasted export must stand alone, so it keeps the long
+    // clock sentence the page shortened.
+    ...(clockNote(payload) ? ['', `_${clockNote(payload)}_`] : []),
     ...(payload.reopened
       ? ['', `**reopened** ×${payload.reopen_count || 1} — created→first done ` +
         `${segmentHours(segments.cycle_first_done_hours)}, created→final done ` +

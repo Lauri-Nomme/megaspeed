@@ -473,8 +473,12 @@ export function calibrationMarkup(calibration) {
     <p class="panel-note">the sentinel gate here is the model's fitted <b>mean</b> server time over review-ball episodes — a different metric from the Queue's sentinel wait (median, last peer answer → first response).</p>`;
 }
 
-/** The provenance line every predicted number rides on (prd/23). */
-export function provenanceLine(data) {
+/** The provenance line every predicted number rides on (prd/23).
+ *
+ * prd/83: the *page* drops the unit words (they are session context, stated
+ * once in the panel); the calendar id stays, because it names which calendar
+ * calibrated the model. `policyMarkdown` keeps the long form for an export. */
+export function provenanceLine(data, { units = true } = {}) {
   if (!data) return '';
   const calibration = data.calibration || {};
   const baseline = data.baseline || {};
@@ -482,7 +486,7 @@ export function provenanceLine(data) {
   const mode = data.hours_mode === 'business' ? 'business hours' : 'wall-clock hours';
   const parts = [
     data.provenance || 'calibration unavailable',
-    `${mode}`,
+    units ? mode : null,
     data.calendar_id ? `calendar ${data.calendar_id}` : null,
     spread.replications ? `${spread.replications} replications` : null,
     data.seed != null ? `seed ${data.seed}` : null,
@@ -535,7 +539,7 @@ export function policyMarkup(data, scenario) {
       ${calibrationMarkup(data.calibration)}
     </div>`;
   return `<div class="policy-wrap">${gate}${config}${body}
-    <p class="policy-provenance" id="policy-provenance">${provenanceLine(data)}</p>
+    <p class="policy-provenance" id="policy-provenance" aria-describedby="ctx-hours">${provenanceLine(data, { units: false })}</p>
     <p class="policy-note">${esc((data.calibration && data.calibration.queueing && data.calibration.queueing.note) || '')}</p>
   </div>`;
 }

@@ -443,6 +443,80 @@ button:focus-visible, select:focus-visible, canvas:focus-visible, tr:focus-visib
 .density button:last-child { border-radius: 0 var(--radius-control) var(--radius-control) 0; }
 .density button.on { background: var(--bg-control-active); color: var(--text-primary); }
 
+/* --- session context (prd/83) ------------------------------------------
+ * The environment every view shares: tenant, snapshot, units, dataset counts,
+ * dropped PRs and the store's contract. It sits beside density (a control the
+ * same reader already uses), opens a popover — never a page — and remembers
+ * nothing: no storage, no URL, closed on reload. */
+.context { position: relative; display: inline-flex; }
+.context-toggle {
+  width: var(--control-h); padding: 0; font-size: 13px; line-height: 1;
+  color: var(--text-secondary); background: transparent; border-color: transparent;
+}
+.context-toggle:hover {
+  background: var(--bg-hover); border-color: var(--border-control);
+}
+.context-toggle[aria-expanded="true"] {
+  background: var(--bg-control-active); border-color: var(--border-control);
+  color: var(--text-primary);
+}
+.context-panel {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 40;
+  width: min(430px, calc(100vw - 28px));
+  padding: 10px 12px 8px;
+  background: var(--popover-bg);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-popover);
+  box-shadow: var(--shadow-popover);
+  font-size: 11.5px; color: var(--text-secondary);
+}
+.context-panel[hidden] { display: none; }
+.context-panel:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.context-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.context-head h2 { margin: 0; font-size: 12px; font-weight: 600; color: var(--text-primary); }
+.context-facts { display: grid; grid-template-columns: 78px 1fr; gap: 5px 10px; margin: 0; }
+.context-fact { display: contents; }
+.context-fact[hidden] { display: none; }
+.context-fact dt {
+  color: var(--text-tertiary); font-size: 10px; text-transform: uppercase;
+  letter-spacing: .06em; padding-top: 2px;
+}
+.context-fact dd { margin: 0; line-height: 1.45; }
+.context-meaning { display: block; color: var(--text-tertiary); font-size: 10.5px; }
+.context-link {
+  margin: 9px 0 0; padding-top: 7px; border-top: 1px solid var(--border-hairline);
+}
+.context-link a { color: var(--primary-tint-fg); font-size: 11.5px; }
+
+/* prd/83: the one environment line in the chrome — the snapshot's age. A
+ * snapshot older than a day takes the warn tone: the numbers have moved on. */
+.snapshot-chip { color: var(--text-secondary); white-space: nowrap; }
+.snapshot-chip.warn { color: var(--warning); }
+.snapshot-chip.warn::before { content: "▲ "; font-size: 9px; }
+
+/* prd/83: the timeline's aggregation level, next to zoom (it changes there),
+ * with the long sentence in the session context panel. */
+.bucket-chip { display: inline-flex; align-items: center; color: var(--text-tertiary); }
+.bucket-chip[hidden] { display: none; }
+
+/* prd/83: a definition that moved from the footnote to the card's ⓘ. The
+ * summary is the keyboard target; the text stays in the DOM beneath it. */
+.card-info { display: inline-block; }
+.card-info > summary {
+  list-style: none; cursor: pointer; padding: 0 3px;
+  color: var(--text-tertiary); font-size: 12px;
+}
+.card-info > summary::-webkit-details-marker { display: none; }
+.card-info > summary:hover, .card-info[open] > summary { color: var(--text-primary); }
+.card-info > summary:focus-visible {
+  outline: 2px solid var(--focus-ring); outline-offset: 1px;
+}
+.card-info .panel-note { margin: 4px 0 0; }
+/* A closed ⓘ is collapsed: the definition stays in the DOM and opens by
+ * keyboard, but a closed card does not put its footnote back into the page
+ * text (innerText otherwise still reads it). */
+.card-info:not([open]) > .panel-note { display: none; }
+
 /* --- theme toggle (prd/10 §4.1: theme sits next to density) -------------
  * One small square, the glyph is the theme in force (moon = dark, sun =
  * light) and the title says what pressing it does. Non-intrusive: it is the
@@ -699,7 +773,6 @@ button:focus-visible, select:focus-visible, canvas:focus-visible, tr:focus-visib
 .nav-item:hover { background: var(--bg-surface); color: var(--text-primary); }
 .nav-item.on { background: var(--bg-control-active); color: var(--text-primary); font-weight: 500; }
 .nav-foot { margin-top: auto; padding: 0 9px; display: flex; flex-direction: column; gap: 2px; }
-#nav-count { font-size: 10.5px; color: var(--text-secondary); }
 
 /* --- main column ------------------------------------------------------- */
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -739,7 +812,9 @@ button:focus-visible, select:focus-visible, canvas:focus-visible, tr:focus-visib
  * needs attention (prd/10 §1.5, §3.3). */
 #honesty { color: var(--text-secondary); }
 #honesty:empty { display: none; }
+/* prd/83: the unit chip exists only where a view's two clocks disagree. */
 .timebasis { color: var(--text-tertiary); }
+.timebasis[hidden] { display: none; }
 .timebasis::before { content: "· "; color: var(--border-control); }
 /* prd/32 + prd/63 D: the build identity (tag · short SHA) lives in the meta
  * strip. It used to be a fixed bottom-left footer and sat on top of content
@@ -1974,7 +2049,16 @@ a.child.ticket-link { color: var(--link); }
      context, and a phone must be able to reach it without opening a menu */
   .theme-toggle { order: 3; width: 44px; min-width: 44px; font-size: 16px; }
   .density { order: 4; }
-  .topbar .status { order: 5; margin-left: auto; font-size: 10.5px; max-width: 160px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  /* prd/83: the context ⓘ stays on the first row, beside density — it is
+     session context, not a view control; the popover is a bottom-anchored
+     sheet-wide card so it can never overflow the viewport. */
+  .context { order: 5; }
+  .context-toggle { width: 44px; height: 44px; font-size: 16px; }
+  .context-panel {
+    position: fixed; top: 54px; left: 10px; right: 10px; width: auto;
+    max-height: 70dvh; overflow: auto; z-index: 45;
+  }
+  .topbar .status { order: 6; margin-left: auto; font-size: 10.5px; max-width: 160px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   /* prd/38: the ticket jump gets its own full-width row on a phone, so the
    * control is reachable without shrinking the dataset/scope row. */
   .ticket-jump { order: 7; flex-basis: 100%; }

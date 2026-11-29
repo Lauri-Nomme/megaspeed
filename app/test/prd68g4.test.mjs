@@ -117,10 +117,12 @@ test('F-01: renderQueuePage mounts legend, assumption and honesty on 0 responses
   assert.match(hosts['queue-response'].innerHTML, /No review requests in this window\./);
   assert.match(hosts['queue-legend'].innerHTML, /who is who/);
   assert.match(hosts['queue-legend'].innerHTML, /LaNo/);
-  assert.match(hosts['queue-assumption'].textContent, /calendar days/);
+  assert.match(hosts['queue-assumption'].textContent, /queue-wait hours/);
   assert.match(hosts['queue-assumption'].textContent, /Little's law/);
   assert.match(honesty, /0 streams/);
   assert.match(honesty, /whole team/);
+  // prd/83: the window fact lives on the honesty line, once
+  assert.match(honesty, /calendar days/);
   assert.ok(chart, 'the chart still receives the payload');
 });
 

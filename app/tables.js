@@ -58,7 +58,11 @@ export function tabRows(data, tab) {
 export function holderWords(row) {
   if (!row) return '—';
   if (row.holder_label) return row.holder_label;
-  return whoLabel(row.ball_label || row.ball || '') || '—';
+  const words = whoLabel(row.ball_label || row.ball || '');
+  // prd/83: a dash reads as *missing data*. A row that exists and has no
+  // holder is **unassigned** — that is the row whose oldest wait nobody is
+  // chasing — so say the word.
+  return words || 'unassigned';
 }
 
 /**
@@ -225,11 +229,11 @@ export function deliveryTable(data, tab, {
         benchmarkInline(row.wait_benchmark, { enabled: benchmark })}</td>
       <td class="c-impact num" data-label="impact">${impactCell(row)}</td>
     </tr>`).join('');
-  return `<table class="table delivery">${head}<tbody>${body}</tbody></table>
-    <p class="panel-note">ages and waits are priced to the snapshot stated below.
-      “unobserved” means no events since then — the blocking map excludes that tail${
+  return `<table class="table delivery" aria-describedby="ctx-impact ctx-hours">${head}<tbody>${body}</tbody></table>
+    <p class="panel-note">“unobserved” means no events since the snapshot — the
+      blocking map excludes that tail${
       anyObserved ? ', and the pill is shown only where it distinguishes a row' : ''}.
-      A duration is business hours on the team calendar; 1 d = 8 h.</p>`;
+      Ages and waits are priced to the snapshot.</p>`;
 }
 
 export function matchesScope(row, scope) {
@@ -557,14 +561,15 @@ export function doneOpenMarkup(delivery, { base = '', scope = null, id = 'done-o
       <td class="c-id" data-label="ticket">${ticketLink(row.key, { base })}
         <span class="mono id">#${esc(row.number)}</span>
         <span class="repo">${esc(row.repo_short)}</span></td>
-      <td class="c-who" data-label="owes">${esc((row.waiting_on || []).join(' + ') || '—')}</td>
+      <td class="c-who" data-label="owes">${esc(whoOwes(row))}</td>
       <td class="c-since mono" data-label="ticket closed">${esc(row.ticket_closed ? fmtAbsolute(Date.parse(row.ticket_closed)) : '—')}</td>
       <td class="c-state" data-label="note">${
         row.opened_after_close
           ? `<span class="pill waiting" title="the PR was opened after Jira closed the ticket — the work cannot have been part of the delivered story">PR opened after the ticket closed${row.opened_after_close_hours ? ` (${esc(fmtHours(row.opened_after_close_hours))} later)` : ''}</span>`
           : '<span class="pill neutral" title="Jira says Done while the code is still unmerged">unmerged</span>'}</td>
     </tr>`).join('');
-  return `<section class="panel wide done-open-panel" id="${esc(id)}">
+  return `<section class="panel wide done-open-panel" id="${esc(id)}"
+      aria-describedby="ctx-done-open">
     <div class="panel-head"><h2>Done in Jira, PR open</h2>
       <span class="pill blocked">${count}</span>
       <span class="muted">${afterCount
@@ -574,7 +579,6 @@ export function doneOpenMarkup(delivery, { base = '', scope = null, id = 'done-o
       <th class="c-id">ticket / PR</th><th class="c-who">who owes</th>
       <th class="c-since">ticket closed</th><th class="c-state">note</th>
     </tr></thead><tbody>${body}</tbody></table>
-    <p class="panel-note">${esc(done.note || '')}</p>
   </section>`;
 }
 
@@ -787,7 +791,6 @@ export function overviewMarkup({ delivery, queues, blocking, queueLevel = 'queue
           }</td>
           <td class="c-dur num" data-label="wait">${esc(fmtHours(edge.hours))}</td></tr>`).join('')}</tbody></table>`
     : '<div class="empty-row">No measured handover in this window.</div>'}
-        <p class="panel-note">${esc((blocking && blocking.assumption) || '')}</p>
       </section>
       <section class="panel">
         <div class="panel-head"><h2>${people ? 'People diagnosis' : 'Queue diagnosis'}</h2>

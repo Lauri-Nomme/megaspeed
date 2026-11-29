@@ -212,7 +212,7 @@ test('prd/48: the in-app Back button pops one entry and is disabled at the first
 
 /* ---- the YAH bar ------------------------------------------------------- */
 
-test('prd/48: the YAH bar shows tenant · view · ticket · PR, and each level is a jump', () => {
+test('prd/48: the YAH bar shows dataset · view · ticket · PR, and each level is a jump', () => {
   const steps = yahPath({
     tenant: 'del-combined',
     view: 'delivery',
@@ -223,7 +223,10 @@ test('prd/48: the YAH bar shows tenant · view · ticket · PR, and each level i
     scope: { kind: 'person', value: 'FrMo' },
   });
   assert.deepEqual(steps.map((step) => step.level), ['tenant', 'view', 'ticket', 'pr']);
-  assert.deepEqual(steps.map((step) => step.label), ['del-combined', 'Delivery list', 'DEL-167', '#53']);
+  // prd/83: the tenant is shown once per screen — the picker. The YAH's first
+  // level still jumps to the dataset's front page but names the level.
+  assert.deepEqual(steps.map((step) => step.label), ['dataset', 'Delivery list', 'DEL-167', '#53']);
+  assert.doesNotMatch(steps[0].title, /del-combined/);
 
   // the tenant level is the dataset's front page (a scope is per dataset)
   const tenant = routeOf(steps[0].href);
@@ -251,7 +254,7 @@ test('prd/48: the phone keeps the nearest ancestors, the desktop keeps the path'
   });
   assert.equal(steps.length, 4);
   assert.deepEqual(collapseYah(steps).map((step) => step.level), ['tenant', 'view', 'pr']);
-  assert.deepEqual(collapseYah(steps).map((step) => step.label), ['del-combined', 'Delivery list', '#53']);
+  assert.deepEqual(collapseYah(steps).map((step) => step.label), ['dataset', 'Delivery list', '#53']);
   // a short path is already at the phone size
   assert.equal(collapseYah(steps.slice(0, 2)).length, 2);
   assert.equal(collapseYah([]).length, 0);

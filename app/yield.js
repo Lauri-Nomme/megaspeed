@@ -173,9 +173,15 @@ export function yieldPanel(metrics, { base = '' } = {}) {
     ? ''
     : `Only <b>${joint}</b> of ${n} stories went through without a loop-back.`;
   return `<section class="panel wide yield-panel" id="first-pass-yield"
-      data-yield-n="${esc(n)}" data-rolled="${payload.rolled ?? ''}">
+      data-yield-n="${esc(n)}" data-rolled="${payload.rolled ?? ''}"
+      aria-describedby="ctx-ca">
     <div class="panel-head">
       <h2>First-pass yield</h2>
+      <details class="card-info" id="first-pass-definition">
+        <summary aria-label="what %C&amp;A means"
+          title="what %C&amp;A means — the definition moved here from the footnote">ⓘ</summary>
+        <p class="panel-note" id="ctx-ca">${esc(payload.basis || '')}</p>
+      </details>
       <span class="muted">the product of the four step yields · ${esc(payload.n)} completed stor${payload.n === 1 ? 'y' : 'ies'}</span>
     </div>
     <ol class="yield-waterfall">
@@ -191,7 +197,6 @@ export function yieldPanel(metrics, { base = '' } = {}) {
     ${hidden}${unavailableNote}${noPr}
     ${payload.implied && (payload.implied.steps && Object.keys(payload.implied.steps).length)
       ? `<p class="yield-step-note">${esc(payload.implied.basis || '')}</p>` : ''}
-    <p class="panel-note">${esc(payload.basis || '')}</p>
   </section>`;
 }
 

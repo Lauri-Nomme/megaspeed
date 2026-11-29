@@ -26,7 +26,7 @@ import {
 import {
   TABS, tabCounts, tabRows, deliveryTable, overviewMarkup, overviewCounts,
   detailMarkup, impactSentence, entityMarkdown, deliveryMarkdown, reviewStateLine,
-  matchesScope, waitingLabel, weekLabel, scopeTargets, doneOpenMarkup,
+  matchesScope, waitingLabel, scopeTargets, doneOpenMarkup,
   scopedDeliveryRows, approvalsLabel,
 } from '/tables.js';
 import {
@@ -58,6 +58,11 @@ import {
 } from '/titles-panel.js';
 import { bookmarkletCode } from '/titles-probe.js';
 import { versionLabel, versionTitle } from '/version.js';
+// prd/83: the session context panel — one home for the environment text every
+// view used to repeat. Pure text, so the relocation is node-tested.
+import {
+  CONTEXT_TEXT, aggregationLine, contextValues, impactParts, snapshotChip,
+} from '/context.js';
 import {
   DEFAULT_SIZE_CAPS, capPercent, capsQuery, flagCounts, normalizeSizeCaps,
   rememberSizeCaps, sizeCapsForTenant,
@@ -272,6 +277,10 @@ const state = {
   // prd/38 #18: one snapshot age string per render, so the provenance line and
   // the Sources row cannot say "9 h ago" and "10 h ago" on the same page.
   snapshotAge: null,
+  snapshotAgeMs: null,
+  // prd/83: the timeline's aggregation level, shared by the bucket chip and the
+  // context panel's one aggregation sentence.
+  timelineBucket: '',
   emptyReason: '',
   // prd/63 F14: the one-line notice for a silent fallback (unknown tenant,
   // view, timeframe or scope), cleared on the next real navigation.
@@ -318,24 +327,30 @@ const timeline = new Timeline({
     // B7: the timeline's disclosure describes the timeline only. Every other
     // view writes its own line in render*Page(); an async repaint of a hidden
     // canvas must not overwrite it.
-    if (state.page !== 'timeline') return;
-    const bits = [];
-    if (stats.dim === 'story') {
-      bits.push(stats.nested
-        ? `${stats.storyLanes} stories · ${stats.prLanes} PRs nested beneath them`
-        : `${stats.storyLanes} stories · PRs collapsed — zoom in to nest them`);
+    // prd/83: two claims change this view's reading — censoring and the 40k
+    // cap. The aggregation level is a chip next to zoom (and the long sentence
+    // is in the context panel); the lane/cohort counts are in the lanes.
+    state.timelineBucket = stats.aggregated ? fmtBucket(stats.bucketMs) : '';
+    const bucketChip = $('bucket-chip');
+    if (bucketChip) {
+      bucketChip.textContent = state.timelineBucket ? `${state.timelineBucket} buckets` : '';
+      bucketChip.hidden = !state.timelineBucket;
     }
-    if (stats.aggregated) bits.push(`aggregated into ${fmtBucket(stats.bucketMs)} buckets — zoom in for individual events`);
-    if (stats.openPrs) bits.push(`${stats.openPrs} PRs still open are right-censored at the snapshot time`);
-    bits.push(`${stats.visible} of ${stats.total} events in view`);
-    // prd/56 §6: the canvas is a wall-clock gantt; the header's clock is
-    // business hours. Say which is which instead of showing "calendar days"
-    // lifecycles under a "business hours" chip.
-    bits.push('canvas spans are calendar time (wall clock); table durations are business hours (1 d = 8 h)');
+    if (state.page !== 'timeline') return;
+    const capTotal = Math.max(
+      Number(state.eventTotal) || 0,
+      Number((state.meta && state.meta.events) || 0),
+    );
+    const bits = [
+      stats.openPrs
+        ? `${stats.openPrs} PR${stats.openPrs === 1 ? '' : 's'} right-censored at the snapshot`
+        : 'no PRs right-censored at the snapshot',
+    ];
     if (state.eventCapped) {
-      bits.push(`only the newest ${fmtCompact(state.events.length)} of ${fmtCompact(state.eventTotal)} events are loaded`);
+      bits.push(`newest ${fmtCompact(state.events.length)} of ${fmtCompact(capTotal)} events loaded`);
     }
     setHonesty(bits.join(' · '));
+    renderContextAggregation();
     renderLoadAll();
     updateTimelineEmpty(stats);
   },
@@ -367,17 +382,27 @@ const queueChart = new QueueChart({
 });
 
 // ------------------------------------------------------------------ helpers
-function ageOf(iso) {
-  return iso ? fmtAge(Date.parse(iso)) : 'unknown age';
-}
-
 /* prd/38 #18: the snapshot age is computed once per store version and reused.
  * Two calls minutes apart used to round "9 h 50 min" and "10 h 5 min" to 9 h and
- * 10 h on the same page; one string cannot disagree with itself. */
+ * 10 h on the same page; one age cannot disagree with itself. prd/83: the chip
+ * and the context panel now read this same delta, so the one line in the chrome
+ * and the panel's sentence say the same age. */
+function snapshotAgeMs() {
+  const meta = state.meta;
+  if (!meta || !meta.as_of) return null;
+  if (state.snapshotAgeMs == null) {
+    state.snapshotAgeMs = Math.max(0, Date.now() - Date.parse(meta.as_of));
+  }
+  return state.snapshotAgeMs;
+}
+
 function snapshotAge() {
   const meta = state.meta;
   if (!meta || !meta.as_of) return 'unknown age';
-  if (!state.snapshotAge) state.snapshotAge = ageOf(meta.as_of);
+  if (!state.snapshotAge) {
+    const ms = Date.parse(meta.as_of);
+    state.snapshotAge = fmtAge(ms, ms + snapshotAgeMs());
+  }
   return state.snapshotAge;
 }
 
@@ -626,22 +651,16 @@ function refreshStatus() {
 
 function liveStatusText() {
   if (!state.meta) return 'connecting';
-  // prd/28: the phone's top bar is two rows of context; the counts live in the
-  // provenance line, so the status is just the liveness dot and its word.
-  if (isPhone()) return 'live';
-  // prd/70 F-08: `state.events` is the *loaded* slice (newest 40,000), while
-  // the provenance line reports the store's full event count. Saying
-  // "40000 events" here beside "76213 events" there was two answers to one
-  // question; name what is loaded and what the store holds.
+  // prd/83: the tenant is the picker's job, and the dataset totals are the
+  // context panel's. A *partial* load is the one count that belongs here: it
+  // censors every view of the event log, so it is a fact, not a restatement.
   const total = Math.max(
     Number(state.eventTotal) || 0,
     Number((state.meta && state.meta.events) || 0),
   );
   const loaded = state.events.length;
-  const counts = total && loaded < total
-    ? `${fmtCount(loaded)} of ${fmtCount(total)} events loaded`
-    : `${fmtCount(total || loaded)} events`;
-  return `live · ${counts}${state.tenant ? ` · ${state.tenant}` : ''}`;
+  if (isPhone() || !total || loaded >= total) return 'live';
+  return `live · ${fmtCount(loaded)} of ${fmtCount(total)} events loaded`;
 }
 
 function setStatus(text, cls = '') {
@@ -970,6 +989,10 @@ function renderPage() {
   renderBenchmarkToggles();
   renderScopeBanner();
   setHonesty('');
+  // prd/83: no view inherits another view's clock mismatch, and the panel's
+  // aggregation row belongs to the Timeline alone.
+  setClockMismatch('');
+  renderContextAggregation();
   renderTimeframe();
   if (page === 'timeline') renderTimelinePage();
   if (page === 'ticket') renderTicketPage();
@@ -1241,10 +1264,13 @@ function currentTenant() {
   return state.tenants.find((tenant) => tenant.name === state.tenant) || null;
 }
 
+/* prd/83: the picker is the one place the tenant appears — it is the identity,
+ * not a report. Its counts are the context panel's; the only thing a summary
+ * may say here is that this dataset cannot be read. */
 function tenantSummary(tenant) {
   if (!tenant) return '';
   if (tenant.ok === false) return tenant.retryable ? 'ingest running' : 'unreadable';
-  return `${tenant.prs} PRs · ${tenant.events} events`;
+  return '';
 }
 
 function tenantTitle(tenant) {
@@ -1354,6 +1380,7 @@ function resetTenantData() {
   state.sprintPage = null;
   state.sprintGanttWindow = { from: 0, to: null };
   state.snapshotAge = null;
+  state.snapshotAgeMs = null;
   state.emptyReason = '';
   state.eventCapped = false;
   state.eventTotal = 0;
@@ -1378,7 +1405,6 @@ function resetTenantData() {
   $('queue-tip').hidden = true;
   $('blocking-tip').hidden = true;
   closeMenu();
-  $('nav-count').textContent = '—';
 }
 
 async function setTenant(name, { silent = false } = {}) {
@@ -1441,6 +1467,10 @@ function renderSelection(range) {
 function renderTimelinePage() {
   renderLegend();
   renderPhaseLegend();
+  // prd/83 rule 4: this is the one view whose clocks disagree — the canvas
+  // draws calendar time while the lane table prices business hours. Short form,
+  // once, next to the numbers; the units themselves are in the context panel.
+  setClockMismatch('canvas: calendar time · lane table: business hours');
   const band = state.sprint != null ? sprintById(state.sprint) : null;
   if (band) {
     // prd/37 §4: the selected sprint filters the lanes and marks the band; its
@@ -1702,27 +1732,17 @@ function renderDeliveryPage() {
       })
       : '';
   }
-  // prd/59: the aging tab is priced on its own payload's clock; the delivery
-  // table keeps its wait-hours sentence. Never mix the two.
-  // prd/65 N-07: the censoring/vacation sentences are stated once, in the tab
-  // body (`.aging-meta` / `.aging-censor`), so this bar no longer repeats the
-  // payload's `note` — the same two sentences a second time.
+  // prd/83: one short line — the caveat that changes the count. The units, the
+  // snapshot and the impact formula are session context now; the tiles above
+  // already carry the counts the old sentence restated.
   const agingData = state.aging;
+  const impact = impactParts(data && data.impact_note);
   $('delivery-assumption').textContent = aging
     ? (agingData
-      ? `${agingData.assumption} · snapshot ${fmtStamp(Date.parse(agingData.as_of))} · ` +
-        `${agingData.thresholds_mode === 'fixed' ? 'fixed thresholds' : 'self-calibrated thresholds'}`
+      ? `${agingData.thresholds_mode === 'fixed' ? 'fixed thresholds' : 'self-calibrated thresholds'}`
       : '')
     : (data
-      ? `${data.assumption} · snapshot ${fmtStamp(Date.parse(data.snapshot))} ` +
-        `(every age on this page is priced to it) · ` +
-        (state.scope.kind === 'all'
-          ? `${data.counts.open} open items, ${data.counts.waiting_over_week} of them waiting over a week`
-          : `${scopedDeliveryRows(data, deliveryScope()).length} open items in this scope ` +
-            `(${data.counts.open} team-wide), ${scopedDeliveryRows(data, deliveryScope())
-              .filter((row) => !row.blocked && row.waiting_hours >=
-                Number((data.counts && data.counts.waiting_week_hours) || 40)).length} of them waiting over a week`) +
-        `. ${data.impact_note}.`
+      ? `${impact.caveat || CONTEXT_TEXT.impactCaveat}.`
       : '');
   // B9: the detail panel must not describe a row the table no longer contains.
   // A scope change (or a refresh) re-renders the table, so re-resolve the
@@ -1746,46 +1766,45 @@ function renderDeliveryPage() {
       : `${state.scope.label} (waiting on it)`;
     // prd/63 D: a pressed "median ×" chip with no contrast must say why
     // (the delivery wait cohort is the open-PR window, often N < 10).
+    // prd/83: the chip is already titled "cohort median ×", so the note is the
+    // reason only — no second "unavailable" restatement.
     const waitBench = data.wait_benchmark;
+    const benchReason = waitBench && waitBench.note
+      // the chip already reads "cohort median ×", so "unavailable" + the reason
+      // is the whole sentence; the API's trailing "— no benchmark shown" is the
+      // same claim twice.
+      ? String(waitBench.note).replace(/\s*—\s*no benchmark shown\s*$/, '')
+      : '';
     const benchNote = !state.benchmark
       ? 'median × hidden'
-      : (waitBench && !waitBench.available && waitBench.note
-        ? `median × unavailable — ${waitBench.note}`
+      : (waitBench && !waitBench.available
+        ? `median × unavailable${benchReason ? ` — ${benchReason}` : ''}`
         : '');
-    // prd/63 F7/F16: stale and unobserved are tiles of *this view*, not the
-    // team's. Scope both, and drop "unobserved" when it describes every row
-    // (the table footnote already states what the flag means).
-    const scopedRows = scopedDeliveryRows(data, deliveryScope());
-    const stale = scopedRows.filter((row) => row.stale).length;
-    const unobserved = scopedRows.filter((row) => row.unobserved).length;
-    const unobservedNote = unobserved && unobserved < scopedRows.length
-      ? ` · ${unobserved} unobserved`
-      : '';
+    // prd/83: the old line restated the stale/unobserved tiles; the tiles are
+    // the counts, and the table footnote defines "unobserved".
     if (aging) {
       // prd/59: the tab's honesty line is its own — the cohort and its n, the
       // band counts from the same rows, and the scope sentence.
       // prd/65 N-05: "the same rows" is literal — the counts, the chase item
       // count and the chip read the payload scoped once by `agingFilter`, so
       // `person:CaOs` cannot say 1 in the badge and 8 in the honesty line.
+      // prd/83: the definition of the chase metric moved to the aging note
+      // (`.aging-meta`), where the ranked list is; the line keeps the counts.
       const a = scopedAgingPayloadNow(sprintKeys) || {};
       const c = a.counts || {};
       setHonesty(
         `${c.open || 0} in flight · ${c.live || 0} live · ${c.over_p85 || 0} past p85` +
-        `${c.no_live_pr ? ` · ${c.no_live_pr} no live PR` : ''}` +
-        `${c.insufficient ? ` · ${c.insufficient} insufficient history` : ''} · ` +
+        `${c.no_live_pr ? ` · ${c.no_live_pr} no live PR` : ''} · ` +
         `${a.kind === 'pr' ? 'PR clock' : 'story clock'} · ` +
-        (filtered ? `filtered to ${scopeSuffix}` : 'whole team') +
-        ` · chase = age − p85, ranked (${(a.feed && a.feed.items || []).length} item${
-          (a.feed && a.feed.items || []).length === 1 ? '' : 's'})`,
+        (filtered ? `filtered to ${scopeSuffix}` : 'whole team'),
       );
       renderDeliveryDetail();
       return;
     }
+    // prd/83: the tiles already show the counts, so the line carries only what
+    // changes *this* view's reading — the sprint lens, the scope, and the one
+    // caveat (a pressed median × with no cohort to compare against).
     setHonesty(
-      `${counts.all} open item${counts.all === 1 ? '' : 's'} in view · ` +
-      `${counts.blocked} blocked · ${counts.oldest} waiting over a week (${weekLabel(data)}) · ` +
-      `${stale} stale${unobservedNote} · ` +
-      `impact = dependents × current wait (≈) · ` +
       (sprintKeys.size ? `sprint ${lensLabel} lens: ${sprintKeys.size} stories · ` : '') +
       (filtered ? `filtered to ${scopeSuffix}` : 'whole team') +
       (benchNote ? ` · ${benchNote}` : ''),
@@ -1795,6 +1814,9 @@ function renderDeliveryPage() {
   // prd/80: a tab/filter/sort repaint is a render too — re-annotate the new
   // anchors (the cache is already in memory, so this is a Map lookup each).
   renderTitles();
+  // prd/83: the "Done in Jira, PR open" definition is panel context and only
+  // this payload carries it, so refresh the panel once the data is here.
+  if (state.delivery) renderContext();
 }
 
 /** prd/59: refetch the aging payload after a control change, then repaint. */
@@ -2011,7 +2033,6 @@ function renderTicketPage() {
         `not a story, so it has no cycle of its own`,
       );
       $('ticket-assumption').textContent =
-        `${data.assumption} · snapshot ${fmtStamp(Date.parse(data.snapshot))} · ` +
         'an epic groups stories; each child story carries its own cycle.';
       return;
     }
@@ -2021,16 +2042,15 @@ function renderTicketPage() {
     // measure; say what the PR side does have instead of "0/8 segments".
     setHonesty(data.story
       ? `${data.pr_count} PR${data.pr_count === 1 ? '' : 's'} joined on ${data.key} · ` +
-        `${data.segments.measured}/${total} segments measured · ` +
-        (data.hours_mode === 'business' ? 'business hours' : 'wall-clock hours') +
-        (missing.length ? ` · missing boundaries: ${missing.join(', ')}` : '')
-      : `no STORY object for ${data.key} in this dataset · ` +
-        `${data.pr_count} PR${data.pr_count === 1 ? '' : 's'} measured from the code · ` +
-        (data.hours_mode === 'business' ? 'business hours' : 'wall-clock hours'),
+        `${data.segments.measured}/${total} segments measured`
+      : `no STORY object for ${data.key} · ` +
+        `${data.pr_count} PR${data.pr_count === 1 ? '' : 's'} measured from the code`,
     );
+    // prd/83: the absent boundaries are a footnote about this page's segments,
+    // not a fifth claim in the one-line disclosure.
     $('ticket-assumption').textContent =
-      `${data.assumption} · snapshot ${fmtStamp(Date.parse(data.snapshot))} · ` +
-      'a segment needs both boundaries; an absent one is named, never estimated.';
+      'a segment needs both boundaries; an absent one is named, never estimated' +
+      (missing.length ? ` — missing here: ${missing.join(', ')}.` : '.');
   } else if (state.ticketError) {
     setHonesty('the store cannot answer for this key');
     $('ticket-assumption').textContent = '';
@@ -2050,15 +2070,14 @@ function renderEpicsPage() {
   const held = (data && data.rows) || [];
   const open = held.filter((row) => !row.closed).length;
   $('epics-assumption').textContent = data
-    ? `${data.assumption} · snapshot ${fmtStamp(Date.parse(data.snapshot))} · `
-      + 'one row per EPIC object; the default order is open points × oldest wait. '
-      + 'An epic whose children name no EPIC object is not in this table.'
+    ? 'one row per EPIC object; the default order is open points × oldest wait. '
+      + 'An epic whose children name no EPIC object is not in this table. '
+      + (data.owner_kind_known
+        ? 'owner = the epic\'s assignee.'
+        : 'This store does not split assignee from reporter, so there is no owner column.')
     : '';
   if (data) {
-    setHonesty(`${data.count || held.length} epics · ${open} still open · `
-      + (data.owner_kind_known
-        ? 'owner = the epic\'s assignee'
-        : 'this store does not split assignee from reporter, so no owner column'));
+    setHonesty(`${data.count || held.length} epics · ${open} still open`);
   }
 }
 
@@ -2116,13 +2135,12 @@ function renderEpicPage() {
       (row) => row.censored && !(row.current && row.current.segment),
     ).length;
     setHonesty(
-      `${rows.length} stories · ${done} done · ${missing} with no measured boundary · `
-      + (data.hours_mode === 'business' ? 'business hours' : 'wall-clock hours'),
+      `${rows.length} stor${rows.length === 1 ? 'y' : 'ies'} · ${done} done · ` +
+      `${missing} with no measured boundary`,
     );
     $('epic-assumption').textContent =
-      `${data.assumption} · snapshot ${fmtStamp(Date.parse(data.snapshot))} · `
-      + 'a segment needs both boundaries; an absent one is a dotted line, never a bar. '
-      + 'The now column prices each row in business hours from its last measured boundary.';
+      'a segment needs both boundaries; an absent one is a dotted line, never a bar. '
+      + 'The now column prices each row from its last measured boundary.';
   } else if (state.epicError) {
     setHonesty('the store cannot answer for this epic');
     $('epic-assumption').textContent = '';
@@ -2312,12 +2330,10 @@ function renderSprintPage() {
     setHonesty(
       `${sprintLabel(sprint)} · ${(data.stories || []).length} member stories · `
       + `${clock.day == null ? 'dates unknown' : `day ${clock.day} of ${clock.days}`} · `
-      + ((data.at_risk || {}).count || 0) + ' at risk · '
-      + (data.hours_mode === 'business' ? 'business hours' : 'wall-clock hours'),
+      + ((data.at_risk || {}).count || 0) + ' at risk',
     );
     $('sprint-assumption').textContent =
-      `${data.assumption} · snapshot ${fmtStamp(Date.parse(data.snapshot))} · `
-      + 'the band is the sprint object\'s own window; a segment needs both '
+      'the band is the sprint object\'s own window; a segment needs both '
       + 'boundaries, and an absent one is a dotted line, never a bar.';
   } else if (state.sprintError) {
     setHonesty('the store cannot answer for this sprint');
@@ -2580,8 +2596,14 @@ function renderBlockingPage() {
   const data = state.blocking;
   blockingMap.setData(data || { nodes: [], edges: [] });
   blockingMap.setLens(state.lens);
+  // prd/83: one short line — the caveat that changes the numbers. The units,
+  // the edge definition and the attribution are session context; the window is
+  // the one view fact left, so it stays.
   $('blocking-assumption').textContent = data
-    ? `${data.assumption} · ${data.window.days} calendar days in view · edge = “X waited on Y” · ${data.attribution}.${data.hours_note ? ` ${data.hours_note}.` : ''} Direction colour is relative to the selected node.`
+    ? `${data.window.days} calendar days in view · ` +
+      (data.level === 'person'
+        ? 'person level charges every concurrent holder, so it exceeds the role total; the Overview headline uses role-level queue wait'
+        : 'role level counts each handover once; the Overview headline uses this basis')
     : '';
   if (data) {
     const totals = data.totals || {};
@@ -2591,16 +2613,10 @@ function renderBlockingPage() {
     const repoFiltered = scoped && state.scope.kind === 'repo';
     setHonesty(
       `${totals.nodes || 0} nodes · ${totals.edges || 0} edges · ` +
-      `${fmtHours(totals.hours || 0)} measured wait in the ${data.window.days} calendar-day window · ` +
-      // prd/63 F20: people and role levels total differently (concurrent
-      // holders are charged to each at person level); the Overview uses the
-      // role-level number. Name the basis instead of showing two "mean"s.
-      (data.level === 'person'
-        ? 'person level charges every concurrent holder, so it exceeds the role total; the Overview headline uses role-level queue wait · '
-        : 'role level counts each handover once; the Overview headline uses this basis · ') +
+      `${fmtHours(totals.hours || 0)} measured wait · ` +
       (repoFiltered
         ? `filtered to the ${repoLabel(state.scope.value)} repo`
-        : (scoped ? 'not filtered by scope — every handover stays visible' : 'whole team')),
+        : (scoped ? 'not filtered by scope' : 'whole team')),
     );
   }
   renderBlockingStats();
@@ -2687,19 +2703,18 @@ function renderQueuePage() {
   const legendHost = $('queue-legend');
   if (legendHost) legendHost.innerHTML = data ? legendMarkup(data) : '';
   // prd/63 F26: one explanatory paragraph, not the same sentence twice. The
-  // diagnosis note already carries the metric/baseline statements.
+  // diagnosis note already carries the metric/baseline statements. prd/83: the
+  // units are session context; the bucket/actor definition is this view's.
   $('queue-assumption').textContent = data
-    ? `${data.assumption} · ${data.bucket_hours} h buckets over ${data.window.days} calendar days. ` +
-      `Little's law: WIP ≈ throughput × wait. ${data.diagnosis_note}.`
+    ? `Little's law: WIP ≈ throughput × wait. ${data.diagnosis_note}. `
+      + 'The chart mean is queue-wait hours by handover — not response time; '
+      + 'the table below is response time (added as reviewer → first answer).'
     : '';
   if (data) {
     const filtered = filteredPages(state.scope).has('queue');
     setHonesty(
       `${streams.length} stream${streams.length === 1 ? '' : 's'} · ` +
       `WIP sampled every ${data.bucket_hours} h over ${data.window.days} calendar days · ` +
-      // prd/63 C11: name this clock. The response table below is a different
-      // metric (added-as-reviewer → first response), never "the constraint".
-      `this table/mean is queue wait (person-hours) — response time is the table below · ` +
       (filtered ? `filtered to ${state.scope.label}` : 'whole team'),
     );
   }
@@ -2740,18 +2755,16 @@ function renderTrendPage() {
   $('trend-assumption').textContent = state.trendError
     ? `the /api/trend request failed — nothing on this page is stale data from a previous metric`
     : (data
-      ? `${data.definition} · ${data.assumption} · snapshot ${fmtStamp(Date.parse(data.as_of))} · ` +
-        `${data.bucket} buckets: the first/last is clipped to the analysis window; ` +
+      ? `${data.definition} · ${data.bucket} buckets: the first/last is clipped to the analysis window; ` +
         'the bucket containing the snapshot is in progress.'
       : '');
   if (data && !state.trendError) {
     const summary = data.summary || {};
     setHonesty(
       `${summary.measured_buckets || 0} of ${summary.buckets || 0} ${data.bucket} buckets measured · ` +
-      `${(summary.in_progress || []).length
+      ((summary.in_progress || []).length
         ? `in progress: ${(summary.in_progress || []).join(', ')}`
-        : 'every bucket is complete'} · ` +
-      `same cohort and calendar as the headline (${data.hours_mode} hours)`,
+        : 'every bucket is complete'),
     );
   }
 }
@@ -2910,14 +2923,13 @@ function renderRulesPage() {
   updatePrSizePanel();
   $('rules-stats').innerHTML = data ? rulesStats(data) : '';
   // Each view owns its disclosure (B7): on this page say what the cohort is,
-  // so "aggregated into 2 h buckets" never describes a rule.
+  // so "aggregated into 2 h buckets" never describes a rule. prd/83: the
+  // thread count and the calendar live elsewhere; the estimate stays.
   setHonesty(data
-    ? `${data.sample.prs} PRs opened in the window are the cohort · ` +
-      `${data.sample.threads} classified threads · impact is an estimate (≈)`
+    ? `${data.sample.prs} PRs opened in the window are the cohort · impact is an estimate (≈)`
     : '');
   $('rules-assumption').textContent = data
-    ? `${data.assumption} · snapshot ${fmtStamp(Date.parse(data.as_of))} · ` +
-      `targets: first review < ${fmtHours(data.targets.first_review_hours)}, ` +
+    ? `targets: first review < ${fmtHours(data.targets.first_review_hours)}, ` +
       `cycle < ${fmtHours(data.targets.cycle_hours)}, ` +
       `${data.targets.max_review_rounds} rounds max · ` +
       `size cap ${data.targets.size_commit_cap} commit${data.targets.size_commit_cap === 1 ? '' : 's'} / ${data.targets.size_line_cap} lines · ` +
@@ -3039,8 +3051,7 @@ function renderPolicyPage() {
       <span class="stat-inline"><b>${data.calibration && data.calibration.prs ? data.calibration.prs.n : 0}</b> PRs calibrated</span>`
     : '';
   setHonesty(data
-    ? `predictions, not measurements — every number is ≈ and the model is ` +
-      `validated against the store's own cycle-time median`
+    ? 'predictions, not measurements — every number is ≈'
     : '');
 }
 
@@ -3087,11 +3098,14 @@ function renderOverviewPage() {
   // prd/63 B7: the header counts come from the same filtered set as the tiles.
   const counts = state.delivery ? overviewCounts(state.delivery, state.scope) : null;
   setHonesty(counts
-    ? `${counts.open} open item${counts.open === 1 ? '' : 's'} · ${counts.blocked} blocked · ` +
+    ? `${counts.open} open · ${counts.blocked} blocked · ` +
       (state.scope.kind === 'all'
         ? 'whole team in the window'
-        : `filtered to ${state.scope.kind} ${state.scope.label} — tiles and rows are the same set`)
+        : `filtered to ${state.scope.kind} ${state.scope.label}`)
     : '');
+  // prd/83: the verdict's pool definition is panel context; refresh once the
+  // payload that carries it is here.
+  if (state.verdict) renderContext();
 }
 
 // ------------------------------------------------------------------ sources
@@ -3281,11 +3295,10 @@ function renderSourcesPage() {
     (state.tenants.length > 1
       ? `<p class="panel-note">${state.tenants.length} datasets on this server${tenant.ok === false ? ' (this one is unreadable)' : ''}. Switch with the tenant pill in the top bar.</p>`
       : '');
-  // B7: provenance is this view's disclosure, not the timeline's.
-  setHonesty(state.meta
-    ? `tenant ${state.meta.tenant || state.tenant || '—'} · ` +
-      `snapshot ${fmtStamp(Date.parse(state.meta.as_of))} · read-only, pseudonymised store`
-    : '');
+  // B7: provenance is this view's disclosure, not the timeline's. prd/83: the
+  // tenant and the snapshot are facts above and in the chip; this line states
+  // the store's contract, which is what the page is for.
+  setHonesty('read-only, pseudonymised store — no raw text is stored');
 }
 
 // ---------------------------------------------------------------- titles (prd/80)
@@ -4367,26 +4380,147 @@ function setDensity(density) {
 }
 
 // ------------------------------------------------------------------- data
+/* prd/83: the chrome says the environment once.
+ *
+ * The meta strip keeps exactly one environment fact — the snapshot's age, as a
+ * chip — because staleness changes the reading ("6 days old" is why a wait
+ * looks long). Everything else that used to sit here (tenant, dataset counts,
+ * dropped PRs, hours mode) moves to the session context panel, which is filled
+ * on every load even while closed: the strings stay in the DOM, and the ⓘ
+ * control is `aria-describedby`-linked to every one of them.
+ */
 function renderProvenance() {
   const meta = state.meta;
   if (!meta) return;
   syncChromeHeight();
-  const capped = state.objectCapped ? ` · objects capped at ${state.objects.length}` : '';
-  $('provenance').textContent =
-    `${meta.tenant ? `${meta.tenant} · ` : ''}` +
-    `Snapshot from ${snapshotAge()}: ${meta.events} events, ${meta.prs} PRs in the dataset, ${meta.commits} commits · ` +
-    `${meta.source || 'unknown source'}, ${meta.prs_dropped} PRs without a ticket key dropped${capped}`;
-  $('nav-count').textContent = `${meta.events} events · ${meta.prs} PRs`;
-  const calendar = meta.calendar || {};
-  const basis = $('timebasis');
-  if (basis) {
-    const business = calendar.hours_mode === 'business';
-    basis.textContent = business ? 'business hours · 1 d = 8 h' : 'wall-clock hours';
-    basis.title = business
-      ? `prd/19: ${calendar.assumption || 'business hours'}` +
-        ` (${calendar.overrides || 0} overrides, ${calendar.vacations || 0} vacations)`
-      : (calendar.error || 'no working-hours calendar configured');
+  const ageMs = snapshotAgeMs();
+  const chip = meta.as_of && ageMs != null
+    ? snapshotChip(meta.as_of, Date.parse(meta.as_of) + ageMs)
+    : snapshotChip(null);
+  const el = $('provenance');
+  el.textContent = chip.text;
+  el.classList.toggle('warn', chip.stale);
+  // An earlier load error removed the link; a real snapshot restores it.
+  el.setAttribute('aria-describedby', 'ctx-snapshot ctx-snapshot-meaning');
+  el.title = chip.stale
+    ? `the store was built at this time; every age and wait on every view is priced to it — more than a day old, so the numbers have moved on`
+    : CONTEXT_TEXT.snapshotMeaning;
+  renderContext();
+}
+
+/* A load error is the one time the snapshot chip is not about a snapshot: say
+ * what failed in the same slot, with no stale tone attached. */
+function provenanceNote(text) {
+  const el = $('provenance');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.remove('warn');
+  el.removeAttribute('aria-describedby');
+}
+
+/** The session context panel's values (prd/83). Closed or open, filled. */
+function renderContext() {
+  const meta = state.meta;
+  const values = meta
+    ? contextValues(meta, { tenant: state.tenant, ageText: snapshotAge() })
+    : {};
+  values['ctx-impact'] = CONTEXT_TEXT.impact;
+  values['ctx-edges'] = CONTEXT_TEXT.edges;
+  values['ctx-aggregation'] = state.page === 'timeline'
+    ? (aggregationLine(state.timelineBucket) || null)
+    : null;
+  // prd/83: the "Done in Jira, PR open" definition is stated on two views
+  // (Delivery and Overview's chase card), so its long form lives here; the
+  // panel's caption keeps the short line.
+  const doneOpen = state.delivery && state.delivery.done_open;
+  values['ctx-done-open'] = (doneOpen && doneOpen.note) || null;
+  // prd/83: the verdict's pool definition (story clock vs PR ball clock) is a
+  // session-level definition the Overview card used to print in full.
+  const verdict = state.verdict;
+  values['ctx-clocks'] = (verdict && (verdict.pool_note || verdict.basis)) || null;
+  // prd/68/prd/83: a capped object list is censoring, not a preference — it
+  // stays stated, in the panel (the old provenance sentence carried it).
+  values['ctx-capped'] = state.objectCapped
+    ? `objects capped at ${state.objects.length} — the lane list is a slice, not the store's full census`
+    : null;
+  for (const id of ['ctx-tenant', 'ctx-snapshot', 'ctx-hours', 'ctx-calendar',
+    'ctx-counts', 'ctx-dropped', 'ctx-store', 'ctx-impact', 'ctx-edges',
+    'ctx-done-open', 'ctx-clocks', 'ctx-capped']) {
+    const node = $(id);
+    if (!node) continue;
+    node.textContent = values[id] == null ? '—' : values[id];
+    const row = $(`ctx-row-${id.replace(/^ctx-/, '')}`);
+    if (row) row.hidden = meta ? values[id] == null : false;
   }
+  renderContextAggregation();
+  // The ⓘ describes itself with the whole context; the capped-objects fact is
+  // only part of that description when this store actually has a cap.
+  const toggle = $('context-toggle');
+  if (toggle) {
+    const described = [
+      'ctx-tenant', 'ctx-snapshot', 'ctx-snapshot-meaning', 'ctx-hours',
+      'ctx-calendar', 'ctx-counts', 'ctx-dropped', 'ctx-store',
+    ];
+    if (state.objectCapped) described.push('ctx-capped');
+    toggle.setAttribute('aria-describedby', described.join(' '));
+  }
+  const link = $('ctx-sources-link');
+  if (link) {
+    link.href = serializeRoute({
+      tenant: state.tenant,
+      view: 'sources',
+      timeframe: state.timeframe,
+      scope: state.scope,
+      theme: state.theme === 'light' ? 'light' : null,
+      titles: state.titlesEnabled ? null : 'off',
+    });
+  }
+}
+
+/* The timeline repaints on every zoom frame: only the one row that changes is
+ * rewritten, never the whole panel. */
+function renderContextAggregation() {
+  const text = state.page === 'timeline' ? aggregationLine(state.timelineBucket) : '';
+  const node = $('ctx-aggregation');
+  if (node) node.textContent = text || '—';
+  const row = $('ctx-row-aggregation');
+  if (row) row.hidden = !text;
+}
+
+/* prd/83 rule 7: the context panel is a control, not a preference. Enter/Space
+ * open it (it is a button), Escape closes it and returns focus, an outside
+ * click closes it, and a reload always starts closed — nothing is stored. */
+function toggleContextPanel(open) {
+  const panel = $('context-panel');
+  const button = $('context-toggle');
+  if (!panel || !button) return;
+  const next = open === undefined ? panel.hidden : Boolean(open);
+  panel.hidden = !next;
+  button.setAttribute('aria-expanded', String(next));
+  if (next) {
+    renderContext();
+    panel.focus();
+  }
+}
+
+function closeContextPanel({ restoreFocus = false } = {}) {
+  const panel = $('context-panel');
+  if (!panel || panel.hidden) return;
+  toggleContextPanel(false);
+  if (restoreFocus) {
+    const button = $('context-toggle');
+    if (button) button.focus();
+  }
+}
+
+/* prd/56 §6: a view states a unit only where its two clocks disagree. The
+ * timeline draws calendar time while its lane totals are business hours; no
+ * other view needs a unit sentence (the session's is in the panel). */
+function setClockMismatch(text) {
+  const el = $('timebasis');
+  if (!el) return;
+  el.textContent = text || '';
+  el.hidden = !text;
 }
 
 /* prd/32: the build identity — the tag + short SHA of the server serving this
@@ -4664,11 +4798,11 @@ async function load({ force = false } = {}) {
     await loadTenants();
   } catch (err) {
     setStatus('offline', 'stale');
-    $('provenance').textContent = err.status === 404
+    provenanceNote(err.status === 404
       // A UI newer than the server it is served by (a long-running process
       // started before tenants existed): say so instead of "404".
       ? 'this server does not know about tenants yet — restart it, then reload'
-      : `could not reach the API: ${err.message}`;
+      : `could not reach the API: ${err.message}`);
     return;
   }
   if (seq !== loadSeq) return;
@@ -4678,7 +4812,7 @@ async function load({ force = false } = {}) {
     // a stale one from the URL or the stored preference.
     syncTitle();
     syncUrl();
-    $('provenance').textContent = 'No datasets — import one into data/<tenant>.duckdb, then reload.';
+    provenanceNote('No datasets — import one into data/<tenant>.duckdb, then reload.');
     setEmpty('No datasets yet.');
     setStatus('no data', 'stale');
     return;
@@ -4692,14 +4826,14 @@ async function load({ force = false } = {}) {
       return;
     }
     if (err.status === 503) {
-      $('provenance').textContent = err.body.error || 'store unavailable';
+      provenanceNote(err.body.error || 'store unavailable');
       setEmpty('No store yet.');
       setStatus('no store', 'stale');
       return;
     }
     if (err.status === 404) {
       // The tenant was deleted (or renamed) between the list and the read.
-      $('provenance').textContent = `dataset ${state.tenant} is gone — pick another dataset`;
+      provenanceNote(`dataset ${state.tenant} is gone — pick another dataset`);
       setEmpty(`No dataset named ${state.tenant}.`);
       setStatus('tenant missing', 'stale');
       state.tenant = null;
@@ -4708,12 +4842,12 @@ async function load({ force = false } = {}) {
       return;
     }
     setStatus('offline', 'stale');
-    $('provenance').textContent = `could not reach the API: ${err.message}`;
+    provenanceNote(`could not reach the API: ${err.message}`);
     return;
   }
   retryCount = 0;
   if (!health.ok) {
-    $('provenance').textContent = health.error || 'store unavailable';
+    provenanceNote(health.error || 'store unavailable');
     setEmpty('No store yet.');
     setStatus('no store', 'stale');
     state.meta = null;
@@ -4727,6 +4861,8 @@ async function load({ force = false } = {}) {
     // run): nothing to refetch, so nothing is refetched.
     state.meta = health;
     state.snapshotAge = null;
+    state.snapshotAgeMs = null;
+  state.snapshotAgeMs = null;
     renderProvenance();
     // prd/65 N-04: this is the path the annotation write's own `/ws` echo
     // takes, so it must not talk over the "recorded …" confirmation.
@@ -4741,6 +4877,7 @@ async function load({ force = false } = {}) {
   setEmpty('');
   state.meta = health;
   state.snapshotAge = null;
+  state.snapshotAgeMs = null;
   state.stamp = stamp;
   const previousView = timeline.captureView();
   try {
@@ -4769,7 +4906,7 @@ async function load({ force = false } = {}) {
       return;
     }
     setStatus('offline', 'stale');
-    $('provenance').textContent = `could not reach the API: ${err.message}`;
+    provenanceNote(`could not reach the API: ${err.message}`);
     return;
   }
 
@@ -5362,6 +5499,12 @@ document.addEventListener('click', async (event) => {
     await yahJump(yahStep.dataset.yah);
     return;
   }
+  // prd/83: the context panel opens from its ⓘ and closes on an outside click.
+  if (event.target.closest('#context-toggle')) {
+    toggleContextPanel();
+    return;
+  }
+  if (!event.target.closest('#context-panel')) closeContextPanel();
   if (event.target.closest('#tenant-button')) {
     toggleTenantMenu();
     return;
@@ -5896,6 +6039,8 @@ document.addEventListener('keydown', async (event) => {
     closeDrawer();
     closeMenu();
     toggleTenantMenu(false);
+    // prd/83: Escape closes the context panel and returns focus to its ⓘ.
+    closeContextPanel({ restoreFocus: true });
     return;
   }
   /* prd/84 §4.2: the Gantt is a focusable grid. ↑/↓ walk the rows, ←/→ walk the

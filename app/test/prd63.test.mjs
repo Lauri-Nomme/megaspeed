@@ -247,7 +247,9 @@ test('prd/63 C11: each constraint surface names its clock', () => {
   assert.match(tables, /queue-wait, not response time/);
   const main = read('main.js');
   assert.match(main, /queue-wait hours/);
-  assert.match(main, /response time is the table below/);
+  // prd/83: the distinction moved from the honesty line to the view's one
+  // footnote (`#queue-assumption`), where the chart and the table meet.
+  assert.match(main, /the table below is response time/);
 });
 
 /* -------------------------------------------------------------- C12 holder */

@@ -206,7 +206,7 @@ test('prd/70 F-04: /api/forecast carries the active timeframe\'s days', () => {
 
 /* ---------------------------------------------------------------- F-08 bar */
 
-test('prd/70 F-08: the status pill names loaded-of-total, not 40000 vs 76213', () => {
+test('prd/83: the status says "live", or a partial load — the tenant is the picker', () => {
   const state = {
     meta: { events: 76213 },
     eventTotal: 76213,
@@ -216,16 +216,20 @@ test('prd/70 F-08: the status pill names loaded-of-total, not 40000 vs 76213', (
   const liveStatusText = compile('liveStatusText', {
     state, isPhone: () => false, fmtCount,
   });
-  assert.equal(liveStatusText(), 'live · 40,000 of 76,213 events loaded · demo-tlla');
-  // loading the full range reconciles to one number, the store's own
+  // a capped load is a real censoring fact; it is the only count the bar keeps
+  assert.equal(liveStatusText(), 'live · 40,000 of 76,213 events loaded');
+  // loading the full range reconciles to one word, not a restated total
   state.events = new Array(76213).fill({});
-  assert.equal(liveStatusText(), 'live · 76,213 events · demo-tlla');
-  // the phone keeps the bare liveness dot (counts live in #provenance)
+  assert.equal(liveStatusText(), 'live');
+  // the tenant never rides the status (prd/83 rule 3)
+  state.events = new Array(40000).fill({});
+  assert.doesNotMatch(liveStatusText(), /demo-tlla/);
+  // the phone keeps the bare liveness dot
   const phone = compile('liveStatusText', { state, isPhone: () => true, fmtCount });
   assert.equal(phone(), 'live');
-  // the provenance line and the status read the same snapshot age helper
-  assert.match(main(), /Snapshot from \$\{snapshotAge\(\)\}/);
-  assert.match(main(), /\(\$\{snapshotAge\(\)\}\)/);
+  // one snapshot age string now travels into the context panel
+  assert.match(read('context.js'), /Snapshot from \$\{age\}/);
+  assert.match(MAIN, /ageText: snapshotAge\(\)/);
 });
 
 /* ------------------------------------------------------------- F-12 dates */

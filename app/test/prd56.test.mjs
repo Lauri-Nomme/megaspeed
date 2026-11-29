@@ -189,19 +189,22 @@ test('"sentinel waited on ready" reads as "PRs waited for merge after approval"'
   assert.doesNotMatch(html, /sentinel<\/span> waited on/);
 });
 
-test('the delivery table defines "unobserved" and "d" inline', () => {
+test('prd/83: the delivery table defines "unobserved" inline, units in the panel', () => {
   const html = deliveryTable({
     rows: [row()],
     counts: { waiting_week_hours: 40 },
   }, 'all');
-  assert.match(html, /“unobserved” means no events since then/);
-  assert.match(html, /1 d = 8 h/);
+  assert.match(html, /“unobserved” means no events since the snapshot/);
+  // the unit line is session context now; the table points at it (prd/83)
+  assert.doesNotMatch(html, /1 d = 8 h/);
+  assert.match(html, /aria-describedby="ctx-impact ctx-hours"/);
 });
 
-test('the timeline says the canvas is calendar time, tables are business hours', () => {
+test('prd/83: the timeline keeps only the clock mismatch, in short form', () => {
   const main = read('main.js');
-  assert.match(main, /canvas spans are calendar time \(wall clock\)/);
-  assert.match(main, /business hours \(1 d = 8 h\)/);
+  assert.match(main, /setClockMismatch\('canvas: calendar time · lane table: business hours'\)/);
+  // the long unit sentence is gone from the chrome (the panel holds it)
+  assert.doesNotMatch(main, /business hours \(1 d = 8 h\)/);
   const timeline = read('timeline.js');
   assert.match(timeline, /calendar time \(wall clock\)/);
 });

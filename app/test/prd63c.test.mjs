@@ -145,21 +145,25 @@ test('F7: the scoped Delivery counts come from the scoped rows', () => {
   const scoped = scopedDeliveryRows(data, scope);
   assert.equal(scoped.length, 1);
   assert.equal(scoped.filter((r) => r.stale).length, 1);
-  // the source builds the honesty line from this set, not from data.counts
+  // prd/83: the tile/honesty counts were noise; the count that stays (the tab
+  // badge) is built from the same scoped rows, not from data.counts.
   const main = read('main.js');
-  assert.match(main, /const scopedRows = scopedDeliveryRows\(data, deliveryScope\(\)\)/);
-  assert.match(main, /\$\{stale\} stale\$\{unobservedNote\}/);
+  assert.match(main, /scopedTabCounts\(data, sprintStoryKeys\(\)\)/);
+  assert.match(main, /rows\.filter\(\(row\) => matchesScopeRow\(row\)/);
   assert.doesNotMatch(main, /data\.counts\.unobserved \|\| 0\} unobserved/);
 });
 
 test('F16: the snapshot age is stated once, and "unobserved" drops when it is all rows', () => {
   const main = read('main.js');
-  // the Delivery assumption line carries the timestamp but not the age
+  // prd/83: the Delivery footnote is the impact caveat; the snapshot stamp is
+  // the one chip in the chrome (and the panel), never the age twice.
   const line = main.slice(main.indexOf("$('delivery-assumption').textContent"));
-  assert.match(line.slice(0, 700), /snapshot \$\{fmtStamp\(Date\.parse\(data\.snapshot\)\)\}/);
-  assert.doesNotMatch(line.slice(0, 700), /snapshotAge\(\)/);
-  // the honesty line suppresses "N unobserved" when N == every scoped row
-  assert.match(main, /unobserved < scopedRows\.length/);
+  assert.doesNotMatch(line.slice(0, 500), /snapshot \$\{fmtStamp/);
+  assert.doesNotMatch(line.slice(0, 500), /snapshotAge\(\)/);
+  assert.match(line.slice(0, 500), /impact\.caveat/);
+  // the snapshot chip is the one age string, and it warns past a day
+  assert.match(main, /snapshotChip\(meta\.as_of, Date\.parse\(meta\.as_of\) \+ ageMs\)/);
+  assert.match(main, /classList\.toggle\('warn', chip\.stale\)/);
 });
 
 /* ---------------------------------------------------- F8/V-A5 trend min-N */

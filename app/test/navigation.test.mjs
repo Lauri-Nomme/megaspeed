@@ -168,7 +168,10 @@ test('prd/38 #18: Sources uses the ingest run figures and one snapshot age', () 
   assert.match(main, /function snapshotAge\(\)/);
   assert.match(main, /meta\.prs_kept/);
   assert.match(main, /meta\.prs_seen/);
-  assert.match(main, /Snapshot from \$\{snapshotAge\(\)\}/);
+  // prd/83: the one age string is still computed once (snapshotAge) and now
+  // travels into the context panel; Sources keeps the absolute stamp beside it.
+  assert.match(main, /ageText: snapshotAge\(\)/);
+  assert.match(read('context.js'), /`Snapshot from \$\{age\}`/);
   assert.match(main, /\$\{fmtStamp\(Date\.parse\(meta\.as_of\)\)\} \(\$\{snapshotAge\(\)\}\)/);
 });
 

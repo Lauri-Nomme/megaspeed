@@ -72,7 +72,8 @@ export function blockingText(data, lensId = 'hours') {
         <th class="num">mean</th>
       </tr></thead><tbody>${edgeRows}</tbody></table>
     </div>
-    <p class="panel-note">Durations are business hours (1 d = 8 h). Edge means “the left side waited on the right side”; person-hours charge every concurrent holder, so they are not the sentinel's response time.</p>
+    <p class="panel-note">person-hours charge every concurrent holder, so they
+      are not the sentinel's response time.</p>
   </details>`;
 }
 

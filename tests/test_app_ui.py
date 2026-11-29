@@ -56,6 +56,29 @@ class AppUiTests(unittest.TestCase):
                 f"{stale!r} is not a segment label (prd/82, concepts.md §5)",
             )
 
+    def test_app_scripts_parse(self):
+        """Every browser module must at least parse.
+
+        main.js is read as *text* by most app tests (it is DOM-wired, not
+        importable), so a stray brace can pass `node --test` and only fail in
+        the browser — exactly what happened during prd/83. `node --check` is the
+        one guard that parses every module without running it.
+        """
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed; app/*.js needs it to parse")
+        for path in sorted((ROOT / "app").glob("*.js")):
+            proc = subprocess.run(
+                [node, "--check", str(path)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(
+                proc.returncode, 0,
+                f"app/{path.name} does not parse:\n{proc.stderr}",
+            )
+
     def test_app_unit_suite(self):
         node = shutil.which("node")
         if not node:

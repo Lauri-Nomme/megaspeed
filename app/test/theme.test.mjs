@@ -337,10 +337,13 @@ test('the page wires the toggle, the boot order and the URL', () => {
 test('the toggle is reachable and sized for a 412px phone', () => {
   const css = read('style.css');
   const phone = css.slice(css.indexOf('@media (max-width: 640px)'));
-  // the first row: hamburger, brand, theme, density, status; context below
+  // the first row: hamburger, brand, theme, density, context, status
   assert.match(phone, /\.theme-toggle \{ order: 3; width: 44px; min-width: 44px;/);
   assert.match(phone, /\.density \{ order: 4; \}/);
-  assert.match(phone, /\.topbar \.status \{ order: 5;/);
+  // prd/83: the context ⓘ is a first-row control beside density
+  assert.match(phone, /\.context \{ order: 5; \}/);
+  assert.match(phone, /\.context-toggle \{ width: 44px; height: 44px;/);
+  assert.match(phone, /\.topbar \.status \{ order: 6;/);
   assert.match(phone, /\.ctx-row \{[^}]*order: 6;/s);
   // a light theme must repaint the phone's grounds too, not just the desktop's
   assert.match(css, /\[data-theme="light"\] \{[^}]*--bg-app: #F3F5F8;/s);

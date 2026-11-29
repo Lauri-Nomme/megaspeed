@@ -116,11 +116,15 @@ export function metaLine(verdict) {
   return `${n} completed stor${n === 1 ? 'y' : 'ies'} · ${open} open PR${open === 1 ? '' : 's'} · ${clock} · as of ${asOf}`;
 }
 
-/** The "which clock and why" line that stops the person/role/response ambiguity. */
-export function clockLine(verdict) {
+/** The "which clock and why" line that stops the person/role/response ambiguity.
+ *
+ * prd/83: the *page* prints the short form (`units: false`) — the units are
+ * session context, stated once in the panel. An export keeps the long form: a
+ * pasted verdict must stand alone. */
+export function clockLine(verdict, { units = true } = {}) {
   if (!verdict) return '';
   const holder = verdict.holders && verdict.holders.clock === 'pr-holder';
-  return 'Station pools are business hours on the story clock (the same segment boundaries ' +
+  return `${units ? 'Station pools are business hours on' : 'Station pools are on'} the story clock (the same segment boundaries ` +
     'the ticket page draws); ' +
     (holder
       ? 'the holder row is the PR ball clock, priced per holder — a different metric that is never added to the pool. '
@@ -476,12 +480,15 @@ export function verdictCard(verdict, { base = '' } = {}) {
         <dt>${esc(row.label)}${row.clock ? ` <span class="mono clock-tag">${esc(row.clock)}</span>` : ''}</dt>
         <dd class="mono num">${esc(row.value)}</dd>
       </div>`).join('')}</dl>` : ''}
-    <p class="verdict-clock" data-verdict-clock>${esc(clockLine(verdict))}</p>
+    <p class="verdict-clock" data-verdict-clock>${esc(clockLine(verdict, { units: false }))}</p>
     ${verdict.available ? ladderMarkup(verdict, { base }) : ''}
     ${nextMarkup(verdict)}
     ${historicalMarkup(verdict)}
-    <p class="panel-note" data-verdict-basis>${esc(verdict.pool_note || '')}${
-      verdict.holders && verdict.holders.available ? ` ${esc(verdict.holder_note || '')}` : ''}</p>
+    <!-- prd/83: the pool definition (a session-context paragraph) lives in the
+         panel; the holder sentence is this card's own and stays. -->
+    <p class="panel-note" data-verdict-basis aria-describedby="ctx-clocks"${
+      verdict.holders && verdict.holders.available ? '' : ' hidden'}>${
+      verdict.holders && verdict.holders.available ? esc(verdict.holder_note || '') : ''}</p>
   </section>`;
 }
 

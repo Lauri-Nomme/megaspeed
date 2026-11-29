@@ -85,6 +85,74 @@
       <button type="button" data-d="M" aria-pressed="true" class="on" title="default">M</button>
       <button type="button" data-d="L" aria-pressed="false" title="roomy">L</button>
     </div>
+    <!-- prd/83: the session context — tenant, snapshot, hours mode, dataset
+         counts, dropped PRs and the store's contract. It is the same on every
+         view, so it is said here once and nowhere else. The button's accessible
+         description is the whole context, so a screen reader reaches every
+         moved string without opening anything. -->
+    <div class="context" id="context">
+      <button type="button" class="context-toggle" id="context-toggle"
+              aria-haspopup="dialog" aria-expanded="false" aria-controls="context-panel"
+              aria-describedby="ctx-tenant ctx-snapshot ctx-snapshot-meaning ctx-hours ctx-calendar ctx-counts ctx-dropped ctx-store"
+              aria-label="session context — tenant, snapshot, units, dataset counts and store contract"
+              title="session context — tenant, snapshot, units, dataset counts and store contract">ⓘ</button>
+      <div class="context-panel" id="context-panel" role="dialog" aria-modal="false"
+           aria-labelledby="context-title" tabindex="-1" hidden>
+        <div class="context-head">
+          <h2 id="context-title">Session context</h2>
+          <span class="muted">the environment every view shares</span>
+        </div>
+        <dl class="context-facts">
+          <div class="context-fact" id="ctx-row-tenant">
+            <dt>tenant</dt><dd id="ctx-tenant" class="mono">—</dd>
+          </div>
+          <div class="context-fact" id="ctx-row-snapshot">
+            <dt>snapshot</dt>
+            <dd><span id="ctx-snapshot">—</span>
+              <span class="context-meaning" id="ctx-snapshot-meaning">the store was built at this
+                time; every age and wait on every view is priced to it</span></dd>
+          </div>
+          <div class="context-fact" id="ctx-row-hours">
+            <dt>units</dt><dd id="ctx-hours">—</dd>
+          </div>
+          <div class="context-fact" id="ctx-row-calendar">
+            <dt>calendar</dt><dd id="ctx-calendar">—</dd>
+          </div>
+          <div class="context-fact" id="ctx-row-counts">
+            <dt>dataset</dt><dd id="ctx-counts">—</dd>
+          </div>
+          <div class="context-fact" id="ctx-row-dropped">
+            <dt>dropped</dt><dd id="ctx-dropped">—</dd>
+          </div>
+          <div class="context-fact" id="ctx-row-store">
+            <dt>store</dt><dd id="ctx-store">—</dd>
+          </div>
+          <div class="context-fact" id="ctx-row-done-open" hidden>
+            <dt>done in Jira</dt><dd id="ctx-done-open">—</dd>
+          </div>
+          <div class="context-fact" id="ctx-row-capped" hidden>
+            <dt>capped</dt><dd id="ctx-capped">—</dd>
+          </div>
+          <div class="context-fact" id="ctx-row-clocks" hidden>
+            <dt>clocks</dt><dd id="ctx-clocks">—</dd>
+          </div>
+          <div class="context-fact" id="ctx-row-aggregation" hidden>
+            <dt>aggregation</dt><dd id="ctx-aggregation">—</dd>
+          </div>
+          <div class="context-fact" id="ctx-row-impact">
+            <dt>impact</dt><dd id="ctx-impact">impact = other OPEN PRs on the same story ticket ×
+              current wait (≈)</dd>
+          </div>
+          <div class="context-fact" id="ctx-row-edges">
+            <dt>edges</dt><dd id="ctx-edges">an edge means “the left side waited on the right
+              side”, attributed to the party the ball was with</dd>
+          </div>
+        </dl>
+        <p class="context-link">
+          <a id="ctx-sources-link" href="?view=sources">Sources — the full provenance</a>
+        </p>
+      </div>
+    </div>
     <span class="status" id="status" role="status">connecting</span>
   </header>
 
@@ -124,7 +192,8 @@
         <button type="button" class="nav-item" data-page="titles">Titles</button>
       </div>
       <div class="nav-foot">
-        <span id="nav-count" class="mono">—</span>
+        <!-- prd/83: the dataset counts moved to the session context panel; the
+             footer is the build identity only (prd/32). -->
         <span class="build mono" id="app-version" hidden
               title="build identity (prd/32): git tag + short SHA"></span>
       </div>
@@ -142,11 +211,12 @@
       <div class="routenotice" id="route-notice" role="status" hidden></div>
 
       <div class="meta" id="meta">
-        <span id="provenance">loading…</span>
-        <span class="dot">·</span>
+        <!-- prd/83: one environment line stays in the chrome — the snapshot
+             age — because staleness changes the reading. The tenant, the hour
+             mode and the counts live in the session context panel (ⓘ). -->
+        <span class="snapshot-chip" id="provenance" aria-describedby="ctx-snapshot ctx-snapshot-meaning">loading…</span>
+        <span class="dot" id="dot-honesty" hidden>·</span>
         <span id="honesty"></span>
-        <span class="dot" id="dot-honesty">·</span>
-        <span class="timebasis" id="timebasis" title="prd/19: business hours when the tenant has a calendar, wall-clock otherwise">wall-clock hours</span>
         <span class="range-meta mono" id="range-meta" hidden></span>
       </div>
 
@@ -158,6 +228,10 @@
             <button type="button" id="zoom-in" title="zoom in (+)">+</button>
             <button type="button" id="fit" title="fit the whole window (Home)">Fit</button>
           </div>
+          <!-- prd/83: the aggregation level is an element fact, so it sits next
+               to zoom (where it changes) instead of in the honesty sentence. -->
+          <span class="chip bucket-chip" id="bucket-chip" hidden
+                aria-describedby="ctx-aggregation"></span>
           <label class="control">lanes
             <select id="lanes" aria-label="swimlane dimension">
               <option value="actor">actors</option>
@@ -178,6 +252,11 @@
         <div class="toolbar sub">
           <span class="legend-label">lifecycle</span>
           <div class="phase-legend" id="phase-legend"></div>
+          <!-- prd/83 rule 4: this is the one view whose clocks disagree (the
+               canvas draws calendar time, the lane table prices business hours).
+               The unit statement sits with the canvas it qualifies, once. -->
+          <span class="timebasis" id="timebasis" hidden
+                title="prd/19/prd/56: the canvas draws calendar time; the lane table prices business hours">business hours</span>
           <span class="grow"></span>
           <span class="hint" id="timeline-hint">drag to pan · wheel to zoom · arrows pan · +/− zoom · Home fits</span>
         </div>
@@ -186,7 +265,8 @@
                this container scrolls a spacer of the list's full height and the
                canvas stays pinned at its top. -->
           <div class="timeline-scroll" id="timeline-scroll">
-            <canvas id="timeline" tabindex="0" role="application" aria-label="event timeline"></canvas>
+            <canvas id="timeline" tabindex="0" role="application" aria-label="event timeline"
+                    aria-describedby="timebasis ctx-hours"></canvas>
             <div class="lane-spacer" id="lane-spacer" aria-hidden="true"></div>
           </div>
           <div class="tip" id="tip" hidden></div>
@@ -297,7 +377,8 @@
           <div class="stats-strip" id="blocking-stats"></div>
         </div>
         <div class="stage blocking-stage" id="blocking-stage">
-          <canvas id="blocking" tabindex="0" role="application" aria-label="blocking map"></canvas>
+          <canvas id="blocking" tabindex="0" role="application" aria-label="blocking map"
+                    aria-describedby="ctx-edges ctx-hours"></canvas>
           <div class="tip" id="blocking-tip" hidden></div>
         </div>
         <div id="blocking-view" class="blocking-view"></div>
@@ -319,10 +400,11 @@
           <span class="hint">WIP = items waiting · completions in grey · click a row to scope</span>
         </div>
         <div class="stage queue-stage" id="queue-stage">
-          <canvas id="queues" tabindex="0" role="application" aria-label="queue WIP over time"></canvas>
+          <canvas id="queues" tabindex="0" role="application" aria-label="queue WIP over time"
+                    aria-describedby="ctx-hours"></canvas>
           <div class="tip" id="queue-tip" hidden></div>
         </div>
-        <div id="queue-response"></div>
+        <div id="queue-response" aria-describedby="ctx-hours"></div>
         <div id="queue-legend"></div>
         <p class="assumption" id="queue-assumption"></p>
       </section>

@@ -489,8 +489,8 @@ export function agingMarkup(payload, {
       ${sourceLine}
     </div>
     ${agingChart(scoped, { phone })}
-    <p class="aging-meta">Ages are business hours on the holder’s calendar; a person on vacation accrues none.
-      Calendar days in brackets.</p>
+    <p class="aging-meta" aria-describedby="ctx-hours">Ages run on the holder’s calendar — a person on vacation accrues none.
+      Calendar days in brackets · chase = age − p85, ranked.</p>
     <p class="aging-censor">An age is a censored duration — the item has not finished yet; compare it with
       finished work, never add it to a cycle-time median.</p>
     ${agingTable(scoped, { base, onlyLive })}

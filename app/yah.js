@@ -37,10 +37,13 @@ export function yahPath({
   const steps = [];
   const sprintParam = view === 'timeline' ? sprint : null;
 
+  // prd/83 rule 3: the tenant is shown once per screen — the picker. This
+  // level is still the dataset's front page (a jump), but it names the level,
+  // not the identity; the picker above says which dataset that is.
   steps.push(step(
     'tenant',
-    tenant || 'no dataset',
-    tenant ? `dataset ${tenant} — its front page` : 'no dataset loaded',
+    tenant ? 'dataset' : 'no dataset',
+    tenant ? 'the dataset’s front page — the picker names it' : 'no dataset loaded',
     // A tenant level is the dataset's front page: a scope is per tenant
     // (prd/12), so it must not ride along into another identity space.
     `/${serializeRoute({ tenant, view: tenant ? 'overview' : null, timeframe })}`,
