@@ -3728,6 +3728,16 @@ a[data-ticket]:focus-visible {
 .epic-table .c-who { width: 86px; }
 .epic-table .c-state { width: 90px; }
 
+/* UI-15 (the 2026-11-29 leftover): titles off means no TITLE column, so the
+ * table has no flexible column to absorb the surplus — `width: 100%` shared it
+ * out over the five content columns (measured 328/259/259/328/246 in a 1420 px
+ * table, ~3× the budget the digits asked for). Shrink-wrap to the budget
+ * instead: 120 + 95 + 95 + 120 + 90 = 520 px, left-aligned, the air outside
+ * the table. With titles on the TITLE column keeps the remainder (the rule's
+ * ≥ 40 % floor), which is why this is scoped to the budget-only shape rather
+ * than changing the table's width for both. */
+.epic-table.epic-table-budget { width: auto; }
+
 /* prd/89 §D1–D3 (UI-1): a key carries its title inline and *clipped*, so the
  * head and the portfolio's extra cell can never widen a column or a table. */
 .epic-head-title {
@@ -3968,6 +3978,16 @@ a[data-ticket]:focus-visible {
  * per mark, so the values are selectable text, not a hover. */
 .view-text { margin-top: 14px; font-size: 12px; }
 .view-text > summary { color: var(--text-secondary); cursor: pointer; }
+/* UI-9 (the 2026-11-29 leftover): Enter/Space on a canvas moves focus to its
+ * twin's summary, so the summary needs the same visible ring as every other
+ * focusable control (a `<summary>` is natively focusable, but the UA ring is
+ * untouchable and can vanish on a themed background). */
+.view-text > summary:focus-visible,
+.blocking-text > summary:focus-visible,
+.blocking-text-part > summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
 .view-text pre { white-space: pre-wrap; font-size: 11.5px; color: var(--text-secondary);
   margin: 6px 0 0; max-height: 320px; overflow: auto; }
 

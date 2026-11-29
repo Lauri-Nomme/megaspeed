@@ -117,6 +117,8 @@ export class QueueChart {
     ctx.fillStyle = color('--canvas-bg');
     ctx.fillRect(0, 0, g.width, g.height);
     this.hits = [];
+    // UI-3/UI-9: the label names the rows drawn and where their values are.
+    this.canvas.setAttribute('aria-label', queueCanvasLabel(this.data, this.streams));
 
     if (!this.streams.length) {
       ctx.fillStyle = C.muted;
@@ -561,6 +563,23 @@ export function responseTable(data, { benchmark = true, scope = null } = {}) {
     <p class="panel-note">${esc((response && response.basis) || '')}. ${
       esc((response && response.sentinel_lag_basis) || '')}.</p>
   </section>`;
+}
+
+/**
+ * UI-3/UI-9 (the 2026-11-29 leftover): what the focusable WIP canvas says.
+ *
+ * The Timeline canvas got the pattern in v0.32.0 — a focusable picture that
+ * answers on hover must name where its values are, and name the keystroke that
+ * goes there. The Queue twin (`wipTextTable`) has one line per stream, so the
+ * label can promise the same numbers the gutter paints.
+ */
+export function queueCanvasLabel(data, streams = []) {
+  const rows = (streams || []).length;
+  const window = data && data.window
+    ? `, ${data.bucket_hours} h buckets over ${data.window.days} calendar days`
+    : '';
+  return `queue WIP over time — ${rows} stream${rows === 1 ? '' : 's'}${window}. `
+    + 'Every value here is in the text view below; press Enter to open it.';
 }
 
 /**

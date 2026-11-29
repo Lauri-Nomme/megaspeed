@@ -156,9 +156,14 @@ test('UI-3: Enter and Space on the canvas open the text twin, and focus it', () 
   assert.ok(at2 > 0, 'no openTimelineText');
   const body = main.slice(at2, main.indexOf('\n}\n', at2));
   assert.match(body, /paintTimelineText\(timelineTextStats\)/);
-  assert.match(body, /details\.open = true/);
-  assert.match(body, /target\.focus\(\)/);
-  assert.match(body, /const summary = details\.querySelector\('summary'\)/);
+  // the twin-opening body is shared with the Queue and Blocking canvases now
+  assert.match(body, /openCanvasText\('timeline-text'\)/);
+  const at3 = main.indexOf('function openCanvasText(hostId)');
+  assert.ok(at3 > 0, 'no openCanvasText');
+  const shared = main.slice(at3, main.indexOf('\n}\n', at3));
+  assert.match(shared, /details\.open = true/);
+  assert.match(shared, /target\.focus\(\)/);
+  assert.match(shared, /const summary = details\.querySelector\('summary'\)/);
   // the debounced painter and the keystroke share one builder, so the text the
   // keyboard opens is the text the chart last drew
   assert.match(main, /function paintTimelineText\(stats\)/);

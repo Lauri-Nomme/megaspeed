@@ -51,11 +51,15 @@ test('F-04: Overview queries its own canonical levels, so toggles cannot move it
       queueLevel,
       blockingLevel,
       scope: { kind: 'all', value: null, label: 'everything' },
+      // UI-1: titles on/off is a display choice, not a level
+      titlesEnabled: true,
+      titles: new Map(),
     };
     const renderOverviewPage = compile('renderOverviewPage', {
       state,
       $: () => ({ set innerHTML(value) { calls.html = value; } }),
       verdictCard: () => '',
+      constraintSentenceMarkup: () => '',
       overviewMarkup: (args) => { calls.markup = args; return ''; },
       overviewCounts: () => null,
       setHonesty: () => {},

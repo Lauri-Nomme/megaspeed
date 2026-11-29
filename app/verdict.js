@@ -467,7 +467,7 @@ export function historicalMarkup(verdict) {
  * the window has completed work but nothing owed now, it says exactly that
  * (prd/67 W-04) and lists the historical tails as history.
  */
-export function verdictCard(verdict, { base = '' } = {}) {
+export function verdictCard(verdict, { base = '', sentence = null } = {}) {
   if (!verdict) {
     return '<section class="panel wide verdict-panel" id="verdict">'
       + '<div class="empty-row">Loading the constraint verdict…</div></section>';
@@ -487,7 +487,8 @@ export function verdictCard(verdict, { base = '' } = {}) {
       <span class="grow"></span>
       <button type="button" class="chip" data-verdict-copy
         title="copy the verdict, the ladder and its lab notes as Markdown">Copy as Markdown</button></div>
-    <p class="verdict-sentence" data-verdict-sentence>${esc(constraintSentence(verdict))}</p>
+    <p class="verdict-sentence" data-verdict-sentence>${
+      sentence == null ? esc(constraintSentence(verdict)) : sentence}</p>
     ${tieNote(verdict) ? `<p class="verdict-tie" data-verdict-tie>${esc(tieNote(verdict))}</p>` : ''}
     <p class="verdict-meta">${esc(metaLine(verdict))}</p>
     ${rows.length ? `<dl class="verdict-pools">${rows.map((row) => `
