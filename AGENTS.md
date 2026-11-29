@@ -17,3 +17,29 @@ Follow these on every task in this repo.
    (titles beside keys, one YAH location bar, values on every visual, toggleable typed sorts, visible
    toggle state, stated-once environment). A PRD for a page cannot override them; cite the rules you
    touch in the dispatch, and add the test each rule names.
+6. **Every implementation subagent works in its own worktree on its own branch.**
+   Two agents must never write the same tree: they overwrite each other's files and the merge is
+   worse than the wait. Spawn one per unit, from the repo, on a distinct branch:
+
+   ```bash
+   git -C /vokk/home/lauri/dev/megaspeed worktree add -b <unit>        ~/.local/share/opencode/worktree/<session>/<unit> main
+   ```
+
+   - The dispatch **states the worktree path and the branch**; the agent works and commits there
+     only. Its tests run from the worktree with the repo's interpreter, e.g.
+     `/vokk/home/lauri/dev/megaspeed/.venv/bin/python -m pytest tests -n 8 --dist loadfile`
+     (a worktree has no `.venv` of its own).
+   - Do **not** create the worktree with the generic worktree tool: it resolves against the session's
+     parent repo, not megaspeed. Use `git -C <repo> worktree add`, as above.
+   - The **orchestrator** merges (`git merge --no-ff <unit>`), resolves conflicts, runs the full
+     suite **after the merge**, then removes the worktree and deletes the branch:
+
+     ```bash
+     git worktree remove ~/.local/share/opencode/worktree/<session>/<unit>
+     git branch -d <unit>
+     ```
+
+   - The live server serves the main tree, so a worktree change is not live until it is merged and
+     the unit restarted. Tags and pushes belong to the orchestrator.
+   - Read-only agents (QA, exploration) may read the main tree, but they must name the commit they
+     measured: a worktree being written next door makes an unqualified reading stale.
