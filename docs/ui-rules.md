@@ -154,6 +154,30 @@ same sentence, which is the specific bug this rule names.
 count); a per-view count of the head card's numbers in `document.body.innerText`
 is 1 (the card) and not 2+.
 
+## UI-14 — A line chart is read with a crosshair, not by hitting dots
+
+A chart whose only readout is a per-point hover target forces the reader to chase
+an 18 px circle, and a keyboard user gets nothing. Financial charting solved it:
+the pointer — or ←/→ — selects an **x**, not a point.
+
+- A vertical rule snaps to the nearest sample anywhere over the **plot rect**.
+- Each series marks its intersection with a coloured circle; a series with no
+  value at that x gets no circle (never interpolate one).
+- One readout lists every series at that x, from the **same formatter** as the
+  per-point `<title>`, so the two cannot disagree.
+- `pointerleave`/`blur` hides it and restores the last-sample marker.
+- Keyboard: focus the plot, ←/→ step a sample, Home/End jump, `aria-live` announces
+  the readout, Esc clears. The `<details>` table stays as the full alternative.
+- Scrubbing must not re-render the chart: move a transform, the circles and the
+  text nodes only.
+
+Implemented once (`app/crosshair.js`, prd/90) and used by every line/step chart.
+
+**Tested by**: `crosshairAt` snapping for every sample (± 20 px), marker count and
+`cy` per series, the readout string equal to the sample's `<title>`, keyboard
+stepping with `aria-live`, and a render counter that does not move while
+scrubbing.
+
 ---
 
 ## How these are enforced

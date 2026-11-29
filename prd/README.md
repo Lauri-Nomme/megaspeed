@@ -144,3 +144,4 @@ Draft. Iterating in committed slices. **No implementation yet.**
 | `87-ticket-dependencies.md` | Ingest ticket dependencies (issue links with a class) (draft) |
 | `88-timeline-sprint-strip.md` | The Timeline sprint strip: windowed, collapsible, with LOD (v0.26.0) |
 | `89-ui-conformance.md` | UI conformance: titles, YAH, hover values, sort, toggle state |
+| `90-crosshair-charts.md` | Line charts are read with a crosshair, not by hitting dots (queued) |
