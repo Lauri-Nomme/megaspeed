@@ -64,11 +64,16 @@ module renders a `← …` backlink.
 No chart, bar, sparkline, burn-up or Gantt segment may show a shape without a
 readable value.
 
-- Hover **and** keyboard focus give a tooltip with the exact numbers and their
-  unit (`scope 61 pts at 27 Nov · done 38 of 61`).
-- The SVG carries `role="img"` plus an `aria-label` per series/row, and a
-  `<details>` text table repeats the values (the "as text" block).
-- A visual with no text alternative is a defect even if the picture is pretty.
+- **SVG charts** (line, burn-up, Gantt) give the values on hover **and** keyboard
+  focus, with the exact numbers and their unit (`scope 61 pts at 27 Nov · done 38
+  of 61`); a line chart additionally offers the crosshair (UI-14).
+- **Canvases** (the timeline, the WIP map, the blocking map) are not required to
+  expose per-datum focus — a raster has no focusable datum. They owe a
+  **one-keystroke text twin** instead: the canvas is focusable, its label names
+  what it draws and says the values are in the text view, and Enter/Space opens
+  the twin and focuses its summary. One line per item.
+- Either way the `<details>` text table repeats the values and an element with no
+  text alternative is a defect even if the picture is pretty.
 
 **Tested by**: node tests that each visual's builder emits a `<title>`/tooltip
 per data point and that the text alternative has one line per point.
@@ -202,6 +207,10 @@ two related numerics into one cell rather than clipping a third of the text.
 Measured on `view=epics` (v0.31.0): three 250 px columns held ≈ 40 px of digits
 each — ~630 px of air — while TITLE, the only long content, was truncated at
 250 px. Every table gets this audit, not just that one.
+
+At a narrower viewport a text cell **may** ellipsize — that is the column doing
+its job, not a violation — provided every ellipsized cell carries its full value
+in `title` (UI-10). The floor is about *budget*, not about never clipping.
 
 **Tested by**: a class → width map in the page's node test, `title`/`aria-label`
 on every numeric header and cell, and a title column ≥ 40 % of the table measured
