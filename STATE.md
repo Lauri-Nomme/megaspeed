@@ -73,6 +73,34 @@ write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
 
+## v0.36.0 — the final-pass findings, and one corrected claim
+
+The final verification (`docs/qa-ui-2026-11-29-final.md`) held **9 of 15** rules
+and found one real data-loss class plus five residues; all are fixed:
+
+- **UI-1 (the worst): Delivery → Aging's "No live PR — close or re-plan" list**
+  rendered 99 hand-built key anchors with **no `data-ticket`, no native title and
+  no inline label** (33 of them cached). It now uses the shared `ticketLink` path:
+  99/99 carry `data-ticket`, **33 titled + 33 inline** (`DEMO-… · title`, prefix
+  stripped), and titles off rebuilds bare.
+- **UI-10:** the Overview *People diagnosis* mean-wait cell clipped 5/8 cells at
+  1600 (`scrollWidth 102` in `88`); the column is now 104 px and **0/8** clip.
+- **UI-8:** two Timeline rows said `stuck on 0 people` beside a `—` holder; they
+  now read **`unassigned` / `no reviewer named`**.
+- **UI-13:** the Aging page stated its "no live PR" population **3×** (chip,
+  honesty, panel head). One statement remains, in the panel that owns it.
+- **UI-10/15 at a real 1280 viewport** (15 page states): 13 cells ellipsize —
+  **0 untitled** — and 0 elements pass the 1280 box; the sprint Gantt's `now`
+  label ended 2 px outside its frame and is clamped inside (`nowLabelX`).
+- **A corrected release claim.** v0.34.0 said "at 1280 every table has zero
+  clipped cells". Measured properly: no table leaves its pane, but **13 cells
+  ellipsize** (each with its full value in `title`). The earlier statement is
+  corrected here rather than left to flatter the release.
+- Two rule amendments (`c2c6e99`) because the standard was wrong, not the code:
+  canvases owe a **one-keystroke text twin** rather than per-datum focus, and an
+  ellipsized cell at a narrow viewport is allowed **with** its `title`.
+- 882 node tests, 1,766 pytest / 426 subtests, 99 scrape.
+
 ## v0.35.0 — the recorded UI leftovers
 
 - **`#ticket/<EPIC>` no longer leaves the wrong URL.** The redirect runs through
