@@ -1978,6 +1978,31 @@ _verdict_cache: dict[tuple, dict] = {}
 VERDICT_CACHE_SIZE = 32
 
 
+def _attach_rule_samples(payload: dict, suggestions) -> dict:
+    """Copy each rung rule's cohort size onto the ladder entry (UI-7).
+
+    A rung rule's title is the Rules page's headline verbatim, and a headline
+    like "The team spends 31% of ticket cycle time in the created → ready
+    segment" carried no `n` anywhere on the Overview. The suggestions the ladder
+    was built from already carry `sample` (139 stories there, 941 review threads
+    for the comment tax), so one number travels instead of a second
+    computation. The client prints it beside a percentage title.
+    """
+    samples = {
+        suggestion.get("id"): suggestion.get("sample")
+        for suggestion in suggestions or ()
+        if isinstance(suggestion, dict) and suggestion.get("sample") is not None
+    }
+    if not samples:
+        return payload
+    for rung in payload.get("ladder") or ():
+        for rule in rung.get("rules") or ():
+            sample = samples.get(rule.get("id"))
+            if sample is not None:
+                rule["n"] = sample
+    return payload
+
+
 @app.get("/api/verdict")
 def verdict(request: Request):
     """The one current constraint, its holders, and the exploit → elevate ladder.
@@ -2046,6 +2071,9 @@ def verdict(request: Request):
                 court, jira, window, insights.get("suggestions") or (),
                 cross_check,
             )
+            # UI-7: every rung rule whose headline is a percentage carries the
+            # cohort that produced it.
+            _attach_rule_samples(payload, insights.get("suggestions") or ())
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
     payload.update({

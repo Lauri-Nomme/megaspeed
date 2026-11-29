@@ -286,9 +286,18 @@ function rungBody(rung, { base = '', holderText = '' } = {}) {
   const items = rung.items || [];
   return `
     <ul class="rung-rules">${rules.length
-      ? rules.map((rule) => `<li><button type="button" class="link rung-rule-link"
+      ? rules.map((rule) => {
+        // UI-7 (2026-11-29 QA §3.7): a percentage headline carries its n. The
+        // cohort travels on the ladder rule (`n`, copied from the suggestion's
+        // own sample by the server); a rule with no percentage needs no badge.
+        const share = /\d\s?%/.test(String(rule.title || ''));
+        const cohort = share && rule.n != null
+          ? `<span class="muted rung-rule-n" title="the cohort behind this headline percentage"> n=${esc(String(rule.n))}</span>`
+          : '';
+        return `<li><button type="button" class="link rung-rule-link"
           data-go="rules" data-anchor="rule-${esc(rule.id)}"
-          title="the full rule, its evidence and its drill-down">${esc(rule.title)} →</button></li>`).join('')
+          title="the full rule, its evidence and its drill-down">${esc(rule.title)}${cohort} →</button></li>`;
+      }).join('')
       : `<li class="muted">no rule on this rung crosses its threshold in this window</li>`}</ul>
     ${items.length ? `<p class="rung-items-note">the longest current waits · PR ball clock</p>
     <ul class="rung-items">${items.map((item) => `<li>

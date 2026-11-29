@@ -22,6 +22,17 @@ export const TABS = [
 ];
 
 /**
+ * UI-12 (2026-11-29 QA §3.10): "nothing blocked" never said what blocked means
+ * or where the state comes from. This is the definition the server's `blocked`
+ * flag encodes (`ballcourt` kinds and blocker comments) — a PR state, not a
+ * Jira status, and not "waiting for a person".
+ */
+export const BLOCKED_DEFINITION =
+  'a requested change, a withdrawn approval, or an open blocker comment on the '
+  + 'PR — set on the PR in the code host, not by a Jira status; waiting for a '
+  + 'review is not blocked';
+
+/**
  * "5 d = 40 h" — the one waiting-week threshold, from the payload (prd/41 B3).
  *
  * concepts.md §1: a working week is 5 d = 40 business hours. Every label that
@@ -210,7 +221,12 @@ export function deliveryTable(data, tab, {
     const suffix = scope ? ` for scope ${esc(scope.label)}` : '';
     const sprintSuffix = sprintLabel ? ` · sprint ${esc(sprintLabel)} lens` : '';
     if (tab === 'blocked') {
-      return `<div class="empty-row">Nothing blocked${suffix}${sprintSuffix} — good. No open item is waiting on a change.</div>`;
+      // UI-12 (2026-11-29 QA §3.10): an empty state names what blocked would
+      // mean and where that setting lives — "No open item is waiting on a
+      // change" implied it without ever saying it.
+      return `<div class="empty-row" data-blocked-definition
+        title="${esc(`blocked = ${BLOCKED_DEFINITION}`)}">Nothing blocked${suffix}${sprintSuffix} — good.
+        Blocked means ${esc(BLOCKED_DEFINITION)}.</div>`;
     }
     return `<div class="empty-row">Nothing in this subset${suffix}${sprintSuffix}. Counts are honest: an empty tab means no item matches.</div>`;
   }
@@ -677,6 +693,21 @@ export function overviewMarkup({ delivery, queues, blocking, queueLevel = 'queue
   const counts = overviewCounts(delivery, scope);
   const scopedWait = scopedWaitHours(delivery, blocking, scope);
   const waitNote = waitBasis(scope);
+  // UI-7 (2026-11-29 QA §3.7): `≈326 d 2 h` travelled alone. The wait is now
+  // accompanied by its clock, its window and its n — all from the same payload
+  // that produced the number (never a second measurement).
+  const waitWindow = blocking && blocking.window && blocking.window.days
+    ? `over ${blocking.window.days} calendar days`
+    : '';
+  const waitN = ((blocking && blocking.edges) || [])
+    .reduce((sum, edge) => sum + (Number(edge.count) || 0), 0);
+  const waitClock = blocking && blocking.hours_mode === 'business'
+    ? 'business hours'
+    : (blocking ? 'wall-clock hours' : '');
+  const waitCompanion = [
+    waitNote, waitClock, waitWindow,
+    waitN ? `${waitN} measured wait${waitN === 1 ? '' : 's'}` : '',
+  ].filter(Boolean).join(' · ');
   const streams = (queues && queues.streams) || [];
   // B17: the API response says which level it answered at; never call people
   // "queues" because another page happened to leave that level selected.
@@ -749,18 +780,18 @@ export function overviewMarkup({ delivery, queues, blocking, queueLevel = 'queue
   return `
     ${chaseCard(delivery, { base, scope })}
     <div class="stats">
-      <div class="stat"><span class="stat-n ${counts.blocked ? 'attention' : ''}">${counts.blocked}</span>
+      <div class="stat" data-kpi="blocked"><span class="stat-n ${counts.blocked ? 'attention' : ''}">${counts.blocked}</span>
         <span class="stat-k">blocked</span>
-        <span class="stat-note">${counts.blocked ? 'waiting on a change, not on a person' : 'nothing blocked'}</span></div>
+        <span class="stat-note" title="${esc(BLOCKED_DEFINITION)}">${counts.blocked ? 'waiting on a change, not on a person' : 'nothing blocked'}</span></div>
       <div class="stat"><span class="stat-n">${counts.oldest_waiting}</span>
         <button type="button" class="stat-k link" data-go="delivery" data-tab="aging"
           title="open the Aging tab: these items' age against the team's own finished work"
           >waiting over a week →</button>
         <span class="stat-note">${weekLabel(delivery)} · of ${counts.open} open item${counts.open === 1 ? '' : 's'}${
           counts.stale ? ` · ${counts.stale} stale` : ''}</span></div>
-      <div class="stat"><span class="stat-n">≈${fmtHours(waitHours).replace(' ', ' ')}</span>
+      <div class="stat" data-kpi="wait"><span class="stat-n">≈${fmtHours(waitHours).replace(' ', ' ')}</span>
         <span class="stat-k">measured wait</span>
-        <span class="stat-note">${esc(waitNote)}</span></div>
+        <span class="stat-note">${esc(waitCompanion)}</span></div>
       <div class="stat"><span class="stat-n">${overloaded.length}</span>
         <span class="stat-k">${esc(overloadedLabel)}</span>
         <span class="stat-note">${slow.length} slow · longest mean wait ${
@@ -769,6 +800,8 @@ export function overviewMarkup({ delivery, queues, blocking, queueLevel = 'queue
             ? `; a flag needs ${queues.outlier_threshold_hours == null ? '> 2×' : `> ${fmtHours(queues.outlier_threshold_hours)}`} vs the ${fmtHours(queues.baseline_mean_wait_hours)} baseline`
             : ''})</span></div>
     </div>
+    <p class="panel-note overview-blocked-definition" data-blocked-definition
+       title="${esc(BLOCKED_DEFINITION)}">blocked = ${esc(BLOCKED_DEFINITION)}</p>
     <div class="overview-grid">
       <section class="panel">
         <div class="panel-head"><h2>Needs attention</h2>

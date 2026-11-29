@@ -168,7 +168,7 @@ export function refinementUnavailable(calibration) {
   return refinementUnavailableReason(calibration) !== null;
 }
 
-export function policyConfigMarkup(scenario, calibration) {
+export function policyConfigMarkup(scenario, calibration, { runBlockedReason = '' } = {}) {
   const current = scenario || defaultScenario();
   const noRefinementReason = refinementUnavailableReason(calibration);
   const noRefinement = noRefinementReason !== null;
@@ -206,9 +206,17 @@ export function policyConfigMarkup(scenario, calibration) {
   }).join('');
   return `<div class="policy-knobs">${rows}</div>
     <div class="policy-actions">
-      <button type="button" class="policy-run" id="policy-run">Run scenario</button>
+      <button type="button" class="policy-run" id="policy-run"${
+        runBlockedReason
+          ? ` disabled aria-disabled="true" aria-describedby="policy-run-why" title="${esc(runBlockedReason)}"`
+          : ''}>Run scenario</button>
       <button type="button" class="chip" id="policy-reset">Reset to baseline</button>
     </div>
+    ${runBlockedReason
+      // UI-12 (2026-11-29 QA §3.10): an enabled primary button that silently
+      // refuses is worse than a disabled one. The reason is text, not a tooltip.
+      ? `<p class="policy-run-why" id="policy-run-why">Run is disabled: ${esc(runBlockedReason)}</p>`
+      : ''}
     <div class="policy-presets"><span class="legend-label">presets</span>${presets}</div>
     <p class="policy-combine" id="policy-combine">Presets <b>add to</b> the current
       scenario, so sentinel + review SLA + a round cap is one run; “Reset to
@@ -498,9 +506,16 @@ export function provenanceLine(data, { units = true } = {}) {
 /** The page body: config, gate, A/B, bottleneck. */
 export function policyMarkup(data, scenario) {
   const gate = validationMarkup(data);
+  // UI-12 (2026-11-29 QA §3.10): while the baseline fails, a scenario result is
+  // withheld anyway, so running one is a no-op. The control is disabled and
+  // says why — the page never offers an action it will not perform.
+  const runBlockedReason = data && data.validation && data.validation.ok === false
+    ? 'the baseline failed validation, so a scenario result would be withheld — '
+      + 'there is nothing to run until the model reproduces this store'
+    : '';
   const config = `<div class="policy-panel policy-config">
       <h2 class="policy-h">Scenario</h2>
-      ${policyConfigMarkup(scenario, data && data.calibration)}
+      ${policyConfigMarkup(scenario, data && data.calibration, { runBlockedReason })}
     </div>`;
   if (!data) {
     return `<div class="policy-wrap">${config}

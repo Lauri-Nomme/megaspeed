@@ -17,12 +17,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { impactCell } from '../tables.js';
+import {
+  BLOCKED_DEFINITION, deliveryTable, impactCell, overviewMarkup,
+} from '../tables.js';
 import { responseTable, wipTextTable } from '../queues.js';
 import { carryInCell, carryInIndex, sprintRisk } from '../sprint.js';
 import { blockingText } from '../graph.js';
 import { timelineMarksText, timelineTextTable } from '../timeline.js';
 import { trendChart } from '../trend.js';
+import { policyMarkup } from '../policy.js';
+import { epicGantt } from '../epic.js';
+import { sprintStrip } from '../sprints.js';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
@@ -221,4 +226,164 @@ test('UI-3: the blocking text view is two blocks, one header per fact', () => {
   const wipHeads = [...wip.matchAll(/<thead><tr>([\s\S]*?)<\/tr><\/thead>/g)][0][1];
   const labels = [...wipHeads.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((h) => h[1]);
   assert.equal(labels.filter((label) => label === 'WIP now').length, 1);
+});
+
+/* ----------------------------------------------------------------- UI-10 -- */
+
+function epicPayload() {
+  return {
+    ok: true,
+    key: 'DEMO-56715',
+    snapshot: '2026-11-22T05:00:00Z',
+    epic: { key: 'DEMO-56715', state: 'open', created: '2026-10-20T09:00:00Z' },
+    stories: [{
+      key: 'DEMO-56701', state: 'open', points: 3, censored: true,
+      created: '2026-10-20T09:00:00Z',
+      boundaries: {
+        created: '2026-10-20T09:00:00Z', ready: '2026-10-22T09:00:00Z',
+        sprint: '2026-10-24T09:00:00Z', started: '2026-10-26T09:00:00Z',
+        pr_open: '2026-10-28T09:00:00Z', first_review: '2026-10-30T09:00:00Z',
+        approval: null, merged: null, done: null,
+      },
+      segments: [{ key: 'created_ready', hours: 16 }],
+      current: { segment: 'pr_open_first_review', since: '2026-10-30T09:00:00Z', hours: 240 },
+      prs: { count: 1, merged: 0, rows: [] },
+    }],
+    sprints: [],
+    segment_medians: {},
+    notes: {},
+  };
+}
+
+test('UI-10: the epic now-cell keeps its full sentence on hover', () => {
+  const html = epicGantt(epicPayload());
+  assert.match(html, /<span class="epic-now-seg" title="PR open → first review for 30 d 0 h">PR open → first review for 30 d 0 h<\/span>/);
+});
+
+test('UI-10: the at-risk note cell carries its full value', async () => {
+  const { atRiskMarkup } = await import('../sprints.js');
+  const html = atRiskMarkup({ at_risk: { available: true, rows: [{
+    key: 'DEMO-58743', reason: 'no-live-pr', label: 'no live PR', points: 3,
+    waiting_hours: 30,
+    detail: { prs: [11069, 11070, 11071, 11072, 11073, 11074, 11075, 11076] },
+  }] } });
+  assert.match(html, /class="c-note"[^>]*title="#11069, #11070/);
+  assert.match(html, />#11069, #11070/);
+});
+
+/* ------------------------------------------------------------------ UI-7 -- */
+
+function overviewPayload(blockingOverrides = {}) {
+  return {
+    delivery: {
+      rows: [{ object_id: 'PR:1', number: 1, repo_short: 'widget', ticket: 'DEMO-1', blocked: false, waiting_hours: 2 }],
+      counts: { open: 1, blocked: 0, waiting_week_hours: 40 },
+      done_open: { available: true, count: 0, rows: [] },
+    },
+    queues: null,
+    blocking: {
+      hours_mode: 'business',
+      window: { days: 90 },
+      totals: { hours: 2610.3, nodes: 3, edges: 4 },
+      edges: [
+        { from: 'author', to: 'review', hours: 100, count: 60 },
+        { from: 'review', to: 'ready', hours: 50, count: 20 },
+      ],
+      ...blockingOverrides,
+    },
+  };
+}
+
+test('UI-7: the measured-wait tile carries a clock, a window and an n', () => {
+  const html = overviewMarkup(overviewPayload());
+  assert.match(html, /data-kpi="wait"/);
+  assert.match(html, /measured wait/);
+  assert.match(html, /business hours/);
+  assert.match(html, /over 90 calendar days/);
+  assert.match(html, /80 measured waits/);
+  // the wording is the graph's own basis, never "response time"
+  assert.match(html, /each handover once/);
+});
+
+test('UI-7: the sprint on-time count names the population it measures', () => {
+  const html = sprintStrip({
+    available: true,
+    sprints: [
+      { sprint_id: 1, sprint_no: 351, state: 'closed', object_id: 'SPRINT:DEMO#1', band_start: '2026-10-01T00:00:00Z', band_end: '2026-10-15T00:00:00Z' },
+      { sprint_id: 2, sprint_no: 352, state: 'closed', band_start: '2026-10-15T00:00:00Z', band_end: '2026-10-29T00:00:00Z' },
+    ],
+    delivery: { measured_sprints: 1, closed_sprints: 2, min_stories: 3, on_time_sprints: 0, target_share: 0.8 },
+    scope: {},
+  });
+  assert.match(html, /0\/1 closed sprints on time/);
+  assert.match(html, /1 of 2 closed sprints clear the 3-story floor/);
+  assert.match(html, /2 sprint ids in the sprint lens: 1 with a SPRINT object, 1 membership-only/);
+});
+
+test('UI-7: a percentage headline on the verdict ladder keeps its n', async () => {
+  const { ladderMarkup } = await import('../verdict.js');
+  const html = ladderMarkup({
+    ladder: [{
+      step: 'exploit', state: 'open',
+      rules: [
+        { id: 'jira-waiting-time', title: 'The team spends 31% of ticket cycle time in the created → ready segment', n: 139 },
+        { id: 'stale-prs', title: '4 stale PRs — 3 open past 1 d 3 h', n: 4 },
+      ],
+      labs: [],
+    }],
+  });
+  // the percentage carries its cohort...
+  assert.match(html, /31% of ticket cycle time[^<]*<span class="muted rung-rule-n"[^>]*> n=139<\/span>/);
+  // ...a count that is not a percentage does not need a badge
+  assert.equal((html.match(/rung-rule-n/g) || []).length, 1);
+});
+
+test('UI-7: the blocking honesty line states the clock of its wait', () => {
+  // the wait is computed in main.js; the guard is that the statement names the
+  // clock the payload reports (UI-7), next to the window in the assumption line.
+  const main = read('main.js');
+  assert.match(main, /measured wait` \+\n\s+\(data\.hours_mode === 'business' \? ' \(business hours\)' : ' \(wall-clock hours\)'\)/);
+  assert.match(main, /data\.window\.days\} calendar days in view/);
+});
+
+/* ----------------------------------------------------------------- UI-12 -- */
+
+test('UI-12: "nothing blocked" defines blocked and where it is set', () => {
+  assert.match(BLOCKED_DEFINITION, /requested change/);
+  assert.match(BLOCKED_DEFINITION, /code host/);
+  assert.match(BLOCKED_DEFINITION, /not by a Jira status/);
+  assert.match(BLOCKED_DEFINITION, /waiting for a review is not blocked/);
+  const overview = overviewMarkup(overviewPayload());
+  assert.match(overview, /data-kpi="blocked"/);
+  assert.match(overview, /data-blocked-definition/);
+  assert.match(overview, /blocked = a requested change/);
+  const empty = deliveryTable({
+    rows: [], counts: { open: 0, blocked: 0 },
+    done_open: { available: true, count: 0, rows: [] },
+  }, 'blocked');
+  assert.match(empty, /Nothing blocked/);
+  assert.match(empty, /Blocked means a requested change/);
+  assert.match(empty, /code host/);
+});
+
+test('UI-12: Run scenario is disabled with its reason while the baseline fails', () => {
+  const failed = policyMarkup({
+    available: true,
+    validation: { ok: false, status: 'failed', predicted_median_hours: 29, historical_median_hours: 5.7, percent_off: 400, tolerance: 0.2 },
+    calibration: {}, baseline: { ok: false, predicted: {} },
+  }, null);
+  const button = failed.match(/<button[^>]*id="policy-run"[^>]*>/)[0];
+  assert.match(button, /disabled/);
+  assert.match(button, /aria-describedby="policy-run-why"/);
+  assert.match(button, /title="the baseline failed validation/);
+  assert.match(failed, /id="policy-run-why"/);
+  assert.match(failed, /Run is disabled: the baseline failed validation/);
+  // a validated baseline leaves the button live
+  const ok = policyMarkup({
+    available: true,
+    validation: { ok: true, status: 'validated', predicted_median_hours: 6, historical_median_hours: 5.7, percent_off: 5, tolerance: 0.2 },
+    calibration: {}, baseline: { ok: true, predicted: { spread: {} } },
+  }, null);
+  assert.doesNotMatch(ok.match(/<button[^>]*id="policy-run"[^>]*>/)[0], /disabled/);
+  assert.doesNotMatch(ok, /policy-run-why/);
 });

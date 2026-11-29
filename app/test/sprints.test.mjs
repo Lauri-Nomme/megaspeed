@@ -115,7 +115,9 @@ test('the strip is one dense row per sprint with its own scope', () => {
   assert.match(html, /sprint-row open/);
   assert.match(html, /plan 2026-11-27/);
   // prd/37: the strip states the on-time verdict of the closed sprints
-  assert.match(html, /0\/2 sprints on time/);
+  // UI-7 (2026-11-29 QA §3.7): the population is spelled out in the label now.
+  assert.match(html, /0\/2 closed sprints on time/);
+  assert.match(html, /title="[^"]*closed sprints clear the 3-story floor/);
 });
 
 test('the sprint lens marks the selected sprint and offers a clear', () => {

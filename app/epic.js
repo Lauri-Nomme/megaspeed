@@ -324,9 +324,12 @@ export function epicGantt(payload, {
       : '<span class="epic-now-dot" aria-hidden="true"></span>';
     const sprint = row.active_sprint
       ? '<span class="pill waiting" title="in an active sprint">sprint</span>' : '';
+    const phrase = nowPhrase(row);
     return `<div class="epic-now-row${row.censored ? '' : ' done'}" data-key="${esc(row.key)}"`
       + ` title="${esc(geo.aria || '')}" style="height:${GANTT_ROW_HEIGHT}px">`
-      + `<span class="epic-now-seg">${esc(nowPhrase(row))}</span>${sprint}`
+      // UI-10 (2026-11-29 QA §3.7): the now-cell clips its own sentence with
+      // `overflow: hidden`; the full phrase travels as the cell's `title`.
+      + `<span class="epic-now-seg" title="${esc(phrase)}">${esc(phrase)}</span>${sprint}`
       + `<span class="epic-now-who">${who}</span>${risk}</div>`;
   }).join('');
   const head = `<div class="epic-now-head" style="height:${GANTT_TOP}px">`

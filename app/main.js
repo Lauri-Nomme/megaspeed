@@ -2676,9 +2676,13 @@ function renderBlockingPage() {
     // prd/49: a repo scope is answered by the API, so this graph really is
     // filtered; a person/role scope is not (a handover is never one person's).
     const repoFiltered = scoped && state.scope.kind === 'repo';
+    // UI-7 (2026-11-29 QA §3.7): `720 d 5 h measured wait` gave no clock; the
+    // wait is business hours when the store has a calendar. The window stays in
+    // the assumption line above it (one statement, not two).
     setHonesty(
       `${totals.nodes || 0} nodes · ${totals.edges || 0} edges · ` +
-      `${fmtHours(totals.hours || 0)} measured wait · ` +
+      `${fmtHours(totals.hours || 0)} measured wait` +
+      (data.hours_mode === 'business' ? ' (business hours)' : ' (wall-clock hours)') + ' · ' +
       (repoFiltered
         ? `filtered to the ${repoLabel(state.scope.value)} repo`
         : (scoped ? 'not filtered by scope' : 'whole team')),
@@ -3209,7 +3213,12 @@ function layerFacts(meta) {
     facts.push(['PR layer', 'not in this dataset']);
   }
   for (const key of ['stories', 'epics', 'sprints']) {
-    if (meta[key] != null) facts.push([key, String(meta[key])]);
+    if (meta[key] != null) {
+      // UI-7 (2026-11-29 QA §3.7): `sprints 106` beside the Timeline's 134
+      // sprint ids had no unit. This is the store's own object count; ids that
+      // only a membership names are not SPRINT objects.
+      facts.push([key, key === 'sprints' ? `${meta[key]} SPRINT objects` : String(meta[key])]);
+    }
   }
   return facts;
 }

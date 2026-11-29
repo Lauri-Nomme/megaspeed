@@ -253,7 +253,7 @@ export function atRiskMarkup(data, { base = '' } = {}) {
       }" title="${esc(RISK_LABELS[row.reason] || '')}">${esc(riskReasonText(row))}</span></td>
       <td class="c-who" data-label="who owes">${esc(who.join(' + ') || '—')}</td>
       <td class="c-dur num" data-label="waiting">${esc(fmtHours(row.waiting_hours))}</td>
-      <td class="c-note" data-label="note">${esc(riskDetailText(row))}</td>
+      <td class="c-note" data-label="note" title="${esc(riskDetailText(row))}">${esc(riskDetailText(row))}</td>
     </tr>`;
   }).join('');
   return `<section class="panel wide at-risk-panel" id="sprint-at-risk">
@@ -713,9 +713,28 @@ export function sprintStrip(data, { base = '', focus = null, forecast = null,
   const open = explicit == null ? listed.length <= SPRINT_STRIP_COLLAPSE_ROWS : explicit;
 
   const delivery = data.delivery || {};
+  // UI-7 (2026-11-29 QA §3.7): `0/98 sprints on time` travelled beside 134 (the
+  // ids in the sprint lens) and 106 (the SPRINT objects the store holds) with
+  // no reconciliation. One number, one population, and the tooltip says what
+  // each count describes.
+  const idCount = Array.isArray(data.sprints) ? data.sprints.length : 0;
+  const objectCount = Array.isArray(data.sprints)
+    ? data.sprints.filter((sprint) => sprint && sprint.object_id).length
+    : 0;
+  const floor = delivery.min_stories ?? 3;
+  const onTimeTitle = [
+    'done by end ÷ committed, per closed sprint',
+    delivery.measured_sprints
+      ? `${delivery.measured_sprints} of ${delivery.closed_sprints ?? delivery.measured_sprints} closed sprints clear the ${floor}-story floor`
+      : '',
+    idCount
+      ? `${idCount} sprint ids in the sprint lens: ${objectCount} with a SPRINT object, ${idCount - objectCount} membership-only`
+      : '',
+    `target ${Math.round((delivery.target_share || 0) * 100)} %`,
+  ].filter(Boolean).join(' · ');
   const onTime = delivery.measured_sprints
-    ? `<span class="sprint-ontime" title="done by end ÷ committed, per closed sprint; target ${Math.round((delivery.target_share || 0) * 100)} %">${
-      delivery.on_time_sprints || 0}/${delivery.measured_sprints} sprints on time</span>`
+    ? `<span class="sprint-ontime" title="${esc(onTimeTitle)}">${
+      delivery.on_time_sprints || 0}/${delivery.measured_sprints} closed sprints on time</span>`
     : '';
   return `${card}<div class="sprint-strip" role="group" aria-label="sprints"
       data-strip-from="${span.from == null ? '' : span.from}"

@@ -1072,6 +1072,30 @@ class VerdictEndpointTests(unittest.TestCase):
         self.assertEqual(reply.status, 400, reply.text)
         self.assertIn("level", reply.json()["error"])
 
+    def test_every_percentage_rule_carries_its_cohort(self):
+        """UI-7: a headline like "The team spends 31% …" never travels alone.
+
+        The ladder's rule titles are the Rules page's headlines verbatim; the
+        suggestion each came from already carries `sample`, so the endpoint
+        copies it as `n` instead of computing a second cohort.
+        """
+        payload = {"ladder": [{"step": "exploit", "rules": [
+            {"id": "jira-waiting-time",
+             "title": "The team spends 31% of ticket cycle time in the created → ready segment"},
+            {"id": "stale-prs", "title": "4 stale PRs — 3 open past 1 d 3 h"},
+        ]}]}
+        app_module._attach_rule_samples(payload, [
+            {"id": "jira-waiting-time", "sample": 139},
+            {"id": "stale-prs"},
+        ])
+        rules = payload["ladder"][0]["rules"]
+        self.assertEqual(rules[0]["n"], 139)
+        self.assertNotIn("n", rules[1], "a rule without a sample gets no invented cohort")
+        # no suggestions at all is a no-op, never a crash
+        self.assertEqual(
+            app_module._attach_rule_samples({"ladder": []}, None), {"ladder": []},
+        )
+
     def test_the_second_request_is_cached_and_the_lab_runs_once(self):
         # a fresh (store, window) so the assertion measures this test's calls
         with app_module._verdict_lock:

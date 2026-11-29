@@ -197,7 +197,9 @@ test('prd/68 F-13: a Jira-only Sources page states its layers, not a PR layer it
     ['PR layer', 'not in this dataset'],
     ['stories', '2320'],
     ['epics', '71'],
-    ['sprints', '106'],
+    // UI-7 (2026-11-29 QA §3.7): the unit is stated — the Timeline's 134 ids
+    // include 28 membership-only ids that are not SPRINT objects.
+    ['sprints', '106 SPRINT objects'],
   ]);
   const note = sourcesRunNote(jira);
   assert.match(note, /1 ingest run from jira-cloud built this dataset/);
