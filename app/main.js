@@ -85,7 +85,7 @@ import {
 import {
   SPRINT_GROUPS, SPRINT_UNITS, sprintMarkup, sprintRailChips, sprintText,
 } from '/sprint.js';
-import { GANTT_ROW_HEIGHT, GANTT_SVG_ROWS } from '/gantt.js';
+import { GANTT_ROW_HEIGHT, GANTT_SVG_ROWS, GANTT_WIDTH } from '/gantt.js';
 import { createHistory, planSync, routeKey } from '/history.js';
 import { collapseYah, yahPath } from '/yah.js';
 import {
@@ -558,31 +558,60 @@ function syncRangeMeta() {
  */
 let timelineTextTimer = 0;
 let timelineTextSignature = '';
+let timelineTextStats = null;
+
+/** Paint the twin from the last frame's stats. Returns whether it painted. */
+function paintTimelineText(stats) {
+  const host = $('timeline-text');
+  if (!host || !stats) return false;
+  const view = timeline.view;
+  const signature = [
+    Math.round(view.start), Math.round(view.end), stats.lanes, stats.visible,
+    timeline.sprintFocus == null ? '' : timeline.sprintFocus,
+    timeline.sprints.length, timeline.prs.length,
+  ].join('|');
+  if (signature === timelineTextSignature) return true;
+  timelineTextSignature = signature;
+  const wasOpen = Boolean(host.querySelector('details[open]'));
+  host.innerHTML = timelineTextTable({
+    sprints: timeline.sprints,
+    prs: timeline.prs,
+    view,
+    now: timeline.now,
+    lanes: stats.lanes,
+    events: stats.visible,
+  });
+  const details = host.querySelector('details');
+  if (wasOpen && details) details.open = true;
+  return true;
+}
+
 function scheduleTimelineText(stats) {
+  timelineTextStats = stats;
   clearTimeout(timelineTextTimer);
-  timelineTextTimer = setTimeout(() => {
-    const host = $('timeline-text');
-    if (!host) return;
-    const view = timeline.view;
-    const signature = [
-      Math.round(view.start), Math.round(view.end), stats.lanes, stats.visible,
-      timeline.sprintFocus == null ? '' : timeline.sprintFocus,
-      timeline.sprints.length, timeline.prs.length,
-    ].join('|');
-    if (signature === timelineTextSignature) return;
-    timelineTextSignature = signature;
-    const wasOpen = Boolean(host.querySelector('details[open]'));
-    host.innerHTML = timelineTextTable({
-      sprints: timeline.sprints,
-      prs: timeline.prs,
-      view,
-      now: timeline.now,
-      lanes: stats.lanes,
-      events: stats.visible,
-    });
-    const details = host.querySelector('details');
-    if (wasOpen && details) details.open = true;
-  }, 250);
+  timelineTextTimer = setTimeout(() => paintTimelineText(stats), 250);
+}
+
+/**
+ * UI-3/UI-9 (2026-11-29 QA F24): the canvas answers on hover, so the keyboard
+ * path is the text twin — and it is now one keystroke. Enter/Space on the
+ * focused canvas opens the `<details>` and moves focus to its summary, which is
+ * where the values are. The canvas keeps `tabindex="0"`: ←/→ pan, +/− zoom.
+ */
+function openTimelineText() {
+  // The twin is built on a short debounce after the last frame; a keystroke
+  // that lands first builds it from the same stats the frame handed over.
+  paintTimelineText(timelineTextStats);
+  const host = $('timeline-text');
+  const details = host && host.querySelector('details');
+  if (!details) return;
+  details.open = true;
+  const summary = details.querySelector('summary');
+  const target = summary || details;
+  if (typeof target.scrollIntoView === 'function') {
+    target.scrollIntoView({ block: 'nearest' });
+  }
+  if (typeof target.focus === 'function') target.focus();
 }
 
 function noteTimelineView(stats) {
@@ -2151,6 +2180,43 @@ function renderEpicsPage() {
   paintTitles();
 }
 
+/** UI-10: the Gantt's now column, from `.epic-gantt-body`'s grid (232 px). */
+const EPIC_NOW_WIDTH = 232;
+
+/** Redraw the open Gantt when the window width changed the frame it draws at. */
+function refitGantt() {
+  if (state.page !== 'epic' && state.page !== 'sprint') return;
+  const svg = document.querySelector('#main .gantt');
+  if (!svg) return;
+  const target = ganttFrameWidth(state.page === 'epic' ? EPIC_NOW_WIDTH : 0);
+  if (!target || Number(svg.getAttribute('width')) === target) return;
+  if (state.page === 'epic') renderEpicPage();
+  else renderSprintPage();
+}
+
+/** Width of the main column, the box every Gantt pane spans. */
+function mainPaneWidth(offset = 0) {
+  const main = $('main');
+  const width = main ? main.clientWidth : 0;
+  const pane = width - offset;
+  return pane > 320 ? Math.floor(pane) : 0;
+}
+
+/**
+ * The frame width a Gantt should draw at (UI-10).
+ *
+ * The charts were drawn at a fixed 1120 px frame: 20 px too wide for the 1100 px
+ * pane at 1280, and the pane had to scroll a chart that was almost all there.
+ * The pane is measurable (`#main` is the flex column both panes span), so the
+ * frame follows it — never wider than the pane, and never wider than the frame
+ * the chart was designed at.
+ */
+function ganttFrameWidth(nowColumn = 0) {
+  const pane = mainPaneWidth(nowColumn);
+  if (!pane) return null;
+  return Math.min(GANTT_WIDTH, pane);
+}
+
 /* The epic page. `epicMarkup` builds the whole body from the one payload; this
  * function only owns the loading/error state, the virtualised Gantt window and
  * the honesty line. */
@@ -2173,6 +2239,8 @@ function renderEpicPage() {
         expanded: state.epicExpanded,
         from: state.epicWindow.from,
         to: state.epicWindow.to,
+        // UI-10: the plot pane is the main column minus the now column.
+        width: ganttFrameWidth(EPIC_NOW_WIDTH),
         // prd/89 §D1–D2: row labels and the head carry the title.
         titles: state.titlesEnabled ? state.titles : null,
       })
@@ -2368,6 +2436,8 @@ function renderSprintPage() {
         query: state.sprintQuery,
         from: state.sprintGanttWindow.from,
         to: state.sprintGanttWindow.to,
+        // UI-10: the sprint Gantt pane is the whole main column.
+        width: ganttFrameWidth(),
         // prd/89 §D1: the sprint Gantt's row labels carry the title too.
         titles: state.titlesEnabled ? state.titles : null,
       })
@@ -6230,6 +6300,16 @@ document.addEventListener('keydown', async (event) => {
       return;
     }
   }
+  /* UI-3/UI-9 (2026-11-29 QA F24): the timeline canvas is focusable and its
+   * label says the values are in the text view, so the keystroke a keyboard
+   * user tries must reach them. Enter/Space opens the twin; the arrows and
+   * +/− keep panning and zooming the picture. */
+  if (event.target && event.target.id === 'timeline'
+    && (event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault();
+    openTimelineText();
+    return;
+  }
   // prd/84: a portfolio row opens its epic on Enter, like any other row.
   const epicRow = event.target.closest && event.target.closest('tr[data-epic]');
   if (epicRow && (event.key === 'Enter' || event.key === ' ')) {
@@ -6620,6 +6700,8 @@ window.addEventListener('resize', () => {
   renderHints();
   renderYah();
   syncRangeMeta();
+  // UI-10: the Gantt's frame follows the pane, so a resized window redraws it.
+  refitGantt();
 });
 buildLensButtons();
 // prd/48: the URL the page opened with is step 0 of the in-app history. Boot

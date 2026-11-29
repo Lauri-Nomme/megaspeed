@@ -672,7 +672,9 @@ export function sprintGanttRows(payload, { showDone = false } = {}) {
 }
 
 /** The geometry: `ganttGeometry` with the sprint-day axis (prd/84's option). */
-export function sprintGanttGeometry(payload, { showDone = false, titles = null } = {}) {
+export function sprintGanttGeometry(payload, {
+  showDone = false, titles = null, width = null,
+} = {}) {
   const win = sprintWindow(payload);
   const rows = sprintGanttRows(payload, { showDone });
   const start = win ? win.from : null;
@@ -691,6 +693,8 @@ export function sprintGanttGeometry(payload, { showDone = false, titles = null }
     now: payload && payload.snapshot,
     medians: (payload && payload.segment_medians) || {},
     titles,
+    // UI-10: the frame follows the pane main.js measured; 1120 otherwise.
+    ...(width ? { width } : {}),
     axis: {
       step: 'day',
       ticks,
@@ -705,7 +709,7 @@ export function sprintGanttGeometry(payload, { showDone = false, titles = null }
 
 /** The Gantt block: the SVG, the "show done" toggle and the row count. */
 export function sprintGantt(payload, {
-  showDone = false, from = 0, to = null, titles = null,
+  showDone = false, from = 0, to = null, titles = null, width = null,
 } = {}) {
   const win = sprintWindow(payload);
   if (!win) {
@@ -714,7 +718,7 @@ export function sprintGantt(payload, {
       + `<p class="empty-row">this sprint has no window in the store, so there is no `
       + `axis to clip the rows to</p></section>`;
   }
-  const geometry = sprintGanttGeometry(payload, { showDone, titles });
+  const geometry = sprintGanttGeometry(payload, { showDone, titles, width });
   const slice = ganttWindow(geometry, { from, to });
   const svg = ganttMarkup(geometry, {
     from: slice.from, to: slice.to,
@@ -1163,7 +1167,7 @@ export function sprintDetails(payload, { unit = 'stories', showDone = false } = 
  */
 export function sprintMarkup(payload, {
   base = '', unit = 'stories', groupBy = 'segment', showDone = false,
-  query = '', from = 0, to = null, titles = null,
+  query = '', from = 0, to = null, titles = null, width = null,
 } = {}) {
   if (!payload) return '<p class="empty-row">Loading the sprint…</p>';
   // UI-1: the one shared prefix over every key this page labels, so the baked
@@ -1179,7 +1183,7 @@ export function sprintMarkup(payload, {
   return `${sprintHead(payload)}
     ${sprintBurnup(payload, { unit })}
     ${sprintScopeStrip(payload)}
-    ${sprintGantt(payload, { showDone, from, to, titles })}
+    ${sprintGantt(payload, { showDone, from, to, titles, width })}
     ${sprintRisk(payload, { base, groupBy, titles, prefix })}
     ${sprintCarry(payload, { base, titles, prefix })}
     ${sprintHistory(payload, { query })}

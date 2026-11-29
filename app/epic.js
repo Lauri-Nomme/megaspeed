@@ -287,6 +287,7 @@ export function epicWindow(payload, zoom = 'epic') {
  */
 export function epicGantt(payload, {
   order = 'now', zoom = 'epic', window = null, from = 0, to = null, titles = null,
+  width = null,
 } = {}) {
   const rows = orderRows((payload && payload.stories) || [], order);
   const geometry = ganttGeometry({
@@ -300,6 +301,8 @@ export function epicGantt(payload, {
       end: (payload && payload.epic && payload.epic.target_end) || null,
     },
     medians: (payload && payload.segment_medians) || {},
+    // UI-10: the frame follows the pane main.js measured; 1120 otherwise.
+    ...(width ? { width } : {}),
   });
   const slice = ganttWindow(geometry, { from, to });
   const visible = geometry.rows.slice(slice.from, slice.to);
@@ -864,6 +867,7 @@ export function epicText(payload, { order = 'now', zoom = 'epic' } = {}) {
 export function epicMarkup(payload, {
   base = '', order = 'now', zoom = 'epic', burnup = 'stories',
   from = 0, to = null, expanded = null, sizeCap = EPIC_SIZE_CAP, titles = null,
+  width = null,
 } = {}) {
   if (!payload) return '<p class="empty-row">Loading the epic…</p>';
   // UI-1: one shared prefix over every key this page labels, so the baked
@@ -876,7 +880,7 @@ export function epicMarkup(payload, {
   return `${epicHead(payload, { titles })}
     ${epicKpis(payload)}
     ${epicToolbar({ order, zoom })}
-    ${epicGantt(payload, { order, zoom, from, to, titles })}
+    ${epicGantt(payload, { order, zoom, from, to, titles, width })}
     ${expanded ? epicExpanded(payload, expanded, { base, titles, prefix }) : ''}
     ${epicDecomposition(payload)}
     ${epicBurnup(payload, { mode: burnup })}

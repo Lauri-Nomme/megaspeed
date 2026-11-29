@@ -265,7 +265,8 @@
                this container scrolls a spacer of the list's full height and the
                canvas stays pinned at its top. -->
           <div class="timeline-scroll" id="timeline-scroll">
-            <canvas id="timeline" tabindex="0" role="application" aria-label="event timeline"
+            <canvas id="timeline" tabindex="0" role="application"
+                    aria-label="event timeline — the values are in the text view below; press Enter to open it"
                     aria-describedby="timebasis ctx-hours"></canvas>
             <div class="lane-spacer" id="lane-spacer" aria-hidden="true"></div>
           </div>
@@ -276,7 +277,9 @@
           </div>
         </div>
         <!-- UI-3 (2026-11-29 QA §3.6): the canvas answers only on hover; this
-             closed block repeats every band and PR bar as text. -->
+             closed block repeats every band and PR bar as text. UI-3/UI-9
+             (2026-11-29 QA F24): Enter/Space on the focused canvas opens it, so
+             the keyboard path is one keystroke, not a hunt below the fold. -->
         <div id="timeline-text"></div>
         <!-- prd/63 F24: the canvas is the page's answer, so it sits above the
              sprint strip / at-risk list / carry-over prose. prd/26 P6: the

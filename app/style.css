@@ -1439,6 +1439,15 @@ button:focus-visible, select:focus-visible, canvas:focus-visible, tr:focus-visib
 .panel .table .c-who { width: 170px; }
 .panel .table .c-dur { width: 110px; }
 .panel .table tr:first-child td { padding-top: 2px; }
+/* UI-10/UI-15 (2026-11-29 QA F20): the People-diagnosis panel is one grid third
+   — 367 px at 1280, **281 px at 1024**. Its three declared columns (170 + 150 +
+   110 = 430) made the table wider than the panel, and `overflow: hidden` on
+   `.panel` cut the mean-wait column with no scroller. The id and the number are
+   content-sized (≤ 10 ch + padding); the diagnosis text takes the remainder,
+   which is ≥ 40 % of the panel at 1024. Every value stays reachable. */
+.panel .table.diagnosis .c-who { width: 72px; }
+.panel .table.diagnosis .c-dur { width: 88px; }
+.panel .table.diagnosis .c-state { width: auto; }
 
 /* prd/46 §6: the delivery split must scroll, not paint over its inspector,
    and the TICKET / PR cell must not collapse to "…". The table keeps a usable
@@ -3574,7 +3583,8 @@ a[data-ticket]:focus-visible {
 .epic-gantt-body { display: grid; grid-template-columns: minmax(0, 1fr) 232px;
   align-items: start; }
 .epic-plot { min-width: 0; overflow-x: auto; }
-.epic-plot svg.gantt { display: block; }
+/* UI-10: same contract as the sprint Gantt — frame follows the pane. */
+.epic-plot svg.gantt { display: block; max-width: 100%; height: auto; }
 .epic-now { min-width: 0; border-left: 1px solid var(--border-hairline); }
 .epic-now-row {
   display: flex; align-items: center; gap: 6px; padding: 0 6px;
@@ -3785,7 +3795,10 @@ a[data-ticket]:focus-visible {
 .sprint-flat { font-size: 12px; color: var(--text-secondary); margin: 4px 0; }
 
 .sprint-gantt { overflow-x: auto; }
-.sprint-gantt svg.gantt { display: block; }
+/* UI-10: the chart's frame is the pane (the renderer passes the measured
+   width); this is the belt-and-braces for a pane narrower than the frame —
+   the SVG's viewBox scales it in, so the card never exceeds its pane. */
+.sprint-gantt svg.gantt { display: block; max-width: 100%; height: auto; }
 .gantt-lead-in { fill: var(--text-tertiary); opacity: 0.55; }
 .gantt-future { opacity: 0.55; }
 .gantt-done-tick { fill: var(--healthy); }

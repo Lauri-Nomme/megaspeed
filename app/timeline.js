@@ -1751,7 +1751,10 @@ export class Timeline {
       `${fmtDay(this.view.end)} ${fmtClock(this.view.end)}; ${visibleWord(this)} events, ` +
       `${g.lanes.length} ${this.dim === 'actor' ? 'actor' : this.dim === 'object' ? 'PR' : this.dim === 'story' ? 'story' : 'queue'} lanes. ` +
       (hiddenPeople > 0 ? `${actorHiddenNote(hiddenPeople)}. ` : '') +
-      'Arrow keys pan, plus and minus zoom, Home fits.',
+      'Arrow keys pan, plus and minus zoom, Home fits. '
+      // UI-3 (2026-11-29 QA F24): a focusable surface that answers on hover
+      // only must say where the values are — and Enter goes there.
+      + 'Every value here is in the text view below; press Enter to open it.',
     );
   }
 
