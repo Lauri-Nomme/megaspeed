@@ -317,8 +317,13 @@ export function ticketLink(key, {
     : ` title="open the ticket detail page for ${esc(clean)}"`;
   const body = baked || esc(label || clean);
   const classes = `${cls}${baked ? ' key-titled' : ''}`;
+  // UI-1: a baked label must still *unbake*. `clearAnnotations()` restores the
+  // text it saved as `data-title-key`; without this attribute it would save the
+  // finished `KEY · title` as the "native" text, so a Tt-off toggle on a view
+  // that does not rebuild (the Overview verdict sentence) would keep the title.
+  const saved = baked ? ` data-title-key="${esc(clean)}"` : '';
   return `<a class="${classes}" href="${esc(ticketHref(clean, base))}" data-ticket="${esc(clean)}"` +
-    `${native}${inline}>${body}</a>`;
+    `${native}${inline}${saved}>${body}</a>`;
 }
 
 /** Escape plain text and turn any whole ticket-key token into a link. */

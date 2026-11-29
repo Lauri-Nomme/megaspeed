@@ -34,6 +34,22 @@ export function edgeSentence(edge) {
   return `${from} waited on ${to}`;
 }
 
+/**
+ * UI-3/UI-9 (the 2026-11-29 leftover): what the focusable blocking map says.
+ *
+ * Same contract as the Timeline canvas (v0.32.0): a picture that answers on
+ * hover names the counts it draws, says the values are in the text twin below,
+ * and names the keystroke that opens it. `blockingText()` draws one row per node
+ * and per edge, so the summary it builds counts exactly these.
+ */
+export function blockingCanvasLabel(data) {
+  const nodes = ((data && data.nodes) || []).length;
+  const edges = ((data && data.edges) || []).length;
+  return `blocking map — ${nodes} node${nodes === 1 ? '' : 's'} · `
+    + `${edges} edge${edges === 1 ? '' : 's'}. `
+    + 'Every value here is in the text view below; press Enter to open it.';
+}
+
 export function blockingText(data, lensId = 'hours') {
   if (!data || !(data.nodes || []).length) {
     return '<p class="empty-row">No measured handover in this window.</p>';
@@ -425,6 +441,8 @@ export class BlockingMap {
   render() {
     const ctx = this.ctx;
     const g = this.geometry();
+    // UI-3/UI-9: the label names the nodes/edges drawn and where the values are.
+    this.canvas.setAttribute('aria-label', blockingCanvasLabel(this.graph));
     ctx.clearRect(0, 0, g.width, g.height);
     ctx.fillStyle = color('--canvas-bg');
     ctx.fillRect(0, 0, g.width, g.height);

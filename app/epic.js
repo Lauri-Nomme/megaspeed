@@ -1174,7 +1174,13 @@ export function portfolioMarkup(payload, {
       + (ownerKnown ? `<td class="c-who">${owner}</td>` : '')
       + `<td class="c-state">${esc(row.state || 'unknown')}</td></tr>`;
   }).join('');
-  return `<table class="table compact epic-table" data-epic-count="${rows.length}"
+  // UI-15 (the 2026-11-29 leftover): with no TITLE column there is no flexible
+  // column left, so `width: 100%` handed the surplus back to the five content
+  // columns (measured 328/259/259/328/246 in a 1420 px table). The budget-only
+  // class shrink-wraps the table to its 520 px budget instead: each column keeps
+  // the width its content asked for and the air stays outside the table.
+  const shape = titleHead ? '' : ' epic-table-budget';
+  return `<table class="table compact epic-table${shape}" data-epic-count="${rows.length}"
       data-epic-sorted="${esc(sort)}" data-epic-dir="${esc(direction)}">
     <thead><tr>${head}</tr></thead>
     <tbody>${body}</tbody></table>

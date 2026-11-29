@@ -35,6 +35,7 @@ import {
 } from '/aging.js';
 import { rulesMarkup, rulesStats, rulesMarkdown } from '/rules.js';
 import { verdictCard, verdictMarkdown } from '/verdict.js';
+import { constraintSentenceMarkup } from '/verdict-title.js';
 import { sprintStrip } from '/sprints.js';
 import { ticketMarkdown, ticketMarkup, ticketStats } from '/ticket.js';
 import { trendMarkdown, trendMarkup, trendStats } from '/trend.js';
@@ -606,7 +607,21 @@ function openTimelineText() {
   // The twin is built on a short debounce after the last frame; a keystroke
   // that lands first builds it from the same stats the frame handed over.
   paintTimelineText(timelineTextStats);
-  const host = $('timeline-text');
+  openCanvasText('timeline-text');
+}
+
+/**
+ * UI-3/UI-9 (the 2026-11-29 leftover): open a canvas's text twin from the
+ * keyboard and move focus to its `<details>` summary.
+ *
+ * The Timeline got this path in v0.32.0; the Queue WIP canvas and the Blocking
+ * map are the same kind of surface — a focusable picture whose values reply on
+ * hover — and their twins already exist (`wipTextTable`, `blockingText`). The
+ * summary is natively focusable, so the keystroke a keyboard user tries lands
+ * where the values are, with the focus ring `.view-text > summary` draws.
+ */
+function openCanvasText(hostId) {
+  const host = $(hostId);
   const details = host && host.querySelector('details');
   if (!details) return;
   details.open = true;
@@ -2636,7 +2651,19 @@ async function openTicket(key) {
       const target = state.ticket.key || wanted;
       state.ticket = null;
       state.ticketKey = null;
-      await openEpic(target, { from: state.ticketFrom });
+      // UI-2 (the 2026-11-29 leftover): the epic page is where this address
+      // *is*, not a step after it. The redirect rewrites the current entry —
+      // `restoringRoute` makes `syncUrl()` a `history.replaceState`, never a
+      // push — so Back still returns to wherever the reader came from, and a
+      // reload or a copied link lands on `?view=epic&epic=KEY` instead of the
+      // ticket URL that would redirect again.
+      const wasRestoring = restoringRoute;
+      restoringRoute = true;
+      try {
+        await openEpic(target, { from: state.ticketFrom });
+      } finally {
+        restoringRoute = wasRestoring;
+      }
       return;
     }
     renderPage();
@@ -2857,8 +2884,15 @@ function renderQueuePage() {
   // UI-3 (2026-11-29 QA §3.6): the canvas paints the numbers in its gutter and
   // reveals per-bucket values on hover only; this closed `<details>` carries
   // one line per stream with the same numbers, reachable without a mouse.
+  // Like the Timeline twin, a reader who opened it keeps it open across a
+  // repaint (level/scope change), because the rebuild replaces the element.
   const wipHost = $('queue-wip-text');
-  if (wipHost) wipHost.innerHTML = data ? wipTextTable(streams, data) : '';
+  if (wipHost) {
+    const wasOpen = Boolean(wipHost.querySelector('details[open]'));
+    wipHost.innerHTML = data ? wipTextTable(streams, data) : '';
+    const opened = wasOpen && wipHost.querySelector('details');
+    if (opened) opened.open = true;
+  }
   // prd/42 M1/M7: the response-time column and the pseudonym legend sit under
   // the chart, so "who is the constraint" is answerable without the raw store.
   const responseHost = $('queue-response');
@@ -3254,7 +3288,16 @@ async function runPolicyScenario(scenario) {
 function renderOverviewPage() {
   // prd/58: the verdict is the first thing on the page — one claim above the
   // chase card; the tiles and the triage list follow it.
-  $('overview').innerHTML = verdictCard(state.verdict, { base: appBase() })
+  $('overview').innerHTML = verdictCard(state.verdict, {
+    base: appBase(),
+    // UI-1 (2026-11-29 QA §2): with titles on, the sentence's key carries its
+    // title inline like every list cell. The markup builder lives in its own
+    // module, so verdict.js (also the Markdown export) stays title-blind.
+    sentence: constraintSentenceMarkup(state.verdict, {
+      base: appBase(),
+      titles: state.titlesEnabled ? state.titles : null,
+    }),
+  })
     + overviewMarkup({
     delivery: state.delivery,
     // prd/64 F-04: the canonical overview payloads, never the Queue/Blocking
@@ -3674,8 +3717,13 @@ function visibleTitleEntries() {
  *
  * The Gantt's row label is an SVG `<text>`, so it cannot be annotated after the
  * fact the way an HTML anchor can: the markup is rebuilt with the titles map.
- * Only the three affected views do this, and only when they hold data — every
- * other view keeps the prd/80 hydration path untouched.
+ * Only the views that *bake* a label do this, and only when they hold data —
+ * every other view keeps the prd/80 hydration path untouched.
+ *
+ * UI-1 (the 2026-11-29 leftover): the Overview's verdict sentence names the
+ * oldest item's key, so it bakes too. Rebuilding it here is also what makes
+ * Tt-off byte-identical on that page: the sentence comes back as plain text
+ * instead of an annotated anchor whose label was merely restored.
  */
 function renderTitledViews() {
   if (state.page === 'epic' && (state.epic || state.epicError)) {
@@ -3684,6 +3732,8 @@ function renderTitledViews() {
     renderEpicsPage();
   } else if (state.page === 'sprint' && (state.sprintData || state.sprintError)) {
     renderSprintPage();
+  } else if (state.page === 'overview' && state.verdict) {
+    renderOverviewPage();
   }
 }
 
@@ -6348,6 +6398,16 @@ document.addEventListener('keydown', async (event) => {
     && (event.key === 'Enter' || event.key === ' ')) {
     event.preventDefault();
     openTimelineText();
+    return;
+  }
+  /* UI-3/UI-9 (the 2026-11-29 leftover): the Queue WIP canvas and the Blocking
+   * map are focusable pictures whose values reply on hover, and their text twins
+   * already exist. Same contract as the Timeline: the label says so, and Enter
+   * or Space opens the twin and lands focus on its summary. */
+  if (event.target && (event.target.id === 'queues' || event.target.id === 'blocking')
+    && (event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault();
+    openCanvasText(event.target.id === 'queues' ? 'queue-wip-text' : 'blocking-view');
     return;
   }
   // prd/84: a portfolio row opens its epic on Enter, like any other row.
