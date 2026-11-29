@@ -522,6 +522,10 @@ function drillMarkup(suggestion, metrics, base) {
     'every item, each a link',
   ].filter(Boolean).join(' · ');
   const rows = shown.map((item) => {
+    // UI-1: title-mode `hover`, deliberately. `.drill` is an *auto*-layout
+    // table (`table-layout: auto`, `width: auto`, cells capped at 46 ch), so an
+    // inline title would re-measure every column — the one thing UI-1 forbids.
+    // The link and its `data-ticket` popover carry the full `KEY — title`.
     const link = item.href
       ? `<a class="drill-link" href="${esc(item.href)}" data-ticket="${esc(item.key)}"
            title="open ${esc(item.key)}${item.kind === 'pr' ? ' — the ticket that owns this PR' : ''}">${esc(item.label)}</a>`

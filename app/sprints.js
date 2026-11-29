@@ -21,6 +21,14 @@ import { fmtDay, fmtHours, esc, sprintLabel } from './format.js';
 import { ticketLink } from './tickets.js';
 import { forecastCard } from './forecast.js';
 
+/**
+ * UI-1 label budgets for this view: an out-of-scope footnote is a run-on
+ * paragraph (short fragments read; full titles do not), and a carry-summary
+ * table cell has one row per ticket and room for a longer fragment.
+ */
+export const SPRINT_SCOPE_CHARS = 26;
+export const SPRINT_CARRY_TABLE_CHARS = 36;
+
 /** `sprint_id -> row`, so a label that only carries an id (`S4392` on a
  * carry-over path) can still use the parsed number when the store has one. */
 function sprintLookup(data) {
@@ -244,6 +252,8 @@ export function atRiskMarkup(data, { base = '' } = {}) {
   }
   const body = rows.map((row) => {
     const who = riskWho(row);
+    // UI-1: title-mode `hover` — 190 px already carries the key and the story's
+    // points, so a title fragment would displace the points badge.
     return `<tr data-at-risk-key="${esc(row.key)}" data-risk="${esc(row.reason)}"
         data-risk-who="${esc(who.join(' + '))}">
       <td class="c-id" data-label="ticket">${ticketLink(row.key, { base })}
@@ -280,7 +290,11 @@ function outOfScope(data, base) {
   return `<details class="sprint-out">
     <summary>${keys.length} stor${keys.length === 1 ? 'y' : 'ies'} out of sprint scope
       <span class="muted">(${reasons})</span></summary>
-    <p class="sprint-out-keys">${shown.map((key) => ticketLink(key, { base })).join(' · ')}${more}</p>
+    <p class="sprint-out-keys">${shown.map((key) => ticketLink(key, {
+      // UI-1: a scope footnote is a paragraph, so each key carries a short
+      // title fragment — enough to recognise the work, not a wall of prose.
+      base, titles: 'inline', budget: SPRINT_SCOPE_CHARS,
+    })).join(' · ')}${more}</p>
   </details>`;
 }
 
@@ -303,7 +317,11 @@ function carriedOver(data, base) {
       : row.reappears === false
         ? 'never re-committed'
         : '—';
-    return `<tr><td data-label="ticket">${ticketLink(row.key, { base })}</td>
+    return `<tr><td data-label="ticket">${ticketLink(row.key, {
+      // UI-1: a carry-summary row's ticket cell has no badge beside it, so the
+      // title goes inline (capped to keep the row one line).
+      base, titles: 'inline', budget: SPRINT_CARRY_TABLE_CHARS,
+    })}</td>
       <td class="mono" data-label="sprint">${esc(path || '—')}</td>
       <td data-label="outcome">${esc(row.status || '—')}</td>
       <td data-label="next">${esc(destination)}</td></tr>`;

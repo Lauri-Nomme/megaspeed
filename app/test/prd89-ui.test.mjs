@@ -496,7 +496,12 @@ test('UI-1/UI-4: the Epics index has a title cell, and off is byte-identical', (
   const shown = [...on.matchAll(/class="epic-title-cell"[^>]*>([^<]*)</g)].map((m) => m[1]);
   assert.equal(shown.length, 3);
   for (const text of shown) assert.doesNotMatch(text, /extLoad:/);
-  assert.match(on, /title="DEMO-1010 — extLoad: Ten ten"/);
+  // 2026-11-29 QA §3.2: the key is the row's *first* cell, so the title cell
+  // shows the title only — it used to repeat `DEMO-1010 · Ten ten`.
+  for (const text of shown) assert.doesNotMatch(text, /^DEMO-\d+ · /);
+  assert.deepEqual(shown.sort(), ['Nine', 'Nine nine', 'Ten ten']);
+  // the full `KEY · title` survives for the tooltip (and the popover)
+  assert.match(on, /title="DEMO-1010 · Ten ten — extLoad: Ten ten"/);
   // a row with no cached title keeps the key, an empty cell, and its alignment
   assert.equal((on.match(/class="epic-title-cell"/g) || []).length, 3);
   assert.equal((on.match(/<td class="c-title">/g) || []).length, 4);

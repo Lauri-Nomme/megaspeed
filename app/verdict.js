@@ -24,6 +24,8 @@ import { ticketLink } from './tickets.js';
 
 export const OVERLINE = 'THE CONSTRAINT';
 export const WEEK_HOURS = 5 * BUSINESS_HOURS_PER_DAY;
+/** UI-1: a rung item shares its line with a PR label, the wait and holders. */
+export const RUNG_ITEM_CHARS = 34;
 
 /** A pool-sized number: `619 h`, `≈1.4k h` — rounded, never a fake decimal. */
 export function poolHours(hours) {
@@ -302,7 +304,11 @@ function rungBody(rung, { base = '', holderText = '' } = {}) {
     ${items.length ? `<p class="rung-items-note">the longest current waits · PR ball clock</p>
     <ul class="rung-items">${items.map((item) => `<li>
       <span class="mono">${esc(item.pr || '')}</span>
-      ${item.ticket ? ticketLink(item.ticket, { base }) : ''}
+      ${item.ticket ? ticketLink(item.ticket, {
+    // UI-1: a rung item names the PR, the key, the wait and the holders on one
+    // wrapping line, so the label carries a fragment, not the whole title.
+    base, titles: 'inline', budget: RUNG_ITEM_CHARS,
+  }) : ''}
       <span class="mono num">${esc(fmtHours(item.hours))}</span>
       ${item.orphaned ? '<span class="pill warning">orphaned approval</span>' : ''}
       ${(item.holders || []).length ? `<span class="muted">${esc(item.holders.join(' + '))}</span>` : ''}

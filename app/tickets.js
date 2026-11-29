@@ -262,12 +262,45 @@ export function ticketHref(key, base = '') {
   return `${base}#ticket/${encodeURIComponent(ticketKey(key))}`;
 }
 
-/** An anchor for a ticket key; `cls` lets the caller match its surface. */
-export function ticketLink(key, { base = '', cls = 'ticket-link', label = null } = {}) {
+/**
+ * How tightly a cell can spend its width on a title (UI-1, 2026-11-29 QA §3.2).
+ *
+ * `'hover'` (the default) is the key alone, with the full `KEY — title` in the
+ * native tooltip on the anchor *and* the cell, plus the `data-ticket` popover.
+ * It is the right mode where the cell already spends its width on something
+ * else — the measured id cells carry the key, the PR number and the repository
+ * (Delivery 243 px, the Overview's attention rows 212 px, Aging 200 px), or the
+ * key and a points badge (the sprint risk table 190 px). Appending there would
+ * push that fact out of view, and UI-1's rule is that the title is *reachable*,
+ * not that every cell must grow a sentence.
+ *
+ * `'inline'` is `KEY · title`, clipped by the cell's own ellipsis, on a surface
+ * whose width is independent of its content (`table-layout: fixed`, a list row,
+ * a fact column). `budget` caps the label's characters where one line has to
+ * stay one line (a chip, a list beside a suffix).
+ */
+export const TITLE_MODES = ['hover', 'inline'];
+
+/**
+ * An anchor for a ticket key; `cls` lets the caller match its surface.
+ *
+ * `titles` marks what hydration may do with the label (see `TITLE_MODES`);
+ * `budget` is the row label's character cap on an inline surface, chosen by the
+ * caller from the column it sits in. Neither changes the markup with titles
+ * off: `hover` is the default, so every existing call site is untouched.
+ */
+export function ticketLink(key, {
+  base = '', cls = 'ticket-link', label = null, titles = 'hover', budget = null,
+} = {}) {
   const clean = ticketKey(key);
   if (!clean) return '';
+  const mode = TITLE_MODES.includes(titles) ? titles : 'hover';
+  const inline = mode === 'inline'
+    ? ` data-title-inline="1"${Number.isFinite(Number(budget)) && budget != null
+      ? ` data-title-budget="${Math.max(1, Math.floor(Number(budget)))}"` : ''}`
+    : '';
   return `<a class="${cls}" href="${esc(ticketHref(clean, base))}" data-ticket="${esc(clean)}"` +
-    ` title="open the ticket detail page for ${esc(clean)}">${esc(label || clean)}</a>`;
+    ` title="open the ticket detail page for ${esc(clean)}"${inline}>${esc(label || clean)}</a>`;
 }
 
 /** Escape plain text and turn any whole ticket-key token into a link. */

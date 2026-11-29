@@ -19,6 +19,9 @@ import { ticketHref } from './tickets.js';
 import { color, onPalette } from './theme.js';
 import { benchmarkInline, benchmarkText } from './benchmark.js';
 
+/** UI-1: the epic page's child-story id cell holds the key alone; one line. */
+export const TICKET_CHILD_CHARS = 44;
+
 /* The PR-gantt vocabulary (PHASE) covers waiting / active / review / closed;
  * the five story-only segments extend it with their own hues, in lifecycle
  * order. Colour still means something: neutral = backlog/settled, cyan =
@@ -633,7 +636,12 @@ export function epicMarkup(payload, { base = '', benchmark = true } = {}) {
   const prCount = payload.pr_count ?? prs.length;
   const rows = children.map((story) => `<tr>
       <td class="c-id" data-label="story">${ticketHref(story.key, base)
-        ? `<a class="ticket-link mono" href="${esc(ticketHref(story.key, base))}" data-ticket="${esc(story.key)}" data-ticket-line="1">${esc(story.key)}</a>`
+        // UI-1 (2026-11-29 QA §3.2): the same one-rowLabel as every other list
+        // cell — `KEY · title`, clipped by the cell — instead of prd/80's muted
+        // second line, which doubled every row's height.
+        ? `<a class="ticket-link mono" href="${esc(ticketHref(story.key, base))}"
+             data-ticket="${esc(story.key)}" data-title-inline="1"
+             data-title-budget="${TICKET_CHILD_CHARS}">${esc(story.key)}</a>`
         : `<span class="mono">${esc(story.key)}</span>`}</td>
       <td class="c-state" data-label="state"><span class="pill ${story.censored ? 'waiting' : 'healthy'}">${esc(story.state || 'unknown')}${story.censored && story.state !== 'open' ? ' · open' : ''}</span></td>
       <td class="c-dur num" data-label="points">${story.points == null ? '—' : esc(story.points)}</td>

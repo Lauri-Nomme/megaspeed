@@ -542,6 +542,7 @@ function fakeMatches(el, selector) {
     const sel = part.trim();
     if (sel === '[data-ticket]') return typeof (el.dataset && el.dataset.ticket) === 'string';
     if (sel === '[data-title-resolved]') return Boolean(el.dataset && el.dataset.titleResolved);
+    if (/^[a-z]+$/.test(sel)) return String(el.tagName).toLowerCase() === sel;
     if (sel.startsWith('.')) return String(el.className).split(/\s+/).includes(sel.slice(1));
     return false;
   });
@@ -620,7 +621,7 @@ function fakeElement(doc, tag) {
   return el;
 }
 
-function fakeTicket(key = 'DEMO-347', { line = true } = {}) {
+function fakeTicket(key = 'DEMO-347', { line = true, inline = false, budget = null } = {}) {
   const doc = fakeDoc();
   const root = fakeElement(doc, 'main');
   const cell = fakeElement(doc, 'td');
@@ -628,7 +629,10 @@ function fakeTicket(key = 'DEMO-347', { line = true } = {}) {
   anchor.className = 'ticket-link';
   anchor.dataset.ticket = key;
   if (line) anchor.dataset.ticketLine = '1';
+  if (inline) anchor.dataset.titleInline = '1';
+  if (inline && budget != null) anchor.dataset.titleBudget = String(budget);
   anchor.attrs.title = `open the ticket detail page for ${key}`;
+  anchor.textContent = key;
   cell.appendChild(anchor);
   root.appendChild(cell);
   return { doc, root, cell, anchor };
@@ -660,6 +664,65 @@ test('hydration: an inline table cell keeps the key only (no second line)', () =
   assert.equal(hydrateTitles(root, { enabled: true, titles }), 1);
   assert.equal(anchor.getAttribute('title'), `DEMO-1 — ${SUMMARY}`);
   assert.equal(titleLineIn(cell), undefined, 'row heights and column widths must not move');
+});
+
+test('UI-1: hydration writes `KEY · title` into an inline cell through rowLabel', () => {
+  const { root, cell, anchor } = fakeTicket('DEMO-1010', { line: false, inline: true });
+  const titles = new Map([['DEMO-1010', { summary: 'extLoad: Ten ten', type: 'epic' }]]);
+  assert.equal(hydrateTitles(root, { enabled: true, titles, prefix: 'extLoad:' }), 1);
+  // the text is the one label; the key is the anchor's text, the title a muted span
+  assert.equal(anchor.textContent, 'DEMO-1010 · Ten ten');
+  assert.equal(anchor.children[0].textContent, 'DEMO-1010');
+  assert.equal(anchor.children[1].className, 'key-title');
+  assert.equal(anchor.children[1].textContent, ' · Ten ten');
+  // the tooltip keeps the raw summary, and hydration stays idempotent
+  assert.equal(anchor.getAttribute('title'), 'DEMO-1010 — extLoad: Ten ten');
+  assert.equal(cell.getAttribute('title'), null, 'an inline cell needs no cell tooltip');
+
+  // a second hydration on the same DOM must not append twice or re-store the
+  // already-titled text as the "native" one
+  hydrateTitles(root, { enabled: true, titles, prefix: 'extLoad:' });
+  assert.equal(anchor.textContent, 'DEMO-1010 · Ten ten');
+  assert.equal(anchor.children.length, 2);
+
+  // the surface's budget caps the label: `KEY · title…`
+  const capped = fakeTicket('DEMO-1010', { line: false, inline: true, budget: 16 });
+  hydrateTitles(capped.root, { enabled: true, titles, prefix: 'extLoad:' });
+  assert.equal(capped.anchor.textContent, 'DEMO-1010 · Ten…');
+});
+
+test('UI-1: a hover cell keeps the key and puts the title on the cell', () => {
+  const { root, cell, anchor } = fakeTicket('DEMO-1', { line: false });
+  const titles = new Map([['DEMO-1', { summary: SUMMARY, type: 'story' }]]);
+  hydrateTitles(root, { enabled: true, titles });
+  assert.equal(anchor.textContent, 'DEMO-1', 'the visible text is the key alone');
+  // the whole cell is the hit target, so hovering the PR and repo says the title
+  assert.equal(cell.getAttribute('title'), `DEMO-1 — ${SUMMARY}`);
+});
+
+test('UI-1: titles off restores the key, the anchor tooltip and the cell', () => {
+  const { root, cell, anchor } = fakeTicket('DEMO-1010', { line: false, inline: true });
+  const titles = new Map([['DEMO-1010', { summary: 'extLoad: Ten ten', type: 'epic' }]]);
+  hydrateTitles(root, { enabled: true, titles, prefix: 'extLoad:' });
+  assert.equal(anchor.textContent, 'DEMO-1010 · Ten ten');
+  assert.equal(cell.getAttribute('title'), null);
+
+  hydrateTitles(root, { enabled: false });
+  // byte-for-byte the pre-UI-1 anchor: the key, its own tooltip, no marker
+  assert.equal(anchor.textContent, 'DEMO-1010');
+  assert.equal(anchor.getAttribute('title'), 'open the ticket detail page for DEMO-1010');
+  assert.equal(anchor.getAttribute('data-title-resolved'), null);
+  assert.equal(anchor.children.length, 0);
+  assert.equal(cell.getAttribute('title'), null);
+
+  // and the hover cell's tooltip comes back off too
+  const hoverTitles = new Map([['DEMO-1', { summary: SUMMARY, type: 'story' }]]);
+  const hover = fakeTicket('DEMO-1', { line: false });
+  hydrateTitles(hover.root, { enabled: true, titles: hoverTitles });
+  assert.equal(hover.cell.getAttribute('title'), `DEMO-1 — ${SUMMARY}`);
+  hydrateTitles(hover.root, { enabled: false });
+  assert.equal(hover.cell.getAttribute('title'), null);
+  assert.equal(hover.anchor.textContent, 'DEMO-1');
 });
 
 test('unconfigured: no cache rows means exactly today’s markup', () => {
@@ -965,9 +1028,13 @@ test('the page wires the toggle, the hydrator and the panel', () => {
   assert.match(css, /\.ticket-title \{/);
   assert.match(css, /\.ticket-title-sub \{/);
   assert.match(css, /\.titles-toggle \{/);
-  // the second line is opt-in on the epic page's ticket list only
-  assert.match(read('ticket.js'), /data-ticket-line="1"/);
-  // no inline table cell (the delivery table's row heights/widths stay put)
+  // UI-1 (2026-11-29 QA §3.2): the ticket page's child-story cell labels the key
+  // through the one `rowLabel` (`data-title-inline`), not prd/80's muted second
+  // line, which doubled the height of every row. The second line remains a
+  // supported opt-in (`data-ticket-line`) for a surface that wants it; no table
+  // cell asks for it any more.
+  assert.match(read('titles-panel.js'), /dataset\.ticketLine/);
+  assert.match(read('ticket.js'), /data-title-inline="1"/);
   assert.doesNotMatch(read('tables.js'), /data-ticket-line/);
   assert.doesNotMatch(read('aging.js'), /data-ticket-line/);
 });

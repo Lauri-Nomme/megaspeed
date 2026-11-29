@@ -49,7 +49,7 @@ import { annotateRow, epicKeySet, keyListsOf, rowTicket, ticketFromQuery, ticket
 import {
   TITLE_TTL_DAYS, ageDays, coverage as titleCoverage, formatAge, forgetTitlePrefix,
   messageLine, normalizeKey, readTitlesConfig, readTitlesPref, rememberTitlePrefix,
-  storeTitlesConfig, storeTitlesPref, titlesEnabled,
+  restoreTitlePrefix, storeTitlesConfig, storeTitlesPref, titlePrefix, titlesEnabled,
 } from '/titles.js';
 import { getTitles, mergeTitles, openCache } from '/titles-cache.js';
 import {
@@ -1479,7 +1479,8 @@ async function setTenant(name, { silent = false } = {}) {
   const previousScope = state.scope;
   state.tenant = name;
   // UI-1: a prefix is a property of one dataset's titles, so a switch forgets
-  // the remembered one rather than stripping the next store's text.
+  // the remembered one rather than stripping the next store's text; the next
+  // render loads *that* tenant's persisted hint (`restoreTitlePrefix`).
   forgetTitlePrefix();
   state.scope = state.scopes[name] || { kind: 'all', value: null, label: 'everything' };
   // prd/63 F14: datasets are independent identity spaces, so a person/role
@@ -3480,6 +3481,10 @@ function renderTitles() {
   // A render replaces the anchors the popover was anchored to, and a closed
   // popover keeps no title text (rule 8).
   if (titlesPopover) titlesPopover.close();
+  // UI-1 (2026-11-29 QA §3.3): a `#ticket/KEY` deep link is a cold start — the
+  // session has detected nothing yet — so load this tenant's persisted prefix
+  // *before* the first label is built. A detection made this session wins.
+  restoreTitlePrefix(state.tenant);
   // prd/89: rebuild first, annotate second. The three views that *bake* the
   // label into their markup (the Gantt row label, the epic head, the portfolio
   // cell, the Gantt `<title>`) are rebuilt — a re-hydration alone cannot reach
@@ -3492,21 +3497,30 @@ function renderTitles() {
     annotateDetailTitle(page, { enabled: false });
     return;
   }
+  // UI-1: the shared prefix, computed once over everything this page shows —
+  // a list cell has no visible set of its own, so it must not detect per cell.
+  // `rememberTitlePrefix` persists a verdict detected over a *set* (≥ 3 titles)
+  // under the tenant, which is what a cold `#ticket/KEY` start reads back;
+  // `titlePrefix` is the same detection for this page and also covers a
+  // one-title surface (the ticket head).
+  const entries = visibleTitleEntries();
+  const remembered = rememberTitlePrefix(entries, { tenant: state.tenant });
+  const prefix = titlePrefix(entries) || remembered;
   hydrateTitles(document.getElementById('main'), {
     enabled: true,
     titles: state.titles,
+    prefix,
   });
-  // UI-1 (2026-11-29 QA §3.3): remember the prefix the visible set evidences,
-  // so a one-title surface (the ticket head) can strip it too. A render with
-  // fewer than three titled keys cannot supply a prefix and changes nothing.
-  rememberTitlePrefix(visibleTitleEntries());
   // The ticket page keeps the key as its h1 and adds the summary as a subtitle,
-  // so that page answers "where did the time go for *this* ticket".
+  // so that page answers "where did the time go for *this* ticket". UI-1: the
+  // subtitle is a one-title surface and strips the same prefix the list cells
+  // use — on a cold deep link that is the persisted one (`restoreTitlePrefix`).
   const key = state.page === 'ticket' ? String(state.ticketKey || '').toUpperCase() : '';
   annotateDetailTitle(page, {
     key,
     title: key && state.titles.size ? state.titles.get(key) || null : null,
     enabled: true,
+    prefix,
   });
 }
 

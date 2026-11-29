@@ -33,6 +33,14 @@ export const BLOCKED_DEFINITION =
   + 'review is not blocked';
 
 /**
+ * UI-1 label budgets for the drawer's two inline surfaces: a detail fact has a
+ * whole right column (a key plus a title fragment fits), and a `Related` chip is
+ * a pill on a wrapping row (a long one stops reading as a chip).
+ */
+export const DETAIL_FACT_CHARS = 44;
+export const CHILD_CHIP_CHARS = 30;
+
+/**
  * "5 d = 40 h" — the one waiting-week threshold, from the payload (prd/41 B3).
  *
  * concepts.md §1: a working week is 5 d = 40 business hours. Every label that
@@ -239,6 +247,10 @@ export function deliveryTable(data, tab, {
       <th class="c-dur num">Waiting</th>
       <th class="c-impact num" title="dependents × current wait, estimated">Impact</th>
     </tr></thead>`;
+  // UI-1 (2026-11-29 QA §3.2): the id cell keeps title-mode `hover`. Its 243 px
+  // already carry the key, the PR number and the repository, so an inline title
+  // here would push two facts out of view; the full `KEY — title` is on the cell
+  // (native tooltip) and on the `data-ticket` popover.
   const body = rows.map((row) => `
     <tr tabindex="0" data-id="${esc(row.object_id)}" data-pr="${esc(row.object_id)}"
         class="row" role="button"
@@ -482,6 +494,9 @@ export function chaseCard(delivery, { base = '', scope = null } = {}) {
   ).length;
   const rows = orphans.map((row) => {
     const key = rowTicket(row);
+    // UI-1: `hover`, like the Delivery id cell — the cell is an auto-laid-out
+    // key + PR number + repository, so an inline title would both widen it and
+    // hide the two facts beside the key.
     return `<tr data-chase="${esc(row.object_id)}" data-chase-ticket="${esc(key || '')}">
       <td class="c-id" data-label="">${key ? ticketLink(key, { base }) : '<span class="keys">—</span>'}
         <span class="mono id">#${esc(row.number)}</span>
@@ -585,6 +600,8 @@ export function doneOpenMarkup(delivery, { base = '', scope = null, id = 'done-o
   const afterCount = scope && scope.kind !== 'all'
     ? rows.filter((row) => row.opened_after_close).length
     : done.opened_after_close;
+  // UI-1: `hover` — this compact id cell holds the key, the PR number and the
+  // repo; 190 px has no room for a fragment of the title as well.
   const body = rows.map((row) => `<tr data-done-open="${esc(row.key)}">
       <td class="c-id" data-label="ticket">${ticketLink(row.key, { base })}
         <span class="mono id">#${esc(row.number)}</span>
@@ -777,6 +794,10 @@ export function overviewMarkup({ delivery, queues, blocking, queueLevel = 'queue
   const longest = scopedStreams.reduce(
     (best, stream) => Math.max(best, Number(stream.summary.mean_wait_hours) || 0), 0,
   );
+  // UI-1 (2026-11-29 QA §3.2): the Overview's key sites are title-mode `hover`.
+  // "Needs attention" is a key + PR number + repo in 212 px (no room for a
+  // fragment), and the rest of the page has no ticket cell at all; the full
+  // `KEY — title` rides the cell's native tooltip and the `data-ticket` popover.
   return `
     ${chaseCard(delivery, { base, scope })}
     <div class="stats">
@@ -863,7 +884,8 @@ export function detailMarkup(entity, { base = '', benchmark = true } = {}) {
   const rest = pr ? `#${pr.number} ${pr.repo}` : `#${row.number} ${row.repo_short}`;
   // The heading is the doorway: one anchor whose text is the whole name, so a
   // copied heading still reads "DEL-197 #52 repo" and the click opens the
-  // ticket page (prd/25).
+  // ticket page (prd/25). UI-1: title-mode `hover` — the label is already the
+  // key *and* the PR name, so an inline title would unmake the heading.
   const nameHtml = key
     ? ticketLink(key, { base, label: `${key} ${rest}` })
     : esc(rest);
@@ -871,9 +893,13 @@ export function detailMarkup(entity, { base = '', benchmark = true } = {}) {
     ? `author ${pr.actor} · ${pr.state}${pr.closed ? '' : ' · right-censored'}`
     : `author ${row.author} · ${row.state}`;
   const facts = entity.facts || [];
+  // UI-1: a fact whose value is a key (the ticket's epic) has the whole right
+  // column to itself, so the title goes inline there.
   const factValue = (value) => {
     if (value == null || value === '') return '–';
-    return isTicketKey(value) ? ticketLink(value, { base }) : esc(value);
+    return isTicketKey(value)
+      ? ticketLink(value, { base, titles: 'inline', budget: DETAIL_FACT_CHARS })
+      : esc(value);
   };
   return `
     <div class="detail-head">
@@ -890,7 +916,11 @@ export function detailMarkup(entity, { base = '', benchmark = true } = {}) {
     ${entity.children && entity.children.length ? `
       <div class="children"><span class="overline">Related</span>
         ${entity.children.map((child) => (isTicketKey(child)
-          ? ticketLink(child, { base, cls: 'child ticket-link' })
+          // UI-1: a related chip is the key alone and the row wraps, so the
+          // title rides inside the pill — capped, or a chip becomes a sentence.
+          ? ticketLink(child, {
+            base, cls: 'child ticket-link', titles: 'inline', budget: CHILD_CHIP_CHARS,
+          })
           : `<span class="child">${esc(child)}</span>`)).join('')}
       </div>` : ''}
     <div class="detail-actions">

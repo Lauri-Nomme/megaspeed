@@ -26,7 +26,7 @@
 import {
   describeMessage, messageLine, readTitlesMessage, TITLES_WINDOW_NAME, TITLE_FIELDS,
   TITLE_TTL_DAYS, ageDays, formatAge, importLine, parseTitles, rememberedTitlePrefix,
-  stripTitlePrefix, typeGlyph, typeLabel,
+  rowLabel, stripTitlePrefix, typeGlyph, typeLabel,
 } from './titles.js';
 import { clearTitles, mergeTitles } from './titles-cache.js';
 import {
@@ -495,10 +495,82 @@ function clearAnnotations(root) {
       }
       delete el.dataset.titleNative;
       delete el.dataset.titleResolved;
+      // An inline label (UI-1) gave the anchor the title as its *text*; the
+      // key it had before is the byte-identical state.
+      if (el.dataset.titleInlineSet) {
+        if (el.dataset.titleKey != null) el.textContent = el.dataset.titleKey;
+        delete el.dataset.titleKey;
+        delete el.dataset.titleInlineSet;
+        if (el.classList && typeof el.classList.remove === 'function') {
+          el.classList.remove('key-titled');
+        }
+      }
+    }
+    // The cell-level tooltip a hover-mode key carries (UI-1): the whole cell
+    // is the hit target, and the cell's own title comes back with the toggle.
+    const cell = typeof el.closest === 'function' ? el.closest('td') : null;
+    if (cell && cell.dataset && cell.dataset.titleCellNative != null) {
+      if (cell.dataset.titleCellNative) cell.setAttribute('title', cell.dataset.titleCellNative);
+      else cell.removeAttribute('title');
+      delete cell.dataset.titleCellNative;
     }
     if (el.removeAttribute) el.removeAttribute('data-title-resolved');
   }
   return removed;
+}
+
+/**
+ * Give one anchor its title (UI-1, 2026-11-29 QA §3.2).
+ *
+ * Two forms, chosen by the surface when it built the markup (`ticketLink(...,
+ * {titles})`):
+ *
+ *   - **inline** (`data-title-inline`): the label itself becomes
+ *     `KEY · title` through the one `rowLabel`, clipped by the cell's own
+ *     ellipsis or by the surface's character budget. The key stays the leading
+ *     text, so a narrow cell loses the tail, never the key.
+ *   - **hover** (the default): the text stays the key alone — the cell already
+ *     spends its width on the PR number and the repository, or is too narrow
+ *     for a readable fragment — and the full `KEY — title` rides the native
+ *     tooltip on the anchor *and* on the cell, plus the `data-ticket` popover.
+ *     UI-1 asks that the title be reachable, and hover/focus is that form.
+ */
+function annotateLabel(el, key, entry, { titles, prefix = null, doc = null }) {
+  if (!el || !el.dataset) return;
+  if (el.dataset.titleInline === '1') {
+    if (el.dataset.titleKey == null) el.dataset.titleKey = el.textContent || key;
+    const budget = Number(el.dataset.titleBudget) || null;
+    const label = rowLabel(key, titles, { budget, prefix });
+    // One string from `rowLabel`, painted as key + muted title so the *key*
+    // stays the link and the title reads as its gloss. `textContent` is still
+    // exactly `label.text`.
+    const at = label.text.indexOf(' · ');
+    el.textContent = '';
+    if (at > 0 && doc && typeof doc.createElement === 'function') {
+      el.appendChild(doc.createTextNode(label.text.slice(0, at)));
+      const tail = doc.createElement('span');
+      tail.className = 'key-title';
+      tail.textContent = label.text.slice(at);
+      el.appendChild(tail);
+    } else {
+      el.appendChild(doc.createTextNode(label.text));
+    }
+    el.dataset.titleInlineSet = '1';
+    if (el.classList && typeof el.classList.add === 'function') el.classList.add('key-titled');
+    return;
+  }
+  // Hover mode: the cell is the hit target, so hovering anywhere in it says
+  // what this key is. One key per cell only — a cell with several anchors has
+  // no single title to name.
+  const cell = typeof el.closest === 'function' ? el.closest('td') : null;
+  if (!cell || !cell.setAttribute) return;
+  const anchors = typeof cell.querySelectorAll === 'function'
+    ? cell.querySelectorAll('[data-ticket]').length : 0;
+  if (anchors !== 1) return;
+  if (cell.dataset && cell.dataset.titleCellNative == null) {
+    cell.dataset.titleCellNative = cell.getAttribute('title') || '';
+  }
+  cell.setAttribute('title', `${key} — ${entry.summary}`);
 }
 
 /** One inline line: icon (our constant) + summary as a text node. */
@@ -524,9 +596,13 @@ function titleLineOf(doc, key, entry) {
  * reading a single title — off means off (rule 8). With no cache rows it does
  * nothing at all, so an unconfigured page is unchanged.
  *
+ * `prefix` is the shared prefix the caller detected over the page's *visible*
+ * titles (`titlePrefix`, or the remembered one); a list cell has no visible set
+ * of its own, so it must not detect per cell.
+ *
  * Returns the number of anchors annotated.
  */
-export function hydrateTitles(root, { enabled = true, titles = null } = {}) {
+export function hydrateTitles(root, { enabled = true, titles = null, prefix = null } = {}) {
   if (!root || typeof root.querySelectorAll !== 'function') return 0;
   if (!enabled) {
     clearAnnotations(root);
@@ -558,10 +634,13 @@ export function hydrateTitles(root, { enabled = true, titles = null } = {}) {
     // (a canvas, a crowded cell): `DEMO-347 — parser crash on an empty queue`.
     el.setAttribute('title', `${key} — ${entry.summary}`);
     el.setAttribute('aria-expanded', 'false');
+    // The label itself: inline where the cell has room, the key alone plus a
+    // tooltip where it does not (`annotateLabel`).
+    annotateLabel(el, key, entry, { titles, prefix, doc });
     annotated += 1;
-    // The muted second line is opt-in per surface (the epic page's ticket
-    // list). Inline table cells keep the key only, so column widths and row
-    // heights do not move.
+    // The muted second line is a third, opt-in form (prd/80's `data-ticket-line`)
+    // for a surface that wants a full-width sentence under the key. The list
+    // cells use the inline label instead, so that no table row grows a line.
     if (el.dataset && el.dataset.ticketLine && el.parentElement
       && typeof el.parentElement.insertBefore === 'function') {
       const line = titleLineOf(doc, key, entry);

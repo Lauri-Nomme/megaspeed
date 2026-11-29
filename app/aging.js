@@ -308,6 +308,11 @@ export function agingTable(payload, { base = '', onlyLive = false, rowFilter = n
   const body = rows.map((row) => {
     const key = row.ticket || rowTicket(row);
     const live = row.live || 'live';
+    // UI-1: title-mode `hover`. The 200 px id cell already spends its width on
+    // the key, the PR number and the repository (a measured 0–11 characters of
+    // room for a title, and 0 where both siblings are present), so the title
+    // rides the cell's native tooltip and the `data-ticket` popover instead of
+    // pushing the PR out of the row.
     return `<tr class="aging-row" tabindex="0" data-aging="${esc(row.object_id)}"
         data-band="${esc(row.band || '')}" data-live="${esc(live)}">
       <td class="c-band" data-label="">${bandBar(row, payload)}</td>

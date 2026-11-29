@@ -36,7 +36,7 @@ import {
 import { ticketHref, ticketLink } from './tickets.js';
 import { SEGMENT_PHASE } from './ticket.js';
 import { compareTicketKeys } from './keys.js';
-import { rowLabel, titleEntry, titlePrefix } from './titles.js';
+import { rowLabel, titleEntry, titleLabel, titlePrefix } from './titles.js';
 import {
   GANTT_ROW_HEIGHT, GANTT_TOP, GANTT_ZOOMS, ganttGeometry, ganttMarkup,
   ganttText, ganttWindow, nowPhrase, orderRows, rowOwner, sprintBandsFrom,
@@ -85,6 +85,10 @@ export const BURNUP_MIN_MS = 28 * DAY;
 export const BURNUP_MODES = ['stories', 'points'];
 /** The at-risk table's rows. */
 export const AT_RISK_LIMIT = 12;
+/** UI-1: the at-risk id cell's label budget — 190 px, key + a title fragment. */
+export const EPIC_ATRISK_CHARS = 22;
+/** UI-1: an inverse-gap list item's label budget — one line beside its suffix. */
+export const EPIC_GAP_CHARS = 40;
 /** The portfolio's sortable columns; the default is the trouble score. */
 export const PORTFOLIO_SORTS = ['trouble', 'wait', 'points', 'done', 'key'];
 /**
@@ -404,6 +408,9 @@ export function epicExpanded(payload, key, { base = '' } = {}) {
     + `<i style="background:${esc(segmentColor(segment.key))}"></i>`
     + `<span>${esc(segmentLabel(segment.key))}</span>`
     + ` <b>${esc(fmtHours(segment.hours))}</b></span>`).join('');
+  // UI-1: the link below is title-mode `hover` — the key is already printed by
+  // the `<span class="mono">` beside it, so an inline label here would read
+  // "KEY KEY · title"; its tooltip still carries the summary.
   return `<div class="epic-row-detail" data-epic-row="${esc(key)}">
     <div class="epic-row-head">
       <span class="mono">${esc(key)}</span>
@@ -689,8 +696,10 @@ export function epicAtRisk(payload, { base = '' } = {}) {
     const why = firstClause(row.answer);
     const sprints = sprintLabels(payload, row.sprints);
     const last = ts(row.last_event);
+    // UI-1: title-mode `inline` — this 190 px cell holds the key alone, so the
+    // label is `KEY · title` and the cell's own ellipsis clips the tail.
     return `<tr data-key="${esc(row.key)}" class="row">`
-      + `<td class="c-id">${ticketLink(row.key, { base })}</td>`
+      + `<td class="c-id">${ticketLink(row.key, { base, titles: 'inline', budget: EPIC_ATRISK_CHARS })}</td>`
       + `<td class="c-phase">${esc(label)}</td>`
       + `<td class="c-dur num">${current.segment ? esc(fmtHours(hours)) : '—'}</td>`
       // prd/86: one owner rule for the whole page. Before the split reaches the
@@ -734,7 +743,9 @@ export function epicGaps(payload, { base = '' } = {}) {
     ? items.map((row) => {
       const count = num(row.prs && row.prs.count);
       const merged = num(row.prs && row.prs.merged);
-      return `<li>${ticketLink(row.key, { base })}`
+      // UI-1: title-mode `inline` — a gap list item is the key, a suffix and a
+      // whole column of room, so the title goes in the label (one line, capped).
+      return `<li>${ticketLink(row.key, { base, titles: 'inline', budget: EPIC_GAP_CHARS })}`
         + `<span class="muted"> · ${esc(row.state || 'unknown')} · `
         + `${count === 0 ? 'no PR names it' : `${merged} merged of ${count} PRs`}</span></li>`;
     }).join('')
@@ -1003,12 +1014,17 @@ export function portfolioMarkup(payload, {
     // by CSS, annotated by the same popover (`data-ticket`). With titles off
     // the cell is not emitted at all; with titles on it exists in *every* row
     // (empty when the key has no cached title), so the columns stay aligned.
-    const label = rowLabel(row.key, titles, { prefix });
+    //
+    // 2026-11-29 QA §3.2: the cell printed `KEY · title` while the row's first
+    // cell already prints the key, so the row said it twice. It now prints the
+    // title only (`titleLabel`, the same prefix strip); the full `KEY · title`
+    // stays in the native tooltip and the popover.
+    const label = titleLabel(row.key, titles, { prefix });
     const titleCell = titleHead
       ? '<td class="c-title">'
         + (label.hasTitle
           ? `<span class="epic-title-cell" data-ticket="${esc(label.key)}"`
-            + ` title="${esc(`${label.key} — ${label.summary}`)}">${esc(label.text)}</span>`
+            + ` title="${esc(`${label.full} — ${label.summary}`)}">${esc(label.text)}</span>`
           : '')
         + '</td>'
       : '';

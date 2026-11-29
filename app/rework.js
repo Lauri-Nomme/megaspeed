@@ -16,6 +16,9 @@
 import { fmtHours, esc } from './format.js';
 import { ticketHref, ticketLink } from './tickets.js';
 
+/** UI-1: the rework table's id cell is wide (551 px measured), one line. */
+export const REWORK_KEY_CHARS = 48;
+
 export const REWORK_GROUPS = [
   {
     key: 'reopened',
@@ -99,6 +102,9 @@ export function reworkPanel(rework, { base = '' } = {}) {
     const count = Number(group.count) || 0;
     const hours = Number(group.hours) || 0;
     const body = rows.length
+      // UI-1: the id cell holds the key alone (551 px measured on the live
+      // page, 57 characters of room), so its title is inline and capped only
+      // to keep one row one line.
       ? `<div class="table-wrap"><table class="table compact rework-table"><thead><tr>
           <th class="c-id">ticket${unit === 'PR' ? ' / PR' : ''}</th>
           <th class="c-note">detail</th>
@@ -107,7 +113,7 @@ export function reworkPanel(rework, { base = '' } = {}) {
         </tr></thead><tbody>${rows.map((row) => `<tr
             data-rework-row="${esc(row.key)}" data-rework-group="${esc(key)}"
             data-rework-count="${Number(row.count) || 1}">
-          <td class="c-id" data-label="ticket">${ticketLink(row.key, { base })}</td>
+          <td class="c-id" data-label="ticket">${ticketLink(row.key, { base, titles: 'inline', budget: REWORK_KEY_CHARS })}</td>
           <td class="c-note" data-label="detail">${esc(detailCell(key, row))}</td>
           <td class="c-dur num" data-label="${unit === 'PR' ? 'pr' : 'count'}">${countCell(key, row)}</td>
           <td class="c-dur num" data-label="hours">${esc(fmtHours(row.hours))}</td>

@@ -2688,9 +2688,20 @@ a.child.ticket-link { color: var(--link); }
 .trend-table { max-width: 720px; }
 /* prd/63 F8/V-A5: the value cell states the censored marker ("2 d 1 h
  * right-censored (5 open)") and the N cell can carry "low n". Neither is
- * allowed to clip — the marker is the point of the column. */
-.trend-table .c-dur { width: 190px; white-space: normal; }
-.trend-table td { height: auto; white-space: normal; }
+ * allowed to clip — the marker is the point of the column.
+ *
+ * UI-1/UI-10 (2026-11-29 QA F17): "not clipped" was bought with wrapping inside
+ * a 90 px column, so one bucket's marker turned *every* cell of its row into a
+ * three-line box (76 and 95 px against a 26 px row). The row is one line again,
+ * like the blocking text view: the value column is wide enough for the longest
+ * marker this view emits (measured 341 px for "90.9% in progress right-censored
+ * (6 open)"), and a longer one ellipsizes with the cell's own `title` carrying
+ * the full value. */
+.table.compact.trend-table th:nth-child(2),
+.table.compact.trend-table td:nth-child(2) { width: 344px; }
+.table.compact.trend-table th:last-child,
+.table.compact.trend-table td:last-child { width: 90px; }
+.trend-table td { height: var(--row-h); white-space: nowrap; }
 .trend-table tr.in-progress td { color: var(--text-secondary); }
 .trend-table tr.in-progress td:first-child::after {
   content: " · in progress"; color: var(--text-tertiary); font-size: 10px;
@@ -3440,6 +3451,12 @@ tr.response-row:hover td, tr.response-row:focus-visible td { background: var(--b
 }
 .titles-danger .chip.danger:hover { background: var(--critical-tint); }
 
+/* UI-1 (2026-11-29 QA §3.2): an inline list-cell label, `KEY · title`. The key
+ * stays the link; the title is its muted gloss, one row, clipped by the cell's
+ * own ellipsis (`text-overflow`), so a title can never widen a column. */
+.key-titled { text-decoration: none; }
+.key-titled .key-title { color: var(--text-secondary); }
+
 /* The muted second line (epic page's ticket list only — opt-in via
  * `data-ticket-line`, so no inline table cell grows). */
 .ticket-title {
@@ -3620,8 +3637,14 @@ a[data-ticket]:focus-visible {
 .burnup-line { fill: none; stroke: var(--series-default); stroke-width: 1.6; }
 .burnup-label { font-size: 9.5px; fill: var(--text-tertiary); }
 .epic-projection { font-size: 12px; color: var(--text-secondary); margin: 6px 0; }
-.epic-atrisk-table { table-layout: auto; }
-.epic-atrisk-table .c-id { width: 128px; white-space: nowrap; }
+/* UI-1 (2026-11-29 QA §3.2): `table-layout: auto` here meant an inline title in
+ * the story cell re-measured the whole table (measured: c-id 190 → 261.6 px,
+ * c-why 438.7 → 367.1 px). The table is fixed now — the same contract as the
+ * sprint risk table — so a title can be clipped by its cell and never move a
+ * column. The wrapping columns (now, why) keep wrapping: their row height is
+ * their content's. */
+.epic-atrisk-table { table-layout: fixed; width: 100%; }
+.epic-atrisk-table .c-id { width: 190px; white-space: nowrap; }
 .epic-atrisk-table .c-phase { width: 190px; white-space: normal; }
 .epic-atrisk-table .c-why { width: auto; white-space: normal; color: var(--text-secondary); }
 .epic-atrisk-table .c-sprint { width: 90px; }

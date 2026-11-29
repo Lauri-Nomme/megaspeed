@@ -51,6 +51,8 @@ const DAY = 24 * HOUR;
 export const SPRINT_UNITS = ['stories', 'points'];
 /** The toggle values of the risk table's grouping. */
 export const SPRINT_GROUPS = ['segment', 'owner'];
+/** UI-1: a carry-list row's label budget (685 px column, one line + suffix). */
+export const SPRINT_CARRY_CHARS = 40;
 /** The reason the headline counts stories, printed next to the toggle. */
 export const SPRINT_POINTS_NOTE = 'points do not track time in this store '
   + '(r ≈ −0.05), so the headline counts stories';
@@ -905,6 +907,9 @@ export function sprintRisk(payload, { base = '', groupBy = 'segment' } = {}) {
         + `${item.why ? `, why: ${item.why}` : ''}`;
       return `<tr class="row" data-risk-key="${esc(row.key)}" tabindex="0"`
         + ` aria-label="${esc(label)}">`
+        // UI-1: title-mode `hover` — the cell is 190 px and already carries the
+        // points badge beside the key (a measured 6 characters of room), so an
+        // inline title would both clip the badge and show a four-letter stub.
         + `<td class="c-id">${ticketLink(row.key, { base })}`
         + `${num(row.points) ? `<span class="muted"> ${num(row.points)} pts</span>` : ''}</td>`
         + `<td class="c-phase">${esc(item.segmentLabel)}</td>`
@@ -946,6 +951,9 @@ export function sprintCarry(payload, { base = '' } = {}) {
   const carry = payload.carry_over || {};
   const into = carry.in || [];
   const out = carry.out || [];
+  // UI-1: a carry list item is a key on its own list row (685 px per column),
+  // so the title goes inline, capped so the suffix ("from S352") stays on the
+  // same line.
   const keys = (list, withOwner) => (list.length
     ? `<ul class="sprint-carry-list">${list.slice(0, 60).map((item) => {
       const from = item.first_sprint != null
@@ -955,7 +963,9 @@ export function sprintCarry(payload, { base = '' } = {}) {
         ? ` <span class="muted">· ${esc(spanLabel(item.segment))}`
           + `${item.hours == null ? '' : ` for ${esc(fmtHours(item.hours))}`}</span>`
         : '';
-      return `<li>${ticketLink(item.key, { base })}${withOwner ? from : stuck}</li>`;
+      return `<li>${ticketLink(item.key, {
+        base, titles: 'inline', budget: SPRINT_CARRY_CHARS,
+      })}${withOwner ? from : stuck}</li>`;
     }).join('')}${list.length > 60
       ? `<li class="muted">+${list.length - 60} more</li>` : ''}</ul>`
     : '<p class="muted">none</p>');

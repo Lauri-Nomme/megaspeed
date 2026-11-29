@@ -461,18 +461,38 @@ export function stripTitlePrefix(summary, prefix) {
  * `TITLE_PREFIX_MIN_TITLES` titled rows decides, and a single-title surface
  * reuses that decision (only when the title actually starts with it).
  *
- * Module state, so it lives as long as the page session and resets on reload.
- * `forgetTitlePrefix()` exists for tests and for a tenant switch.
+ * A detection is also **persisted per tenant** (`TITLE_PREFIX_KEY`), because a
+ * `#ticket/KEY` deep link is a cold start: the session memory is empty, the
+ * subtitle is the only title on screen, and without the stored hint it prints
+ * the raw `extLoad:` prefix (2026-11-29 QA §3.3). The store is a display hint —
+ * a prefix, never a title — so it is a browser preference like the theme, and
+ * it is keyed by tenant: one dataset's convention means nothing in the next.
+ *
+ * `forgetTitlePrefix()` clears the session copy (a tenant switch, a test); the
+ * stored hint for a tenant survives and is restored on the way back in.
  */
 let sessionPrefix = '';
 /** Fewer than three titles is not a set, so no prefix is inferred from it. */
 export const TITLE_PREFIX_MIN_TITLES = 3;
+/** Its own localStorage key, like `megaspeed.theme`: a preference, not content. */
+export const TITLE_PREFIX_KEY = 'megaspeed.titlePrefix';
+/** Keep the map small: a prefix is short, but a browser keeps one per dataset. */
+export const TITLE_PREFIX_MAX_TENANTS = 12;
 
-/** Detect a shared prefix over one visible set and remember it. */
-export function rememberTitlePrefix(titles) {
+/**
+ * Detect a shared prefix over one visible set and remember it — and, when the
+ * caller names the tenant it belongs to, persist it for that tenant.
+ *
+ * `rememberTitlePrefix(['extLoad: a', 'extLoad: b', 'extLoad: c'],
+ *                      {tenant: 'demo'})` → `'extLoad:'`, stored under `demo`.
+ */
+export function rememberTitlePrefix(titles, { tenant = '', storage = null } = {}) {
   if (summariesOf(titles).length < TITLE_PREFIX_MIN_TITLES) return sessionPrefix;
   const found = titlePrefix(titles);
-  if (found) sessionPrefix = found;
+  if (found) {
+    sessionPrefix = found;
+    if (tenant) storeTitlePrefix(tenant, found, storage == null ? safeStorage() : storage);
+  }
   return sessionPrefix;
 }
 
@@ -481,9 +501,66 @@ export function rememberedTitlePrefix() {
   return sessionPrefix;
 }
 
-/** Forget it (a tenant switch, a test). */
+/** Forget the session copy (a tenant switch, a test). */
 export function forgetTitlePrefix() {
   sessionPrefix = '';
+}
+
+/* A prefix is a few characters, but it is still data from a page: keep the
+ * reader defensive and the map bounded. */
+function titlePrefixStore(storage) {
+  try {
+    const raw = storage && storage.getItem(TITLE_PREFIX_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out = {};
+    for (const [tenant, prefix] of Object.entries(parsed)) {
+      const name = safeText(tenant);
+      const value = typeof prefix === 'string' ? safeText(prefix) : '';
+      if (name && value && value.length <= 40) out[name] = value;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** The persisted prefix for one tenant, or `''`. */
+export function readTitlePrefix(tenant, storage = safeStorage()) {
+  const name = safeText(tenant);
+  if (!name) return '';
+  return titlePrefixStore(storage)[name] || '';
+}
+
+/** Persist one tenant's prefix; an empty prefix forgets it. */
+export function storeTitlePrefix(tenant, prefix, storage = safeStorage()) {
+  const name = safeText(tenant);
+  if (!name) return '';
+  const value = safeText(prefix);
+  const map = titlePrefixStore(storage);
+  if (value && value.length <= 40) map[name] = value;
+  else delete map[name];
+  const names = Object.keys(map);
+  for (const stale of names.slice(0, Math.max(0, names.length - TITLE_PREFIX_MAX_TENANTS))) {
+    delete map[stale];
+  }
+  try {
+    if (storage) storage.setItem(TITLE_PREFIX_KEY, JSON.stringify(map));
+  } catch { /* private mode: the session memory still works */ }
+  return value;
+}
+
+/**
+ * Load a tenant's persisted prefix into the session — **before the first
+ * render**, so a deep link strips it. A detection made this session wins: this
+ * only fills an empty memory, never overwrites fresher evidence.
+ */
+export function restoreTitlePrefix(tenant, storage = safeStorage()) {
+  if (!sessionPrefix) {
+    const stored = readTitlePrefix(tenant, storage);
+    if (stored) sessionPrefix = stored;
+  }
+  return sessionPrefix;
 }
 
 /** Clip to `budget` characters, ending in an ellipsis (never mid-glyph). */
@@ -496,6 +573,25 @@ export function clipLabel(value, budget = null) {
   // hugs the last word and the label never looks like it swallowed a gap.
   const head = text.slice(0, Math.max(0, limit - 1)).replace(/\s+$/, '');
   return `${head}${LABEL_ELLIPSIS}`;
+}
+
+/**
+ * The title alone: the same shared-prefix strip and the same cache lookup as
+ * `rowLabel`, without the key in front.
+ *
+ * The Epics index already prints the key in the row's first cell, so its title
+ * cell must not repeat it (2026-11-29 QA §3.2: `DEMO-12350 · loader 1 rebuild`
+ * beside `DEMO-12350`). The full `KEY · title` still travels in `full`, which is
+ * what the native tooltip and the popover show.
+ */
+export function titleLabel(key, titles, { prefix = null } = {}) {
+  const clean = normalizeKey(key) || String(key == null ? '' : key).trim();
+  const entry = titleEntry(titles, clean);
+  if (!entry) return { key: clean, hasTitle: false, text: '', full: clean, summary: '' };
+  const summary = safeText(entry.summary);
+  const shared = prefix == null ? rememberedTitlePrefix() : prefix;
+  const short = stripTitlePrefix(summary, shared) || summary;
+  return { key: clean, hasTitle: true, text: short, full: `${clean} · ${short}`, summary };
 }
 
 /** The cached row for one key, or null (the Map, a plain object, or nothing). */

@@ -327,17 +327,26 @@ export function trendTable(payload) {
   const points = (payload && payload.points) || [];
   if (!points.length) return '';
   const basis = minNBasis(payload);
-  const rows = points.map((point) => `<tr data-trend-row="${esc(point.label)}"
+  const rows = points.map((point) => {
+    // UI-10: the row is one line now (UI-1/QA F17), so a marker longer than the
+    // column ellipsizes — the cell's `title` carries the same sentence in full.
+    const markers = [
+      point.in_progress ? 'in progress' : '',
+      point.censored ? `right-censored (${point.censored} open)` : '',
+    ].filter(Boolean);
+    const full = [trendValue(point.value, payload.unit), ...markers].join(' ');
+    return `<tr data-trend-row="${esc(point.label)}"
       class="${point.in_progress ? 'in-progress' : ''}${point.censored ? ' censored' : ''}">
       <td class="mono" data-label="bucket">${esc(point.label)}</td>
-      <td class="c-dur num" data-label="${esc(payload.label)}">${esc(trendValue(point.value, payload.unit))}${
-        point.in_progress ? ' <span class="muted">in progress</span>' : ''}${
+      <td class="c-dur num" data-label="${esc(payload.label)}"${markers.length ? ` title="${esc(full)}"` : ''}>${esc(trendValue(point.value, payload.unit))}${
+        point.in_progress ? ' <span class="muted" title="this bucket is still open, so its value will move">in progress</span>' : ''}${
         point.censored ? ` <span class="muted" title="right-censored: this bucket's cohort includes PRs that are still open">right-censored${
           point.censored ? ` (${esc(point.censored)} open)` : ''}</span>` : ''}</td>
       <td class="c-dur num" data-label="${esc(basis === 'stories' ? 'stories' : 'n')}">${esc(pointCohortText(point, payload))}${
         summaryMinNReached(point, payload) ? '' : ` <span class="muted" title="below the minimum cohort — ${
           esc(floorText(Number(payload.summary && payload.summary.min_n), payload))} — drawn, not headlined">low n</span>`}</td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
   return `<table class="table compact trend-table"><thead><tr>
       <th>bucket</th><th class="c-dur num">${esc(payload.label || 'value')}</th>
       <th class="c-dur num" title="${basis === 'stories'
