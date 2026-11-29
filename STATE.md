@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1756** (`tests/`) + **99** (`scrape/tests`) + **746** (node `app/test`) green.
+Tests: **1763** (`tests/`) + **99** (`scrape/tests`) + **781** (node `app/test`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,37 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.29.0 — the chrome says it once, and the UI rules are a contract
+
+- **prd/83 — declutter.** Every view's meta line drops the tenant, the dataset
+  counts and the unit restatement into a **context panel** (ⓘ beside density),
+  which is filled even while closed and `aria-describedby`-linked from the
+  elements it qualifies. Measured per view: `#meta` **234–476 → 60–108 chars**,
+  tenant **4 → 1**, `1 d = 8 h` **0** outside the panel, counts **4 → 1**. The
+  snapshot is a chip with a warn state past 24 h, because staleness changes the
+  reading; the Timeline keeps its one genuine clock-mismatch line. Sources keeps
+  the long form and is the canonical target. Incidental: `WHO OWES —` now names
+  the live queue or says `unassigned`; `1 stories` → `1 story`.
+- **prd/89 — UI conformance**, driven by the new `docs/ui-rules.md` (12 rules,
+  each with its test) and AGENTS #5: **titles beside every key** (Gantt rows,
+  epic head, Epics index), clipped to a budget, common prefix auto-detected and
+  stripped (`extLoad:` vanishes with no hard-coded string), hover/focus popover;
+  **one location bar** with epic/sprint entity levels (`dataset · Epics · DEMO-…`)
+  and the in-page backlinks removed; **values on every visual** (burn-up and scope
+  ticks are focusable, each with its numbers and a text table); **typed sortable
+  columns** (`aria-sort` asc ⇄ desc, `DEMO-9 < DEMO-10`); **`Tt` visibly on**
+  (accent veil + border), theme and density pinned as already distinct.
+- **The label budget, fixed after review:** the first cut fit only ~2 title chars
+  in the 112 px gutter (`DEMO-30862 · l…`). The gutter now grows to 248 px **only
+  when a title is drawn**, the SVG width and row height are unchanged, the plot
+  keeps ≥ 60 % (77 % in practice), and titles off is byte-identical. Measured:
+  `DEMO-30862 · Extend the loader for…` — 22 title characters, overflow 0 at
+  1600 and 1280.
+- `tests/test_app_ui.py` now also `node --check`s every `app/*.js`: main.js is
+  read as text by most tests, so a stray brace used to pass the suite and break
+  in the browser.
+- 1,763 tests / 426 subtests, 781 node, 99 scrape.
 
 ## v0.28.0 — the sprint surface: a commitment instrument
 

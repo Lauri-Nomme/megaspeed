@@ -1,6 +1,6 @@
 # 89 — UI conformance: the eight defects a manual review caught
 
-Status: **draft; dispatch immediately after prd/83 lands (same files).**
+Status: **implemented (v0.29.0).**
 
 Every rule below is from `docs/ui-rules.md`, which exists because these defects
 were caught **by hand, after shipping**, and by no test. The PRDs for the epic

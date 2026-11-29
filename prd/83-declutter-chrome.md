@@ -1,6 +1,6 @@
 # 83 — Declutter the chrome: say it once
 
-Status: **draft; needs sign-off.**
+Status: **implemented (v0.29.0).**
 
 ## Problem
 
