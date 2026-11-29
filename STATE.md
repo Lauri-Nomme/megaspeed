@@ -73,6 +73,29 @@ write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
 
+## v0.35.0 — the recorded UI leftovers
+
+- **`#ticket/<EPIC>` no longer leaves the wrong URL.** The redirect runs through
+  the route-SYNC replace branch (`history.replaceState`), so the bar reads
+  `?view=epic&epic=…` from the first render, a **reload lands on the epic**, and
+  **Back** returns to the view you came from in one step — measured, with a test
+  that the second render does not bounce.
+- **The Overview verdict prose carries the title.** `#11021 (DEMO-… · title)` with
+  `data-ticket` and the full `KEY — title`; titles off is byte-identical. The
+  on-screen variant lives in `app/verdict-title.js` so `verdict.js` keeps its
+  prd/80 rule (no title access).
+- **Queue and Blocking canvases get the Timeline's keyboard path.** Their labels
+  name the drawn counts and say the values are in the text view; **Enter/Space
+  opens the twin and focuses its summary**. Queue: 23 streams, first line = the
+  first drawn stream; Blocking: 28 nodes / 192 edges (role level 3/4).
+- **The Epics table with titles off shrink-wraps**: `120/95/95/120/90` = 520 px,
+  left-aligned, 0 clipped cells — instead of spreading to 328/259/259/328/246.
+  Titles on is unchanged (`120/900/95/95/120/90`, title 63 %).
+- Pinned assertions updated for the rule: the Timeline opener's body moved into
+  one shared `openCanvasText(hostId)` (Queue/Blocking reuse it), and the Overview
+  render stub gained the title scope.
+- 875 node tests, 1,766 pytest / 426 subtests, 99 scrape.
+
 ## v0.34.0 — column widths follow content (UI-15)
 
 - **The Epics index was spending ~630 px of air on numbers** while the title — the
