@@ -921,6 +921,8 @@ _epic_cache: dict[tuple, dict | None] = {}
 EPIC_CACHE_SIZE = 128
 _epics_lock = threading.Lock()
 _epics_cache: dict[str, dict] = {}
+_epic_activity_lock = threading.Lock()
+_epic_activity_cache: dict[str, dict] = {}
 
 
 def _epic_actors(con) -> dict[str, str]:
@@ -982,6 +984,71 @@ def _epics_payload(con, tenant: str, path: Path) -> dict:
     return payload
 
 
+def _epic_activity(con, tenant: str, path: Path) -> dict:
+    """Epic key -> its activity instants, cached per store version (UI-18).
+
+    The portfolio's window is "activity inside it" — an epic, child-story or
+    child-PR event — which is a property of the whole store, not of a
+    timeframe. Compute it once per store version so switching 1w → 4w → 1q is
+    one comparison per epic, not a fresh event walk. The population is the
+    store's own ``ticket_keys`` join (``Story.prs``), the same one the ticket
+    and timeline views read; nothing is inferred from a key's shape.
+    """
+    cache_key = f"{tenant}|{_file_stamp(path)}"
+    with _epic_activity_lock:
+        hit = _epic_activity_cache.get(cache_key)
+    if hit is not None:
+        return hit
+    bundle = _analysis_bundle(con, tenant, path)
+    data = bundle.jira(con)
+    activity: dict[str, list] = {}
+
+    def add(key: str, instants) -> None:
+        bucket = activity.setdefault(key, [])
+        bucket.extend(ts for ts in instants if ts is not None)
+
+    for key, epic in (data.epic_objects or {}).items():
+        add(key, (event.get("_ts") for event in epic.get("events") or []))
+    for story in data.stories:
+        epic_key = (story.epic_key or "").strip()
+        if not epic_key:
+            continue
+        add(epic_key, (event.get("_ts") for event in story.events))
+        for state in story.prs:
+            add(epic_key, (event.get("_ts")
+                           for event in (getattr(state, "events", ()) or ())))
+    with _epic_activity_lock:
+        _epic_activity_cache.clear()
+        _epic_activity_cache[cache_key] = activity
+    return activity
+
+
+def epic_window(payload: dict, activity: dict, window) -> dict:
+    """The portfolio restricted to epics with activity inside ``window``.
+
+    UI-18/UI-21: the same rule the timeline lanes apply — an epic is *in* when
+    at least one of its own, its children's or their PRs' events falls inside
+    the window. ``count`` is what the table draws, ``hidden`` is the number of
+    epics with no activity in the window, so the page can say "N epics with no
+    activity in this window hidden" instead of showing an all-time list under a
+    one-week range chip. ``tf=All`` never reaches this function.
+    """
+    start, end = window
+    rows = [
+        row for row in payload.get("rows") or []
+        if any(start <= ts <= end for ts in activity.get(row.get("key"), ()))
+    ]
+    total = len(payload.get("rows") or [])
+    return {
+        **payload,
+        "rows": rows,
+        "count": len(rows),
+        "total": total,
+        "hidden": total - len(rows),
+        "window": {"start": pstore.iso(start), "end": pstore.iso(end)},
+    }
+
+
 @app.get("/api/epic/{key}")
 def epic_detail(key: str, request: Request):
     """One epic as a whole (prd/84): its children's boundaries, PRs and sprints.
@@ -1033,10 +1100,21 @@ def epics_index(request: Request):
     cycles the benchmark bundle has already computed, so a warm store costs one
     grouping over the in-memory layer. Every field is computed; nothing here is
     omitted for cost.
+
+    UI-18 (2026-11-30 QA §2/§3): ``?days=N`` restricts the table to epics with
+    activity (a story or PR event on the epic or one of its children) inside
+    the last N days. The payload then carries ``count`` (rows drawn),
+    ``total`` (the census) and ``hidden`` (epics with no activity in the
+    window), so the page can state the hidden count. Without ``days`` the
+    answer is the whole census — the ``All`` timeframe.
     """
-    unknown = _unknown_params(request, _params(()))
+    unknown = _unknown_params(request, _params(("days",)))
     if unknown is not None:
         return unknown
+    try:
+        days = _num_param(request, "days", minimum=0, maximum=3650)
+    except ValueError as exc:
+        return _bad_request(str(exc), valid=list(_params(("days",))))
     try:
         tenant, path = _tenant_of(request)
     except UnknownTenant as exc:
@@ -1044,6 +1122,12 @@ def epics_index(request: Request):
     try:
         with store_conn(path) as con:
             payload = _epics_payload(con, tenant, path)
+            if days:
+                activity = _epic_activity(con, tenant, path)
+                window = analyse.window_from_events(
+                    _analysis_bundle(con, tenant, path).court, _days(days),
+                )
+                payload = epic_window(payload, activity, window)
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
     return JSONResponse(payload, headers={"X-Tenant": tenant})

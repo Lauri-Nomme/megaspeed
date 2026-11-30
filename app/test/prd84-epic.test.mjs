@@ -585,8 +585,9 @@ test('prd/84: the page, the route and the redirect are wired', () => {
   // one fetch for the whole epic, never one per child
   assert.match(main, /\/api\/epic\/\$\{encodeURIComponent\(wanted\)\}/);
   assert.doesNotMatch(main, /\/api\/ticket\/\$\{encodeURIComponent\([^)]*\)\}[^\n]*forEach/);
-  // the portfolio is one aggregate call
-  assert.match(main, /getJSON\(withTenant\('\/api\/epics'\)\)/);
+  // the portfolio is one aggregate call, and UI-18 adds the window
+  assert.match(main, /getJSON\(withTenant\(`\/api\/epics\$\{query\}`\)\)/);
+  assert.match(main, /const query = days \? `\?days=\$\{days\}` : '';/);
 });
 
 /* ---- prd/86 + prd/84 §4.5: one owner rule on the whole page ----

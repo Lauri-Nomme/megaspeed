@@ -10,7 +10,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { sprintBands, sprintScopeLine, sprintStrip, atRiskMarkup } from '../sprints.js';
+import { sprintBands, sprintScopeLine, sprintStrip, atRiskMarkup, sprintWindowClass } from '../sprints.js';
 
 function payload(overrides = {}) {
   return {
@@ -490,4 +490,51 @@ test('an open outlier sprint stays a card (the sprint you are in is never demote
   const html = sprintStrip(data, { window: { from: Date.parse('2026-10-01'), to: Date.parse('2026-11-30') } });
   assert.match(html, /class="sprint-row[^"]* open/);
   assert.match(html, /length outlier/);
+});
+
+test('UI-18: a future sprint is not "dates unknown" — the header and the group say so', () => {
+  // 2026-11-30 QA §2/§3: the strip drew 32 chips under "dates unknown" although
+  // S354 started 27 Nov (after a 22 Nov snapshot) — a date the API exposes.
+  assert.equal(sprintWindowClass({ dates_known: false, start: '2026-11-27T01:00:00Z' }, {
+    from: Date.parse('2026-11-15T00:00:00Z'), to: Date.parse('2026-11-22T00:00:00Z'),
+  }), 'future');
+  assert.equal(sprintWindowClass({ dates_known: false, start: null }, {
+    from: Date.parse('2026-11-15T00:00:00Z'), to: Date.parse('2026-11-22T00:00:00Z'),
+  }), 'undated');
+  assert.equal(sprintWindowClass({
+    dates_known: true,
+    band_start: '2026-11-01T00:00:00Z', band_end: '2026-11-20T00:00:00Z',
+  }, { from: 0, to: Date.parse('2026-11-22T00:00:00Z') }), 'dated');
+
+  const data = payload({
+    active: null,
+    sprints: [
+      ...payload().sprints,
+      {
+        sprint_id: 354, sprint_no: 354, state: 'future', open: false, closed: false,
+        date_known: false, dates_known: false,
+        start: '2026-11-27T01:00:00Z', end: null,
+        band_start: null, band_end: null, story_count: 0, stories: [],
+      },
+      {
+        sprint_id: 9, state: null, open: false, dates_known: false,
+        band_start: null, band_end: null, story_count: 2,
+        stories: ['DEL-900'], points: 5,
+      },
+    ],
+  });
+  const html = sprintStrip(data, {
+    window: { from: Date.parse('2026-09-12T00:00:00Z'), to: Date.parse('2026-10-06T00:00:00Z') },
+  });
+  // the header states every group it renders, and the future group is separate
+  assert.match(html, /Sprints in this window · 1/);
+  assert.match(html, /1 with dates unknown/);
+  assert.match(html, /1 future — not windowed/);
+  assert.match(html, /<span class="sprint-unknown-title muted">future — not windowed<\/span>/);
+  assert.match(html, /S354 · future · starts 27 Nov/);
+  // the truly undated sprint keeps the old group and label
+  assert.match(html, /<span class="sprint-unknown-title muted">dates unknown<\/span>/);
+  // no chip is rendered without a header group that accounts for it
+  const chips = (html.match(/class="sprint-unknown-chip/g) || []).length;
+  assert.equal(chips, 2);
 });

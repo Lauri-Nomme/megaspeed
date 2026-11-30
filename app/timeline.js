@@ -383,11 +383,22 @@ export function timelineMarksText({ sprints = [], prs = [], view = null, now = D
 
 export function timelineTextTable({
   sprints = [], prs = [], view = null, now = Date.now(), lanes = 0, events = 0,
+  eventTotal = 0, eventCapped = false,
 } = {}) {
   const { lines, bands, bars } = timelineMarksText({ sprints, prs, view, now });
   const counts = `${bands} sprint band${bands === 1 ? '' : 's'} · ${bars} PR bar${bars === 1 ? '' : 's'}`;
   const laneText = lanes ? ` · ${lanes} lane${lanes === 1 ? '' : 's'}` : '';
-  const eventText = events ? ` · ${fmtCompact(events)} events in the window` : '';
+  // UI-18 (2026-11-30 QA §3): the event number is what the canvas holds, not
+  // what the window contains. `All` loads the newest 40k of 81k, so "40k events
+  // in the window" was false about the window; the cap is named instead, in the
+  // same words as `#honesty`.
+  const total = Number(eventTotal) || 0;
+  const capped = Boolean(eventCapped) && total > events;
+  const eventText = events
+    ? (capped
+      ? ` · newest ${fmtCompact(events)} of ${fmtCompact(total)} events loaded`
+      : ` · ${fmtCompact(events)} events loaded`)
+    : '';
   const body = lines.length ? lines.map((line) => esc(line)).join('\n')
     : 'no sprint band and no PR bar overlaps this window';
   return `<details class="view-text timeline-text" data-timeline-bands="${bands}"

@@ -340,6 +340,8 @@ class StoreCase(unittest.TestCase):
             app_module._epic_cache.clear()
         with app_module._epics_lock:
             app_module._epics_cache.clear()
+        with app_module._epic_activity_lock:
+            app_module._epic_activity_cache.clear()
         with app_module._calendar_lock:
             app_module._calendar_cache.clear()
 
@@ -356,8 +358,8 @@ class StoreCase(unittest.TestCase):
     def epic(self, key: str = EPIC, tenant: str = "del") -> Reply:
         return get(f"/api/epic/{key}", tenant=tenant)
 
-    def index(self, tenant: str = "del") -> Reply:
-        return get("/api/epics", tenant=tenant)
+    def index(self, tenant: str = "del", **query: object) -> Reply:
+        return get("/api/epics", tenant=tenant, **query)
 
 
 # --------------------------------------------------------------------------- #
@@ -646,6 +648,58 @@ class EpicIndexTests(StoreCase):
         # every child done: the wait is null, which the page renders as a fact
         self.assertIsNone(row["oldest_wait_hours"])
         self.assertEqual(row["stories_done"], row["stories_total"])
+
+    def test_epic_activity_is_the_epic_story_and_pr_events(self):
+        """UI-18: the window's unit is activity, from all three sources."""
+        con, court, data = self.load()
+        try:
+            activity = app_module._epic_activity(con, self.tenant, self.path)
+        finally:
+            con.close()
+        self.assertIn(EPIC, activity)
+        # the fixture's own epic event, a child's status and a PR comment all
+        # land under the same epic key — the page's population is not only the
+        # story's own event list
+        instants = activity[EPIC]
+        self.assertGreaterEqual(len(instants), 3)
+        self.assertTrue(all(isinstance(ts, datetime) for ts in instants))
+
+    def test_the_index_applies_the_window_and_states_the_hidden_count(self):
+        """UI-18/UI-21: `?days=` filters the portfolio, and `hidden` is stated."""
+        self.build()
+        all_time = self.index().json()
+        self.assertEqual(all_time["count"], 1)
+        self.assertNotIn("hidden", all_time)          # All is the whole census
+        # the fixture's activity is Jan 2026; AS_OF is 23 Feb, so a week has none
+        narrow = self.index(days=7).json()
+        self.assertEqual(narrow["count"], 0)
+        self.assertEqual(narrow["total"], 1)
+        self.assertEqual(narrow["hidden"], 1)
+        self.assertEqual(narrow["rows"], [])
+        self.assertIn("window", narrow)
+        # a wide window contains the fixture and hides nothing
+        wide = self.index(days=3650).json()
+        self.assertEqual(wide["count"], 1)
+        self.assertEqual(wide["hidden"], 0)
+        self.assertEqual(wide["rows"][0]["key"], EPIC)
+
+    def test_the_window_is_a_pure_function_with_the_epic_activity_rule(self):
+        con, court, data = self.load()
+        try:
+            payload = tickets.epics_index(court, data)
+            activity = app_module._epic_activity(con, self.tenant, self.path)
+        finally:
+            con.close()
+        inside = app_module.epic_window(
+            payload, activity, (T0, T0 + timedelta(days=40)),
+        )
+        self.assertEqual(inside["count"], 1)
+        self.assertEqual(inside["hidden"], 0)
+        outside = app_module.epic_window(
+            payload, activity, (AS_OF, AS_OF + timedelta(days=1)),
+        )
+        self.assertEqual(outside["count"], 0)
+        self.assertEqual(outside["hidden"], 1)
 
 
 # --------------------------------------------------------------------------- #

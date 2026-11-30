@@ -81,7 +81,7 @@ import { pageTitle, parseRoute, SCOPE_KINDS, serializeRoute, ticketFromHash } fr
 // prd/84: the epic page and its portfolio. Pure markup, so every rule is
 // node-tested; main.js owns the fetch, the route and the interactions.
 import {
-  epicBurnupCrosshair, epicGantt, epicMarkup, epicText, nextSortState,
+  epicBurnupCrosshair, epicGantt, epicHiddenNote, epicMarkup, epicText, nextSortState,
   portfolioMarkup, portfolioRows,
 } from '/epic.js';
 // prd/85: the sprint surface. Pure markup in sprint.js; main.js owns the fetch,
@@ -331,8 +331,12 @@ const timeline = new Timeline({
     // when a brush or a zoom has taken it away from the active timeframe.
     noteTimelineView(stats);
     if (state.page === 'timeline') {
-      const shown = stats.total ? dataWindow(stats.start, stats.end) : null;
-      $('range').textContent = shown ? fmtRange(shown.start, shown.end) : 'no events';
+      // UI-18 (2026-11-30 QA §3): the chip and the axis describe one span.
+      // `stats.start/end` are the drawn domain (fit() pads it), so the chip is
+      // the picture's range; the loaded cap is a separate, named clause in
+      // `#honesty`, never mixed into this span.
+      $('range').textContent = stats.total
+        ? fmtRange(stats.start, stats.end) : 'no events';
       syncRangeMeta();
     }
     // B7: the timeline's disclosure describes the timeline only. Every other
@@ -348,10 +352,7 @@ const timeline = new Timeline({
       bucketChip.hidden = !state.timelineBucket;
     }
     if (state.page !== 'timeline') return;
-    const capTotal = Math.max(
-      Number(state.eventTotal) || 0,
-      Number((state.meta && state.meta.events) || 0),
-    );
+    const capTotal = eventCapTotal();
     const bits = [
       stats.openPrs
         ? `${stats.openPrs} PR${stats.openPrs === 1 ? '' : 's'} right-censored at the snapshot`
@@ -508,41 +509,82 @@ function presetWindow() {
   return { start: end - days * DAY, end };
 }
 
-/**
- * prd/70 F-12: the window `#range` prints, clamped to the data.
- *
- * `timeline.fit()` pads the domain by 1.5 % on each side, so `All` ended 22 days
- * in the future ("28 Sep → 14 Dec") while every other page said "→ 22 Nov". The
- * range is a statement about the data, so it never claims time the store does
- * not hold; a custom window inside the data is untouched.
- */
-function dataWindow(start, end) {
-  const meta = state.meta || {};
-  const first = meta.first_ts ? Date.parse(meta.first_ts) : null;
-  const last = meta.last_ts
-    ? Date.parse(meta.last_ts)
-    : (meta.as_of ? Date.parse(meta.as_of) : null);
-  if (!(start < end)) return { start, end };
-  return {
-    start: first && start < first ? first : start,
-    end: last && end > last ? last : end,
-  };
+/* UI-17/UI-18 (2026-11-30 QA §2): three pages are whole-cycle pages — an epic,
+ * a sprint and a ticket each have their own span, and the top-bar timeframe is
+ * not a question they answer. Rather than accept a preset that only repaints
+ * the URL, the control is disabled with the reason, and `#range` states the
+ * page's own span (created → closed or the snapshot) instead of a window the
+ * data never used. */
+const WHOLE_CYCLE_PAGES = new Set(['epic', 'sprint', 'ticket']);
+const WHOLE_CYCLE_REASON =
+  'this view shows the whole cycle; the timeframe does not apply';
+
+/** One ISO timestamp in ms, or null when absent/unparseable. */
+function momentMs(value) {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
 }
 
-/* B6: the timeframe control is the top-bar contract for "when". A preset shows
+/** The span the current whole-cycle page actually shows, in ms. */
+function pageSpan() {
+  const meta = state.meta || {};
+  const snapshot = momentMs(meta.as_of);
+  if (state.page === 'epic' && state.epic && state.epic.epic) {
+    const epic = state.epic.epic;
+    const start = momentMs(epic.created);
+    const end = momentMs(epic.closed) ?? momentMs(state.epic.snapshot) ?? snapshot;
+    return start != null && end != null ? { start, end } : null;
+  }
+  if (state.page === 'sprint' && state.sprintData && state.sprintData.sprint) {
+    const sprint = state.sprintData.sprint;
+    const start = momentMs(sprint.start) ?? momentMs(sprint.band_start);
+    const end = momentMs(sprint.closed ? sprint.end : sprint.band_end)
+      ?? momentMs(sprint.band_end) ?? momentMs(state.sprintData.snapshot) ?? snapshot;
+    return start != null && end != null ? { start, end } : null;
+  }
+  if (state.page === 'ticket' && state.ticket && state.ticket.story) {
+    const story = state.ticket.story;
+    const start = momentMs(story.created);
+    const end = momentMs(story.closed) ?? momentMs(state.ticket.snapshot) ?? snapshot;
+    return start != null && end != null ? { start, end } : null;
+  }
+  return null;
+}
+
+/**
+ * prd/70 F-12 kept the range a statement about the **data**, which left the
+ * Timeline's `All` chip 22 days short of its own axis (UI-18, 2026-11-30 QA
+ * §3). The span rule now: the chip prints the drawn domain — the same values
+ * the canvas aria-label names — and the loaded cap is its own clause
+ * (`newest 40k of 81k loaded`) in the disclosure line.
+ *
+ * B6: the timeframe control is the top-bar contract for "when". A preset shows
  * pressed; a brush or a zoom shows a `custom` chip instead of leaving a preset
  * pressed over a different window. `#range` is the timeline's window and is
  * never painted onto another view: those views show the preset window they
- * really query. */
+ * really query — or, on a whole-cycle page, that page's own span.
+ */
 function renderTimeframe() {
   // prd/64 F-10: a sprint lens (or a brush/zoom) is a *timeline* window. On
   // every other view the preset is what the data queries, so the preset stays
   // pressed; only the timeline can show a custom chip.
+  const cycle = WHOLE_CYCLE_PAGES.has(state.page);
   const custom = state.page === 'timeline' && state.timeframeCustom;
   for (const button of $('timeframe').querySelectorAll('button[data-tf]')) {
-    const active = !custom && button.dataset.tf === state.timeframe;
+    const active = !cycle && !custom && button.dataset.tf === state.timeframe;
     button.setAttribute('aria-pressed', String(active));
     button.classList.toggle('on', active);
+    // UI-17/UI-18: a preset cannot change a whole-cycle page, so the control is
+    // disabled and says why instead of accepting a click that only repaints.
+    button.disabled = cycle;
+    if (cycle) button.title = WHOLE_CYCLE_REASON;
+    else if (typeof button.removeAttribute === 'function') button.removeAttribute('title');
+  }
+  const seg = $('timeframe');
+  if (seg) {
+    if (cycle) seg.title = WHOLE_CYCLE_REASON;
+    else if (typeof seg.removeAttribute === 'function') seg.removeAttribute('title');
   }
   const chip = $('tf-custom');
   if (chip) {
@@ -551,15 +593,25 @@ function renderTimeframe() {
     chip.hidden = !custom || state.page !== 'timeline';
     chip.setAttribute('aria-pressed', String(custom));
   }
-  if (state.page !== 'timeline') {
+  const range = $('range');
+  if (cycle) {
+    // The page's own span, not a preset window it never queried.
+    const span = pageSpan();
+    range.textContent = span ? fmtRange(span.start, span.end) : '—';
+    range.title = 'the whole cycle this view shows — the timeframe does not apply';
+  } else if (state.page !== 'timeline') {
     const window = presetWindow();
-    $('range').textContent = window ? fmtRange(window.start, window.end) : '—';
+    range.textContent = window ? fmtRange(window.start, window.end) : '—';
+    if (typeof range.removeAttribute === 'function') range.removeAttribute('title');
   } else if (custom) {
     const view = timeline.captureView();
     if (view) {
-      const shown = dataWindow(view.start, view.end);
-      $('range').textContent = fmtRange(shown.start, shown.end);
+      // UI-18 (2026-11-30 QA §3): the chip states the **drawn** range — the
+      // same domain the axis and the canvas aria-label use — never a clamped
+      // span 22 days shorter than the picture.
+      range.textContent = fmtRange(view.start, view.end);
     }
+    if (typeof range.removeAttribute === 'function') range.removeAttribute('title');
   }
   syncRangeMeta();
 }
@@ -584,6 +636,7 @@ let timelineTextTimer = 0;
 let timelineTextSignature = '';
 let timelineTextStats = null;
 
+
 /** Paint the twin from the last frame's stats. Returns whether it painted. */
 function paintTimelineText(stats) {
   const host = $('timeline-text');
@@ -604,6 +657,8 @@ function paintTimelineText(stats) {
     now: timeline.now,
     lanes: stats.lanes,
     events: stats.visible,
+    eventTotal: eventCapTotal(),
+    eventCapped: state.eventCapped,
   });
   const details = host.querySelector('details');
   if (wasOpen && details) details.open = true;
@@ -1232,8 +1287,13 @@ async function ensureData(page) {
   if (page === 'epics') {
     // prd/84 §4.1: one aggregate call for the whole portfolio (71 epics today),
     // cached like every other payload by (tenant, store version).
-    const key = `epics:${tenant}:${stamp}`;
-    if (!cached(key)) state.cache.set(key, await getJSON(withTenant('/api/epics')));
+    // UI-18 (2026-11-30 QA §2/§3): the portfolio applies the timeframe too —
+    // epics with no activity in the window are hidden, and the answer states
+    // the count. `All` asks for the whole census (no `days`).
+    const days = timeframeDays();
+    const key = `epics:${tenant}:${state.timeframe}:${stamp}`;
+    const query = days ? `?days=${days}` : '';
+    if (!cached(key)) state.cache.set(key, await getJSON(withTenant(`/api/epics${query}`)));
     state.epics = cached(key);
   }
   if (page === 'blocking') {
@@ -2232,15 +2292,21 @@ function renderEpicsPage() {
     : '<p class="empty-row">Loading the epic portfolio…</p>';
   const held = (data && data.rows) || [];
   const open = held.filter((row) => !row.closed).length;
+  // UI-18: `count` is what the table draws; `hidden` is the portfolio outside
+  // the window, stated instead of leaving an all-time list under a 1w chip.
+  const hidden = (data && data.hidden) || 0;
+  const hiddenNote = epicHiddenNote(hidden);
   $('epics-assumption').textContent = data
-    ? 'one row per EPIC object; the default order is open points × oldest wait. '
+    ? `${hiddenNote ? `${hiddenNote}. ` : ''}`
+      + 'one row per EPIC object; the default order is open points × oldest wait. '
       + 'An epic whose children name no EPIC object is not in this table. '
       + (data.owner_kind_known
         ? 'owner = the epic\'s assignee.'
         : 'This store does not split assignee from reporter, so there is no owner column.')
     : '';
   if (data) {
-    setHonesty(`${data.count || held.length} epics · ${open} still open`);
+    setHonesty(`${held.length} epic${held.length === 1 ? '' : 's'}`
+      + `${data.window ? ' with activity in this window' : ''} · ${open} still open`);
   }
   // UI-1 (2026-11-29 QA F3): a column sort repaints this page from a handler.
   paintTitles();
@@ -4979,6 +5045,21 @@ function retryWhenFree() {
  * on "now" instead of the oldest 40k events. `state.eventLimit` is the only
  * knob; the "Load the full range" action raises it and says what it costs.
  */
+/** The event total every cap sentence means.
+ *
+ * The timeline can only load what `/api/events` returns (75.3k on the live
+ * store), which is not the store census `/api/health` reports (81.1k — the
+ * API's filters remove rows the timeline never draws). "Loaded" is about the
+ * log, so `eventTotal` is the denominator; the health census stays a context
+ * fact. One clause, one number, in the disclosure, the text twin and the
+ * "Load the full range" button.
+ */
+function eventCapTotal() {
+  const api = Number(state.eventTotal) || 0;
+  if (api > 0) return api;
+  return Number((state.meta && state.meta.events) || 0);
+}
+
 async function loadEvents(seq) {
   state.events = [];
   state.eventCapped = false;
@@ -5112,7 +5193,7 @@ async function loadForecast(seq) {
 function renderLoadAll() {
   const button = $('load-all');
   if (!button) return;
-  const total = Math.max(state.eventTotal, state.counts ? state.counts.total || 0 : 0);
+  const total = eventCapTotal();
   const capped = state.eventCapped && total > state.events.length;
   button.hidden = !capped;
   if (!capped) return;
@@ -5123,7 +5204,7 @@ function renderLoadAll() {
 
 async function loadFullRange() {
   if (!state.eventCapped) return;
-  const total = Math.max(state.eventTotal, state.counts ? state.counts.total || 0 : 0);
+  const total = eventCapTotal();
   if (!total) return;
   const seq = ++loadSeq;
   const view = timeline.captureView();
