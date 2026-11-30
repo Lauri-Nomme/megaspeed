@@ -74,14 +74,17 @@ function loadedTimeline(width = 412) {
 
 test('the story dimension always shows the epic header, even when PRs nest', () => {
   const tl = loadedTimeline();
-  const wide = { start: Date.parse('2026-08-19T00:00:00Z'), end: Date.parse('2026-11-17T00:00:00Z') };
+  // prd/93: the lane list is the window's, so the window has to hold the
+  // fixtures' events (Aug 10-12). These spans still exercise the 90/30-day
+  // zoom thresholds; the old Aug 19 start hid every story and tested nothing.
+  const wide = { start: Date.parse('2026-08-08T00:00:00Z'), end: Date.parse('2026-11-06T00:00:00Z') };
   tl.view = { ...wide }; // 90 days: PRs collapsed
   let rows = tl.storyRows();
   assert.equal(rows[0].kind, 'epic');
   assert.equal(rows[0].ticket, 'DEL-1');
   assert.ok(rows.some((row) => row.kind === 'story' && row.story === 'DEL-102' && row.epic === 'DEL-1'));
 
-  tl.view = { start: wide.end - 30 * 86400000, end: wide.end }; // 30 days: PRs nested
+  tl.view = { start: wide.start, end: Date.parse('2026-09-07T00:00:00Z') }; // 30 days: PRs nested
   rows = tl.storyRows();
   assert.equal(rows[0].kind, 'epic');
   const pr = rows.find((row) => row.kind === 'pr' && row.number === 1);
@@ -92,21 +95,21 @@ test('the story dimension always shows the epic header, even when PRs nest', () 
 
 test('a desktop-width story lane is unchanged: epic header only on a wide window', () => {
   const tl = loadedTimeline(1200);
-  const end = Date.parse('2026-11-17T00:00:00Z');
-  tl.view = { start: end - 30 * 86400000, end }; // nested PRs
+  const start = Date.parse('2026-08-08T00:00:00Z');
+  tl.view = { start, end: Date.parse('2026-09-07T00:00:00Z') }; // 30 days: nested PRs
   let rows = tl.storyRows();
   assert.equal(rows.some((row) => row.kind === 'epic'), false);
   const pr = rows.find((row) => row.kind === 'pr' && row.number === 1);
   assert.equal(pr.depth, 1);
   assert.equal(pr.label, '#1 delivery-api');
-  tl.view = { start: end - 90 * 86400000, end }; // wide
+  tl.view = { start, end: Date.parse('2026-11-06T00:00:00Z') }; // 90 days: wide
   rows = tl.storyRows();
   assert.equal(rows[0].kind, 'epic');
 });
 
 test('a phone lane label keeps both the ticket key and the PR number', () => {
   const tl = loadedTimeline();
-  tl.view = { start: Date.parse('2026-10-18T00:00:00Z'), end: Date.parse('2026-11-17T00:00:00Z') };
+  tl.view = { start: Date.parse('2026-08-08T00:00:00Z'), end: Date.parse('2026-09-07T00:00:00Z') };
   const rows = tl.storyRows();
   const story = rows.find((row) => row.kind === 'story' && row.story === 'DEL-100');
   const pr = rows.find((row) => row.kind === 'pr' && row.number === 2);
