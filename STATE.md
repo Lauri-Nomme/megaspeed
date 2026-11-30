@@ -73,6 +73,40 @@ write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
 
+## v0.37.0 — the timeline shows the window, and the invariants come from the history
+
+- **A control that crashed looked dead.** `main.js` called `streamIsQueue()`
+  without importing it, so changing the scope on the Queue page threw after the
+  select changed and before the URL/state update: `?scope=all` never appeared and
+  the banner still said "Scope person LaNo". Fixed and guarded by a new
+  **import-guard test** that collects every module's exports and fails when one
+  module calls another's without importing it.
+- **prd/93 — the PR and story lanes were never windowed.** At `tf=4w` they drew
+  **2,574** and **4,350** lanes — every object in the store — against 119 PRs
+  overlapping the window, while actor lanes were already filtered. Now **120**
+  and **357 rows**, with "2,454 PRs / 1,655 stories with no activity in this
+  window hidden"; `tf=All` still shows everything. Verified live.
+- **prd/93 — the sprint card followed the pointer.** The band hit-test covered
+  the whole stripe, so `S352 sprint · closed …` appeared at 5 of 6 sweep
+  positions. Marks win, the band is a target only in its **header strip**:
+  **0 of 10** plot-body positions now (verified live).
+- **prd/92 — the activity legend ate the screen.** 100 px at 1600, 126 at 1440,
+  152 at 1280, **412 px at 1024** (toolbar 425). Inline ≥1440; below it one
+  `Filters · 17 · …` control opens a two-column overlay: **37 px** at 1024/1280,
+  overlay 240 px, canvas top identical open and closed.
+- **The invariants, from the history.** 179 fix/QA commits group into twelve
+  classes (`docs/retro-bug-classes.md`); the top four are exactly this week's
+  bugs. Added **UI-17** (a control changes something), **UI-18** (the view is
+  about the window), **UI-19** (a tooltip is only on its target), **UI-20**
+  (chrome has a budget), **UI-21** (a filter applies where it derives), **UI-22**
+  (one canonical identity), **UI-23** (one state, every representation), and
+  **AGENTS 7–9** (cache identity; parse at ingest; boundary validation and batch
+  size). Canonical identity now has 7 tests and a source guard against
+  re-deriving the key from list position; the retro **corrects** its own first
+  reading where a class was already implemented and tested (cache identity in two
+  caches, sprint numbers at ingest).
+- 915 node tests, 1,766 pytest / 426 subtests, 99 scrape.
+
 ## v0.36.0 — the final-pass findings, and one corrected claim
 
 The final verification (`docs/qa-ui-2026-11-29-final.md`) held **9 of 15** rules
