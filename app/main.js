@@ -1307,7 +1307,17 @@ async function ensureData(page) {
     const days = timeframeDays();
     const key = `epics:${tenant}:${state.timeframe}:${stamp}`;
     const query = days ? `?days=${days}` : '';
-    if (!cached(key)) state.cache.set(key, await getJSON(withTenant(`/api/epics${query}`)));
+    if (!cached(key)) {
+      try {
+        state.cache.set(key, await getJSON(withTenant(`/api/epics${query}`)));
+      } catch (err) {
+        // UI-17 (a silent failure is a defect): a rejected request rendered an
+        // empty portfolio with no explanation. Say so and keep the page.
+        state.epics = { rows: [], count: 0, total: 0, hidden: 0, failed: true };
+        setNotice(`the epics index could not be loaded: ${err && err.message ? err.message : err}`);
+        return;
+      }
+    }
     state.epics = cached(key);
   }
   if (page === 'blocking') {

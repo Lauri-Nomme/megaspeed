@@ -119,15 +119,18 @@ function fixture(count = 16) {
 
 /* ----------------------------------------------------------- the helpers -- */
 
-test('prd/92: the boundary is 1960 — inline at it, collapsed below it (UI-20 revision)', () => {
-  // 2026-11-30 QA §5: at 1600 the 17-chip inline row wrapped to 74 px and the
-  // timeline's control block measured 143 px (15.9 %), over UI-20's 15 %.
-  assert.equal(LEGEND_BREAKPOINT, 1960);
+test('prd/92: the boundary is 1500 — inline at 1600, collapsed below (UI-20)', () => {
+  // Measured after the phase legend became one line, on the live page:
+  //   inline at 1600 → control block 113 px (12.6 % of a 900 px viewport)
+  //   inline at 1440 → 139 px (15.4 %), just over UI-20's ~15 %
+  // So 1960 was over-conservative: it removed the chips at 1600 for no budget
+  // reason. 1500 keeps them on a normal large screen and collapses at 1440.
+  assert.equal(LEGEND_BREAKPOINT, 1500);
   assert.equal(legendMode(2000), 'inline');
-  assert.equal(legendMode(1960), 'inline');
-  assert.equal(legendMode(1959), 'collapsed');
-  assert.equal(legendMode(1800), 'collapsed');
-  assert.equal(legendMode(1600), 'collapsed');
+  assert.equal(legendMode(1600), 'inline');
+  assert.equal(legendMode(1500), 'inline');
+  assert.equal(legendMode(1499), 'collapsed');
+  assert.equal(legendMode(1440), 'collapsed');
   assert.equal(legendMode(1280), 'collapsed');
   assert.equal(legendMode(1024), 'collapsed');
   assert.equal(legendMode(0), 'collapsed');

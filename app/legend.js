@@ -24,7 +24,7 @@ import { esc } from './format.js';
  * needs ~1139 px and the toolbar's other controls ~589 px, so one line needs
  * ~1728 px of content plus the sidebar; a 1800 px page still wraps by 148 px.
  * Below the boundary the summary control opens the same chips in the overlay. */
-export const LEGEND_BREAKPOINT = 1960;
+export const LEGEND_BREAKPOINT = 1500;
 /** The collapsed control stays one line, like every other toolbar control. */
 export const LEGEND_CONTROL_H = 32;
 /** prd/92: the overlay is at most this tall, two columns of eight. */

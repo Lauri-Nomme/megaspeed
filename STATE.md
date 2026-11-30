@@ -73,6 +73,40 @@ write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
 
+## v0.38.0 — the invariant audit's findings
+
+The view × control matrix (`docs/qa-invariants-2026-11-30.md`) found the
+state-combination defects the feature tests could not: the same view under a
+different scope, window or width.
+
+- **A control that changed nothing.** The timeframe was accepted by Epics, Epic,
+  Sprint and Ticket — URL and range chip moved, data stayed all-time. The
+  portfolio now **applies** it (`tf=1w` **5** rows + 66 hidden, `4w` **11** + 60,
+  `1q` **28** + 43, `All` **71**, window anchored at the snapshot), and the three
+  whole-cycle pages **refuse** it: buttons `disabled`, title "this view shows the
+  whole cycle; the timeframe does not apply", chip = the view's own span.
+- **The Timeline `All` range chip disagreed with its axis by 22 days** (chip ended
+  21 Nov, axis 14 Dec). Both now read the drawn domain (`28 Sep 2022 → 14 Dec
+  2026`) and the 40k cap is stated once ("newest 40k of 75.3k events loaded").
+- **The sprint strip's header contradicted its rows** ("2 in this window" beside
+  32 chips). Every group is named: `2 · S352–S353 · 29 with dates unknown · 3
+  future — not windowed`.
+- **Chrome budget:** the Timeline control block was 145 px (**16.1 %**) at
+  1024/1280 — the phase legend wrapped. It is one clipped line with its values in
+  `title`; the block is **84.8 px (9.4 %)**. The activity legend's breakpoint was
+  re-measured and set to **1500**, not 1960: inline at 1600 costs 113 px (12.6 %),
+  at 1440 139 px (15.4 %) — so normal screens keep the chips and 1440 collapses.
+- **Layout:** the Overview verdict's four pools collided at 1280 and overflowed at
+  1024 (two columns below 1439, values wrap inside their cards, **0 collisions**);
+  the top bar no longer overlaps at 1024 (it wraps below 1360, range 99 px, no
+  element past the viewport); the story lane count states its split
+  (`357 rows = 121 stories + 236 PR rows`) so it stops being non-monotone.
+- **A rejected request is no longer silent.** With the server mid-deploy the
+  portfolio rendered 0 rows and no message; the fetch now surfaces "the epics
+  index could not be loaded: …" instead. (That is also the entry's process note:
+  a merged server change needs a restart before the page is believed.)
+- 928 node tests, 1,769 pytest / 426 subtests, 99 scrape.
+
 ## v0.37.1 — the histogram hover no longer throws
 
 - `showHover` ended with an `else` that assumed a PR, so any hit without one — the

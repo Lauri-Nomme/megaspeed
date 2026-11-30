@@ -181,9 +181,9 @@ test('UI-20: the lifecycle legend is one clipped line and carries its values in 
   assert.match(render, /host\.title = `lifecycle · \$\{full\.join\(' · '\)\}`/);
 });
 
-test('UI-20: the activity legend collapses until one chip row fits (1960)', () => {
+test('UI-20: the activity legend collapses until one chip row fits (1500)', () => {
   const legend = readFileSync(new URL('../legend.js', import.meta.url), 'utf8');
-  assert.match(legend, /export const LEGEND_BREAKPOINT = 1960;/);
+  assert.match(legend, /export const LEGEND_BREAKPOINT = 1500;/);
   assert.match(legend, /inline    \(>= 1960\)/);
 });
 
