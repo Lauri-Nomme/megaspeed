@@ -73,6 +73,33 @@ write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
 
+## v0.39.0 — the audit's last seven
+
+- **The empty overlay told the wrong story.** At `tf=All`, zoomed into 2024, it said
+  "Zoom out, press Home, or pick a wider timeframe" while the real fix was the
+  visible **Load the full range** button (the store has events there; only the
+  newest 40k are loaded). It now names the cap and the button; clicking it fills
+  the window and hides the overlay.
+- **The Aging badge counted something else.** `Aging 6` beside 30/105/239 rows and
+  "6 open". Badge, chip and body now agree (`Aging 105`, `105 open · …`).
+- **Arrow keys changed the app, not the chart.** Blocking `ArrowRight` navigated to
+  Queue scoped to `role:review` and dropped focus; Queue's rescoped silently.
+  Arrows now inspect the focused chart (the row readout announces), the page and
+  scope stay put, and Enter still opens the text twin.
+- **The picture comes before the prose.** The sprint burn-up started **422 px**
+  down (47 % of 900) and the epic Gantt 346 px; now **287 px** and **286 px** —
+  the head keeps identity and clock, the counts/forecast/notes sit below the
+  chart. Trade-off, recorded: the counts need a scroll.
+- **A scope a view ignores looked active.** Trend/Rules/Epics/Sources/Titles/Epic/
+  Sprint/Ticket now render the select muted with `data-scope-applies="false"` and
+  a visible "not applied here"; Delivery with the same scope stays active.
+- **Epics `#meta` was byte-equal to `#honesty`.** Meta is the snapshot chip; the
+  portfolio table owns its own sentence; honesty is empty (UI-13).
+- **The worklog spark had no focusable datum or readout** (the finding's "no
+  title" was stale — titles existed): 8 focusable weeks with `aria-label` and an
+  `aria-live` readout that updates on focus.
+- 939 node tests, 1,769 pytest / 426 subtests, 99 scrape.
+
 ## v0.38.0 — the invariant audit's findings
 
 The view × control matrix (`docs/qa-invariants-2026-11-30.md`) found the
