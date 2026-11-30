@@ -210,8 +210,11 @@ test('UI-13: the Aging tab states its no-live-PR population once, in its own pan
     rows: [storyRow('DEMO-201', { live: 'live' })],
     replan,
   }));
-  // the chip row counts what is in flight; it does not repeat the population
-  assert.match(html, /data-aging-counts>1 open · 0 past p85</);
+  // UI-13/UI-21 (2026-12-01 QA §6.9): the chip counts every row the tab draws
+  // — the ranked live list plus the re-plan tail — and names the split, so the
+  // badge and the body cannot disagree (this assertion read `1 open` while the
+  // chip counted the ranked list alone).
+  assert.match(html, /data-aging-counts>8 open · 7 in re-plan · 0 past p85/);
   assert.doesNotMatch(html, /data-aging-counts>[^<]*no live PR/);
   // the panel that owns the list states it — once on the page
   assert.equal((html.match(/7 items not waiting on a nudge/g) || []).length, 1);

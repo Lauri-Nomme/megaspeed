@@ -134,7 +134,9 @@ test('prd/68 F-06: `only=live` still renders the window-scoped re-plan feed it p
   // UI-13 (2026-11-29 final pass): the chip states the in-flight counts; the
   // no-live-PR population is stated once, in the panel head that owns the list.
   // This assertion used to read `… · 0 past p85 · 103 no live PR`.
-  assert.match(html, /data-aging-counts>0 open · 0 past p85</);
+  // UI-13/UI-21 (2026-12-01 QA §6.9): the tab's rows are the 103 re-plan items;
+  // the badge and chip say so instead of `0 open` beside a rendered table.
+  assert.match(html, /data-aging-counts>103 open · 103 in re-plan · 0 past p85/);
   assert.doesNotMatch(html, /data-aging-counts>[^<]*no live PR/);
 });
 
@@ -156,7 +158,8 @@ test('prd/68 F-06: a person scope filters the re-plan feed even under `only=live
   assert.equal((html.match(/data-replan=/g) || []).length, 1);
   // UI-13: the panel head states the population (1 item here), the chip does not
   assert.match(html, /1 item not waiting on a nudge/);
-  assert.match(html, /data-aging-counts>0 open · 0 past p85</);
+  // UI-13/UI-21: the one row on the tab is the re-plan row
+  assert.match(html, /data-aging-counts>1 open · 1 in re-plan · 0 past p85/);
 });
 
 /* ------------------------------------------------------------------ F-08 */

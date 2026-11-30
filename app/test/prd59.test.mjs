@@ -248,7 +248,11 @@ test('prd/59: the Aging tab sits beside the existing Delivery lists', () => {
   assert.match(main, /data-tab="aging"|go\.dataset\.tab/);
   // the table and the tab count share one scope filter
   assert.match(main, /function agingMatchesScope\(row, scope\)/);
-  assert.match(main, /rows\.filter\(\(row\) => agingMatchesScope\(row, scope\)\)/);
+  // UI-13/UI-21 (2026-12-01 QA §6.9): the badge, chip and table share the one
+  // scoped payload — the retired `scopedAgingRows` filter was a second path.
+  assert.match(main, /scopedAgingPayload\(state\.aging, \{/);
+  assert.match(main, /rowFilter: agingRowFilter\(sprintKeys\)/);
+  assert.match(main, /agingTabCounts\(scopedAgingPayloadNow\(sprintKeys\)\)\.open/);
   // the tab is route state, so `?tab=aging` is shareable
   assert.match(main, /tab: state\.page === 'delivery' \? state\.tab : null/);
 });

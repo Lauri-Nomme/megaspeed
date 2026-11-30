@@ -385,10 +385,10 @@
           <div class="seg" id="blocking-lens" role="group" aria-label="lens"></div>
           <span class="grow"></span>
           <span class="hint" id="blocking-hint"></span>
-          <div class="stats-strip" id="blocking-stats"></div>
+          <div class="stats-strip" id="blocking-stats" role="status" aria-live="polite"></div>
         </div>
         <div class="stage blocking-stage" id="blocking-stage">
-          <canvas id="blocking" tabindex="0" role="application" aria-label="blocking map — every value here is in the text view below; press Enter to open it"
+          <canvas id="blocking" tabindex="0" role="application" aria-label="blocking map — every value here is in the text view below; arrow keys move the selection, press Enter to open it"
                     aria-describedby="ctx-edges ctx-hours"></canvas>
           <div class="tip" id="blocking-tip" hidden></div>
         </div>
@@ -411,10 +411,12 @@
           <span class="hint">WIP = items waiting · completions in grey · click a row to scope</span>
         </div>
         <div class="stage queue-stage" id="queue-stage">
-          <canvas id="queues" tabindex="0" role="application" aria-label="queue WIP over time — every value here is in the text view below; press Enter to open it"
+          <canvas id="queues" tabindex="0" role="application" aria-label="queue WIP over time — every value here is in the text view below; arrow keys move the selection, press Enter to open it"
                     aria-describedby="ctx-hours"></canvas>
           <div class="tip" id="queue-tip" hidden></div>
         </div>
+        <!-- UI-3 (2026-12-01 QA §6.10): the arrow-key inspection readout. -->
+        <p class="chart-readout" id="queue-readout" role="status" aria-live="polite"></p>
         <div id="queue-wip-text"></div>
         <div id="queue-response" aria-describedby="ctx-hours"></div>
         <div id="queue-legend"></div>

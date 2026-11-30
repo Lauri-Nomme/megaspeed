@@ -57,11 +57,12 @@ export function applyPalette() {
 onPalette(applyPalette);
 
 export class QueueChart {
-  constructor({ canvas, tip, onSelect }) {
+  constructor({ canvas, tip, onSelect, onInspect }) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.tip = tip;
     this.onSelect = onSelect;
+    this.onInspect = onInspect;
     this.data = null;
     this.streams = [];
     this.hover = null;
@@ -87,6 +88,23 @@ export class QueueChart {
   select(id) {
     this.selected = this.selected === id ? null : id;
     this.schedule();
+  }
+
+  /**
+   * UI-3/UI-17 (2026-12-01 QA §6.10): an arrow key inspects a row; it does not
+   * change the scope.
+   *
+   * A click on a row scopes the page to that person/queue (the hint says so),
+   * but the same handler on an arrow press made `ArrowRight` rescope the view
+   * without warning and without moving focus to the scope control. Arrows now
+   * move the selection and report the row's numbers in place; the scope stays
+   * what the user set until they click or use the select.
+   */
+  inspect(stream) {
+    if (!stream) return;
+    this.selected = stream.id;
+    this.schedule();
+    if (this.onInspect) this.onInspect(stream);
   }
 
   schedule() {
@@ -371,20 +389,15 @@ export class QueueChart {
       if (!this.streams.length) return;
       const index = this.streams.findIndex((s) => s.id === (this.hover?.stream || this.selected));
       if (ev.key === 'ArrowDown' || ev.key === 'ArrowRight') {
-        const stream = this.streams[(index + 1 + this.streams.length) % this.streams.length];
-        this.selected = stream.id;
-        if (this.onSelect) this.onSelect(stream);
-        this.schedule();
+        this.inspect(this.streams[(index + 1 + this.streams.length) % this.streams.length]);
         ev.preventDefault();
       } else if (ev.key === 'ArrowUp' || ev.key === 'ArrowLeft') {
-        const stream = this.streams[(index - 1 + this.streams.length) % this.streams.length];
-        this.selected = stream.id;
-        if (this.onSelect) this.onSelect(stream);
-        this.schedule();
+        this.inspect(this.streams[(index - 1 + this.streams.length) % this.streams.length]);
         ev.preventDefault();
       } else if (ev.key === 'Escape') {
         this.selected = null;
         this.schedule();
+        if (this.onInspect) this.onInspect(null);
       }
     });
     // prd/28: tap-and-hold is the touch equivalent of hover on the WIP chart.
@@ -579,7 +592,27 @@ export function queueCanvasLabel(data, streams = []) {
     ? `, ${data.bucket_hours} h buckets over ${data.window.days} calendar days`
     : '';
   return `queue WIP over time — ${rows} stream${rows === 1 ? '' : 's'}${window}. `
-    + 'Every value here is in the text view below; press Enter to open it.';
+    + 'Every value here is in the text view below; arrow keys move the selection, '
+    + 'press Enter to open it.';
+}
+
+/**
+ * UI-3 (2026-12-01 QA §6.10): the readout an arrow-key inspection writes.
+ *
+ * The same numbers the canvas paints in the row's gutter and the text twin
+ * repeats (mean WIP, mean wait, throughput, items, peak), so a keyboard reader
+ * gets the row's values without hovering — and the readout is `aria-live`.
+ */
+export function queueStreamReadout(stream) {
+  if (!stream) return '';
+  const summary = stream.summary || {};
+  const diagnosis = DIAGNOSIS[summary.diagnosis] || DIAGNOSIS.healthy;
+  const wait = summary.mean_wait_hours == null
+    ? 'no measured wait' : `≈ ${fmtHours(summary.mean_wait_hours)} mean wait`;
+  const wip = summary.mean_wip == null ? 'no WIP' : `${Number(summary.mean_wip).toFixed(1)} wip`;
+  return `${stream.id} · ${streamRoleLabel(stream)} · ≈${diagnosis.label} · ${wip} · ${wait}`
+    + ` · ${summary.items == null ? 'no items' : `${summary.items} PRs`}`
+    + ` · peak ${summary.peak_wip == null ? '0' : summary.peak_wip}`;
 }
 
 /**

@@ -212,7 +212,9 @@ test('prd/65 N-01: a repo scope keeps the story rows the server already filtered
   // no longer repeats the no-live-PR population, which the re-plan panel's own
   // head owns (`4 items not waiting on a nudge`). This assertion used to read
   // `… · 4 no live PR`.
-  assert.match(html, /data-aging-counts>7 open · 5 past p85</);
+  // UI-13/UI-21 (2026-12-01 QA §6.9): the chip counts the tab's rows — the
+  // 7 ranked in flight plus the 4-item re-plan tail — and names the split.
+  assert.match(html, /data-aging-counts>11 open · 4 in re-plan · 5 past p85/);
   assert.doesNotMatch(html, /data-aging-counts>[^<]*no live PR/);
   assert.match(html, /4 items not waiting on a nudge/);
   assert.doesNotMatch(html, /data-aging-empty/);

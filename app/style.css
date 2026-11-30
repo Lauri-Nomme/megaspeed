@@ -1458,6 +1458,17 @@ button:focus-visible, select:focus-visible, canvas:focus-visible, tr:focus-visib
   font-size: var(--body-font);
 }
 
+/* UI-3 (2026-12-01 QA §6.10): the readout an arrow-key inspection of a canvas
+ * writes. Empty until a row is inspected, so a first paint costs no height. */
+.chart-readout {
+  margin: 4px 14px 0;
+  padding: 4px 10px;
+  border-left: 2px solid var(--accent-line-soft);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+.chart-readout:empty { display: none; }
+
 /* --- tables ------------------------------------------------------------ */
 .table-wrap { min-width: 0; }
 .table {

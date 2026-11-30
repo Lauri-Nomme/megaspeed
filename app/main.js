@@ -17,11 +17,11 @@
 
 import {
   Timeline, ACTIVITY_ORDER, ACTIVITY_COLOR, PHASE, PHASE_ORDER,
-  storyLaneSplitText, timelineTextTable,
+  storyLaneSplitText, timelineTextTable, unloadedRangeNote,
 } from '/timeline.js';
 import { createLegendFilter, legendMode, legendRows } from '/legend.js';
 import { BlockingMap, LENSES, blockingText } from '/graph.js';
-import { QueueChart } from '/queues.js';
+import { QueueChart, queueStreamReadout } from '/queues.js';
 import { legendMarkup, responseTable, wipTextTable } from '/queues.js';
 import {
   DAY, fmtAge, fmtBucket, fmtCalendarDuration, fmtCalendarHours, fmtCompact, fmtCount,
@@ -34,7 +34,7 @@ import {
   scopedDeliveryRows, approvalsLabel,
 } from '/tables.js';
 import {
-  agingCount, agingMarkdown, agingMarkup, agingRows, parseAgingView,
+  agingCount, agingMarkdown, agingMarkup, agingTabCounts, parseAgingView,
   scopedAgingPayload,
 } from '/aging.js';
 import { rulesMarkup, rulesStats, rulesMarkdown } from '/rules.js';
@@ -403,6 +403,13 @@ const blockingMap = new BlockingMap({
     // drill-down: a node is a doorway to its queue time series
     openNodeQueue(node);
   },
+  // UI-3/UI-17 (2026-12-01 QA §6.10): an arrow press is inspection, not the
+  // drill-down — the map stays on screen, its stats strip states the node's
+  // numbers (and is live), and Enter still opens the text twin.
+  onInspect: (node) => {
+    state.selection = node ? { node: node.id } : null;
+    renderBlockingStats();
+  },
 });
 
 const queueChart = new QueueChart({
@@ -412,6 +419,9 @@ const queueChart = new QueueChart({
     if (stream.role === 'synthetic') return;
     setScopeFromQueue(stream);
   },
+  // UI-3/UI-17 (2026-12-01 QA §6.10): arrows inspect the row and announce its
+  // numbers; they never change the scope (that is the click and the select).
+  onInspect: (stream) => setQueueReadout(stream),
 });
 
 // ------------------------------------------------------------------ helpers
@@ -769,7 +779,19 @@ function updateTimelineEmpty(stats) {
   if (!stats.visible) {
     empty.hidden = false;
     empty.querySelector('p').textContent = 'No events in this window.';
-    empty.querySelector('.muted').textContent = 'Zoom out, press Home, or pick a wider timeframe.';
+    // UI-17/UI-21 (2026-12-01 QA §6.8): a window older than the newest-first
+    // cap is not a zoom problem — the store holds the events and the "Load the
+    // full range" button above is the fix. `unloadedRangeNote` returns null
+    // inside the loaded slice, where the zoom advice is the truth.
+    const oldest = state.events.length ? Date.parse(state.events[0].ts) : null;
+    const note = unloadedRangeNote({
+      loaded: state.events.length,
+      total: eventCapTotal(),
+      windowEnd: stats.end,
+      oldest: Number.isFinite(oldest) ? oldest : null,
+    });
+    empty.querySelector('.muted').textContent = note
+      || 'Zoom out, press Home, or pick a wider timeframe.';
     return;
   }
   empty.hidden = true;
@@ -2057,7 +2079,10 @@ async function reloadAging() {
 
 /** Counts follow the scope, so the tab number always matches the rows below it. */
 function scopedTabCounts(data, sprintKeys = null) {
-  const agingTotal = scopedAgingRows(sprintKeys).length;
+  // UI-13/UI-21 (2026-12-01 QA §6.9): the Aging badge is the tab's row count —
+  // the ranked list plus the re-plan tail — the same number the chip states and
+  // the same rows the body draws (6 ranked + 24 re-plan = 30 at 1w, 239 at All).
+  const agingTotal = agingTabCounts(scopedAgingPayloadNow(sprintKeys)).open;
   if (!data) return { blocked: 0, oldest: 0, aging: agingTotal, all: 0 };
   const rows = data.rows.filter((row) => matchesScopeRow(row)
     && (!sprintKeys || !sprintKeys.size || rowInSprint(row, sprintKeys)));
@@ -2140,19 +2165,6 @@ function agingTitlePrefix() {
     ...((payload && payload.rows) || []).map((row) => row.ticket || rowTicket(row)),
   ];
   return visibleTitlePrefix(keys, state.titles);
-}
-
-/** The aging rows the active scope and sprint lens keep (prd/59 tab count). */
-function scopedAgingRows(sprintKeys = null) {
-  const payload = state.aging;
-  if (!payload) return [];
-  const scope = deliveryScope();
-  let rows = agingRows(payload, { onlyLive: state.agingOnly });
-  if (scope) rows = rows.filter((row) => agingMatchesScope(row, scope));
-  if (sprintKeys && sprintKeys.size) {
-    rows = rows.filter((row) => row.ticket && sprintKeys.has(String(row.ticket)));
-  }
-  return rows;
 }
 
 function matchesScopeRow(row) {
@@ -3004,6 +3016,15 @@ async function openNodeQueue(node) {
 }
 
 // -------------------------------------------------------------------- queue
+/** UI-3 (2026-12-01 QA §6.10): the arrow-key inspection readout for the WIP
+ * chart. The canvas is a picture; this line states the focused row's values and
+ * is the live region, so the result of an arrow press is announced. */
+function setQueueReadout(stream) {
+  const host = $('queue-readout');
+  if (!host) return;
+  host.textContent = stream ? queueStreamReadout(stream) : '';
+}
+
 function renderQueuePage() {
   const data = state.queues;
   const streams = data ? data.streams.filter((stream) => queueMatchesScope(stream)) : [];
@@ -3015,6 +3036,11 @@ function renderQueuePage() {
     emptyText = `No stream matches scope ${state.scope.label} at this level — switch level to ${other}.`;
   }
   queueChart.setData(data ? { ...data, streams, emptyText } : { streams: [], buckets: 1, window: { start: '', end: '' } });
+  // UI-3: the readout describes the row it named — a level/scope/data change
+  // that drops that stream clears it instead of leaving a stale sentence.
+  if (queueChart.selected) {
+    setQueueReadout(streams.find((stream) => stream.id === queueChart.selected) || null);
+  }
   // UI-3 (2026-11-29 QA §3.6): the canvas paints the numbers in its gutter and
   // reveals per-bucket values on hover only; this closed `<details>` carries
   // one line per stream with the same numbers, reachable without a mouse.
