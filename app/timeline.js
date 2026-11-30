@@ -1272,6 +1272,9 @@ export class Timeline {
 
   // ---------------------------------------------------------------- lifecycle
   lifecycle(pr) {
+    // A hover can arrive with no PR (the histogram strip, a lane rule); a
+    // tooltip must never throw over an empty part of the chart.
+    if (!pr || pr.id == null) return [];
     const cached = this._life.get(pr.id);
     if (cached) return cached;
     // prd/40: when the payload carries the server's intervals, draw those.
@@ -2658,6 +2661,11 @@ export class Timeline {
         <div class="row"><span class="k">objects</span><span class="v">${event.objects.map(esc).join('<br>')}</span></div>
         ${attrs.length ? `<div class="row"><span class="k">attrs</span><span class="v">${attrs
           .map(([k, v]) => `${esc(k)}=${esc(v)}`).join('<br>')}</span></div>` : ''}`;
+    } else if (hit.kind === 'histogram') {
+      this.tip.innerHTML = `
+        <div class="row"><span class="act">event density</span>
+          <span class="muted">${esc(fmtStamp(this.timeAt(cx)))}</span></div>
+        <div class="row"><span class="k">zoom</span><span class="v">zoom in for individual events</span></div>`;
     } else if (hit.kind === 'bucket') {
       const first = hit.items[0];
       const last = hit.items[hit.items.length - 1];
@@ -2719,7 +2727,7 @@ export class Timeline {
           <div class="row"><span class="k">${esc(PHASE[phase].label)}</span>
             <span class="v" style="color:${PHASE[phase].color}">${esc(fmtCalendarDuration(ms))}</span></div>`).join('')}
         <div class="row"><span class="k">open</span><span class="v">click for the ticket detail page</span></div>`;
-    } else {
+    } else if (hit.pr) {
       const pr = hit.pr;
       const totals = this.phases(pr);
       const segments = this.lifecycle(pr);
@@ -2736,6 +2744,10 @@ export class Timeline {
         ${measured.map(([phase, ms]) => `<div class="row"><span class="k">${esc(PHASE[phase].label)}</span>
           <span class="v" style="color:${PHASE[phase].color}">${esc(fmtCalendarDuration(ms))}</span></div>`).join('')}
         ${unobserved ? `<div class="row"><span class="k">no events</span><span class="v" style="color:${PHASE.unobserved.color}">${esc(fmtCalendarDuration(unobserved))} · not measured</span></div>` : ''}`;
+    } else {
+      // An unknown hit kind must never leave the previous card on screen.
+      this.clearHover();
+      return;
     }
     this.tip.hidden = false;
     const stage = this.canvas.parentElement;
