@@ -301,6 +301,23 @@ export function hitTest(x, y, layout = {}) {
   return null;
 }
 
+/**
+ * UI-18 (2026-11-30 QA §2/§4): the story lane counter is a **row** count, and
+ * the rows are not all stories. At 1w the span is below `STORY_NEST_SPAN`, so
+ * every story carries its PRs as child rows; at 1q the span is above it, so
+ * epic header rows appear instead. `186 → 357 → 341` is honest only when the
+ * split is said: the text twin and the canvas aria-label name the parts
+ * (`357 rows = 121 stories + 236 PR rows`) and the number stops claiming to be
+ * a story count.
+ */
+export function storyLaneSplitText({ stories = 0, prs = 0, epics = 0 } = {}) {
+  const parts = [];
+  if (stories) parts.push(`${stories} stor${stories === 1 ? 'y' : 'ies'}`);
+  if (prs) parts.push(`${prs} PR row${prs === 1 ? '' : 's'}`);
+  if (epics) parts.push(`${epics} epic header row${epics === 1 ? '' : 's'}`);
+  return parts.join(' + ');
+}
+
 /** The section header over the gutter. A phone gets the short form, because
  *  `STORIES · 100 stories · 131 PRs` is wider than the canvas itself. */
 export function laneHeader(dim, rows, { narrow = false } = {}) {
@@ -383,11 +400,24 @@ export function timelineMarksText({ sprints = [], prs = [], view = null, now = D
 
 export function timelineTextTable({
   sprints = [], prs = [], view = null, now = Date.now(), lanes = 0, events = 0,
+  eventTotal = 0, eventCapped = false, laneSplit = '',
 } = {}) {
   const { lines, bands, bars } = timelineMarksText({ sprints, prs, view, now });
   const counts = `${bands} sprint band${bands === 1 ? '' : 's'} · ${bars} PR bar${bars === 1 ? '' : 's'}`;
-  const laneText = lanes ? ` · ${lanes} lane${lanes === 1 ? '' : 's'}` : '';
-  const eventText = events ? ` · ${fmtCompact(events)} events in the window` : '';
+  const laneText = lanes
+    ? ` · ${lanes} ${laneSplit ? `rows = ${laneSplit}` : `lane${lanes === 1 ? '' : 's'}`}`
+    : '';
+  // UI-18 (2026-11-30 QA §3): the event number is what the canvas holds, not
+  // what the window contains. `All` loads the newest 40k of a larger log, so
+  // "40k events in the window" was false about the window; the cap is named
+  // instead, in the same words as `#honesty`.
+  const total = Number(eventTotal) || 0;
+  const capped = Boolean(eventCapped) && total > events;
+  const eventText = events
+    ? (capped
+      ? ` · newest ${fmtCompact(events)} of ${fmtCompact(total)} events loaded`
+      : ` · ${fmtCompact(events)} events loaded`)
+    : '';
   const body = lines.length ? lines.map((line) => esc(line)).join('\n')
     : 'no sprint band and no PR bar overlaps this window';
   return `<details class="view-text timeline-text" data-timeline-bands="${bands}"
@@ -1921,6 +1951,7 @@ export class Timeline {
         dim: this.dim,
         storyLanes: this.dim === 'story' ? g.lanes.filter((row) => row.kind === 'story').length : 0,
         prLanes: this.dim === 'story' ? g.lanes.filter((row) => row.kind === 'pr').length : 0,
+        epicLanes: this.dim === 'story' ? g.lanes.filter((row) => row.kind === 'epic').length : 0,
         nested: this.dim === 'story' ? Boolean(this._storyNested) : false,
         allHidden: hiddenAll,
         phases: stats,
@@ -1931,11 +1962,26 @@ export class Timeline {
       });
     }
     const hiddenNote = this.hiddenNote();
+    // UI-18: the story dimension counts rows, not stories. Name the split in
+    // the same breath as the number so 186 → 357 → 341 can never read as a
+    // story count that rises while the window widens.
+    const laneLabel = this.dim === 'actor' ? 'actor'
+      : this.dim === 'object' ? 'PR'
+        : this.dim === 'story' ? 'story' : 'queue';
+    const split = this.dim === 'story'
+      ? storyLaneSplitText({
+        stories: g.lanes.filter((row) => row.kind === 'story').length,
+        prs: g.lanes.filter((row) => row.kind === 'pr').length,
+        epics: g.lanes.filter((row) => row.kind === 'epic').length,
+      })
+      : '';
     this.canvas.setAttribute(
       'aria-label',
       `Event timeline, ${fmtDay(this.view.start)} ${fmtClock(this.view.start)} to ` +
       `${fmtDay(this.view.end)} ${fmtClock(this.view.end)}; ${visibleWord(this)} events, ` +
-      `${g.lanes.length} ${this.dim === 'actor' ? 'actor' : this.dim === 'object' ? 'PR' : this.dim === 'story' ? 'story' : 'queue'} lanes. ` +
+      (split
+        ? `${g.lanes.length} story rows = ${split}. `
+        : `${g.lanes.length} ${laneLabel} lanes. `) +
       (hiddenNote ? `${hiddenNote}. ` : '') +
       'Arrow keys pan, plus and minus zoom, Home fits. '
       // UI-3 (2026-11-29 QA F24): a focusable surface that answers on hover

@@ -1062,6 +1062,19 @@ export function waitTitle(wait, { total = 0, done = 0, clock = 'business hours' 
     : 'no open story has a measured wait';
 }
 
+/** UI-18 (2026-11-30 QA §2): the portfolio's hidden sentence.
+ *
+ * The table is a *windowed* list, not the census: an epic whose own, its
+ * children's or their PRs' events all fall outside the timeframe is not drawn.
+ * The page says how many, in the same words the timeline lanes use, and says
+ * nothing at zero (a clean window must not carry an "0 hidden" line).
+ */
+export function epicHiddenNote(hidden) {
+  const n = Number(hidden) || 0;
+  if (n <= 0) return '';
+  return `${n} epic${n === 1 ? '' : 's'} with no activity in this window hidden`;
+}
+
 /**
  * prd/91 (UI-15): the portfolio's width budget, in px. The stylesheet holds the
  * same numbers (`.epic-table .c-*`); the node test asserts they agree.

@@ -257,30 +257,14 @@ test('prd/70 F-12: a range that crosses years prints both years', () => {
   assert.match(main(), /fmtDaySpan\(window\.start, window\.end\)/);
 });
 
-test('prd/70 F-12: `All` prints the data range, never the padded future end', () => {
-  const state = {
-    meta: {
-      first_ts: '2021-09-28T02:00:00Z',
-      last_ts: '2026-11-21T12:00:00Z',
-      as_of: '2026-11-22T00:14:11Z',
-    },
-  };
-  const dataWindow = compile('dataWindow', { state });
-  // the timeline's `fit()` pads 1.5 % each side: 2026-12-14 is 22 days ahead
-  const padded = {
-    start: Date.parse('2021-09-20T00:00:00Z'),
-    end: Date.parse('2026-12-14T00:00:00Z'),
-  };
-  const shown = dataWindow(padded.start, padded.end);
-  assert.equal(new Date(shown.start).toISOString().slice(0, 10), '2021-09-28');
-  assert.equal(new Date(shown.end).toISOString().slice(0, 10), '2026-11-21');
-  assert.equal(fmtRange(shown.start, shown.end), '28 Sep 2021 → 21 Nov 2026');
-  // a window inside the data is untouched (a zoom is still the zoom)
-  const inside = { start: Date.parse('2026-10-01T00:00:00Z'), end: Date.parse('2026-11-01T00:00:00Z') };
-  assert.deepEqual(dataWindow(inside.start, inside.end), inside);
-  // the timeline paints the clamped window, not the raw view
-  assert.match(main(), /stats\.total \? dataWindow\(stats\.start, stats\.end\)/);
-  assert.match(main(), /const shown = dataWindow\(view\.start, view\.end\)/);
+test('prd/70 F-12 (UI-18 update): the chip prints the drawn domain, the cap is its own clause', () => {
+  // 2026-11-30 QA §3: the chip and the axis disagreed by 22 days because the
+  // chip clamped `All` to `last_ts` while `fit()` padded the domain. One span
+  // per screen: the chip is `stats.start/end` (what the axis and aria draw),
+  // and the loaded cap is named separately ("newest 40k of 81k loaded").
+  assert.doesNotMatch(MAIN, /function dataWindow\(/);
+  assert.match(main(), /stats\.total\s*\n?\s*\? fmtRange\(stats\.start, stats\.end\)/);
+  assert.match(main(), /newest \$\{fmtCompact\(state\.events\.length\)\} of \$\{fmtCompact\(capTotal\)\} events loaded/);
 });
 
 /* ----------------------------------------------------------- F-15 sources */

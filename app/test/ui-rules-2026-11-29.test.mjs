@@ -177,7 +177,13 @@ test('UI-3: the timeline canvas has a text twin: one line per band and per PR ba
   assert.match(lines[1], /#11069 widget · DEMO-58511 · open · right-censored at the snapshot/);
   const html = timelineTextTable({ sprints, prs, view, lanes: 46, events: 8950 });
   assert.match(html, /<details class="view-text timeline-text"/);
-  assert.match(html, /the canvas as text · 1 sprint band · 1 PR bar · 46 lanes · 8950 events in the window/);
+  // UI-18: the number is what is loaded, never "events in the window" — the
+  // window can hold 81k while the cap loads 40k.
+  assert.match(html, /the canvas as text · 1 sprint band · 1 PR bar · 46 lanes · 8950 events loaded/);
+  const capped = timelineTextTable({
+    sprints, prs, view, lanes: 46, events: 8950, eventTotal: 81119, eventCapped: true,
+  });
+  assert.match(capped, /newest 8950 of 81\.1k events loaded/);
 });
 
 test('UI-3/UI-9: every trend dot is focusable and carries the same sentence', () => {

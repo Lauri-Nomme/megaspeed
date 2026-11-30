@@ -405,6 +405,26 @@ function inWindow(band, { from, to }) {
   return true;
 }
 
+/**
+ * UI-18 (2026-11-30 QA §2/§3): a sprint the store cannot band is one of two
+ * different things, and the strip may not call both "dates unknown".
+ *
+ * ``dated``   — a complete measured band; it is windowed like any row.
+ * ``future``  — no complete band, but the store exposes a ``start`` after the
+ *               window's end. S354 (27 Nov) and S355 (11 Dec) are inside a
+ *               22 Nov snapshot's future; drawing them among "dates unknown"
+ *               claimed the store had no date when it had one.
+ * ``undated`` — anything else without a complete band: no start at all, or a
+ *               start but no end, so it cannot be placed in a window.
+ */
+export function sprintWindowClass(sprint, { from = null, to = null } = {}) {
+  if (!sprint) return 'undated';
+  if (sprintBand(sprint).known) return 'dated';
+  const start = Date.parse(sprint.start);
+  if (Number.isFinite(start) && to != null && start > to) return 'future';
+  return 'undated';
+}
+
 /** Is this sprint in the current scope? `scopeKeys` is the set of story keys
  * the scope's events touch; without it every sprint is in scope. A sprint with
  * no stories is never dismissed as "out of scope" — it is simply empty. */
@@ -550,14 +570,23 @@ function densityStrip(rows, { focus = null, scopeKeys = null, delivery = {} } = 
 }
 
 /** The always-listed sprints whose band the store does not know (prd/88 §6):
- * one compact edge group, every sprint still a named, selectable row. */
-function unknownDates(sprints, { focus = null, scopeKeys = null } = {}) {
+ * one compact edge group, every sprint still a named, selectable row.
+ *
+ * UI-18: `future` splits the group the store *does* date — a start after the
+ * window's end — out of the truly undated chips, so the header can say "2
+ * future — not windowed" instead of counting them as "dates unknown".
+ */
+function unknownDates(sprints, { focus = null, scopeKeys = null, future = false } = {}) {
   if (!sprints.length) return '';
   const chips = sprints.map((sprint) => {
     const selected = focus != null && String(focus) === String(sprint.sprint_id);
     const inScope = sprintInScope(sprint, scopeKeys);
     const stories = sprint.story_count || 0;
-    const label = `${sprintLabel(sprint)} · dates unknown · ${stories} stor${stories === 1 ? 'y' : 'ies'}`;
+    const state = sprintStateLabel(sprint);
+    const what = future
+      ? `future${state && state !== 'unknown' && state !== 'future' ? ` (${state})` : ''} · starts ${fmtDay(Date.parse(sprint.start))}`
+      : 'dates unknown';
+    const label = `${sprintLabel(sprint)} · ${what} · ${stories} stor${stories === 1 ? 'y' : 'ies'}`;
     return `<button type="button" class="sprint-unknown-chip${selected ? ' selected' : ''}${inScope ? '' : ' out-of-scope'}"
         data-sprint-id="${esc(sprint.sprint_id)}"
         data-sprint-start=""
@@ -567,8 +596,12 @@ function unknownDates(sprints, { focus = null, scopeKeys = null } = {}) {
         title="select sprint ${esc(label)}: ${esc(sprintOutcomeLine(sprint))}"><span class="mono">${esc(sprintLabel(sprint))}</span>${
         stories ? ` <span class="muted num">${stories}</span>` : ''}</button>`;
   }).join('');
-  return `<div class="sprint-unknown" role="group" aria-label="${sprints.length} sprint${sprints.length === 1 ? '' : 's'} with unknown dates">
-    <span class="sprint-unknown-title muted">dates unknown</span>
+  const title = future ? 'future — not windowed' : 'dates unknown';
+  const aria = future
+    ? `${sprints.length} future sprint${sprints.length === 1 ? '' : 's'} — not windowed`
+    : `${sprints.length} sprint${sprints.length === 1 ? '' : 's'} with unknown dates`;
+  return `<div class="sprint-unknown" role="group" aria-label="${aria}">
+    <span class="sprint-unknown-title muted">${title}</span>
     ${chips}
   </div>`;
 }
@@ -667,9 +700,15 @@ export function sprintStrip(data, { base = '', focus = null, forecast = null,
   // prd/88 §6: an unknown date must never hide a sprint. With a window they
   // are a compact edge group (every id still named and selectable); without
   // one they are ordinary rows, exactly as before.
-  const unknown = hasWindow
+  // UI-18: split the group the store *does* date (a start after the window)
+  // from the truly undated chips, so the header and the group titles agree.
+  const unbanded = hasWindow
     ? entries.filter((entry) => !entry.band.known)
     : [];
+  const future = unbanded.filter(
+    (entry) => sprintWindowClass(entry.sprint, span) === 'future',
+  );
+  const unknown = unbanded.filter((entry) => !future.includes(entry));
   // prd/88 §4b: an outlier-length sprint is a chip, not a card — unless it is
   // the active sprint or the lens, which must stay visible as a full row.
   const outlierEntries = rows.filter((entry) => isOutlierObject(entry.sprint)
@@ -710,6 +749,9 @@ export function sprintStrip(data, { base = '', focus = null, forecast = null,
     })).join('')}</div>`;
   }
   const unknownMarkup = unknownDates(unknown.map((entry) => entry.sprint), { focus, scopeKeys })
+    + unknownDates(future.map((entry) => entry.sprint), {
+      focus, scopeKeys, future: true,
+    })
     + outlierSprints(outlierEntries.map((entry) => entry.sprint), { focus, scopeKeys });
 
   // prd/88 §3: the header states the window's count and range; the scope line
@@ -728,6 +770,7 @@ export function sprintStrip(data, { base = '', focus = null, forecast = null,
       ? `${outlierEntries.length} length outlier${outlierEntries.length === 1 ? '' : 's'}`
       : '',
     unknown.length ? `${unknown.length} with dates unknown` : '',
+    future.length ? `${future.length} future — not windowed` : '',
     outside.length ? `${outside.length} outside the window` : '',
   ].filter((bit) => bit !== '');
   const title = titleBits.join(' · ');
