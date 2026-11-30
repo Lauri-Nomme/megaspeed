@@ -147,3 +147,4 @@ Draft. Iterating in committed slices. **No implementation yet.**
 | `90-crosshair-charts.md` | Line charts are read with a crosshair, not by hitting dots (queued) |
 | `91-table-column-budget.md` | Column widths follow content, not an even split (queued) |
 | `92-collapsible-filters.md` | Filters never push the data off-screen (queued) |
+| `93-timeline-canvas.md` | The timeline canvas shows the window, and only the window (queued) |
