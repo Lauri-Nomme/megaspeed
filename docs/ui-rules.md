@@ -216,6 +216,22 @@ in `title` (UI-10). The floor is about *budget*, not about never clipping.
 on every numeric header and cell, and a title column ≥ 40 % of the table measured
 in the harness.
 
+## UI-16 — A filter never pushes the data off-screen
+
+A filter control may not take more room than the thing it filters. When its
+inline form does not fit, it collapses to a **summary control with a count**
+(`Filters · 16 · 3 off`) and the full set opens in an **overlay** — never in a
+block that reflows the page and pushes the chart below the fold.
+
+Measured on `view=timeline` (v0.36.0): the 16-chip activity legend is 100 px at
+1600, 126 at 1440, 152 at 1280 and **412 px at 1024** — one chip per row, half the
+screen — while the toolbar grows to 425 px.
+
+**Tested by**: `legendMode(width)`, the summary text for 0/3/16 off, the popover
+listing every item with its count, `aria-expanded` + Esc + focus return, and a
+harness measurement of the toolbar height and the canvas top offset at
+1024/1280/1600.
+
 ---
 
 ## How these are enforced
