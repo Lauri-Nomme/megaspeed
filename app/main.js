@@ -71,7 +71,7 @@ import {
 } from '/prsize.js';
 import {
   ROLE_QUEUES, drawerTimelineScope, filteredPages, queueLevelForNode, repoLabel,
-  scopeBanner, scopeForNode, scopeForStream,
+  scopeBanner, scopeForNode, scopeForStream, streamIsQueue,
 } from '/scope.js';
 import {
   bindLongPress, hintText, initMobile, isPhone, phoneEntryLanes, phoneEntryPage,
