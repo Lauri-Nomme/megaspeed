@@ -21,6 +21,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { epicHiddenNote } from '../epic.js';
+import { storyLaneSplitText } from '../timeline.js';
 
 const MAIN = readFileSync(new URL('../main.js', import.meta.url), 'utf8');
 
@@ -144,4 +145,54 @@ test('UI-17: the whole-cycle control is disabled with the reason', () => {
   assert.match(render, /range\.title = 'the whole cycle this view shows — the timeframe does not apply'/);
   // no preset is pressed on a page that does not query it
   assert.match(render, /const active = !cycle && !custom && button\.dataset\.tf === state\.timeframe/);
+});
+
+/* ------------------------------------ UI-18: the story row split ------ */
+
+test('UI-18: the story lane number states its split', () => {
+  assert.equal(
+    storyLaneSplitText({ stories: 121, prs: 236 }),
+    '121 stories + 236 PR rows',
+  );
+  assert.equal(
+    storyLaneSplitText({ stories: 71, prs: 0, epics: 9 }),
+    '71 stories + 9 epic header rows',
+  );
+  assert.equal(storyLaneSplitText({ stories: 1, prs: 1 }), '1 story + 1 PR row');
+  assert.equal(storyLaneSplitText({}), '');
+  // the canvas aria-label says "rows = the split", never "story lanes"
+  const source = readFileSync(new URL('../timeline.js', import.meta.url), 'utf8');
+  assert.match(source, /`\$\{g\.lanes\.length\} story rows = \$\{split\}\. `/);
+  // and the text twin carries the same split
+  assert.match(source, /rows = \$\{laneSplit\}/);
+});
+
+/* ------------------------------------------ UI-20 / UI-10: layout guards -- */
+
+const CSS = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+
+test('UI-20: the lifecycle legend is one clipped line and carries its values in a title', () => {
+  // the 8-item legend wrapped to 42 px at 1024/1280 and made the control block
+  // 145 px (16.1 %); it is now nowrap + clipped, with the full text on hover
+  assert.match(CSS, /\.phase-legend \{[^}]*flex-wrap: nowrap;[^}]*overflow: hidden;/s);
+  assert.match(CSS, /\.toolbar\.sub \{[\s\S]*?grid-template-areas:\s*\n?\s*"label phase"\s*\n?\s*"basis hint"/);
+  const render = functionSource('renderPhaseLegend');
+  assert.match(render, /full\.push\(`\$\{PHASE\[phase\]\.label\} \$\{value\}`\)/);
+  assert.match(render, /host\.title = `lifecycle · \$\{full\.join\(' · '\)\}`/);
+});
+
+test('UI-20: the activity legend collapses until one chip row fits (1960)', () => {
+  const legend = readFileSync(new URL('../legend.js', import.meta.url), 'utf8');
+  assert.match(legend, /export const LEGEND_BREAKPOINT = 1960;/);
+  assert.match(legend, /inline    \(>= 1960\)/);
+});
+
+test('UI-10: the top bar wraps below 1360 and never lets a control leave the viewport', () => {
+  assert.match(CSS, /@media \(max-width: 1360px\) \{[\s\S]*?\.topbar \{\s*\n\s*flex-wrap: wrap;/);
+  assert.match(CSS, /@media \(max-width: 1360px\) \{[\s\S]*?#range \{ flex: 1 1 96px; min-width: 96px; max-width: 210px; \}/);
+});
+
+test('UI-10: the verdict pools wrap inside their cards at the medium widths', () => {
+  assert.match(CSS, /@media \(max-width: 1439px\) \{\s*\n\s*\.verdict-pools \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/);
+  assert.match(CSS, /\.verdict-pools dd \{[^}]*white-space: normal; overflow-wrap: anywhere;/s);
 });

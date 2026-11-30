@@ -2,7 +2,8 @@
  *
  * Measured on the live page: 16 chips are 100 px tall at 1600, 126 at 1440,
  * 152 at 1280 and 412 px at 1024 (one chip per row, toolbar 425), so the
- * canvas starts below the fold. The rule is two modes: inline from 1440, a
+ * canvas starts below the fold. The rule is two modes: inline from 1960 (UI-20
+ * revised the 1440 boundary; the live 17-chip row needs the wider page), a
  * one-line `Filters · 16 · 3 off` control below it that opens the same chips
  * in a two-column overlay.
  *
@@ -118,11 +119,15 @@ function fixture(count = 16) {
 
 /* ----------------------------------------------------------- the helpers -- */
 
-test('prd/92: the boundary is 1440 — inline at it, collapsed below it', () => {
-  assert.equal(LEGEND_BREAKPOINT, 1440);
-  assert.equal(legendMode(1600), 'inline');
-  assert.equal(legendMode(1440), 'inline');
-  assert.equal(legendMode(1439), 'collapsed');
+test('prd/92: the boundary is 1960 — inline at it, collapsed below it (UI-20 revision)', () => {
+  // 2026-11-30 QA §5: at 1600 the 17-chip inline row wrapped to 74 px and the
+  // timeline's control block measured 143 px (15.9 %), over UI-20's 15 %.
+  assert.equal(LEGEND_BREAKPOINT, 1960);
+  assert.equal(legendMode(2000), 'inline');
+  assert.equal(legendMode(1960), 'inline');
+  assert.equal(legendMode(1959), 'collapsed');
+  assert.equal(legendMode(1800), 'collapsed');
+  assert.equal(legendMode(1600), 'collapsed');
   assert.equal(legendMode(1280), 'collapsed');
   assert.equal(legendMode(1024), 'collapsed');
   assert.equal(legendMode(0), 'collapsed');

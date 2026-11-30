@@ -963,8 +963,16 @@ button:focus-visible, select:focus-visible, canvas:focus-visible, tr:focus-visib
 .legend button.hide { opacity: .4; text-decoration: line-through; }
 .legend button.hide .swatch { opacity: .2; }
 
-.phase-legend { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 10px; color: var(--text-secondary); font-size: 11px; }
-.phase-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.phase-legend {
+  display: inline-flex; align-items: center; flex-wrap: nowrap;
+  gap: 10px; color: var(--text-secondary); font-size: 11px;
+  /* UI-20 (2026-11-30 QA §5): eight items wrapped to 42 px at 1024/1280 and
+     pushed the canvas down. One line, clipped by the space it is given; the
+     full labels + values are the container's `title` (set in renderPhaseLegend),
+     so nothing is silently lost. */
+  min-width: 0; overflow: hidden; white-space: nowrap;
+}
+.phase-legend span { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; }
 .phase-legend i { width: 12px; height: 7px; border-radius: 2px; display: inline-block; }
 .phase-legend i.hatch {
   background: repeating-linear-gradient(45deg, var(--c) 0 1px, transparent 1px 4px);
@@ -972,6 +980,28 @@ button:focus-visible, select:focus-visible, canvas:focus-visible, tr:focus-visib
 }
 .phase-legend .zero { color: var(--text-tertiary); }
 .phase-legend .zero i { opacity: .35; }
+
+/* UI-20 (2026-11-30 QA §5): two rows, deterministically — [label · lifecycle]
+ * then [clock · hint]. The flex row used to break into three at 1024 (label,
+ * a wrapped 42 px legend, then the hint) and cost 108 px of the 145 px block.
+ * At 1600 the same grid is 55 px and the whole control block 10 %. */
+@media (max-width: 1760px) {
+  .toolbar.sub {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      "label phase"
+      "basis hint";
+    align-items: center;
+    column-gap: 10px;
+    row-gap: 4px;
+  }
+  .toolbar.sub .legend-label { grid-area: label; }
+  .toolbar.sub .phase-legend { grid-area: phase; }
+  .toolbar.sub #timebasis { grid-area: basis; }
+  .toolbar.sub .grow { display: none; }
+  .toolbar.sub #timeline-hint { grid-area: hint; justify-self: end; }
+}
 
 /* --- sprint lens (prd/26 P6) ------------------------------------------- */
 /* Bands live on the canvas; the strip is the sprint view: one dense row per
@@ -2096,6 +2126,37 @@ a.child.ticket-link { color: var(--link); }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* UI-10 (2026-11-30 QA §6): at 1024/1280 the single-line top bar could not
+ * hold its controls — the scope select painted over the TIMEFRAME label and
+ * `#range` collapsed to 0 px, so the only window statement disappeared. The
+ * medium shell wraps instead of overlapping: the controls keep their real
+ * widths and nothing passes the viewport. The phone rules below are a
+ * different layout and still win at 640. */
+@media (max-width: 1360px) {
+  .topbar {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: var(--topbar-h);
+    padding: 5px 14px;
+    gap: 6px 12px;
+  }
+  .ctx-row {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    min-width: 0;
+  }
+  .ctx-row .ctx { min-width: 0; }
+  #scope { max-width: 190px; }
+  /* a measured 96 px is one whole date ("15 Nov 05:00"); below that the chip
+   * wrapped its elapsed-time label onto a second line. */
+  #range { flex: 1 1 96px; min-width: 96px; max-width: 210px; }
+  .topbar .ticket-jump { flex: 1 1 170px; min-width: 0; }
+  .topbar .grow { flex: 1 1 0; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
@@ -3149,15 +3210,26 @@ tr.response-row:hover td, tr.response-row:focus-visible td { background: var(--b
   border-top: 1px solid var(--border-hairline);
   border-bottom: 1px solid var(--border-hairline);
 }
+/* UI-10/UI-20 (2026-11-30 QA §6): four 1fr columns at 1280 left each pool
+ * ~200 px while its `dd` was `nowrap` ("62 h on 5 stories" ran into the next
+ * pool; "top reviewer MaRa 610 h" crossed the panel at 1024). Two columns at
+ * the medium widths give every pool its own card, and a long value wraps
+ * inside it instead of painting over its neighbour. */
+@media (max-width: 1439px) {
+  .verdict-pools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .verdict-pools .vrow {
   display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
-  min-width: 0;
+  min-width: 0; flex-wrap: wrap;
 }
 .verdict-pools dt {
   font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
   color: var(--text-secondary); white-space: nowrap;
 }
-.verdict-pools dd { margin: 0; font-size: 15px; font-weight: 700; text-align: right; white-space: nowrap; }
+.verdict-pools dd {
+  margin: 0; font-size: 15px; font-weight: 700; text-align: right;
+  white-space: normal; overflow-wrap: anywhere; min-width: 0;
+}
 .verdict-pools .clock-tag {
   font-size: 9.5px; text-transform: none; letter-spacing: 0;
   color: var(--text-tertiary);

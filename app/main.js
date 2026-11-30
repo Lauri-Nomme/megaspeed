@@ -15,7 +15,10 @@
  *   policy     What should we change first? calibrated simulation + A/B
  */
 
-import { Timeline, ACTIVITY_ORDER, ACTIVITY_COLOR, PHASE, PHASE_ORDER, timelineTextTable } from '/timeline.js';
+import {
+  Timeline, ACTIVITY_ORDER, ACTIVITY_COLOR, PHASE, PHASE_ORDER,
+  storyLaneSplitText, timelineTextTable,
+} from '/timeline.js';
 import { createLegendFilter, legendMode, legendRows } from '/legend.js';
 import { BlockingMap, LENSES, blockingText } from '/graph.js';
 import { QueueChart } from '/queues.js';
@@ -636,6 +639,15 @@ let timelineTextTimer = 0;
 let timelineTextSignature = '';
 let timelineTextStats = null;
 
+/** UI-18: the story dim's row split, for the text twin's summary. */
+function laneSplitText(stats) {
+  if (!stats || stats.dim !== 'story') return '';
+  return storyLaneSplitText({
+    stories: stats.storyLanes,
+    prs: stats.prLanes,
+    epics: stats.epicLanes,
+  });
+}
 
 /** Paint the twin from the last frame's stats. Returns whether it painted. */
 function paintTimelineText(stats) {
@@ -644,6 +656,7 @@ function paintTimelineText(stats) {
   const view = timeline.view;
   const signature = [
     Math.round(view.start), Math.round(view.end), stats.lanes, stats.visible,
+    stats.dim, stats.storyLanes, stats.prLanes, stats.epicLanes,
     timeline.sprintFocus == null ? '' : timeline.sprintFocus,
     timeline.sprints.length, timeline.prs.length,
   ].join('|');
@@ -659,6 +672,7 @@ function paintTimelineText(stats) {
     events: stats.visible,
     eventTotal: eventCapTotal(),
     eventCapped: state.eventCapped,
+    laneSplit: laneSplitText(stats),
   });
   const details = host.querySelector('details');
   if (wasOpen && details) details.open = true;
@@ -1815,7 +1829,11 @@ function renderLegend() {
 
 function renderPhaseLegend() {
   const stats = timeline.phaseStats();
-  $('phase-legend').innerHTML = PHASE_ORDER.map((phase) => {
+  const host = $('phase-legend');
+  // UI-20: the legend is one clipped line, so the same labels + values ride in
+  // the container's title — the truncation hides width, never a value.
+  const full = [];
+  host.innerHTML = PHASE_ORDER.map((phase) => {
     const entry = stats.get(phase);
     const zero = !entry || entry.hours < 0.05;
     const swatch = phase === 'unobserved'
@@ -1828,10 +1846,12 @@ function renderPhaseLegend() {
       ? (zero ? 'end cap' : fmtCalendarHours(entry.hours))
       : (zero ? '0' : fmtCalendarHours(entry.hours));
     const title = `${PHASE[phase].hint}${entry ? ` — ${fmtCalendarHours(entry.hours)} elapsed in this window` : ''}`;
+    full.push(`${PHASE[phase].label} ${value}`);
     return `<span class="${zero ? 'zero' : ''}" title="${esc(title)}">
       ${swatch}${esc(PHASE[phase].label)}
       <span class="mono muted">${value}</span></span>`;
   }).join('');
+  host.title = `lifecycle · ${full.join(' · ')}`;
 }
 
 // ----------------------------------------------------------------- delivery

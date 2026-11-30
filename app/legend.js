@@ -5,8 +5,8 @@
  * the canvas below the fold. Two modes, chosen by the width available to the
  * page — not by device:
  *
- *   · inline    (>= 1440): unchanged, the chips stay visible;
- *   · collapsed (< 1440): one summary control `Filters · 16 · 3 off` that opens
+ *   · inline    (>= 1960): unchanged, the chips stay visible;
+ *   · collapsed (< 1960): one summary control `Filters · 16 · 3 off` that opens
  *     the same chips in a two-column overlay. The overlay is absolutely
  *     positioned, so opening it never reflows the page or moves the canvas.
  *
@@ -17,8 +17,14 @@
 
 import { esc } from './format.js';
 
-/** Chips fit in at most two rows from here up (prd/92's measurement). */
-export const LEGEND_BREAKPOINT = 1440;
+/** prd/92 / UI-16, revised by UI-20 (2026-11-30 QA §5): the inline row now
+ * needs 1960 px, not 1440. The live store has 17 activities: at 1600 the chip
+ * row wrapped to two lines (74 px), making the whole timeline control block
+ * 143 px (15.9 %) — over the 15 % budget the rule states. Measured: the row
+ * needs ~1139 px and the toolbar's other controls ~589 px, so one line needs
+ * ~1728 px of content plus the sidebar; a 1800 px page still wraps by 148 px.
+ * Below the boundary the summary control opens the same chips in the overlay. */
+export const LEGEND_BREAKPOINT = 1960;
 /** The collapsed control stays one line, like every other toolbar control. */
 export const LEGEND_CONTROL_H = 32;
 /** prd/92: the overlay is at most this tall, two columns of eight. */
@@ -28,7 +34,7 @@ export const LEGEND_ATTRIBUTES = Object.freeze({
   toggleId: 'legend-toggle',
 });
 
-/** `inline` at >= 1440, `collapsed` below it (boundary: 1439 collapses). */
+/** `inline` at >= 1960, `collapsed` below it (boundary: 1959 collapses). */
 export function legendMode(width) {
   const value = Number(width);
   return Number.isFinite(value) && value >= LEGEND_BREAKPOINT ? 'inline' : 'collapsed';
