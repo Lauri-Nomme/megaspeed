@@ -293,6 +293,47 @@ filter list was half the screen and pushed the canvas below the fold.
 **Tested by**: the legend/control-block height and the primary visual's
 `getBoundingClientRect().top` at the three widths.
 
+## UI-21 — A filter applies where it derives
+
+Every list, chart or tile either applies the active scope / window / level, or
+states in one line that it ignores it. No surface may derive from a different
+population than the control names.
+
+**Why it exists** (the most common class in the history, 8 commits): the timeline
+drew 2,574 PR lanes at `tf=4w` while only 119 overlapped; the aging list was not
+window-scoped; the forecast ignored the timeframe; the Overview ignored the scope.
+Each was a filter implemented at one layer and expected to hold at another.
+
+**Tested by**: per-view `*Window(...)` pure functions and a browser check that the
+drawn count ≤ the windowed count, with the hidden count stated.
+
+## UI-22 — One canonical identity
+
+When an object carries several identifiers — a PR with three ticket keys, a key
+that is both a TICKET row and an EPIC row, a person with a name and an id — the
+rule that picks *the* canonical one is defined **once** and imported everywhere.
+"First in the list" is never the rule.
+
+**Why it exists** (6 commits): a multi-key PR was labelled by whichever key came
+first; a TICKET row downgraded an EPIC; a comma-form name reversed a pseudonym;
+Cloud teams were compared by name instead of id.
+
+**Tested by**: one `canonical*()` helper with fixtures for the ambiguous shapes,
+and the label surfaces asserted against it.
+
+## UI-23 — One state, every representation
+
+Acting on the state updates the URL, the controls, the banner and every dependent
+view **atomically**. No representation may describe the old state — a select that
+shows the new value beside a banner naming the old one is a bug, not latency.
+
+**Why it exists** (6 commits): the epic redirect left `?view=ticket#ticket/…` in
+the bar; a YAH crumb re-opened the page it was on; a level select did not follow
+the route; a banner kept the previous scope.
+
+**Tested by**: the control matrix — after each action, URL, content and banner
+agree; no `pageerror` in between.
+
 ---
 
 ## How these are enforced

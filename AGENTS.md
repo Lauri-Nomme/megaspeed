@@ -43,3 +43,10 @@ Follow these on every task in this repo.
      the unit restarted. Tags and pushes belong to the orchestrator.
    - Read-only agents (QA, exploration) may read the main tree, but they must name the commit they
      measured: a worktree being written next door makes an unqualified reading stale.
+7. **A cache key includes everything that changes the value.** A fallback, a mock and a deterministic
+   "no result" are never stored under the identity of a success (history: a fallback label cached as
+   the model's, a no-result not cached, stale assets after a release).
+8. **Parse at ingest, label from the parsed value.** The same field is not re-derived in the UI on a
+   second surface (history: a sprint number labelled three different ways).
+9. **Validate at the boundary; respect the API's batch size.** One name per concept (`--limit` and
+   `--n` both capping something is a bug), and a batch is as large as the API accepts, no larger.
