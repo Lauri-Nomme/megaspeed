@@ -73,6 +73,19 @@ write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
 
+## v0.37.1 — the histogram hover no longer throws
+
+- `showHover` ended with an `else` that assumed a PR, so any hit without one — the
+  histogram strip, a lane rule — called `phases(undefined)` and `lifecycle()` read
+  `.id`: **16 TypeErrors in one sweep**, on every mouse move, with the previous
+  card left on screen (UI-17's "handler throws" and UI-19's "wrong subject" at
+  once). Now: the PR card is guarded by `hit.pr`, an unknown kind clears the card,
+  and `lifecycle` tolerates a missing subject. Measured: 16 errors → **0**.
+- A static guard enumerates every `kind:` the timeline builds against the branches
+  `showHover` handles (and asserts the chain ends in a clearing fallback), so the
+  next hit kind cannot be half-added.
+- 918 node tests, 1,766 pytest / 426 subtests, 99 scrape.
+
 ## v0.37.0 — the timeline shows the window, and the invariants come from the history
 
 - **A control that crashed looked dead.** `main.js` called `streamIsQueue()`

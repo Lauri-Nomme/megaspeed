@@ -50,3 +50,6 @@ Follow these on every task in this repo.
    second surface (history: a sprint number labelled three different ways).
 9. **Validate at the boundary; respect the API's batch size.** One name per concept (`--limit` and
    `--n` both capping something is a bug), and a batch is as large as the API accepts, no larger.
+10. **The safety copy precedes the destructive step.** A backup, a checkpoint or a dry run happens
+    before the thing that can lose data is opened or written (history: a backup taken *after* the
+    DuckDB file was opened; an import that wrote before its gate).
