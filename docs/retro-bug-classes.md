@@ -18,18 +18,22 @@ how often they came back.
 | 8 | **Layout at one width** | 4 | phone list width; 1280 overflow; the Epics header off by one; the 412 px legend at 1024 | measure at 1024 / 1280 / 1600, and test the header against the body | **yes** — UI-10, UI-15, UI-20 |
 | 9 | **A duplicate statement of one fact** | 4 | `41 stories` four times on the sprint page; the censoring note twice | one owner per fact | **yes** — UI-13 |
 | 10 | **Ranking without its key or tie-break** | 4 | "elevate" naming a rule with zero items owed; a bucket floor computed from subsets; affected-first order | a ranking states its **key** and its **denominator** | **partial** — UI-4 (sortable columns) |
-| 11 | **CLI / config footgun** | 4 | `--limit` vs `--n`; a trailing newline in a tenant name; one JQL with 2,391 keys (414) | one name per concept; validate at the boundary; respect the API's batch size | **no** |
-| 12 | **Order of destructive / stateful steps** | 3 | a backup taken *after* opening the DB; an import that wrote before gating | the safety copy precedes the destructive step; a write is gated | **no** |
+| 11 | **CLI / config footgun** | 4 | `--limit` vs `--n`; a trailing newline in a tenant name; one JQL with 2,391 keys (414) | one name per concept; validate at the boundary; respect the API's batch size | **instance-tested** (`test_limit_caps_a_hans_scrape`, the tenant-name validation); rule now AGENTS 9 |
+| 12 | **Order of destructive / stateful steps** | 3 | a backup taken *after* opening the DB; an import that wrote before gating | the safety copy precedes the destructive step; a write is gated | **instance-tested** (`test_the_backup_is_taken_before_the_store_opens` in rekey and recategorize; the import gate); rule now AGENTS 10 |
 
 ## A correction to the first read of this table
 
-The first pass marked classes 2, 6 and 7 as "no rule", by which it meant "no
-*cross-cutting* rule". That was half the truth: class 6's invariant was already
+The first pass marked classes 2, 6, 7, 11 and 12 as "no rule", by which it meant
+"no *cross-cutting* rule". That was half the truth: class 6's invariant was already
 implemented **and tested** in two caches (a fallback never stored under the
 model's identity, a deterministic no-result persisted, a changed store or window
 a new key) — what was missing was a statement of the rule, which is why the same
 class recurred in code written later. Class 2 had the helper and no test of the
-ranking; that test now exists. The remaining honest gaps are 11 and 12.
+ranking; that test now exists. The remaining honest gap is not a missing test — it is that none of these tests
+*generalises*: the next cache, the next CLI flag and the next backup are on their
+own, which is why the rules were worth writing down. Eleven of the twelve classes
+now have at least an instance test; the cross-cutting ones are 1, 4, 5 and 10,
+and the browser matrix is what closes those.
 
 ## What the order tells you
 
