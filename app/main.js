@@ -16,6 +16,7 @@
  */
 
 import { Timeline, ACTIVITY_ORDER, ACTIVITY_COLOR, PHASE, PHASE_ORDER, timelineTextTable } from '/timeline.js';
+import { createLegendFilter, legendMode, legendRows } from '/legend.js';
 import { BlockingMap, LENSES, blockingText } from '/graph.js';
 import { QueueChart } from '/queues.js';
 import { legendMarkup, responseTable, wipTextTable } from '/queues.js';
@@ -371,6 +372,23 @@ const timeline = new Timeline({
   // prd/26 P6: a band is a doorway to the sprint's own window
   onSprint: (sprint) => scopeToSprint(sprint),
 });
+
+/* prd/92 / UI-16: the activity legend's two modes. The width is the page's,
+ * which is what the acceptance table measured (1600/1440 inline, 1280/1024
+ * collapsed); the controller owns the popover's aria/Esc/focus contract. */
+const legendFilter = createLegendFilter(document, {
+  button: $('legend-toggle'),
+  panel: $('legend-pop'),
+  inline: $('legend'),
+  colorOf: (activity) => ACTIVITY_COLOR[activity] || color('--cat-7'),
+});
+
+/** The width a mode is chosen on: the viewport the toolbar is laid out in. */
+function legendWidth() {
+  const width = typeof window === 'undefined' ? 0 : Number(window.innerWidth);
+  if (Number.isFinite(width) && width > 0) return width;
+  return ($('main') && $('main').clientWidth) || 0;
+}
 
 const blockingMap = new BlockingMap({
   canvas: $('blocking'),
@@ -1731,19 +1749,8 @@ function timelineStatsLine() {
 
 function renderLegend() {
   const counts = timeline.activityCounts();
-  const order = [...counts.keys()].sort((a, b) => {
-    const ia = ACTIVITY_ORDER.indexOf(a);
-    const ib = ACTIVITY_ORDER.indexOf(b);
-    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
-  });
-  $('legend').innerHTML = order.map((activity) => {
-    const activityState = timeline.stateOf(activity);
-    const pressed = activityState === 'on' ? 'true' : activityState === 'faint' ? 'mixed' : 'false';
-    return `<button type="button" data-activity="${esc(activity)}" class="${activityState}"
-        aria-pressed="${pressed}" title="click: on → faint → hide. Filtering never deletes data.">
-      <span class="swatch" style="background:${ACTIVITY_COLOR[activity] || color('--cat-7')}"></span>
-      <span>${esc(activity)}</span><span class="count">${counts.get(activity)}</span></button>`;
-  }).join('');
+  const rows = legendRows(counts, (activity) => timeline.stateOf(activity), ACTIVITY_ORDER);
+  legendFilter.render(rows, { mode: legendMode(legendWidth()) });
 }
 
 function renderPhaseLegend() {
@@ -6208,6 +6215,19 @@ document.addEventListener('click', async (event) => {
     await copyEpicsMarkdown();
     return;
   }
+  const legendAll = event.target.closest('[data-legend-all]');
+  if (legendAll) {
+    // prd/92: all on / all off, in the overlay only. Same activities, same
+    // click semantics — this just sets every state at once.
+    const wanted = legendAll.dataset.legendAll === 'off' ? 'hide' : 'on';
+    for (const activity of timeline.activityCounts().keys()) {
+      timeline.setActivityState(activity, wanted);
+    }
+    renderLegend();
+    renderPhaseLegend();
+    timeline.schedule();
+    return;
+  }
   const legend = event.target.closest('[data-activity]');
   if (legend) {
     timeline.cycleActivity(legend.dataset.activity);
@@ -6838,6 +6858,9 @@ window.addEventListener('resize', () => {
   syncRangeMeta();
   // UI-10: the Gantt's frame follows the pane, so a resized window redraws it.
   refitGantt();
+  // prd/92: the legend crosses its one boundary (1440) on a resize, and only
+  // then does it need rebuilding.
+  if (legendMode(legendWidth()) !== legendFilter.mode()) renderLegend();
 });
 buildLensButtons();
 // prd/48: the URL the page opened with is step 0 of the in-app history. Boot

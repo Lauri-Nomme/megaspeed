@@ -880,6 +880,66 @@ button:focus-visible, select:focus-visible, canvas:focus-visible, tr:focus-visib
 }
 
 .legend { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; min-width: 0; }
+.legend-filter { position: relative; display: flex; align-items: center; flex: 1; min-width: 0; }
+/* prd/92 / UI-16: the collapsed form is one line, exactly like an inline chip
+   (and never more than 32px at the declared font sizes). */
+.legend-toggle {
+  display: inline-flex;
+  align-items: center;
+  height: calc(var(--control-h) - 2px);
+  max-height: 32px;
+  padding: 0 9px;
+  background: transparent;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.legend-toggle:hover { background: var(--bg-surface); color: var(--text-primary); }
+.legend-toggle:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: 1px; }
+.legend-toggle[hidden], .legend[hidden], .legend-pop[hidden] { display: none; }
+/* The full set opens in an overlay: absolutely positioned, so opening it never
+   reflows the toolbar and never moves the canvas. Two columns, <= 240px. */
+.legend-pop {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 40;
+  width: min(420px, calc(100vw - 32px));
+  max-height: 240px;
+  overflow: auto;
+  padding: 6px 8px 8px;
+  background: var(--bg-surface-raised);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-popover);
+}
+.legend-pop-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.legend-pop-title {
+  margin-right: auto;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: var(--text-tertiary);
+}
+.legend-pop .legend-all { height: calc(var(--control-h) - 4px); font-size: 10.5px; }
+.legend-pop .legend {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1px 10px;
+  flex: none;
+  min-width: 0;
+  overflow: visible;
+}
+.legend-pop .legend button { justify-content: flex-start; min-width: 0; }
+.legend-pop .legend button > span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .legend button {
   display: inline-flex;
   align-items: center;

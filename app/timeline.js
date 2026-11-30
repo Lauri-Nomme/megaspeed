@@ -160,6 +160,147 @@ export function actorHiddenNote(hidden) {
   return `${n} ${n === 1 ? 'person' : 'people'} with no activity in this window hidden`;
 }
 
+/**
+ * prd/93 — the PR and story lane lists are the window's, not the store's.
+ *
+ * At `tf=4w` the canvas drew every object in the store (2,574 PR lanes, 4,350
+ * story lanes) while 119 PRs overlapped the window. The actor lanes were
+ * already windowed (prd/67 W-01); this is the same rule for the other two
+ * dimensions:
+ *
+ *   · a PR lane: `opened ≤ window end` and (`closed` or now) `≥ window start`
+ *     — the bar overlaps — or at least one event in the window;
+ *   · a story lane: at least one of its own events in the window, or a PR
+ *     overlapping it (the story is carried by that PR).
+ *
+ * Pure on purpose: the row lists are built on every pan/zoom frame and the
+ * rule is testable without a canvas. `window: null` (or a non-finite edge)
+ * means "no window" — `tf=All` still shows everything. `events`/`prs` are the
+ * flat log and PR list, used only when a story lane arrives as a bare key.
+ */
+export function laneWindow({
+  lanes = [], mode = 'object', window: win = null, events = [], prs = [], now = Date.now(),
+} = {}) {
+  const list = Array.isArray(lanes) ? lanes : [];
+  const from = win && Number.isFinite(Number(win.start)) ? Number(win.start) : null;
+  const to = win && Number.isFinite(Number(win.end)) ? Number(win.end) : null;
+  if (from == null || to == null) return { lanes: [...list], hidden: 0 };
+  const clock = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+  const inWindow = (value) => {
+    const t = Number(value);
+    return Number.isFinite(t) && t >= from && t <= to;
+  };
+  const overlaps = (pr) => {
+    if (!pr) return false;
+    const created = Number(pr.created);
+    if (!Number.isFinite(created)) return false;
+    const closed = pr.closed == null ? clock : Number(pr.closed);
+    return created <= to && (Number.isFinite(closed) ? closed : clock) >= from;
+  };
+  const hasEventInWindow = (pr) => (Array.isArray(pr.events) ? pr.events : [])
+    .some((event) => inWindow(event && event.t));
+
+  if (mode === 'story') {
+    // A bare story key (or a row without its groups) is answered by the flat
+    // log: the events that name `STORY:<key>` and the PRs that label it.
+    let eventsByStory = null;
+    let prsByStory = null;
+    const index = () => {
+      eventsByStory = new Map();
+      for (const event of events || []) {
+        for (const objectId of (event && event.objects) || []) {
+          const text = String(objectId);
+          if (!text.startsWith('STORY:')) continue;
+          const key = text.slice('STORY:'.length);
+          if (!eventsByStory.has(key)) eventsByStory.set(key, []);
+          eventsByStory.get(key).push(event);
+        }
+      }
+      prsByStory = new Map();
+      for (const pr of prs || []) {
+        for (const key of new Set([pr && pr.ticket, ...((pr && pr.keys) || [])].filter(Boolean))) {
+          if (!prsByStory.has(key)) prsByStory.set(key, []);
+          prsByStory.get(key).push(pr);
+        }
+      }
+    };
+    const storyKey = (lane) => {
+      if (typeof lane === 'string') return lane;
+      const raw = lane && (lane.story || lane.key || lane.ticket) || '';
+      const text = String(raw);
+      // a row key is `story:DEMO-1`; the store id is `STORY:DEMO-1`
+      return text.startsWith('story:') ? text.slice('story:'.length) : text;
+    };
+    const keepStory = (lane) => {
+      if (!lane) return false;
+      if (!eventsByStory) index();
+      const key = storyKey(lane);
+      const own = Array.isArray(lane.events) ? lane.events
+        : (Array.isArray(lane.storyEvents) ? lane.storyEvents
+          : (eventsByStory.get(key) || []));
+      if (own.some((event) => inWindow(event && event.t))) return true;
+      const carried = Array.isArray(lane.prs) ? lane.prs : (prsByStory.get(key) || []);
+      return carried.some((pr) => overlaps(pr) || hasEventInWindow(pr));
+    };
+    const kept = list.filter(keepStory);
+    return { lanes: kept, hidden: list.length - kept.length };
+  }
+
+  const keepPr = (entry) => {
+    const pr = entry && entry.pr ? entry.pr : entry;
+    return overlaps(pr) || hasEventInWindow(pr);
+  };
+  const kept = list.filter(keepPr);
+  return { lanes: kept, hidden: list.length - kept.length };
+}
+
+/** prd/93: the note that says why a PR/story lane list is short — the same
+ *  row, and the same silence at zero, as `actorHiddenNote()`.
+ */
+export function laneHiddenNote(mode, hidden) {
+  const n = Number(hidden) || 0;
+  if (n <= 0) return '';
+  if (mode === 'story') {
+    return `${n} ${n === 1 ? 'story' : 'stories'} with no activity in this window hidden`;
+  }
+  if (mode !== 'object') return '';
+  return `${n} ${n === 1 ? 'PR' : 'PRs'} with no activity in this window hidden`;
+}
+
+/**
+ * prd/93 — pure hit-test priority for the canvas (UI-3).
+ *
+ * The band hit test used to cover the whole vertical stripe, so empty plot
+ * space inside a sprint's x-range answered with the sprint card. Priority is
+ * now explicit and independent of draw order:
+ *
+ *   1. a lane mark (event / bar / story / bucket) under the pointer wins;
+ *   2. a sprint band is a target only where its own hit box says so — its
+ *      header strip (the band cards are built that way);
+ *   3. empty plot space is `null` (no card at all).
+ *
+ * Pure, so the priority is testable without a canvas.
+ */
+export function hitTest(x, y, layout = {}) {
+  const hits = (layout && layout.hits) || [];
+  const matches = (hit) => {
+    if (!hit || hit.dead) return false;
+    if (hit.kind === 'event') {
+      return Math.hypot(x - hit.x, y - hit.y) <= hit.r;
+    }
+    return x >= hit.x0 - 1 && x <= hit.x1 + 1 && y >= hit.y0 && y <= hit.y1;
+  };
+  // lane marks first, topmost (last drawn) within that class
+  for (let i = hits.length - 1; i >= 0; i -= 1) {
+    if (hits[i] && hits[i].kind !== 'sprint' && matches(hits[i])) return hits[i];
+  }
+  // then the band, only inside its own (header-strip) hit box
+  for (let i = hits.length - 1; i >= 0; i -= 1) {
+    if (hits[i] && hits[i].kind === 'sprint' && matches(hits[i])) return hits[i];
+  }
+  return null;
+}
+
 /** The section header over the gutter. A phone gets the short form, because
  *  `STORIES · 100 stories · 131 PRs` is wider than the canvas itself. */
 export function laneHeader(dim, rows, { narrow = false } = {}) {
@@ -1224,13 +1365,17 @@ export class Timeline {
   laneRows() {
     if (this.dim === 'story') return this.storyRows();
     if (this.dim === 'object') {
-      // The row list is a function of the loaded data only, and `layout()` runs
-      // on every scroll frame now — build it once per setData, not per frame.
+      // The row list is a function of the loaded data and the window only, and
+      // `layout()` runs on every scroll frame now — build it once per
+      // setData/window, not per frame (prd/93: and only the window's PRs).
       const focus = this.sprintFocusKeys();
       const cacheKey = this.sprintFocus;
-      if (this._objectRows && this._objectRows.prs === this.prs
-          && this._objectRows.focus === cacheKey) return this._objectRows.rows;
-      const rows = this.prs
+      const start = this.view.start;
+      const end = this.view.end;
+      const cache = this._objectRows;
+      if (cache && cache.prs === this.prs && cache.focus === cacheKey
+          && cache.start === start && cache.end === end) return cache.rows;
+      const candidates = this.prs
         .filter((pr) => !focus || focus.has(pr.ticket))
         .map((pr) => ({
         key: `${pr.repo}#${pr.number}`,
@@ -1239,8 +1384,14 @@ export class Timeline {
         count: pr.events.length,
         label: `${pr.ticket ? `${pr.ticket} ` : ''}#${pr.number} ${pr.repo}`,
       }));
-      this._objectRows = { prs: this.prs, rows, focus: cacheKey };
-      return rows;
+      const windowed = laneWindow({
+        lanes: candidates, mode: 'object', window: this.view, now: this.now,
+      });
+      this._objectRows = {
+        prs: this.prs, rows: windowed.lanes, hidden: windowed.hidden,
+        focus: cacheKey, start, end,
+      };
+      return windowed.lanes;
     }
     if (this.dim === 'queue') {
       // prd/70 F-07: these are business hours (a working day is 8 h, exactly as
@@ -1327,6 +1478,28 @@ export class Timeline {
     return (this._actorRows && this._actorRows.hidden) || 0;
   }
 
+  /** prd/93: how many PRs or stories the current window hides. */
+  hiddenLanes() {
+    if (this.dim === 'object') {
+      this.laneRows();
+      return (this._objectRows && this._objectRows.hidden) || 0;
+    }
+    if (this.dim === 'story') {
+      this.laneRows();
+      return (this._rowCache && this._rowCache.hidden) || 0;
+    }
+    return 0;
+  }
+
+  /** The one hidden-count sentence for the current dimension (prd/67, prd/93). */
+  hiddenNote() {
+    if (this.dim === 'actor') return actorHiddenNote(this.hiddenActors());
+    if (this.dim === 'object' || this.dim === 'story') {
+      return laneHiddenNote(this.dim, this.hiddenLanes());
+    }
+    return '';
+  }
+
   /** Stories as lanes with their PRs nested beneath (prd/25, epic → story → PR).
    *
    * At a wide zoom the rows are the epic → story hierarchy; below
@@ -1394,19 +1567,29 @@ export class Timeline {
     // `layout()` runs on every scroll frame — so build it once per (data, zoom)
     // instead of re-allocating 7,920 rows per frame at 4,000 stories.
     const focus = this.sprintFocusKeys();
+    const start = this.view.start;
+    const end = this.view.end;
     const cache = this._rowCache;
     if (cache && cache.groups === groups && cache.nested === nested
         && cache.showEpics === showEpics && cache.prs === this.prs
-        && cache.focus === this.sprintFocus) {
+        && cache.focus === this.sprintFocus
+        && cache.start === start && cache.end === end) {
       this._storyNested = nested;
       this._storyEpics = showEpics;
       this._epicPrs = cache.epicPrs;
       return cache.rows;
     }
-    const stories = [...groups.values()]
+    // prd/93: only the stories the window carries. A story is in when one of
+    // its own events lands in the window or one of its PRs overlaps it; the
+    // sprint lens is applied first, so the hidden count is within the lens.
+    const candidates = [...groups.values()]
       // prd/37 §4: the sprint lens filters the story lanes, not just the window
-      .filter((group) => !focus || focus.has(group.story))
-      .sort((a, b) => {
+      .filter((group) => !focus || focus.has(group.story));
+    const windowed = laneWindow({
+      lanes: candidates, mode: 'story', window: this.view,
+      events: this.events, prs: this.prs, now: this.now,
+    });
+    const stories = windowed.lanes.sort((a, b) => {
       const start = (group) => Math.min(
         ...group.prs.map((pr) => pr.created),
         ...group.events.map((event) => event.t),
@@ -1478,7 +1661,7 @@ export class Timeline {
     this._storyEpics = showEpics;
     this._rowCache = {
       groups, nested, showEpics, prs: this.prs, rows, epicPrs,
-      focus: this.sprintFocus,
+      focus: this.sprintFocus, start, end, hidden: windowed.hidden,
     };
     return rows;
   }
@@ -1584,11 +1767,11 @@ export class Timeline {
     const objectMode = this.dim === 'object' || this.dim === 'story';
     const laneH = objectMode ? Math.max(m.bar + 6, m.lane) : m.lane;
     const barRows = objectMode ? [] : this.prs;
-    // prd/67 W-01: the actor dim owns a note row only when the window hides
-    // someone; every other dim and a fully-visible actor list keeps the old
-    // geometry exactly.
-    const hiddenPeople = this.dim === 'actor' ? this.hiddenActors() : 0;
-    const noteH = hiddenPeople > 0 ? NOTE_H : 0;
+    // prd/67 W-01 / prd/93: the lane list may be shorter than the store because
+    // the window has no activity for those rows. The note owns a row under the
+    // lane header whenever it is true — for actors, PRs and stories alike.
+    const hiddenNote = this.hiddenNote();
+    const noteH = hiddenNote ? NOTE_H : 0;
     const laneTop = AXIS_H + HIST_H + HEADER_H + noteH;
     const laneBottom = laneTop + lanes.length * laneH;
     const barTop = laneBottom + SECTION_GAP + HEADER_H;
@@ -1615,7 +1798,7 @@ export class Timeline {
     this.geom = {
       width, height, contentHeight, scrollTop, maxScroll,
       gutter, plotW: Math.max(80, width - gutter - 10),
-      axisH: AXIS_H, histH: HIST_H, headerH: HEADER_H, noteH, hiddenPeople, laneH, barH: m.bar,
+      axisH: AXIS_H, histH: HIST_H, headerH: HEADER_H, noteH, hiddenNote, laneH, barH: m.bar,
       label: m.label, marker: m.marker, objectMode,
       laneTop, laneBottom, barTop, lanes, barRows,
       window: {
@@ -1744,13 +1927,13 @@ export class Timeline {
         sprintCarry: this.sprintCarry,
       });
     }
-    const hiddenPeople = this.dim === 'actor' ? this.hiddenActors() : 0;
+    const hiddenNote = this.hiddenNote();
     this.canvas.setAttribute(
       'aria-label',
       `Event timeline, ${fmtDay(this.view.start)} ${fmtClock(this.view.start)} to ` +
       `${fmtDay(this.view.end)} ${fmtClock(this.view.end)}; ${visibleWord(this)} events, ` +
       `${g.lanes.length} ${this.dim === 'actor' ? 'actor' : this.dim === 'object' ? 'PR' : this.dim === 'story' ? 'story' : 'queue'} lanes. ` +
-      (hiddenPeople > 0 ? `${actorHiddenNote(hiddenPeople)}. ` : '') +
+      (hiddenNote ? `${hiddenNote}. ` : '') +
       'Arrow keys pan, plus and minus zoom, Home fits. '
       // UI-3 (2026-11-29 QA F24): a focusable surface that answers on hover
       // only must say where the values are — and Enter goes there.
@@ -1877,10 +2060,15 @@ export class Timeline {
           ])],
         });
       }
-      // pushed before the lanes, so a bar / event / story hit always wins
+      // prd/93: the band card is a target only in its header strip — the top
+      // row that carries `S352` / `S353 · active` — never in the plot body. A
+      // sweep over empty plot space must not show a sprint card.
+      const headerTop = (Number.isFinite(g.axisH) ? g.axisH : AXIS_H)
+        + (Number.isFinite(g.histH) ? g.histH : HIST_H);
+      const headerH = Number.isFinite(g.headerH) ? g.headerH : HEADER_H;
       this.hits.push({
         kind: 'sprint', x0: left, x1: right,
-        y0: top - HEADER_H, y1: bottom, sprint,
+        y0: headerTop, y1: headerTop + headerH, sprint,
       });
     });
     if (!labels.length) return;
@@ -2034,16 +2222,16 @@ export class Timeline {
       g.gutter - 10,
       AXIS_H + HIST_H + 11,
     );
-    // W-01 (prd/67): the honest counterpart of a short lane list. Its own row
-    // under the lane header keeps it clear of the section header and of any
-    // sprint band label (a phone has no free space on the header row).
-    if (g.hiddenPeople > 0) {
+    // W-01 (prd/67) / prd/93: the honest counterpart of a short lane list. Its
+    // own row under the lane header keeps it clear of the section header and of
+    // any sprint band label (a phone has no free space on the header row).
+    if (g.hiddenNote) {
       ctx.font = `500 ${Math.max(9, g.label - 2)}px "JetBrains Mono", ui-monospace, monospace`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = color('--canvas-muted');
       ctx.fillText(
-        fit(ctx, actorHiddenNote(g.hiddenPeople), g.plotW - 20),
+        fit(ctx, g.hiddenNote, g.plotW - 20),
         g.gutter + 6,
         AXIS_H + HIST_H + HEADER_H + g.noteH / 2 + 1,
       );
@@ -2445,16 +2633,7 @@ export class Timeline {
 
   // ---------------------------------------------------------------- hover
   hitTest(cx, cy) {
-    for (let i = this.hits.length - 1; i >= 0; i -= 1) {
-      const hit = this.hits[i];
-      if (hit.dead) continue;
-      if (hit.kind === 'event') {
-        if (Math.hypot(cx - hit.x, cy - hit.y) <= hit.r) return hit;
-      } else if (cx >= hit.x0 - 1 && cx <= hit.x1 + 1 && cy >= hit.y0 && cy <= hit.y1) {
-        return hit;
-      }
-    }
-    return null;
+    return hitTest(cx, cy, { hits: this.hits });
   }
 
   showHover(hit, cx, cy) {

@@ -242,7 +242,15 @@
           </label>
           <button type="button" class="chip" id="load-all" hidden
             title="the timeline holds a capped, newest-first slice of the event log">Load the full range</button>
-          <div class="legend" id="legend" role="group" aria-label="activity legend — click to de-emphasise, again to hide"></div>
+          <div class="legend-filter" id="legend-filter">
+            <!-- prd/92 / UI-16: below 1440 the 16 chips collapse into this one
+                 summary control; the full set opens in an absolutely
+                 positioned overlay, so the canvas never moves down. -->
+            <button type="button" class="legend-toggle" id="legend-toggle"
+              aria-expanded="false" aria-controls="legend-pop" hidden>Filters · 0 · all on</button>
+            <div class="legend" id="legend" role="group" aria-label="activity legend — click to de-emphasise, again to hide"></div>
+            <div class="legend-pop" id="legend-pop" role="dialog" aria-label="activity filters" hidden></div>
+          </div>
           <div class="selection" id="selection" hidden>
             <span class="mono" id="selection-range">—</span>
             <button type="button" class="chip" id="selection-apply">Set timeframe</button>
