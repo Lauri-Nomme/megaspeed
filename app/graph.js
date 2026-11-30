@@ -47,7 +47,8 @@ export function blockingCanvasLabel(data) {
   const edges = ((data && data.edges) || []).length;
   return `blocking map — ${nodes} node${nodes === 1 ? '' : 's'} · `
     + `${edges} edge${edges === 1 ? '' : 's'}. `
-    + 'Every value here is in the text view below; press Enter to open it.';
+    + 'Every value here is in the text view below; arrow keys move the selection, '
+    + 'press Enter to open it.';
 }
 
 export function blockingText(data, lensId = 'hours') {
@@ -178,11 +179,12 @@ function lensColor(t) {
 }
 
 export class BlockingMap {
-  constructor({ canvas, tip, onSelect }) {
+  constructor({ canvas, tip, onSelect, onInspect }) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.tip = tip;
     this.onSelect = onSelect;
+    this.onInspect = onInspect;
     this.graph = null;
     this.lens = 'hours';
     this.nodes = [];
@@ -239,6 +241,23 @@ export class BlockingMap {
     this.selected = this.selected === id ? null : id;
     this.schedule();
     return this.selected;
+  }
+
+  /**
+   * UI-3/UI-17 (2026-12-01 QA §6.10): an arrow key inspects a node; it does not
+   * leave the map.
+   *
+   * A *click* on a node is the drill-down — its queue page opens — but the same
+   * handler on an arrow press made `ArrowRight` navigate to Queue scoped to the
+   * node and drop focus, so the canvas's advertised Enter ("every value is in
+   * the text view; press Enter") became unreachable after the first arrow.
+   * Arrows now move the selection and report the node's numbers in place.
+   */
+  inspect(node) {
+    if (!node) return;
+    this.selected = node.id;
+    this.schedule();
+    if (this.onInspect) this.onInspect(node);
   }
 
   /** Deterministic force relaxation in normalised space. */
@@ -695,20 +714,15 @@ export class BlockingMap {
       if (!this.nodes.length) return;
       const index = this.nodes.findIndex((n) => n.id === (this.hover || this.selected));
       if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') {
-        const node = this.nodes[(index + 1 + this.nodes.length) % this.nodes.length];
-        this.selected = node.id;
-        if (this.onSelect) this.onSelect(node);
-        this.schedule();
+        this.inspect(this.nodes[(index + 1 + this.nodes.length) % this.nodes.length]);
         ev.preventDefault();
       } else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') {
-        const node = this.nodes[(index - 1 + this.nodes.length) % this.nodes.length];
-        this.selected = node.id;
-        if (this.onSelect) this.onSelect(node);
-        this.schedule();
+        this.inspect(this.nodes[(index - 1 + this.nodes.length) % this.nodes.length]);
         ev.preventDefault();
       } else if (ev.key === 'Escape') {
         this.selected = null;
         this.schedule();
+        if (this.onInspect) this.onInspect(null);
       }
     });
     // prd/28 §2: pan + tap on the blocking map. One finger pans horizontally

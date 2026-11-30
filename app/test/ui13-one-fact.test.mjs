@@ -22,7 +22,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { sprintHead, sprintMarkup } from '../sprint.js';
+import { sprintCommitment, sprintHead, sprintMarkup } from '../sprint.js';
 import { epicHead, epicKpis, epicMarkup, epicToolbar } from '../epic.js';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
@@ -128,9 +128,11 @@ function epicPayload() {
 
 /* --------------------------------------------------------- the head card -- */
 
-test('UI-13: the sprint head prints its total once, and the card owns it', () => {
+test('UI-13: the sprint commitment prints its total once, and the card owns it', () => {
   const payload = sprintPayload();
-  const text = visibleText(sprintHead(payload));
+  // UI-20/§6.11 (2026-12-01 QA): the counts moved below the burn-up with the
+  // rest of the prose; the card still owns them, once.
+  const text = visibleText(sprintCommitment(payload));
   // `6 stories` is the card's total, printed exactly once...
   assert.equal(count(text, '6 stories'), 1, 'the head restates its own total');
   // ...because the at-risk tile says `of 6`, not `of 6 stories`
@@ -168,8 +170,8 @@ test('UI-13: the duplicated stats strips and their wiring are gone', () => {
   assert.match(epicToolbar(), /id="epic-copy"/);
 });
 
-test('UI-13: Copy as Markdown sits inside the head card it exports', () => {
-  const head = sprintHead(sprintPayload());
+test('UI-13: Copy as Markdown sits inside the card it exports', () => {
+  const head = sprintCommitment(sprintPayload());
   const actions = /<p class="sprint-head-actions">([\s\S]*?)<\/p>/.exec(head);
   assert.ok(actions, 'the head has no action row');
   assert.match(actions[1], /id="sprint-copy"/);

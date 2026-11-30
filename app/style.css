@@ -1458,6 +1458,17 @@ button:focus-visible, select:focus-visible, canvas:focus-visible, tr:focus-visib
   font-size: var(--body-font);
 }
 
+/* UI-3 (2026-12-01 QA §6.10): the readout an arrow-key inspection of a canvas
+ * writes. Empty until a row is inspected, so a first paint costs no height. */
+.chart-readout {
+  margin: 4px 14px 0;
+  padding: 4px 10px;
+  border-left: 2px solid var(--accent-line-soft);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+.chart-readout:empty { display: none; }
+
 /* --- tables ------------------------------------------------------------ */
 .table-wrap { min-width: 0; }
 .table {
@@ -2773,6 +2784,19 @@ a.child.ticket-link { color: var(--link); }
 .spark-node { fill: var(--warning); }
 .spark-node.current { fill: var(--text-primary); stroke: var(--warning); stroke-width: 1.2; }
 .spark-dot { fill: var(--warning); }
+/* UI-3 (2026-12-01 QA §6.15): the spark's readout, its focus ring and the
+ * muted default before a week is focused. */
+.worklog-trend-readout {
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+  min-height: 1.4em;
+}
+.worklog-spark .spark-node:focus-visible {
+  outline: none;
+  stroke: var(--focus-ring);
+  stroke-width: 2;
+}
 .worklog-trend-note { font-size: 11px; color: var(--text-secondary); }
 .worklog-late { margin: 6px 0 0; }
 .rules-legend { padding: 4px 0 6px; }
@@ -2886,6 +2910,13 @@ a.child.ticket-link { color: var(--link); }
  * operable, so it can be cleared) and its banner says which views apply. */
 #scope.scope-inert { opacity: .55; }
 #scope.scope-inert:focus { opacity: 1; }
+/* UI-17 (2026-12-01 QA §6.12): the scope control on a view that ignores it is
+ * muted and says "not applied here" — never disabled, because a reader may
+ * still set it for the views that do apply it. */
+#scope[data-scope-applies="false"] { opacity: .55; }
+#scope[data-scope-applies="false"]:focus { opacity: 1; }
+.scope-state { color: var(--text-secondary); font-size: 10.5px; white-space: nowrap; }
+.scope-state[hidden] { display: none; }
 
 /* F29: the chase paragraph sat flush against the card border. */
 .chase-actions { padding: 0 14px calc(var(--density-pad) + 4px); }
@@ -3858,6 +3889,8 @@ a[data-ticket]:focus-visible {
  * key's budget, and the bar repeated the done cell's own `6/17` and its title.
  */
 .epic-table { table-layout: fixed; width: 100%; }
+/* UI-13 (2026-12-01 QA §6.14): the portfolio table's own count, above it. */
+.portfolio-summary { margin: 0 14px 8px; color: var(--text-secondary); font-size: 11.5px; }
 .epic-table .c-key { width: 120px; }
 .epic-table .c-title { width: auto; }
 .epic-table .c-done, .epic-table .c-points { width: 95px; }
@@ -3928,6 +3961,12 @@ a[data-ticket]:focus-visible {
 /* ------------------------------------------------------------------------- */
 .sprint-head h2 { margin: 2px 0 4px; font-size: 20px; }
 .sprint-head .context { margin: 2px 0; }
+/* UI-20/§6.11 (2026-12-01 QA): the identity line is the only thing above the
+ * burn-up now; the 20px panel margin pushed the primary visual past 260px at
+ * 1600x900. Measured 257px after this rule. */
+.sprint-head + .sprint-burnup { margin-top: 8px; }
+/* The commitment panel: the counts and prose that used to sit above the chart. */
+.sprint-commitment .sprint-counts { margin-top: 2px; }
 .sprint-counts {
   display: flex; flex-wrap: wrap; gap: 6px 18px;
   margin: 8px 0 6px; font-size: 12px; color: var(--text-secondary);

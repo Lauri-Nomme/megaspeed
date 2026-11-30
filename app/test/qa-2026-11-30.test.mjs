@@ -57,8 +57,11 @@ test('UI-18: the Epics fetch carries the timeframe and All asks for no window', 
   assert.match(MAIN, /const key = `epics:\$\{tenant\}:\$\{state\.timeframe\}:\$\{stamp\}`/);
   assert.match(MAIN, /const query = days \? `\?days=\$\{days\}` : ''/);
   assert.match(MAIN, /getJSON\(withTenant\(`\/api\/epics\$\{query\}`\)\)/);
-  // the page states the window in the honesty line and the hidden count
-  assert.match(MAIN, /with activity in this window/);
+  // UI-13 (2026-12-01 QA §6.14): the window is stated by the table that owns
+  // the count (`portfolioMarkup`), not in a second honesty line; the page's
+  // note keeps the hidden count.
+  assert.match(readFileSync(new URL('../epic.js', import.meta.url), 'utf8'),
+    /with activity in this window/);
   assert.match(MAIN, /const hiddenNote = epicHiddenNote\(hidden\)/);
 });
 

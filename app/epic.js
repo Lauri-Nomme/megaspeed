@@ -223,7 +223,15 @@ function targetCell(epic) {
 }
 
 /* ------------------------------------------------------------------ head -- */
-export function epicHead(payload, { titles = null } = {}) {
+/**
+ * The epic's masthead: overline, key (and title), and the state/date line.
+ *
+ * UI-20/§6.11 (2026-12-01 QA): the owner/target line and the store's own gap
+ * note are not identity — they are record prose, and above the Gantt they put
+ * the plot 346 px down. `epicRecord` states them below the picture; `prose`
+ * defaults on, so a caller that renders `epicHead` alone still gets the record.
+ */
+export function epicHead(payload, { titles = null, prose = true } = {}) {
   const epic = (payload && payload.epic) || {};
   const key = (payload && payload.key) || epic.key || '';
   const bits = [];
@@ -232,13 +240,7 @@ export function epicHead(payload, { titles = null } = {}) {
   if (created != null) bits.push(`created ${fmtDay(created)}`);
   const closed = ts(epic.closed);
   if (closed != null) bits.push(`closed ${fmtDay(closed)}`);
-  const owner = ownerCell(epic);
-  const target = targetCell(epic);
-  const notes = (payload && payload.notes) || {};
-  // The gap is stated once (prd/84 §7b): which fields this store cannot answer.
-  const gaps = [];
-  if (notes.owner) gaps.push(notes.owner);
-  if (notes.target) gaps.push(notes.target);
+  const record = prose ? epicRecord(payload) : '';
   // prd/89 §D2 (UI-1): the head carries the title too — `DEMO-56715 · Extend
   // the loader`, clipped like every other key/title label. With titles off the
   // `<h2>` is the key alone, exactly as before.
@@ -254,9 +256,29 @@ export function epicHead(payload, { titles = null } = {}) {
     <span class="overline">EPIC</span>
     <h2 class="mono">${heading}</h2>
     ${bits.length ? `<p class="context">${esc(bits.join(' · '))}</p>` : ''}
-    ${(owner || target) ? `<p class="context">${owner}${owner && target ? ' ' : ''}${target}</p>` : ''}
-    ${gaps.length ? `<p class="clock-note epic-gap" data-epic-missing="${esc(gaps.length)}">${esc(gaps.join(' · '))}</p>` : ''}
+    ${record}
   </div>`;
+}
+
+/**
+ * The epic's record prose: owner/target, and the fields this store cannot
+ * answer. Stated once (prd/84 §7b), below the Gantt that draws the rows they
+ * qualify.
+ */
+export function epicRecord(payload) {
+  const epic = (payload && payload.epic) || {};
+  const owner = ownerCell(epic);
+  const target = targetCell(epic);
+  const notes = (payload && payload.notes) || {};
+  const gaps = [];
+  if (notes.owner) gaps.push(notes.owner);
+  if (notes.target) gaps.push(notes.target);
+  if (!owner && !target && !gaps.length) return '';
+  return `${(owner || target)
+    ? `<p class="context epic-record">${owner}${owner && target ? ' ' : ''}${target}</p>` : ''}`
+    + `${gaps.length
+      ? `<p class="clock-note epic-gap" data-epic-missing="${esc(gaps.length)}">${esc(gaps.join(' · '))}</p>`
+      : ''}`;
 }
 
 /* ------------------------------------------------------------------ kpis -- */
@@ -948,10 +970,15 @@ export function epicMarkup(payload, {
     [...((payload && payload.stories) || []).map((row) => row.key), (payload && payload.key) || ''],
     titles,
   );
-  return `${epicHead(payload, { titles })}
-    ${epicKpis(payload)}
+  // UI-20/§6.11 (2026-12-01 QA): the masthead is identity only — key, state and
+  // created; the Gantt (with its toolbar) comes next, and the KPI row and the
+  // record prose (owner, gaps) follow the picture they explain. The two prose
+  // lines and the KPI row used to push the plot 346 px down.
+  return `${epicHead(payload, { titles, prose: false })}
     ${epicToolbar({ order, zoom })}
     ${epicGantt(payload, { order, zoom, from, to, titles, width })}
+    ${epicKpis(payload)}
+    ${epicRecord(payload)}
     ${expanded ? epicExpanded(payload, expanded, { base, titles, prefix }) : ''}
     ${epicDecomposition(payload)}
     ${epicBurnup(payload, { mode: burnup })}
@@ -1193,7 +1220,13 @@ export function portfolioMarkup(payload, {
   // class shrink-wraps the table to its 520 px budget instead: each column keeps
   // the width its content asked for and the air stays outside the table.
   const shape = titleHead ? '' : ' epic-table-budget';
-  return `<table class="table compact epic-table${shape}" data-epic-count="${rows.length}"
+  // UI-13 (2026-12-01 QA §6.14): the table owns its own count. The page's
+  // `#honesty` used to state this sentence, which made it a copy of `#meta`.
+  const open = rows.filter((row) => !row.closed).length;
+  const windowed = payload && payload.window ? ' with activity in this window' : '';
+  return `<p class="portfolio-summary" data-portfolio-summary="${rows.length}">`
+    + `${rows.length} epic${rows.length === 1 ? '' : 's'}${windowed} · ${open} still open</p>`
+    + `<table class="table compact epic-table${shape}" data-epic-count="${rows.length}"
       data-epic-sorted="${esc(sort)}" data-epic-dir="${esc(direction)}">
     <thead><tr>${head}</tr></thead>
     <tbody>${body}</tbody></table>

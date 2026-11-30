@@ -17,11 +17,11 @@
 
 import {
   Timeline, ACTIVITY_ORDER, ACTIVITY_COLOR, PHASE, PHASE_ORDER,
-  storyLaneSplitText, timelineTextTable,
+  storyLaneSplitText, timelineTextTable, unloadedRangeNote,
 } from '/timeline.js';
 import { createLegendFilter, legendMode, legendRows } from '/legend.js';
 import { BlockingMap, LENSES, blockingText } from '/graph.js';
-import { QueueChart } from '/queues.js';
+import { QueueChart, queueStreamReadout } from '/queues.js';
 import { legendMarkup, responseTable, wipTextTable } from '/queues.js';
 import {
   DAY, fmtAge, fmtBucket, fmtCalendarDuration, fmtCalendarHours, fmtCompact, fmtCount,
@@ -34,10 +34,12 @@ import {
   scopedDeliveryRows, approvalsLabel,
 } from '/tables.js';
 import {
-  agingCount, agingMarkdown, agingMarkup, agingRows, parseAgingView,
+  agingCount, agingMarkdown, agingMarkup, agingTabCounts, parseAgingView,
   scopedAgingPayload,
 } from '/aging.js';
 import { rulesMarkup, rulesStats, rulesMarkdown } from '/rules.js';
+// UI-3 (2026-12-01 QA §6.15): the worklog spark's focusable weeks write its readout.
+import { wireTrendSpark } from '/worklog.js';
 import { verdictCard, verdictMarkdown } from '/verdict.js';
 import { constraintSentenceMarkup } from '/verdict-title.js';
 import { sprintStrip } from '/sprints.js';
@@ -403,6 +405,13 @@ const blockingMap = new BlockingMap({
     // drill-down: a node is a doorway to its queue time series
     openNodeQueue(node);
   },
+  // UI-3/UI-17 (2026-12-01 QA §6.10): an arrow press is inspection, not the
+  // drill-down — the map stays on screen, its stats strip states the node's
+  // numbers (and is live), and Enter still opens the text twin.
+  onInspect: (node) => {
+    state.selection = node ? { node: node.id } : null;
+    renderBlockingStats();
+  },
 });
 
 const queueChart = new QueueChart({
@@ -412,6 +421,9 @@ const queueChart = new QueueChart({
     if (stream.role === 'synthetic') return;
     setScopeFromQueue(stream);
   },
+  // UI-3/UI-17 (2026-12-01 QA §6.10): arrows inspect the row and announce its
+  // numbers; they never change the scope (that is the click and the select).
+  onInspect: (stream) => setQueueReadout(stream),
 });
 
 // ------------------------------------------------------------------ helpers
@@ -769,7 +781,19 @@ function updateTimelineEmpty(stats) {
   if (!stats.visible) {
     empty.hidden = false;
     empty.querySelector('p').textContent = 'No events in this window.';
-    empty.querySelector('.muted').textContent = 'Zoom out, press Home, or pick a wider timeframe.';
+    // UI-17/UI-21 (2026-12-01 QA §6.8): a window older than the newest-first
+    // cap is not a zoom problem — the store holds the events and the "Load the
+    // full range" button above is the fix. `unloadedRangeNote` returns null
+    // inside the loaded slice, where the zoom advice is the truth.
+    const oldest = state.events.length ? Date.parse(state.events[0].ts) : null;
+    const note = unloadedRangeNote({
+      loaded: state.events.length,
+      total: eventCapTotal(),
+      windowEnd: stats.end,
+      oldest: Number.isFinite(oldest) ? oldest : null,
+    });
+    empty.querySelector('.muted').textContent = note
+      || 'Zoom out, press Home, or pick a wider timeframe.';
     return;
   }
   empty.hidden = true;
@@ -1139,13 +1163,21 @@ function renderScopeBanner() {
   const text = scopeBanner(state.scope, state.page);
   banner.hidden = !text;
   banner.textContent = text;
-  // prd/63 F15: the selector stays usable (so the scope can be cleared from
-  // here), but on a view that ignores it, it says so instead of looking active.
+  // prd/63 F15 / UI-17 (2026-12-01 QA §6.12): the selector stays usable (so the
+  // scope can be cleared from here), but on a view that ignores it, it says so —
+  // a muted control plus a visible "not applied here" — instead of looking
+  // identical to an active filter. The banner states it once for the view.
   const control = $('scope');
   if (!control) return;
   const applies = state.scope.kind === 'all'
     || filteredPages(state.scope).has(state.page);
   control.classList.toggle('scope-inert', !applies);
+  control.dataset.scopeApplies = applies ? 'true' : 'false';
+  const note = $('scope-state');
+  if (note) {
+    note.hidden = applies;
+    note.textContent = applies ? '' : '· not applied here';
+  }
   control.title = applies || state.scope.kind === 'all'
     ? 'scope the views by person, queue, ticket or repo'
     : `this view is not filterable by scope ${state.scope.label} — it still shows the whole team`;
@@ -2057,7 +2089,10 @@ async function reloadAging() {
 
 /** Counts follow the scope, so the tab number always matches the rows below it. */
 function scopedTabCounts(data, sprintKeys = null) {
-  const agingTotal = scopedAgingRows(sprintKeys).length;
+  // UI-13/UI-21 (2026-12-01 QA §6.9): the Aging badge is the tab's row count —
+  // the ranked list plus the re-plan tail — the same number the chip states and
+  // the same rows the body draws (6 ranked + 24 re-plan = 30 at 1w, 239 at All).
+  const agingTotal = agingTabCounts(scopedAgingPayloadNow(sprintKeys)).open;
   if (!data) return { blocked: 0, oldest: 0, aging: agingTotal, all: 0 };
   const rows = data.rows.filter((row) => matchesScopeRow(row)
     && (!sprintKeys || !sprintKeys.size || rowInSprint(row, sprintKeys)));
@@ -2140,19 +2175,6 @@ function agingTitlePrefix() {
     ...((payload && payload.rows) || []).map((row) => row.ticket || rowTicket(row)),
   ];
   return visibleTitlePrefix(keys, state.titles);
-}
-
-/** The aging rows the active scope and sprint lens keep (prd/59 tab count). */
-function scopedAgingRows(sprintKeys = null) {
-  const payload = state.aging;
-  if (!payload) return [];
-  const scope = deliveryScope();
-  let rows = agingRows(payload, { onlyLive: state.agingOnly });
-  if (scope) rows = rows.filter((row) => agingMatchesScope(row, scope));
-  if (sprintKeys && sprintKeys.size) {
-    rows = rows.filter((row) => row.ticket && sprintKeys.has(String(row.ticket)));
-  }
-  return rows;
 }
 
 function matchesScopeRow(row) {
@@ -2320,8 +2342,6 @@ function renderEpicsPage() {
       titles: state.titlesEnabled ? state.titles : null,
     })
     : '<p class="empty-row">Loading the epic portfolio…</p>';
-  const held = (data && data.rows) || [];
-  const open = held.filter((row) => !row.closed).length;
   // UI-18: `count` is what the table draws; `hidden` is the portfolio outside
   // the window, stated instead of leaving an all-time list under a 1w chip.
   const hidden = (data && data.hidden) || 0;
@@ -2334,10 +2354,11 @@ function renderEpicsPage() {
         ? 'owner = the epic\'s assignee.'
         : 'This store does not split assignee from reporter, so there is no owner column.')
     : '';
-  if (data) {
-    setHonesty(`${held.length} epic${held.length === 1 ? '' : 's'}`
-      + `${data.window ? ' with activity in this window' : ''} · ${open} still open`);
-  }
+  // UI-13 (2026-12-01 QA §6.14): the portfolio table owns its count, so the
+  // honesty line states nothing the meta line would then repeat — `#meta` is
+  // the snapshot chip alone (prd/83), and `#epics-assumption` carries the
+  // hidden count and the field notes.
+  if (data) setHonesty('');
   // UI-1 (2026-11-29 QA F3): a column sort repaints this page from a handler.
   paintTitles();
 }
@@ -2631,11 +2652,11 @@ function renderSprintPage() {
   wireBurnupCrosshair(body, data && !state.sprintError
     ? sprintCrosshair(data, { unit: state.sprintUnit }) : null);
   if (data) {
-    // UI-13: the `.sprint-head` card owns every count on this page (stories,
-    // points, committed/adopted, done, at risk), so `#honesty` carries nothing
-    // it already says. It is for a caveat the card does not state, and there is
-    // none here; `#meta` keeps the snapshot chip alone (prd/83). The page's own
-    // `sprint-assumption` carries the band's rule.
+    // UI-13: the `.sprint-commitment` panel owns every count on this page
+    // (stories, points, committed/adopted, done, at risk), so `#honesty` carries
+    // nothing it already says. It is for a caveat the panel does not state, and
+    // there is none here; `#meta` keeps the snapshot chip alone (prd/83). The
+    // page's own `sprint-assumption` carries the band's rule.
     setHonesty('');
     $('sprint-assumption').textContent =
       'the band is the sprint object\'s own window; a segment needs both '
@@ -3004,6 +3025,15 @@ async function openNodeQueue(node) {
 }
 
 // -------------------------------------------------------------------- queue
+/** UI-3 (2026-12-01 QA §6.10): the arrow-key inspection readout for the WIP
+ * chart. The canvas is a picture; this line states the focused row's values and
+ * is the live region, so the result of an arrow press is announced. */
+function setQueueReadout(stream) {
+  const host = $('queue-readout');
+  if (!host) return;
+  host.textContent = stream ? queueStreamReadout(stream) : '';
+}
+
 function renderQueuePage() {
   const data = state.queues;
   const streams = data ? data.streams.filter((stream) => queueMatchesScope(stream)) : [];
@@ -3015,6 +3045,11 @@ function renderQueuePage() {
     emptyText = `No stream matches scope ${state.scope.label} at this level — switch level to ${other}.`;
   }
   queueChart.setData(data ? { ...data, streams, emptyText } : { streams: [], buckets: 1, window: { start: '', end: '' } });
+  // UI-3: the readout describes the row it named — a level/scope/data change
+  // that drops that stream clears it instead of leaving a stale sentence.
+  if (queueChart.selected) {
+    setQueueReadout(streams.find((stream) => stream.id === queueChart.selected) || null);
+  }
   // UI-3 (2026-11-29 QA §3.6): the canvas paints the numbers in its gutter and
   // reveals per-bucket values on hover only; this closed `<details>` carries
   // one line per stream with the same numbers, reachable without a mouse.
@@ -3258,6 +3293,9 @@ function renderRulesPage() {
       showAllRules: state.showAllRules,
     })}`
     : '<div class="empty-row">Loading the rule engine…</div>';
+  // UI-3 (2026-12-01 QA §6.15): the spark's weeks are focusable and write the
+  // card's readout; wiring is delegated, so the rebuilt card is re-wired here.
+  wireTrendSpark($('rules-list'));
   // prd/39: the panel's count/markers follow the sliders without a re-render.
   updatePrSizePanel();
   $('rules-stats').innerHTML = data ? rulesStats(data) : '';

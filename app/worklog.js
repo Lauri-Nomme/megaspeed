@@ -175,6 +175,54 @@ const SPARK_W = 260;
 const SPARK_H = 46;
 const SPARK_PAD = 4;
 
+/**
+ * UI-3 (2026-12-01 QA §6.15): one week's sentence, the same words the `<title>`,
+ * the focusable node's `aria-label` and the readout print. One builder, so a
+ * sighted hover and a keyboard focus can never read different values.
+ */
+export function trendPointText(point) {
+  if (!point) return '';
+  return `${point.label || ''} · r = ${fmtR(point.correlation)} · ${point.stories} `
+    + `stor${point.stories === 1 ? 'y' : 'ies'}`;
+}
+
+/** The latest week that has an r — the readout's default before a focus. */
+export function trendReadoutDefault(points) {
+  const known = (points || []).filter((point) => point.correlation != null);
+  return known.length ? trendPointText(known[known.length - 1]) : 'no week has an r yet';
+}
+
+/**
+ * UI-3 (2026-12-01 QA §6.15): wire the spark's focusable weeks to its readout.
+ *
+ * The card is static markup rebuilt on every Rules render, so the wiring is
+ * delegated from the trend block: `focusin`/`mouseover` show the node's own
+ * sentence, leaving restores the latest measured week. Returns how many blocks
+ * it wired (0 when the page has no worklog).
+ */
+export function wireTrendSpark(root = globalThis.document) {
+  if (!root || typeof root.querySelectorAll !== 'function') return 0;
+  let wired = 0;
+  for (const block of root.querySelectorAll('[data-worklog-trend]')) {
+    if (!block || block.dataset.wired === '1') continue;
+    const readout = block.querySelector && block.querySelector('[data-worklog-readout]');
+    if (!readout) continue;
+    const show = (event) => {
+      const node = event && event.target && event.target.closest
+        ? event.target.closest('.spark-node') : null;
+      readout.textContent = (node && node.dataset && node.dataset.trendText)
+        || readout.dataset.default || '';
+    };
+    block.dataset.wired = '1';
+    block.addEventListener('focusin', show);
+    block.addEventListener('focusout', show);
+    block.addEventListener('mouseover', show);
+    block.addEventListener('mouseout', show);
+    wired += 1;
+  }
+  return wired;
+}
+
 /** A small SVG sparkline of r by week; the zero line is the "no signal" mark. */
 export function trendSparkline(points, { size = 2.4 } = {}) {
   const rows = (points || []);
@@ -201,12 +249,17 @@ export function trendSparkline(points, { size = 2.4 } = {}) {
   const lines = segments.map((segment) => (segment.length === 1
     ? `<circle class="spark-dot" cx="${segment[0].split(',')[0]}" cy="${segment[0].split(',')[1]}" r="1.6"></circle>`
     : `<polyline class="spark-line" points="${segment.join(' ')}"></polyline>`)).join('');
+  // UI-3 (2026-12-01 QA §6.15): every week with an r is a focusable datum with
+  // the same sentence as its `<title>`; `data-trend-text` feeds the readout.
   const dots = rows.map((point) => (point.correlation == null ? '' :
     `<circle class="spark-node${point.current ? ' current' : ''}"
        cx="${x(point.index).toFixed(1)}" cy="${y(point.correlation).toFixed(1)}" r="${size}"
+       tabindex="0" role="img"
+       aria-label="${esc(trendPointText(point))}"
        data-trend-week="${esc(point.week || '')}"
-       data-trend-r="${point.correlation}"><title>${esc(point.label || '')} · ` +
-      `r = ${fmtR(point.correlation)} · ${point.stories} stor${point.stories === 1 ? 'y' : 'ies'}</title></circle>`))
+       data-trend-r="${point.correlation}"
+       data-trend-text="${esc(trendPointText(point))}">` +
+      `<title>${esc(trendPointText(point))}</title></circle>`))
     .join('');
   return `<svg class="worklog-spark" viewBox="0 0 ${SPARK_W} ${SPARK_H}" width="${SPARK_W}" height="${SPARK_H}"
     role="img" aria-label="per-week correlation between logged hours and story points">
@@ -241,9 +294,15 @@ export function worklogPanel(metric) {
       <p class="worklog-gap-note">${gap.ratio == null ? 'no active PR time to compare'
         : `<b>${Number(gap.ratio).toFixed(2)}×</b> — the two clocks are ${esc(fmtHours(Math.abs(gap.gap)))} apart`}</p>
     </div>` : '';
+  // UI-3 (2026-12-01 QA §6.15): the spark owed a visible readout. It shows the
+  // latest measured week until a week is hovered or focused, and is the live
+  // region the focusable nodes write into.
+  const readout = trendReadoutDefault(trend);
   const trendBlock = trend.length ? `<div class="worklog-trend" data-worklog-trend>
       <span class="legend-label">per week</span>
       ${trendSparkline(trend)}
+      <p class="worklog-trend-readout" data-worklog-readout aria-live="polite"
+        data-default="${esc(readout)}">${esc(readout)}</p>
       <span class="worklog-trend-note">${esc(trendVerdict(trend))} · ${
         trend.filter((point) => point.correlation != null).length
       } of ${trend.length} weeks with an r${

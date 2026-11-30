@@ -489,6 +489,10 @@ export function agingMarkup(payload, {
   const block = thresholdOf(scoped);
   const options = agingViewOptions(scoped);
   const counts = scoped.counts || {};
+  // UI-13/UI-21 (2026-12-01 QA §6.9): the chip counts every row on the tab —
+  // the ranked list plus the re-plan tail — and names the split, so `6 open`
+  // cannot sit beside 30 rendered rows (1w) or 239 (All).
+  const tab = agingTabCounts(scoped);
   // UI-13 (2026-11-29 final pass): `N no live PR` was stated three times on this
   // tab — in the chip row, in the honesty line beside #meta, and in the re-plan
   // panel's own head. The panel that owns the list states it (its head reads
@@ -507,7 +511,8 @@ export function agingMarkup(payload, {
         <option value="fixed"${source === 'fixed' ? ' selected' : ''}>fixed (5 bd, 24 h)</option>
       </select></label>
     <span class="grow"></span>
-    <span class="aging-counts" data-aging-counts>${counts.open || 0} open · ${counts.over_p85 || 0} past p85${
+    <span class="aging-counts" data-aging-counts>${tab.open} open${
+      tab.replan ? ` · ${tab.replan} in re-plan` : ''} · ${counts.over_p85 || 0} past p85${
       counts.insufficient ? ` · ${counts.insufficient} insufficient` : ''}</span>
   </div>`;
   const sourceLine = block && block.source_label
@@ -575,6 +580,21 @@ export function agingMarkdown(payload, {
 /** The tab's count, from the same rows the table renders. */
 export function agingCount(payload) {
   return Number((payload && payload.counts && payload.counts.open) || 0);
+}
+
+/**
+ * UI-13/UI-21 (2026-12-01 QA §6.9): the tab badge counts every row the tab
+ * renders, not just the ranked in-flight list.
+ *
+ * The Aging tab is two tables — the ranked live list and the re-plan tail —
+ * and the badge said `6` while the body rendered 30 rows at 1w, 105 at 1q and
+ * 239 at All (the re-plan rows are open items without a live PR). One count
+ * for the whole tab, so the badge, the chip and the rows cannot disagree.
+ */
+export function agingTabCounts(payload) {
+  const rows = (payload && payload.rows) || [];
+  const replan = (payload && payload.feed && payload.feed.replan) || [];
+  return { open: rows.length + replan.length, ranked: rows.length, replan: replan.length };
 }
 
 /** The chase feed prd/54 / prd/58 read: the ranked items, not a second list. */

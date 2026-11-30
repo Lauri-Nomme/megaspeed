@@ -318,6 +318,29 @@ export function storyLaneSplitText({ stories = 0, prs = 0, epics = 0 } = {}) {
   return parts.join(' + ');
 }
 
+/**
+ * UI-17/UI-21 (2026-12-01 QA §6.8): the empty overlay's advice for a window
+ * that predates the loaded slice.
+ *
+ * `/api/events` pages newest-first, so the cap keeps the newest events and a
+ * zoom into an older year draws a blank canvas the store *can* fill. Telling
+ * that reader to "zoom out" is false when the fix is the "Load the full range"
+ * button already on screen. Returns `null` when the window sits inside the
+ * loaded slice, where the zoom advice is the truth.
+ *
+ * `oldest` is the timestamp of the oldest loaded event, `windowEnd` the right
+ * edge of the drawn window; both in ms.
+ */
+export function unloadedRangeNote({
+  loaded = 0, total = 0, windowEnd = null, oldest = null,
+} = {}) {
+  if (!(total > loaded)) return null;
+  if (windowEnd == null || oldest == null || !(windowEnd < oldest)) return null;
+  return `The timeline holds the newest ${fmtCompact(loaded)} of ${fmtCompact(total)} `
+    + `events; this window is older than that slice — press “Load the full range” `
+    + `above to fetch the rest.`;
+}
+
 /** The section header over the gutter. A phone gets the short form, because
  *  `STORIES · 100 stories · 131 PRs` is wider than the canvas itself. */
 export function laneHeader(dim, rows, { narrow = false } = {}) {
