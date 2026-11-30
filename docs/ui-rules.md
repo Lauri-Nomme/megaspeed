@@ -232,6 +232,67 @@ listing every item with its count, `aria-expanded` + Esc + focus return, and a
 harness measurement of the toolbar height and the canvas top offset at
 1024/1280/1600.
 
+## UI-17 — A control changes something
+
+Every interactive control, operated once, must change at least one of: the URL,
+the rendered data, or a visible state — and must leave no other control or banner
+describing the old state. A control that looks dead is a defect even when the
+underlying data is fine, and a thrown exception inside a handler is the extreme
+case of it.
+
+**Why it exists.** The scope select on the Queue page threw
+`ReferenceError: streamIsQueue is not defined` (`main.js` called an export it
+never imported). The select changed, `setScope` aborted before `syncUrl`, and the
+banner still read "Scope person LaNo" — from the outside: "clicking everything
+does nothing". No test operated a control in a browser.
+
+**Tested by**: a browser matrix that, for every view, operates every control and
+asserts (a) no `pageerror`, (b) an observable delta (URL, content hash, or an
+`aria-*` state), (c) no stale banner/select value.
+
+## UI-18 — The view is about the window
+
+Everything a view draws or lists must be inside the selected timeframe or
+**overlap** it, and the count of items with *zero* presence in the window must be
+zero unless the UI says "including carry-over" (or the timeframe is `All`).
+
+**Why it exists.** At `tf=4w` the timeline drew **2,574 PR lanes** and **4,350
+story lanes** — every object in the store — against 119 PRs overlapping the
+window. The actor lanes were already windowed, so the filter existed; two modes
+never used it.
+
+**Tested by**: per-view `*Window(...)` pure functions (lane, row, bar, tile) with
+the overlap and in-window-event rules; and a browser check that the drawn count
+≤ the windowed count and that the hidden count is stated.
+
+## UI-19 — A tooltip is only on its target
+
+A visible tooltip must correspond to the element under the pointer. Empty space
+shows no card — at most a time-only readout — and a background element (a sprint
+band, a weekend stripe) is a target only in its own label strip, never across the
+plot.
+
+**Why it exists.** The sprint band's hit test covered the entire vertical stripe,
+so `S352 sprint · closed BAND …` followed the pointer at **5 of 6** sweep
+positions.
+
+**Tested by**: `hitTest(x, y, layout)` as a pure function (mark beats band, band
+only in its header strip, empty ⇒ `null`/time), and a browser sweep asserting
+every visible tip's box contains the pointer.
+
+## UI-20 — Chrome has a budget
+
+Controls above the primary visual may not exceed ~15 % of the viewport height, and
+the primary visual must begin within ~200 px of the top of the content area, at
+1024, 1280 and 1600.
+
+**Why it exists.** The 16-chip activity legend measured 100 px at 1600, 126 at
+1440, 152 at 1280 and **412 px at 1024** (one chip per row; toolbar 425) — the
+filter list was half the screen and pushed the canvas below the fold.
+
+**Tested by**: the legend/control-block height and the primary visual's
+`getBoundingClientRect().top` at the three widths.
+
 ---
 
 ## How these are enforced
