@@ -38,6 +38,8 @@ import {
   scopedAgingPayload,
 } from '/aging.js';
 import { rulesMarkup, rulesStats, rulesMarkdown } from '/rules.js';
+// UI-3 (2026-12-01 QA §6.15): the worklog spark's focusable weeks write its readout.
+import { wireTrendSpark } from '/worklog.js';
 import { verdictCard, verdictMarkdown } from '/verdict.js';
 import { constraintSentenceMarkup } from '/verdict-title.js';
 import { sprintStrip } from '/sprints.js';
@@ -1161,13 +1163,21 @@ function renderScopeBanner() {
   const text = scopeBanner(state.scope, state.page);
   banner.hidden = !text;
   banner.textContent = text;
-  // prd/63 F15: the selector stays usable (so the scope can be cleared from
-  // here), but on a view that ignores it, it says so instead of looking active.
+  // prd/63 F15 / UI-17 (2026-12-01 QA §6.12): the selector stays usable (so the
+  // scope can be cleared from here), but on a view that ignores it, it says so —
+  // a muted control plus a visible "not applied here" — instead of looking
+  // identical to an active filter. The banner states it once for the view.
   const control = $('scope');
   if (!control) return;
   const applies = state.scope.kind === 'all'
     || filteredPages(state.scope).has(state.page);
   control.classList.toggle('scope-inert', !applies);
+  control.dataset.scopeApplies = applies ? 'true' : 'false';
+  const note = $('scope-state');
+  if (note) {
+    note.hidden = applies;
+    note.textContent = applies ? '' : '· not applied here';
+  }
   control.title = applies || state.scope.kind === 'all'
     ? 'scope the views by person, queue, ticket or repo'
     : `this view is not filterable by scope ${state.scope.label} — it still shows the whole team`;
@@ -2332,8 +2342,6 @@ function renderEpicsPage() {
       titles: state.titlesEnabled ? state.titles : null,
     })
     : '<p class="empty-row">Loading the epic portfolio…</p>';
-  const held = (data && data.rows) || [];
-  const open = held.filter((row) => !row.closed).length;
   // UI-18: `count` is what the table draws; `hidden` is the portfolio outside
   // the window, stated instead of leaving an all-time list under a 1w chip.
   const hidden = (data && data.hidden) || 0;
@@ -2346,10 +2354,11 @@ function renderEpicsPage() {
         ? 'owner = the epic\'s assignee.'
         : 'This store does not split assignee from reporter, so there is no owner column.')
     : '';
-  if (data) {
-    setHonesty(`${held.length} epic${held.length === 1 ? '' : 's'}`
-      + `${data.window ? ' with activity in this window' : ''} · ${open} still open`);
-  }
+  // UI-13 (2026-12-01 QA §6.14): the portfolio table owns its count, so the
+  // honesty line states nothing the meta line would then repeat — `#meta` is
+  // the snapshot chip alone (prd/83), and `#epics-assumption` carries the
+  // hidden count and the field notes.
+  if (data) setHonesty('');
   // UI-1 (2026-11-29 QA F3): a column sort repaints this page from a handler.
   paintTitles();
 }
@@ -2643,11 +2652,11 @@ function renderSprintPage() {
   wireBurnupCrosshair(body, data && !state.sprintError
     ? sprintCrosshair(data, { unit: state.sprintUnit }) : null);
   if (data) {
-    // UI-13: the `.sprint-head` card owns every count on this page (stories,
-    // points, committed/adopted, done, at risk), so `#honesty` carries nothing
-    // it already says. It is for a caveat the card does not state, and there is
-    // none here; `#meta` keeps the snapshot chip alone (prd/83). The page's own
-    // `sprint-assumption` carries the band's rule.
+    // UI-13: the `.sprint-commitment` panel owns every count on this page
+    // (stories, points, committed/adopted, done, at risk), so `#honesty` carries
+    // nothing it already says. It is for a caveat the panel does not state, and
+    // there is none here; `#meta` keeps the snapshot chip alone (prd/83). The
+    // page's own `sprint-assumption` carries the band's rule.
     setHonesty('');
     $('sprint-assumption').textContent =
       'the band is the sprint object\'s own window; a segment needs both '
@@ -3284,6 +3293,9 @@ function renderRulesPage() {
       showAllRules: state.showAllRules,
     })}`
     : '<div class="empty-row">Loading the rule engine…</div>';
+  // UI-3 (2026-12-01 QA §6.15): the spark's weeks are focusable and write the
+  // card's readout; wiring is delegated, so the rebuilt card is re-wired here.
+  wireTrendSpark($('rules-list'));
   // prd/39: the panel's count/markers follow the sliders without a re-render.
   updatePrSizePanel();
   $('rules-stats').innerHTML = data ? rulesStats(data) : '';

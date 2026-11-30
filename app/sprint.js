@@ -175,18 +175,6 @@ export function sprintHead(payload) {
   if (!payload) return '<p class="empty-row">Loading the sprint…</p>';
   const sprint = band(payload);
   const clock = payload.clock || {};
-  const stories = rowsOf(payload);
-  const total = num(sprint.story_count, stories.length);
-  const points = num(sprint.points);
-  const done = num(sprint.done_by_end ?? sprint.done);
-  const donePoints = num(sprint.done_points);
-  const openPoints = Math.max(0, points - donePoints);
-  const committed = sprint.committed == null ? null : num(sprint.committed);
-  const adopted = sprint.adopted == null
-    ? num(sprint.added_after_start) : num(sprint.adopted);
-  const risk = payload.at_risk || {};
-  const riskCount = num(risk.count);
-  const riskPoints = num(risk.points_at_risk);
   const start = ts(sprint.start);
   const bandEnd = ts(sprint.band_end) || ts(sprint.end);
   const planEnd = ts(clock.plan_end) || ts(sprint.planned_end);
@@ -223,13 +211,50 @@ export function sprintHead(payload) {
       ? `ran ${esc(measured)} calendar days vs ${esc(planned)} planned`
       : 'ran longer than planned');
   }
-  const pointsToggleNote = SPRINT_POINTS_NOTE;
+  // UI-20/§6.11 (2026-12-01 QA): the burn-up is the page's answer, so the head
+  // above it is the sprint's identity only — which sprint, which dates, which
+  // day. The counts, the forecast and every prose note moved below the chart
+  // (`sprintCommitment`); the burn-up now starts inside the first screen.
   return `<div class="sprint-head" data-sprint-id="${esc(sprint.sprint_id)}"`
     + ` data-sprint-no="${esc(sprint.sprint_no == null ? '' : sprint.sprint_no)}">`
     + `<span class="overline">SPRINT</span>`
     + `<h2 class="mono">${esc(sprintLabel(sprint))}</h2>`
     + `<p class="context sprint-when">${esc(windowText)}${esc(planText)}`
     + `${bits.length ? ` · ${bits.join(' · ')}` : ''}</p>`
+    + `</div>`;
+}
+
+/**
+ * The commitment panel (prd/85 §3, §5): what the sprint promised, in numbers.
+ *
+ * UI-20/§6.11 (2026-12-01 QA): this card sat above the burn-up and pushed the
+ * chart 422 px down — 229 px of counts, actions and three prose notes. The
+ * counts still print once, under the chart that draws them; the prose notes
+ * (the points rule, the owner gap, the timeline hand-off) are below the visual
+ * they qualify, not above it.
+ */
+export function sprintCommitment(payload) {
+  if (!payload) return '';
+  const sprint = band(payload);
+  const clock = payload.clock || {};
+  const stories = rowsOf(payload);
+  const total = num(sprint.story_count, stories.length);
+  const points = num(sprint.points);
+  const done = num(sprint.done_by_end ?? sprint.done);
+  const donePoints = num(sprint.done_points);
+  const openPoints = Math.max(0, points - donePoints);
+  const committed = sprint.committed == null ? null : num(sprint.committed);
+  const adopted = sprint.adopted == null
+    ? num(sprint.added_after_start) : num(sprint.adopted);
+  const risk = payload.at_risk || {};
+  const riskCount = num(risk.count);
+  const riskPoints = num(risk.points_at_risk);
+  const start = ts(sprint.start);
+  const bandEnd = ts(sprint.band_end) || ts(sprint.end);
+  const pointsToggleNote = SPRINT_POINTS_NOTE;
+  return `<section class="sprint-panel sprint-commitment" data-sprint-commitment>`
+    + `<div class="sprint-panel-head"><h2 class="policy-h">the commitment</h2>`
+    + `<span class="muted">what the sprint promised, and what the store forecasts</span></div>`
     + `<p class="sprint-counts">`
     + `<span class="kpi" data-kpi="stories"><b>${total}</b> stor${total === 1 ? 'y' : 'ies'}`
     + ` · ${points} pts</span>`
@@ -269,7 +294,7 @@ export function sprintHead(payload) {
         + `<span class="muted">the sprint lens every sprint row sets — the timeline `
         + `keeps the event-level reading</span></p>`
       : '')
-    + `</div>`;
+    + `</section>`;
 }
 
 /* --------------------------------------------------------------- burn-up -- */
@@ -1285,8 +1310,11 @@ export function sprintMarkup(payload, {
     ],
     titles,
   );
+  // UI-20/§6.11: the chart comes second, immediately after the identity line;
+  // the commitment card (counts + prose) follows the picture it explains.
   return `${sprintHead(payload)}
     ${sprintBurnup(payload, { unit })}
+    ${sprintCommitment(payload)}
     ${sprintScopeStrip(payload)}
     ${sprintGantt(payload, { showDone, from, to, titles, width })}
     ${sprintRisk(payload, { base, groupBy, titles, prefix })}

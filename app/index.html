@@ -53,7 +53,11 @@
         <div class="tenant-menu" id="tenant-menu" role="menu" aria-label="datasets (tenants)" hidden></div>
       </div>
       <label class="ctx"><span class="ctx-k">scope</span>
-        <select id="scope" aria-label="scope everything by person, queue or repo"></select>
+        <select id="scope" aria-label="scope everything by person, queue or repo"
+          aria-describedby="scope-state"></select>
+        <!-- UI-17 (2026-12-01 QA §6.12): a view that ignores the scope says so
+             beside the control; the select stays usable for the other views. -->
+        <span class="scope-state" id="scope-state" hidden></span>
       </label>
       <div class="ctx"><span class="ctx-k">timeframe</span>
         <div class="seg" id="timeframe" role="group" aria-label="timeframe">

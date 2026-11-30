@@ -22,8 +22,8 @@ import assert from 'node:assert/strict';
 
 import {
   SPRINT_GROUPS, SPRINT_UNITS, burnupSeries, riskGroups, riskRows, riskScore,
-  sprintBurnup, sprintCarry, sprintGantt, sprintGanttGeometry, sprintHead,
-  sprintHistory, sprintMarkup, sprintRisk, sprintScopeStrip, sprintText,
+  sprintBurnup, sprintCarry, sprintCommitment, sprintGantt, sprintGanttGeometry,
+  sprintHead, sprintHistory, sprintMarkup, sprintRisk, sprintScopeStrip, sprintText,
 } from '../sprint.js';
 import { readFileSync } from 'node:fs';
 import { parseRoute, serializeRoute, ROUTE_VIEWS } from '../route.js';
@@ -274,13 +274,18 @@ function availableForecast() {
 
 /* ------------------------------------------------------------------ head -- */
 
-test('prd/85 §3: the head counts stories, states the day and the forecast refusal', () => {
-  const html = sprintHead(payload());
-  assert.match(html, /S353/);
+test('prd/85 §3: the head is identity; the commitment card states the day and the refusal', () => {
+  // UI-20/§6.11 (2026-12-01 QA): the identity line is all that stands above the
+  // burn-up — which sprint, which dates, which day.
+  const head = sprintHead(payload());
+  assert.match(head, /S353/);
   // the plan is the window a reader expects; the band stops at the snapshot
-  assert.match(html, /13 Nov → 27 Nov/);
-  assert.match(html, /day 10 of 15/);
-  assert.match(html, /5 business days left/);
+  assert.match(head, /13 Nov → 27 Nov/);
+  assert.match(head, /day 10 of 15/);
+  assert.match(head, /5 business days left/);
+  assert.doesNotMatch(head, /<b>6<\/b> stories/);
+  // the counts (and the prose that qualifies them) sit below the chart
+  const html = sprintCommitment(payload());
   // stories are the headline; points are the secondary fact
   assert.match(html, /<b>6<\/b> stories · 21 pts/);
   assert.match(html, /<b>4<\/b> committed · <b>2<\/b> adopted \(33%\)/);
@@ -299,7 +304,8 @@ test('prd/85 §3: the head counts stories, states the day and the forecast refus
 });
 
 test('prd/85 §3: the timeline hand-off carries the sprint lens, not a second scope', () => {
-  const html = sprintHead(payload());
+  // UI-20/§6.11: the hand-off is record prose, below the chart it complements
+  const html = sprintCommitment(payload());
   assert.match(html, /data-sprint-timeline/);
   assert.match(html, /data-sprint-start="\d+"/);
   assert.match(html, /data-sprint-end="\d+"/);
@@ -319,7 +325,7 @@ test('prd/85 §3: a sprint that ran longer than planned says so', () => {
 });
 
 test('prd/85 §5: an available forecast shows P50/P85 and the by-date', () => {
-  const html = sprintHead(payload({ forecast: availableForecast() }));
+  const html = sprintCommitment(payload({ forecast: availableForecast() }));
   assert.match(html, /data-forecast="available"/);
   assert.match(html, /P50 4 · P85 5 of 6/);
   assert.match(html, /by 27 Nov/);
