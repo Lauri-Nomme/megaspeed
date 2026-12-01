@@ -44,7 +44,7 @@ import { verdictCard, verdictMarkdown } from '/verdict.js';
 import { constraintSentenceMarkup } from '/verdict-title.js';
 import { sprintStrip } from '/sprints.js';
 import { ticketMarkdown, ticketMarkup, ticketStats } from '/ticket.js';
-import { trendMarkdown, trendMarkup, trendStats } from '/trend.js';
+import { TREND_PLOT, trendMarkdown, trendMarkup, trendSamples, trendStats } from '/trend.js';
 import {
   defaultScenario, isBaselineScenario, policyMarkdown, policyMarkup, predHours,
   PRESETS, readScenario, scenarioQuery,
@@ -2422,6 +2422,22 @@ function wireBurnupCrosshair(scope, geometry) {
   });
 }
 
+/** The trend chart's crosshair (UI-14); repaint-safe like the burn-up's. */
+let trendCrosshair = null;
+function wireTrendCrosshair() {
+  if (trendCrosshair) trendCrosshair.destroy();
+  trendCrosshair = null;
+  const data = state.trend;
+  if (!data || state.trendError) return;
+  const scope = $('trend-body').querySelector('[data-crosshair-chart="trend"]');
+  if (!scope) return;
+  const svg = scope.querySelector('[data-crosshair-svg]');
+  if (!svg) return;
+  trendCrosshair = wireCrosshair(svg, {
+    plot: TREND_PLOT, samples: trendSamples(data),
+  }, { readout: scope.querySelector('[data-crosshair-readout]') });
+}
+
 function renderEpicPage() {
   const body = $('epic-body');
   const data = state.epic;
@@ -3126,6 +3142,9 @@ function renderTrendPage() {
     compare: state.compare,
   });
   $('trend-stats').innerHTML = data && !state.trendError ? trendStats(data) : '';
+  // prd/90 / UI-14: the headline series reads with the same crosshair as the
+  // burn-ups — hover or arrow keys, never pixel-chasing a 3 px dot.
+  wireTrendCrosshair();
   $('trend-assumption').textContent = state.trendError
     ? `the /api/trend request failed — nothing on this page is stale data from a previous metric`
     : (data

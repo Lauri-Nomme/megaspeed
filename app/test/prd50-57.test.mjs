@@ -219,8 +219,9 @@ test('the trend chart draws one point per bucket and marks the active one', () =
   assert.match(svg, /26 Jan/);
   // values are in the metric's unit and the y axis labels say so
   assert.match(svg, /25\.0%/);
-  // three circles: the empty week is a gap, not a zero
-  assert.equal((svg.match(/<circle/g) || []).length, 3);
+  // three buckets with a value: the empty week is a gap, not a zero
+  // (the crosshair adds its own circles — count the series marks)
+  assert.equal((svg.match(/class="trend-dot/g) || []).length, 3);
   // no polyline across the gap: two measured runs
   assert.equal((svg.match(/<polyline/g) || []).length, 2);
 });

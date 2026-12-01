@@ -103,6 +103,10 @@ export function crosshairAt(samples, x, plot = null) {
     index: best,
     x: sample.x,
     at: sample.at,
+    // A chart that formats its own sentence (the trend's unit, a burn-up's
+    // "done 38 of 61 stories") carries it on the sample; the readout prints it
+    // verbatim so the tooltip and the crosshair cannot disagree.
+    text: sample.text == null ? null : String(sample.text),
     values: (sample.values || []).filter(present).map((value) => ({ ...value })),
   };
 }

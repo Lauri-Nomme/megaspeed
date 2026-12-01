@@ -12,6 +12,7 @@
 
 import { esc, fmtHours } from './format.js';
 import { color } from './theme.js';
+import { crosshairReadoutMarkup, crosshairSvgMarkup } from './crosshair.js';
 import {
   annotationEmptyMarkup, annotationList, annotationMarkdown, annotationRecordMarkup,
   annotationSummary, beforeAfterMarkdown, beforeAfterPanel, stabilityMarkdown,
@@ -21,6 +22,42 @@ import {
 const WIDTH = 640;
 const HEIGHT = 168;
 const PAD = { top: 18, right: 16, bottom: 30, left: 58 };
+
+/** The plot rect in viewBox units (UI-14: the crosshair overlay covers it). */
+export const TREND_PLOT = {
+  left: PAD.left, right: WIDTH - PAD.right, top: PAD.top, bottom: HEIGHT - PAD.bottom,
+};
+
+/**
+ * The one sentence a bucket gets, from the dot's `<title>` to the crosshair.
+ *
+ * UI-14: the per-point title and the crosshair readout must be the same string,
+ * so they are built here once — the dot renders it, `trendSamples` carries it.
+ */
+export function trendPointText(entry, unit) {
+  const point = (entry && entry.point) || {};
+  return `${point.label}: ${trendValue(point.value, unit)}${
+    point.in_progress ? ' (in progress)' : ''}${
+    point.censored
+      ? ` (right-censored: ${point.censored} PR${point.censored === 1 ? '' : 's'} opened in the bucket still open)` : ''}`;
+}
+
+/** One crosshair sample per measured bucket (a null value is a gap, not a zero). */
+export function trendSamples(payload) {
+  const geometry = trendGeometry(payload);
+  const line = color('--series-default');
+  const unit = payload && payload.unit;
+  return geometry.points
+    .filter((entry) => entry.y != null)
+    .map((entry) => ({
+      x: entry.x,
+      at: Date.parse(entry.point.start || entry.point.bucket_start),
+      text: trendPointText(entry, unit),
+      values: [{
+        id: 'value', value: entry.point.value, unit, y: entry.y, color: line,
+      }],
+    }));
+}
 
 /** A metric value in its own unit (`ratio`, `hours`, `count`). */
 export function trendValue(value, unit) {
@@ -237,10 +274,7 @@ export function trendChart(payload) {
     // UI-3/UI-9 (2026-11-29 QA §3.9): the dot was hover-only. It is now a
     // focusable mark with the same sentence in `aria-label` and `<title>` —
     // the pattern `circle.burnup-hit` already uses.
-    const text = `${entry.point.label}: ${trendValue(entry.point.value, unit)}${
-      entry.point.in_progress ? ' (in progress)' : ''}${
-      censored
-        ? ` (right-censored: ${entry.point.censored} PR${entry.point.censored === 1 ? '' : 's'} opened in the bucket still open)` : ''}`;
+    const text = trendPointText(entry, unit);
     return `<circle
       cx="${entry.x}" cy="${entry.y}" r="${entry.point.in_progress ? 3 : 3.4}"
       class="trend-dot${censored ? ' censored' : ''}"
@@ -260,12 +294,25 @@ export function trendChart(payload) {
       text-anchor="${index === 0 ? 'start' : 'end'}" fill="${ink}" font-size="10">${
       esc(geometry.points[index].point.label)}</text>`).join('');
   const label = (payload && payload.label) || 'metric';
-  return `<svg class="trend-chart" viewBox="0 0 ${WIDTH} ${HEIGHT}" role="img"
+  // UI-14: the same crosshair the burn-ups use. The series is the headline
+  // metric; a bucket with no value is a gap and is not a crosshair sample.
+  const lastEntry = [...geometry.points].reverse().find((entry) => entry.y != null);
+  const crosshair = crosshairSvgMarkup({
+    plot: TREND_PLOT,
+    series: [{ id: 'value', color: line }],
+    last: lastEntry ? { x: lastEntry.x, y: lastEntry.y, color: line } : null,
+    label: `${label} per ${payload.bucket}: move the pointer over the plot, or focus it `
+      + 'and use the arrow keys, to read each bucket.',
+    describedBy: 'trend-readout',
+  });
+  return `<div class="crosshair-chart" data-crosshair-chart="trend"><svg class="trend-chart"
+      data-crosshair-svg="1" viewBox="0 0 ${WIDTH} ${HEIGHT}" role="img"
       data-trend-metric="${esc(payload.metric)}"
       aria-label="${esc(`${label} per ${payload.bucket}: ${geometry.points.length} buckets, ${active.length ? `${active.length} in progress` : 'all complete'}`)}">
     <title>${esc(`${label} per ${payload.bucket}`)}</title>
     ${spans}${bands}${gridlines}${paths}${flowPaths}${dots}${markers}${axis}
-  </svg>`;
+    ${crosshair}
+  </svg>${crosshairReadoutMarkup('trend-readout')}</div>`;
 }
 
 /** The cumulative-flow legend (one line per band, from the payload's own ids). */

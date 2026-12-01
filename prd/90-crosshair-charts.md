@@ -1,6 +1,6 @@
 # 90 — Line charts are read with a crosshair, not by hitting dots
 
-Status: **queued** (dispatch after the UI-13/title-persistence unit lands; same files).
+Status: **implemented (v0.40.0)** — sprint and epic burn-ups (v0.33.0), Trend line (v0.40.0).
 
 ## Problem
 

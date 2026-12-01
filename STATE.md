@@ -73,6 +73,23 @@ write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
 
+## v0.40.0 — the Trend line reads with the crosshair
+
+- **prd/90 is complete.** The trend chart had 3 px dots you had to hit and no
+  keyboard path. It now shares the burn-ups' crosshair: one overlay over the plot
+  rect, a vertical rule snapping to the nearest **bucket**, one marker on the
+  series, and a readout in the metric's own unit — `14 Sep: 98.8%`,
+  `5 Oct: 64.0%`, `2 Nov: 78.6%` (measured). Arrows step, Home/End jump, Esc
+  clears, the last measured bucket keeps its resting marker, and scrubbing only
+  moves nodes.
+- **One formatter, two renderings.** `crosshairAt` now carries the sample's
+  preformatted sentence, so a chart that formats its own string (the trend's
+  percentage, a burn-up's "done 38 of 61 stories") prints it **verbatim** in the
+  crosshair — the dot's `<title>` and the readout cannot disagree by construction.
+- A gap bucket (no value) is not a crosshair sample, and the plot rect is the hit
+  area, not the dots.
+- 945 node tests (6 new), 1,748 pytest / 426 subtests, 99 scrape.
+
 ## v0.39.0 — the audit's last seven
 
 - **The empty overlay told the wrong story.** At `tf=All`, zoomed into 2024, it said
