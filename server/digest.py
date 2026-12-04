@@ -121,6 +121,17 @@ def _fmt(value) -> str:
     return f"{number:.2f}".rstrip("0").rstrip(".")
 
 
+def _things(n, one: str, many: str | None = None) -> str:
+    """`1 Done ticket`, `2 Done tickets` — a count and its noun, agreed.
+
+    Answers quote counts next to nouns, and ``1 tickets`` is the kind of slip
+    that makes a digest read as generated rather than measured. ``many`` is for
+    nouns that do not pluralise with a bare ``s`` (``entry``/``entries``).
+    """
+    count = int(n)
+    return f"{_fmt(count)} {one if count == 1 else (many or one + 's')}"
+
+
 def _top(text: str, limit: int = 160) -> str:
     """Trim free prose to a caveat-sized sentence, never a number-bearing kpi."""
     text = " ".join(str(text or "").split())
@@ -1021,7 +1032,8 @@ def hygiene(*, tenant: str, court, jira, threads: list[dict], delivery: dict,
     for boundary, count in sorted(missing.items()):
         rows.append({"kind": "boundary", "boundary": boundary, "count": count})
     answer = (
-        f"{_fmt(len(merged_open_keys))} Done tickets still have an open PR, "
+        f"{_things(len(merged_open_keys), 'Done ticket')} "
+        f"{'has' if len(merged_open_keys) == 1 else 'have'} an open PR, "
         f"{_fmt(len(closed_unmerged))} are Done with only unmerged PRs and "
         f"{_fmt(len(no_pr))} stories have no PR at all; "
         f"{_fmt(missing_total)} boundaries are missing."

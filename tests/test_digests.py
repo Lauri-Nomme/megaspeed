@@ -35,6 +35,7 @@ from urllib.parse import urlencode
 
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
+from server import digest as digest_view
 
 REPO = "DEMO/widget"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday
@@ -421,6 +422,14 @@ class DigestApiTests(unittest.TestCase):
 
     def setUp(self):
         app_module._analysis_cache = None
+
+    def test_a_count_and_its_noun_agree(self):
+        # answers quote counts beside nouns; `1 Done tickets` reads as generated
+        self.assertEqual(digest_view._things(1, 'Done ticket'), '1 Done ticket')
+        self.assertEqual(digest_view._things(2, 'Done ticket'), '2 Done tickets')
+        self.assertEqual(digest_view._things(0, 'Done ticket'), '0 Done tickets')
+        self.assertEqual(digest_view._things(1, 'entry', 'entries'), '1 entry')
+        self.assertEqual(digest_view._things(3, 'entry', 'entries'), '3 entries')
 
     # -- envelope + budget -------------------------------------------------- #
     def test_every_route_returns_the_fixed_envelope(self):
