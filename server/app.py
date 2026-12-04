@@ -1326,7 +1326,13 @@ def digest_overview(request: Request):
 
 @app.get("/api/digest/flow")
 def digest_flow(request: Request):
-    """Q3–Q6: cycle and tail, efficiency, the waiting split, the window delta."""
+    """Q3–Q6: cycle and tail, efficiency, the waiting split, the window delta.
+
+    M-3: the default window is **28 days**, not all time. Q4 ("is efficiency
+    improving?") and Q6 ("what changed?") are delta questions, and an all-time
+    window has no equally long period before it — ``flow({})``, the bench's own
+    call, could not answer either. Other tools keep their all-time default.
+    """
     unknown = _unknown_params(request, _params(DIGEST_DAYS))
     if unknown is not None:
         return unknown
@@ -1337,12 +1343,14 @@ def digest_flow(request: Request):
     tenant, path, error = _digest_tenant(request)
     if error is not None:
         return error
+    # the effective window the digest reports and measures over
+    effective = 28 if days is None else days
     try:
         with store_conn(path) as con:
             bundle = _analysis_bundle(con, tenant, path)
             court = bundle.court
             jira = bundle.jira(con)
-            window = insights_rules.window_for(court, _days(days), jira)
+            window = insights_rules.window_for(court, _days(effective), jira)
             span = (
                 window[1] - window[0] if not days
                 else timedelta(days=float(days))
@@ -1350,7 +1358,7 @@ def digest_flow(request: Request):
             previous = (window[0] - span, window[0])
             payload = digest_view.flow(
                 tenant=tenant, court=court, jira=jira, window=window,
-                previous_window=previous, days=days,
+                previous_window=previous, days=effective,
             )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -1408,6 +1416,14 @@ def digest_epic(key: str, request: Request):
             bundle = _analysis_bundle(con, tenant, path)
             payload = _epic_payload(con, tenant, path, wanted)
             if payload is None:
+                # M-2: the key may be a story the store *does* hold. Answer the
+                # entity the caller passed, with the route that serves it.
+                other = _ticket_payload(con, tenant, path, wanted)
+                if other is not None and str(other.get("kind") or "") == "story":
+                    return _bad_request(
+                        f"{wanted} is a story; use /api/digest/ticket/{wanted}",
+                        valid=[f"/api/digest/ticket/{wanted}"],
+                    )
                 return JSONResponse(
                     status_code=404,
                     content={"ok": False, "error": f"unknown epic {wanted}",
@@ -1481,6 +1497,13 @@ def digest_ticket(key: str, request: Request):
                     status_code=404,
                     content={"ok": False, "tenant": tenant,
                              "error": f"unknown ticket {wanted}"},
+                )
+            # M-2: an epic key is answered as an epic by the page, so the
+            # ticket tool must not emit the ticket template for it.
+            if str(payload.get("kind") or "") == "epic":
+                return _bad_request(
+                    f"{wanted} is an epic; use /api/digest/epic/{wanted}",
+                    valid=[f"/api/digest/epic/{wanted}"],
                 )
             digest = digest_view.ticket(
                 tenant=tenant, court=bundle.court, payload=payload,

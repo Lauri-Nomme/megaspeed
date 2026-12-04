@@ -550,8 +550,19 @@ class DigestApiTests(unittest.TestCase):
         self.assertEqual(kpis["rolled yield"]["n"], yield_block["n"])
         suggestions = {s["id"]: s for s in insights["suggestions"]}
         for row in digest["rows"]:
-            self.assertEqual(row["hours"], suggestions[row["id"]]["impact_hours"])
-            self.assertEqual(row["n"], suggestions[row["id"]]["sample"])
+            suggestion = suggestions[row["id"]]
+            # M-4: hours are the evidence cohort's own; the rule's at-stake
+            # pool total travels separately.
+            self.assertEqual(row["at_stake_hours"],
+                             suggestion["at_stake"]["hours"])
+            self.assertEqual(row["n"], suggestion["sample"])
+            self.assertEqual(row["scope"], suggestion.get("scope"))
+            self.assertTrue(row["n_basis"])
+            if row["id"] == "sprint-on-time":
+                self.assertEqual(row["hours"],
+                                 suggestion["evidence"]["late_hours"])
+            else:
+                self.assertEqual(row["hours"], suggestion["impact_hours"])
 
     def test_epic_agrees_with_the_epic_page(self):
         digest = get(f"/api/digest/epic/{EPIC}", tenant="demo").json()
@@ -628,6 +639,16 @@ class DigestApiTests(unittest.TestCase):
                          round(measured[0]["share"] * 100, 1))
         self.assertEqual(kpis["efficiency"]["value"],
                          round(page["segments"]["efficiency"] * 100, 1))
+
+    def test_ticket_names_the_epic_that_owns_the_story(self):
+        # round 1: "which epic owns this story?" was a no-tool gap because the
+        # digest dropped the page's `story.epic_key`.
+        body = get("/api/digest/ticket/DEMO-20", tenant="demo").json()
+        page = get("/api/ticket/DEMO-20", tenant="demo").json()
+        epic_key = page["story"]["epic_key"]
+        self.assertEqual(epic_key, EPIC)
+        self.assertIn(f"It belongs to epic {epic_key}.", body["answer"])
+        self.assertEqual({row.get("epic") for row in body["rows"]}, {epic_key})
 
     def test_people_agrees_with_delivery_queues_and_aging(self):
         digest = get("/api/digest/people", tenant="demo", days=28).json()
@@ -748,8 +769,45 @@ class DigestApiTests(unittest.TestCase):
         self.assertIn("Δ cycle p85", kpis)
         self.assertEqual(kpis["Δ flow efficiency"]["value"], 10.0)
         self.assertEqual(kpis["Δ flow efficiency"]["n"], 6)
+        # n-4: the movement is percentage points, not a relative percent
+        self.assertEqual(kpis["Δ flow efficiency"]["unit"], "pp")
         self.assertIn("previous window", body["answer"])
         self.assertIn("moved", body["answer"])
+        # M-3: Q4's efficiency movement is in the sentence, not only the kpis
+        self.assertIn("Flow efficiency moved 10 pp", body["answer"])
+
+    def test_flow_defaults_to_the_28_day_window_and_quotes_the_delta(self):
+        # M-3: flow({}) — the bench's Q4/Q6 call — must have a previous period
+        # to compare against, so its default window is 28 days, not all time.
+        default = get("/api/digest/flow", tenant="demo")
+        explicit = get("/api/digest/flow", tenant="demo", days=28)
+        self.assertEqual(default.status, 200, default.body)
+        self.assertEqual(default.json()["window"],
+                         {"days": 28.0, "label": "4 weeks"})
+        self.assertIn("Window: the last 28 days.", default.json()["answer"])
+        # the default IS the 28-day window, byte for byte
+        self.assertEqual(default.body, explicit.body)
+        body = default.json()
+        kpis = {kpi["label"]: kpi for kpi in body["kpis"]}
+        self.assertIn("Δ cycle median", kpis)
+        self.assertIn("previous window", body["answer"])
+        self.assertNotIn("flow.delta", {gap["field"] for gap in body["gaps"]})
+
+    def test_a_share_over_no_population_is_omitted(self):
+        # m-2: "0 %" over an empty population is not a measurement.
+        flow = get("/api/digest/flow", tenant="demo", days=1).json()
+        self.assertNotIn("largest wait share",
+                         {kpi["label"] for kpi in flow["kpis"]})
+        worklog = get("/api/digest/worklog", tenant="demo", days=1).json()
+        self.assertNotIn("logged late", {kpi["label"] for kpi in worklog["kpis"]})
+        self.assertIn("no worklog events", worklog["answer"])
+        # the same kpis are present where there is a population to measure
+        wide_flow = get("/api/digest/flow", tenant="demo", days=28).json()
+        share = {kpi["label"]: kpi for kpi in wide_flow["kpis"]}["largest wait share"]
+        self.assertGreater(share["n"], 0)
+        wide_log = get("/api/digest/worklog", tenant="demo", days=28).json()
+        late = {kpi["label"]: kpi for kpi in wide_log["kpis"]}["logged late"]
+        self.assertGreater(late["n"], 0)
 
     def test_open_ticket_is_elapsed_not_a_completed_cycle(self):
         # B2: the story is right-censored; "took N h from created to done" is
@@ -853,6 +911,95 @@ class DigestApiTests(unittest.TestCase):
         self.assertIn("no verdict", " ".join(body["caveats"]))
         self.assertIn("constraint", {gap["field"] for gap in body["gaps"]})
 
+    def test_overview_lever_hours_are_paired_with_their_cohort(self):
+        # M-4: the top lever's hours (504,082.9 h across the sprint layer) were
+        # printed beside a 15-story sample, reading as if 15 stories cost them.
+        class _Court:
+            snapshot = AS_OF
+            hours_mode = "business"
+
+        class _Jira:
+            stories = ()
+            epic_objects: dict = {}
+
+        verdict = {
+            "available": True,
+            "note": "the constraint is Approval gate",
+            "constraint": {
+                "label": "Approval gate",
+                "removable_now_hours": 62.07, "open_n": 5,
+                "tail_hours": 13244.75, "n_completed": 1143,
+            },
+        }
+        insights = {
+            "metrics": {
+                "cycle_time": {"median_hours": 2.95, "n": 2393},
+                "flow_efficiency": {"aggregate_efficiency": 0.588, "n": 2354},
+                "yield": {"rolled": 0.314, "n": 2081, "rolled_reason": None},
+            },
+            "suggestions": [{
+                "id": "sprint-on-time",
+                "title": "S4958 delivered 0 of 15 stories (0%) by its close",
+                "impact_hours": 504082.9,
+                "sample": 15,
+                "scope": {"kind": "sprint", "sprint": 4958},
+                "evidence": {"late_hours": 501.2, "stories": 15},
+                "at_stake": {"hours": 504082.9},
+            }],
+        }
+        body = digest_view.overview(
+            tenant="demo", court=_Court(), verdict=verdict, insights=insights,
+            jira=_Jira(), days=None,
+        )
+        row = body["rows"][0]
+        self.assertEqual(row["hours"], 501.2)          # the evidence sprint
+        self.assertEqual(row["n"], 15)                 # its cohort
+        self.assertEqual(row["at_stake_hours"], 504082.9)  # the layer total
+        self.assertEqual(row["scope"], {"kind": "sprint", "sprint": 4958})
+        self.assertIn("evidence sprint", row["n_basis"])
+        self.assertIn("at stake across the pool", body["answer"])
+        self.assertIn("15 stories", body["answer"])
+        self.assertIn("504082.9", body["answer"])
+        self.assertNotIn("sprint-on-time at 504082.9 h", body["answer"])
+        allowed = allowed_numbers(body)
+        for token in numbers_in_answer(body["answer"]):
+            self.assertIn(token, allowed, body["answer"])
+
+    def test_overview_drops_a_null_rolled_yield_and_names_the_reason(self):
+        # m-3: `rolled yield null n=2` with no reason is a bare null; the page's
+        # own rolled_reason travels in gaps and the kpi is dropped.
+        class _Court:
+            snapshot = AS_OF
+            hours_mode = "business"
+
+        class _Jira:
+            stories = ()
+            epic_objects: dict = {}
+
+        verdict = {"available": True, "note": "", "constraint": {}}
+        insights = {
+            "metrics": {
+                "cycle_time": {"median_hours": None, "n": 0},
+                "flow_efficiency": {"aggregate_efficiency": None, "n": 0},
+                "yield": {
+                    "rolled": None, "n": 2,
+                    "rolled_reason": "2 deliveries — too few for a rate (minimum 10)",
+                },
+            },
+            "suggestions": [],
+        }
+        body = digest_view.overview(
+            tenant="demo", court=_Court(), verdict=verdict, insights=insights,
+            jira=_Jira(), days=7,
+        )
+        self.assertNotIn("rolled yield", {kpi["label"] for kpi in body["kpis"]})
+        gaps = {gap["field"]: gap["why"] for gap in body["gaps"]}
+        self.assertIn("rolled yield", gaps)
+        self.assertIn("too few for a rate", gaps["rolled yield"])
+        # a computable yield keeps its kpi (the fixture's 28-day window)
+        wide = get("/api/digest/overview", tenant="demo", days=28).json()
+        self.assertIn("rolled yield", {kpi["label"] for kpi in wide["kpis"]})
+
     def test_people_separates_debtors_from_active_and_reports_unassigned(self):
         body = get("/api/digest/people", tenant="demo", days=28).json()
         delivery = get("/api/delivery", tenant="demo", days=28).json()
@@ -903,6 +1050,69 @@ class DigestApiTests(unittest.TestCase):
         self.assertIn("review rounds", body["answer"])
         self.assertIn("target", body["answer"])
 
+    def test_reviews_pairs_the_median_rounds_with_its_own_population(self):
+        # M-5: the merged-only median carried the all-PR n (16 PRs with review
+        # activity, 9 merged). Pin both populations from the page's own keys.
+        class _Court:
+            snapshot = AS_OF
+            hours_mode = "business"
+
+        class _Jira:
+            stories = ()
+            epic_objects: dict = {}
+
+        first = {
+            "median_hours": 0.15, "p90_hours": 4.03, "n": 2496,
+            "basis": "first human review remark; bots excluded",
+        }
+        size = {
+            "large_prs": 748, "n": 2496, "commits": {"median": 3.0},
+            "diff_size": {"pending": True}, "rows": [],
+        }
+        cost = {"hours_per_round": 3.1, "n": 2496}
+        merged = {
+            "n": 16, "rounds_cycle_n": 9,
+            "median_rounds_merged": 2.0, "median_rounds_all": 3.0,
+            "rounds_median_basis": (
+                "median over merged PRs (the same cohort as r and the slope); "
+                "median_rounds_all includes open and declined PRs"
+            ),
+            "p90_rounds": 6.0, "target_rounds": 2, "prs_over_target": 682,
+        }
+
+        def call(rounds, days):
+            with mock.patch.multiple(
+                digest_view.insights_rules,
+                time_to_first_review=mock.Mock(return_value=first),
+                rework_loops=mock.Mock(return_value=rounds),
+                pr_size=mock.Mock(return_value=size),
+                review_cost=mock.Mock(return_value=cost),
+            ):
+                return digest_view.reviews(
+                    tenant="demo", court=_Court(), jira=_Jira(), sizes={},
+                    window=(AS_OF - DAY, AS_OF), days=days,
+                )
+
+        kpis = {kpi["label"]: kpi for kpi in call(merged, 7)["kpis"]}
+        self.assertEqual(kpis["median rounds"]["value"], 2.0)
+        self.assertEqual(kpis["median rounds"]["n"], 9)   # not the all-PR 16
+        self.assertEqual(kpis["rounds p90"]["n"], 16)     # all-PR stays all-PR
+        self.assertNotIn("median rounds", {
+            gap["field"] for gap in call(merged, 7)["gaps"]})
+
+        # days=2: 4 PRs with review activity, 0 merged -> null, n=0 (not 4)
+        unmerged = {
+            **merged, "n": 4, "rounds_cycle_n": 0,
+            "median_rounds_merged": None, "median_rounds_all": 3.0,
+        }
+        body = call(unmerged, 2)
+        kpis = {kpi["label"]: kpi for kpi in body["kpis"]}
+        self.assertIsNone(kpis["median rounds"]["value"])
+        self.assertEqual(kpis["median rounds"]["n"], 0)
+        gaps = {gap["field"]: gap["why"] for gap in body["gaps"]}
+        self.assertIn("median rounds", gaps)
+        self.assertIn("merged PRs", gaps["median rounds"])
+
     def test_sprint_names_its_identity_and_in_sprint_population(self):
         # M12/m2: the id/no and the 41-story denominator travel with the answer.
         body = get(f"/api/digest/sprint/{SPRINT_ACTIVE}", tenant="demo").json()
@@ -936,6 +1146,20 @@ class DigestApiTests(unittest.TestCase):
         body = get("/api/digest/flow", tenant="demo", days=0).json()
         self.assertEqual(body["window"]["label"], "0 days")
         self.assertIn("Window: the last 0 days.", body["answer"])
+
+    def test_only_an_omitted_window_is_labelled_all(self):
+        # round 2: days=3650 said "all" while the answer said "the last 3650
+        # days" — an explicit window keeps a label that matches its number.
+        self.assertEqual(digest_view.window_label(None), "all")
+        self.assertEqual(digest_view.window_label(3650), "3650 days")
+        self.assertEqual(digest_view.window_label(1882), "1882 days")
+        self.assertEqual(
+            get("/api/digest/overview", tenant="demo").json()["window"]["label"],
+            "all",
+        )
+        body = get("/api/digest/overview", tenant="demo", days=3650).json()
+        self.assertEqual(body["window"]["label"], "3650 days")
+        self.assertIn("Window: the last 3650 days.", body["answer"])
 
     def test_verdict_note_singular_typo_is_fixed(self):
         # n2: the analysis note says "storiey" for a single story.
@@ -981,6 +1205,24 @@ class DigestApiTests(unittest.TestCase):
             get("/api/digest/overview", tenant="demo", nope=1).status, 400)
         self.assertEqual(get("/api/digest/epic/nope", tenant="demo").status, 400)
         self.assertEqual(get("/api/digest/sprint/abc", tenant="demo").status, 400)
+
+    def test_a_key_of_the_other_kind_is_a_400_with_its_route(self):
+        # M-2: the store holds the key; the tool is just the wrong entity.
+        story = get("/api/digest/epic/DEMO-20", tenant="demo")
+        self.assertEqual(story.status, 400, story.body)
+        self.assertEqual(
+            story.json()["error"],
+            "DEMO-20 is a story; use /api/digest/ticket/DEMO-20",
+        )
+        epic = get("/api/digest/ticket/DEMO-100", tenant="demo")
+        self.assertEqual(epic.status, 400, epic.body)
+        self.assertEqual(
+            epic.json()["error"],
+            "DEMO-100 is an epic; use /api/digest/epic/DEMO-100",
+        )
+        # a key the store truly lacks is still an unknown entity, not a redirect
+        self.assertEqual(get("/api/digest/epic/DEMO-99999", tenant="demo").status, 404)
+        self.assertEqual(get("/api/digest/ticket/DEMO-99999", tenant="demo").status, 404)
 
     def test_tenant_scoping_is_explicit(self):
         reply = get("/api/digest/overview", tenant="demo", days=28)

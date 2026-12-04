@@ -87,7 +87,10 @@ def window_label(days: float | None) -> str:
         return f"{round(days / 7):g} weeks"
     if days <= 370:
         return f"{round(days / 30):g} months"
-    return "all"
+    # Only ``days=None`` is "all". An explicit window keeps a label that
+    # matches its own number: ``days=3650`` said "all" while the answer said
+    # "the last 3650 days" — two statements of the same window (round 2).
+    return f"{round(days):g} days"
 
 
 def _window(days: float | None) -> dict:
@@ -271,6 +274,53 @@ def _fit(payload: dict, budget: int = BUDGET_BYTES) -> dict:
 # --------------------------------------------------------------------------- #
 # /api/digest/overview — Q1 (the constraint) and Q2 (the one thing)
 # --------------------------------------------------------------------------- #
+def _lever_row(suggestion: dict) -> dict:
+    """One ranked lever, with its hours and the population they cover (M-4).
+
+    ``impact_hours`` is the rule's **at-stake pool**: for ``sprint-on-time`` it
+    is every closed sprint's late hours (``sprint_delivery.late_hours``), while
+    ``sample`` is the cohort the evidence comes from — the worst sprint's
+    committed stories. Pairing the pool total with that 15-story sample read as
+    "15 stories cost 504,082.9 h". The row keeps the pool total under
+    ``at_stake_hours`` and pairs ``hours`` with ``n`` and ``n_basis``.
+    """
+    evidence = suggestion.get("evidence") or {}
+    at_stake = _r((suggestion.get("at_stake") or {}).get(
+        "hours", suggestion.get("impact_hours")), 1)
+    hours = at_stake
+    n_basis = "the rule's own cohort"
+    if suggestion.get("id") == "sprint-on-time":
+        if evidence.get("late_hours") is not None:
+            hours = _r(evidence.get("late_hours"), 1)
+        n_basis = "the evidence sprint's committed stories"
+    return {
+        "id": suggestion.get("id"),
+        "label": suggestion.get("title"),
+        "hours": hours,
+        "n": int(suggestion.get("sample") or 0),
+        "n_basis": n_basis,
+        "scope": suggestion.get("scope") or {"kind": "team"},
+        "at_stake_hours": at_stake,
+    }
+
+
+def _lever_sentence(row: dict) -> str:
+    """The top lever in words, naming the population its hours cover (M-4)."""
+    at_stake = float(row.get("at_stake_hours") or 0.0)
+    hours = row.get("hours")
+    n = int(row.get("n") or 0)
+    if hours is not None and at_stake - float(hours) > 0.05:
+        where = (
+            " in one sprint"
+            if (row.get("scope") or {}).get("kind") == "sprint" else ""
+        )
+        return (
+            f"{row.get('id')}: {_fmt(at_stake)} h at stake across the pool, with "
+            f"evidence from {_things(n, 'story', 'stories')}{where}"
+        )
+    return f"{row.get('id')} at {_fmt(at_stake)} h"
+
+
 def overview(*, tenant: str, court, verdict: dict, insights: dict, jira,
              days: float | None) -> dict:
     """The verdict's one constraint plus the top three ranked levers.
@@ -315,18 +365,25 @@ def overview(*, tenant: str, court, verdict: dict, insights: dict, jira,
     kpis.extend([
         _k("cycle median", _r(cycle.get("median_hours")), "h", cycle.get("n")),
         _k("flow efficiency", _pct(flow.get("aggregate_efficiency")), "%", flow.get("n")),
-        _k("rolled yield", _pct(yield_block.get("rolled")), "%", yield_block.get("n")),
     ])
-    # Q2's levers: the page's own ranked suggestions, with their population.
-    rows = [
-        {
-            "id": suggestion.get("id"),
-            "label": suggestion.get("title"),
-            "hours": _r(suggestion.get("impact_hours"), 1),
-            "n": int(suggestion.get("sample") or 0),
+    # m3 (round 2): a null rolled yield over a real population is not a
+    # measurement. Drop the kpi and carry the page's own reason in ``gaps``
+    # instead of a bare null the model can only guess at.
+    rolled_yield = _pct(yield_block.get("rolled"))
+    rolled_gap = None
+    if rolled_yield is None:
+        rolled_gap = {
+            "field": "rolled yield",
+            "why": _top(
+                yield_block.get("rolled_reason")
+                or "the store cannot compute a rolled yield in this window",
+                140,
+            ),
         }
-        for suggestion in suggestions[:3]
-    ]
+    else:
+        kpis.append(_k("rolled yield", rolled_yield, "%", yield_block.get("n")))
+    # Q2's levers: the page's own ranked suggestions, with their population.
+    rows = [_lever_row(suggestion) for suggestion in suggestions[:3]]
     note = _verdict_note(verdict)
     if not available:
         why = (
@@ -338,8 +395,7 @@ def overview(*, tenant: str, court, verdict: dict, insights: dict, jira,
         answer = f"No verdict is available in this window: {why}, so no constraint is named."
         if rows:
             answer += (
-                f" The highest-ranked lever is {rows[0]['id']} at "
-                f"{_fmt(rows[0]['hours'])} h."
+                f" The highest-ranked lever is {_lever_sentence(rows[0])}."
             )
     elif constraint and rows:
         answer = (
@@ -352,7 +408,7 @@ def overview(*, tenant: str, court, verdict: dict, insights: dict, jira,
                 f", plus a {_fmt(constraint.get('tail_hours'))} h historical "
                 f"tail across {_fmt(constraint.get('n_completed'))} completed stories"
             )
-        answer += f"; the top lever is {rows[0]['id']} at {_fmt(rows[0]['hours'])} h."
+        answer += f"; the top lever is {_lever_sentence(rows[0])}."
     elif constraint:
         answer = (
             f"The constraint is {constraint.get('label')}: "
@@ -362,7 +418,7 @@ def overview(*, tenant: str, court, verdict: dict, insights: dict, jira,
     elif rows:
         answer = (
             "No station owes live wait in this window; the top lever is "
-            f"{rows[0]['id']} at {_fmt(rows[0]['hours'])} h."
+            f"{_lever_sentence(rows[0])}."
         )
     else:
         answer = "The window has no ranked lever yet; the store cannot name a constraint."
@@ -371,6 +427,8 @@ def overview(*, tenant: str, court, verdict: dict, insights: dict, jira,
         "levers are ranked by impact × confidence in the same window as the pages",
     ]
     gaps = store_gaps(jira)
+    if rolled_gap is not None:
+        gaps.insert(0, rolled_gap)
     if not available or not constraint:
         gaps.insert(0, {"field": "constraint", "why": _top(note, 100)})
     return _envelope(
@@ -429,11 +487,16 @@ def flow(*, tenant: str, court, jira, window, previous_window, days: float | Non
         _k("cycle tail", len(tail), "PRs", cycle.get("n")),
         _k("flow efficiency", _pct(flow_eff.get("aggregate_efficiency")), "%",
            flow_eff.get("n")),
-        _k("largest wait share", _pct(largest_entry.get("share")), "%",
-           largest_entry.get("n")),
         _k("review rounds", _r(rounds.get("mean_rounds")), "rounds/PR",
            rounds.get("n")),
     ]
+    # m2 (round 2): 0 % over no population is not a measurement; omit it and
+    # let the rows state their own (smaller, non-zero) populations.
+    if largest_entry.get("n"):
+        kpis.insert(4, _k(
+            "largest wait share", _pct(largest_entry.get("share")), "%",
+            largest_entry.get("n"),
+        ))
     if tail_phase and tail_total > 0:
         kpis.append(_k(
             "tail wait share", _pct(tail_wait[tail_phase] / tail_total), "%",
@@ -477,17 +540,19 @@ def flow(*, tenant: str, court, jira, window, previous_window, days: float | Non
                 f"{previous_n}; minimum {MIN_DELTA_N}"
             ),
         })
-    # M15: Q4's "is efficiency improving?" needs the same paired guard.
+    # M15: Q4's "is efficiency improving?" needs the same paired guard. The
+    # movement is percentage points, not a relative percent (round-2 n-4).
     current_eff = flow_eff.get("aggregate_efficiency")
     previous_efficiency = previous_eff.get("aggregate_efficiency")
     eff_n = min(int(flow_eff.get("n") or 0), int(previous_eff.get("n") or 0))
+    efficiency_delta = None
     if (current_eff is not None and previous_efficiency is not None
             and int(flow_eff.get("n") or 0) >= MIN_DELTA_N
             and int(previous_eff.get("n") or 0) >= MIN_DELTA_N):
+        efficiency_delta = round(
+            (float(current_eff) - float(previous_efficiency)) * 100.0, 1)
         kpis.append(_k(
-            "Δ flow efficiency",
-            round((float(current_eff) - float(previous_efficiency)) * 100.0, 1),
-            "%", eff_n,
+            "Δ flow efficiency", efficiency_delta, "pp", eff_n,
         ))
     current_rounds_mean = rounds.get("mean_rounds")
     previous_rounds_mean = previous_rounds.get("mean_rounds")
@@ -522,7 +587,7 @@ def flow(*, tenant: str, court, jira, window, previous_window, days: float | Non
             "n": int(entry.get("n") or 0),
         })
     rows.sort(key=lambda row: (-(row["hours"] or 0), row["key"]))
-    if (largest_entry and merged and cycle.get("median_hours") is not None
+    if (merged and cycle.get("median_hours") is not None
             and p85 is not None):
         tail_sentence = (
             f"{len(tail)} sit past p85 and their queue is mostly {tail_label} "
@@ -533,22 +598,35 @@ def flow(*, tenant: str, court, jira, window, previous_window, days: float | Non
         answer = (
             f"Cycle is {_fmt(cycle.get('median_hours'))} h median and "
             f"{_fmt(p85)} h p85 over {_fmt(cycle.get('n'))} merged PRs; "
-            f"{tail_sentence}; the largest story segment is "
-            f"{largest_entry.get('label')} at "
-            f"{_fmt(_pct(largest_entry.get('share')))}% of measured story time."
+            f"{tail_sentence}"
         )
-        if cycle_delta is not None:
-            # Q4/Q6 answerable from the sentence, not only the kpis. The signed
-            # value is the kpi's own number (no abs() that would be invisible).
+        # m2: the share is only stated when its population exists.
+        if largest_entry.get("n"):
             answer += (
-                f" Against the equally long previous window the cycle median "
-                f"moved {_fmt(cycle_delta[0])} h and p85 moved "
-                f"{_fmt(cycle_delta[1])} h."
+                f"; the largest story segment is "
+                f"{largest_entry.get('label')} at "
+                f"{_fmt(_pct(largest_entry.get('share')))}% of measured story time"
             )
+        answer += "."
     else:
         answer = (
             "The window has no merged PR cycle to quote; the waiting split still "
             f"covers {_fmt(decomposition.get('stories'))} stories."
+        )
+    if cycle_delta is not None:
+        # Q4/Q6 answerable from the sentence, not only the kpis. The signed
+        # value is the kpi's own number (no abs() that would be invisible).
+        answer += (
+            f" Against the equally long previous window the cycle median "
+            f"moved {_fmt(cycle_delta[0])} h and p85 moved "
+            f"{_fmt(cycle_delta[1])} h."
+        )
+    if efficiency_delta is not None:
+        # Q4 asks about efficiency; the sentence names its movement beside the
+        # cycle/p85 movement instead of leaving it to the kpis alone.
+        answer += (
+            f" Flow efficiency moved {_fmt(efficiency_delta)} pp against the "
+            "same previous window."
         )
     return _envelope(
         tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
@@ -865,6 +943,7 @@ def ticket(*, tenant: str, court, payload: dict, jira, key: str) -> dict:
             caveats=[], gaps=[{"field": "ticket", "why": "unknown key in this store"}],
         )
     story = payload.get("story") or {}
+    epic_key = story.get("epic_key")
     segments = payload.get("segments") or {}
     measured = [
         row for row in segments.get("rows") or ()
@@ -897,6 +976,10 @@ def ticket(*, tenant: str, court, payload: dict, jira, key: str) -> dict:
             "label": row.get("label"),
             "hours": _r(row.get("hours")),
             "share": _pct(row.get("share")),
+            # the story's epic travels on every row so the answer can name it
+            # without quoting a key the payload does not carry (round-1
+            # "which epic owns this story?" was a no-tool gap).
+            **({"epic": epic_key} if epic_key else {}),
         }
         for row in measured
     ]
@@ -937,6 +1020,15 @@ def ticket(*, tenant: str, court, payload: dict, jira, key: str) -> dict:
             answer = (
                 "The store cannot decompose this ticket: no segment has both boundaries."
             )
+    # "Which epic owns this story?" — the key the page's story row carries.
+    # It travels on the segment rows; a ticket with no measured segment states
+    # it in the caveats instead (there is no kpi/row to anchor the key to).
+    epic_caveat = None
+    if epic_key:
+        if rows:
+            answer += f" It belongs to epic {epic_key}."
+        else:
+            epic_caveat = f"The story belongs to epic {epic_key}."
     if censored:
         caveats = [
             "the story is still open: its cycle is elapsed so far, right-censored "
@@ -949,6 +1041,8 @@ def ticket(*, tenant: str, court, payload: dict, jira, key: str) -> dict:
             _top(payload.get("answer"), 300),
             "segment hours are business hours on the assignee's calendar",
         ]
+    if epic_caveat:
+        caveats.append(epic_caveat)
     gaps = store_gaps(jira)
     missing = list(segments.get("missing") or ())
     if missing:
@@ -1094,11 +1188,21 @@ def reviews(*, tenant: str, court, jira, sizes: dict, window,
     per_round = cost.get("hours_per_round") or 0.0
     large = [row for row in pr_size.get("rows") or () if row.get("large")]
     large.sort(key=lambda row: (-(row.get("commits") or 0), row.get("id") or ""))
+    # M-5: ``median_rounds_merged`` is measured over merged PRs only, so its
+    # ``n`` is that population (``rounds_cycle_n``), never the all-PR
+    # ``rounds.n``. The p90 / over-target rows below are all-PR and keep it.
+    merged_basis = "merged" in str(rounds.get("rounds_median_basis") or "")
+    median_rounds = (
+        rounds.get("median_rounds_merged") if merged_basis
+        else rounds.get("median_rounds")
+    )
+    median_rounds_n = (
+        rounds.get("rounds_cycle_n") if merged_basis else rounds.get("n")
+    )
     kpis = [
         _k("first review median", _r(first.get("median_hours")), "h", first.get("n")),
         _k("first review p90", _r(first.get("p90_hours")), "h", first.get("n")),
-        _k("median rounds", _r(rounds.get("median_rounds_merged")), "rounds",
-           rounds.get("n")),
+        _k("median rounds", _r(median_rounds), "rounds", median_rounds_n),
         # M11: the rounds distribution Q19 asks for, from the same
         # ``rework_loops`` the Rules card reads (no invented p85).
         _k("rounds p90", _r(rounds.get("p90_rounds")), "rounds", rounds.get("n")),
@@ -1138,6 +1242,17 @@ def reviews(*, tenant: str, court, jira, sizes: dict, window,
         if (pr_size.get("diff_size") or {}).get("pending") else None,
     ]
     gaps = store_gaps(jira)
+    if median_rounds is None:
+        # M-5: a null median with a non-zero population was the bug; say why
+        # the median has no population of its own instead of pairing it with
+        # the all-PR count.
+        gaps.insert(0, {
+            "field": "median rounds",
+            "why": (
+                f"{_fmt(median_rounds_n or 0)} merged PRs in this window; the "
+                "median rounds is measured over merged PRs only"
+            ),
+        })
     if (pr_size.get("diff_size") or {}).get("pending"):
         gaps.insert(0, {"field": "diff_size", "why": "not captured yet"})
     return _envelope(
@@ -1159,11 +1274,16 @@ def worklog(*, tenant: str, court, jira, window, days: float | None) -> dict:
            check.get("stories_with_prs")),
         _k("logged / active", _r(check.get("logged_to_active_ratio")), "ratio",
            check.get("stories_with_prs")),
-        _k("logged late", _pct(check.get("late_share")), "%", check.get("worklogs")),
         _k("mean delay", _r(check.get("mean_delay_days")), "d", check.get("worklogs")),
         _k("stories logged", check.get("stories_with_worklogs") or 0, "stories",
            check.get("stories")),
     ]
+    # m2 (round 2): "0 % late" over zero worklogs is not a measurement; the
+    # answer already says the window has no worklog events.
+    if check.get("worklogs"):
+        kpis.insert(3, _k(
+            "logged late", _pct(check.get("late_share")), "%", check.get("worklogs"),
+        ))
     rows = [
         {
             "key": row.get("key"),
