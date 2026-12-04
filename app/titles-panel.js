@@ -24,11 +24,11 @@
  */
 
 import {
-  describeMessage, messageLine, readTitlesMessage, TITLES_WINDOW_NAME, TITLE_FIELDS,
-  TITLE_TTL_DAYS, ageDays, formatAge, importLine, parseTitles, rememberedTitlePrefix,
-  rowLabel, stripTitlePrefix, typeGlyph, typeLabel,
+  describeMessage, exportTitlesCsv, messageLine, readTitlesMessage, TITLES_WINDOW_NAME,
+  TITLE_FIELDS, TITLE_TTL_DAYS, ageDays, formatAge, importLine, parseTitles,
+  rememberedTitlePrefix, rowLabel, stripTitlePrefix, typeGlyph, typeLabel,
 } from './titles.js';
-import { clearTitles, mergeTitles } from './titles-cache.js';
+import { clearTitles, mergeTitles, titlesOf } from './titles-cache.js';
 import {
   TOKEN_TTL_SECONDS, bookmarkletSnippet, discoverCloudId, fetchTitles,
   testBasicGateway, testGateway,
@@ -89,6 +89,7 @@ export function titlesMarkup({
   cloudId = '',
   coverageText = '0 of 0 keys have a title',
   keyCount = 0,
+  titleCount = 0,
   oldestText = '',
   newestText = '',
   stale = false,
@@ -100,6 +101,7 @@ export function titlesMarkup({
 } = {}) {
   const href = bookmarkletHref || '';
   const coverageLine = String(coverageText || '').trim() || '0 of 0 keys have a title';
+  const cached = Number(titleCount) || 0;
   const freshness = [
     oldestText ? `oldest ${oldestText}` : '',
     newestText ? `newest ${newestText}` : '',
@@ -108,13 +110,23 @@ export function titlesMarkup({
   <div class="titles-panel">
     <section class="titles-block" aria-labelledby="titles-status-h">
       <h2 id="titles-status-h">Where the titles are</h2>
-      <p class="titles-coverage" id="titles-coverage">${esc(coverageLine)}</p>
+      <div class="titles-row titles-csv-row">
+        <p class="titles-coverage" id="titles-coverage">${esc(coverageLine)}</p>
+        <button type="button" class="chip" id="titles-download-csv"
+                title="Download titles CSV"${cached ? '' : ' disabled'}>Download titles CSV</button>
+        <span class="hint" id="titles-csv-hint">${cached
+    ? `${cached} cached title${cached === 1 ? '' : 's'}`
+    : 'no titles to export'}</span>
+      </div>
+      <p class="muted mono" id="titles-export-line" role="status"></p>
       <p class="muted mono" id="titles-freshness">${esc(freshness || `no title cached for ${tenant || 'this dataset'}`)}</p>
       ${stale ? '<p class="titles-warn" role="status">some titles are older than '
         + `${TITLE_TTL_DAYS} days — they still render, and the popover states their age.</p>` : ''}
       <p class="muted" id="titles-status-line" role="status">${esc(statusText)}</p>
       <p class="titles-note">Titles live in this browser only. Nothing on this page requests, stores,
-        or serves a title: Jira → this browser → the screen. The megaspeed server never sees one.</p>
+        or serves a title: Jira → this browser → the screen. The megaspeed server never sees one.
+        Download titles CSV writes them to a file in your own directory for the megaspeed plugin's
+        <code>titles_csv</code> option — never to the server.</p>
     </section>
 
     <section class="titles-block" aria-labelledby="titles-import-h">
@@ -268,6 +280,38 @@ export function wireTitlesPanel(root, deps = {}) {
     return result;
   }
 
+  /** The export control's state: enabled and counted only when rows exist. */
+  function paintCsvState(count) {
+    const total = Number(count) || 0;
+    const button = root.querySelector('#titles-download-csv');
+    if (button) {
+      if (total > 0) {
+        button.disabled = false;
+        if (typeof button.removeAttribute === 'function') button.removeAttribute('disabled');
+      } else {
+        button.disabled = true;
+        if (typeof button.setAttribute === 'function') button.setAttribute('disabled', 'disabled');
+      }
+    }
+    setText(root, 'titles-csv-hint', total
+      ? `${total} cached title${total === 1 ? '' : 's'}`
+      : 'no titles to export');
+    return total;
+  }
+
+  /**
+   * Re-read the tenant's cache and paint the download control. `state.titles`
+   * is only the intersection with the keys on screen, so the panel asks the
+   * cache itself: "is there anything to export" is about the whole tenant.
+   */
+  async function refreshCsv() {
+    let count = 0;
+    try {
+      count = (await titlesOf(snapshot().tenant, await safeStore(deps))).length;
+    } catch { count = 0; }
+    return paintCsvState(count);
+  }
+
   function paintExpiry() {
     const state = snapshot();
     const expiresAt = Number(state.expiresAt) || 0;
@@ -345,6 +389,63 @@ export function wireTitlesPanel(root, deps = {}) {
     }
   }
 
+  /**
+   * Download the tenant's cache as the `titles_csv` file (prd/95 § The export).
+   *
+   * Reads the same IndexedDB rows the panel reports, formats them with the pure
+   * `exportTitlesCsv`, and hands the browser a Blob through a temporary `<a
+   * download>`. **No request is made and no server is involved** — the bytes
+   * are the browser's own cache, and they leave through the download only.
+   *
+   * An empty cache never writes a file here (the button is already disabled):
+   * a header-only download from a race would be a trap, not an export.
+   */
+  async function onDownloadCsv() {
+    const state = snapshot();
+    const rows = await titlesOf(state.tenant, await safeStore(deps));
+    const file = exportTitlesCsv(rows, { tenant: state.tenant, now: now() });
+    if (!file.rows) {
+      setText(root, 'titles-csv-hint', 'no titles to export');
+      return file;
+    }
+    const doc = root.ownerDocument || (typeof document === 'undefined' ? null : document);
+    if (!doc || typeof doc.createElement !== 'function') return file;
+    const anchor = doc.createElement('a');
+    anchor.download = file.filename;
+    anchor.rel = 'noopener';
+    // `URL.createObjectURL` is the browser path; a test may inject either. The
+    // data-URL fallback keeps the same anchor contract when Blob URLs are absent.
+    const api = typeof URL === 'undefined' ? null : URL;
+    const create = typeof deps.createObjectURL === 'function'
+      ? deps.createObjectURL
+      : (api && typeof api.createObjectURL === 'function' ? (value) => api.createObjectURL(value) : null);
+    const blob = typeof Blob === 'function' ? new Blob([file.csv], { type: 'text/csv;charset=utf-8' }) : null;
+    if (blob && create) {
+      anchor.href = create(blob);
+      const revoke = typeof deps.revokeObjectURL === 'function'
+        ? deps.revokeObjectURL
+        : (api && typeof api.revokeObjectURL === 'function' ? (value) => api.revokeObjectURL(value) : null);
+      if (typeof revoke === 'function' && typeof setTimeout === 'function') {
+        // The click must start the download before the URL is released.
+        const timer = setTimeout(() => { try { revoke(anchor.href); } catch { /* browser-owned */ } }, 1000);
+        if (timer && typeof timer.unref === 'function') timer.unref();
+      }
+    } else {
+      anchor.href = `data:text/csv;charset=utf-8,${encodeURIComponent(file.csv)}`;
+    }
+    const body = doc.body;
+    if (body && typeof body.appendChild === 'function') {
+      body.appendChild(anchor);
+      if (typeof anchor.click === 'function') anchor.click();
+      if (typeof body.removeChild === 'function') body.removeChild(anchor);
+    } else if (typeof anchor.click === 'function') {
+      anchor.click();
+    }
+    setText(root, 'titles-export-line', `exported ${file.rows} title${file.rows === 1 ? '' : 's'}`
+      + `${file.skipped ? ` · skipped ${file.skipped}` : ''} · ${file.filename}`);
+    return file;
+  }
+
   async function onFile(input) {
     const file = input && input.files && input.files[0];
     if (!file) return;
@@ -372,6 +473,7 @@ export function wireTitlesPanel(root, deps = {}) {
       await runImport(box ? box.value : '');
       return;
     }
+    if (id === 'titles-download-csv') return onDownloadCsv();
     if (id === 'titles-copy-snippet') {
       const state = snapshot();
       const snippet = bookmarkletSnippet({
@@ -413,7 +515,9 @@ export function wireTitlesPanel(root, deps = {}) {
     refresh() {
       paintExpiry();
     },
+    refreshCsv,
     importText: runImport,
+    downloadCsv: onDownloadCsv,
     destroy() {
       if (ticker && typeof clearInterval === 'function') clearInterval(ticker);
       ticker = 0;

@@ -728,6 +728,113 @@ export function importLine({ imported = 0, skipped = 0, unchanged = 0 } = {}) {
   return `imported ${n(imported)} · skipped ${n(skipped)} · ${n(unchanged)} unchanged`;
 }
 
+/* ---------------------------------------------------- the titles file (prd/95) */
+
+/* The browser cache exported as the file the megaspeed plugin reads for its
+ * `titles_csv` option (prd/95 § The titles file). This is a **contract**, not a
+ * display format: the header, the RFC 4180 quoting and the UTF-8/no-BOM bytes
+ * are what the plugin's parser is written against, so they are pinned by
+ * `app/test/titles-csv.test.mjs`.
+ *
+ * The file is still the operator's: this function only formats rows the browser
+ * already holds. It is pure — no DOM, no network — so the panel owns the Blob.
+ */
+
+/** The three columns, in order. The plugin parses this exact header. */
+export const TITLES_CSV_COLUMNS = ['key', 'summary', 'issuetype'];
+
+/** `key,summary,issuetype` — the first line of every export. */
+export const TITLES_CSV_HEADER = TITLES_CSV_COLUMNS.join(',');
+
+/**
+ * One RFC 4180 field: quoted when it carries a comma, a double quote, CR or LF,
+ * with every inner `"` doubled. A newline inside a summary therefore stays
+ * inside the quoted field instead of breaking the record.
+ */
+export function csvField(value) {
+  const raw = String(value == null ? '' : value);
+  return /[",\r\n]/.test(raw) ? `"${raw.replace(/"/g, '""')}"` : raw;
+}
+
+/**
+ * The export's key reading: `ticketKey`'s object-id prefix is dropped
+ * (`STORY:DEMO-1` → `DEMO-1`), the result is upper-cased and validated.
+ * Anything else is `''` — the caller counts it as skipped, never writes a
+ * half-key the plugin cannot resolve.
+ */
+export function csvTicketKey(value) {
+  const key = text(value).toUpperCase().replace(/^(STORY|TICKET):/, '');
+  return TICKET_KEY_RE.test(key) ? key : '';
+}
+
+/**
+ * The `issuetype` column: the closed vocabulary's lowercase id where the name
+ * is known (`Story` → `story`, `Sub-task` → `subtask`), otherwise Jira's own
+ * name unchanged (`Spike` stays `Spike`). An unknown type must not be flattened
+ * to `other`: the plugin shows what the operator saw.
+ */
+function csvType(value) {
+  const raw = text(value);
+  const id = normalizeType(raw);
+  if (id !== 'other') return id;
+  // `normalizeType` folds both a real "Other" and an unknown name to `other`.
+  // The export keeps the distinction: a known Other is lower-case, an unknown
+  // name is the operator's own (`Spike` stays `Spike`).
+  return raw.toLowerCase() === 'other' ? 'other' : raw;
+}
+
+function two(value) {
+  return String(value).padStart(2, '0');
+}
+
+/**
+ * `megaspeed-titles-<tenant>-<YYYYMMDD>.csv` (prd/95 § The titles file).
+ *
+ * The tenant is a dataset name, not a path: anything outside `[A-Za-z0-9._-]`
+ * becomes `-`, so a slash or a space can never make a directory traversal or a
+ * filename the browser refuses. The date is UTC, like every other date in the
+ * app, so the same instant names the same file on every machine.
+ */
+export function titlesCsvFilename(tenant, now = Date.now()) {
+  const safe = text(tenant)
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '') || 'dataset';
+  const raw = now instanceof Date ? now : new Date(now == null ? Date.now() : Number(now));
+  const at = Number.isFinite(raw.getTime()) ? raw : new Date();
+  return `megaspeed-titles-${safe}-${at.getUTCFullYear()}${two(at.getUTCMonth() + 1)}${two(at.getUTCDate())}.csv`;
+}
+
+/**
+ * The title cache as the `titles_csv` file (prd/95 § The export).
+ *
+ * `rows` are the cache's `{key, summary, type}` values (anything else with the
+ * same field names works too). The result is `{csv, rows, skipped, filename}`:
+ *
+ *   - `csv` starts with `key,summary,issuetype` and has one row per title,
+ *     sorted by key, `\n` line endings, UTF-8, no BOM;
+ *   - every field is RFC 4180 quoted when it needs to be;
+ *   - a row whose key is malformed is skipped and counted, never written;
+ *   - empty input is the header alone — a valid file (the panel disables the
+ *     button in that case, but the function does not invent a row).
+ */
+export function exportTitlesCsv(rows, { tenant = '', now = Date.now() } = {}) {
+  const out = [];
+  let skipped = 0;
+  for (const row of rows || []) {
+    const key = csvTicketKey(row && row.key);
+    if (!key) { skipped += 1; continue; }
+    const summary = String((row && row.summary) == null ? '' : row.summary);
+    const rawType = row && (row.type != null ? row.type : row.issuetype);
+    out.push({ key, summary, issuetype: csvType(rawType) });
+  }
+  out.sort((a, b) => (a.key < b.key ? -1 : (a.key > b.key ? 1 : 0)));
+  const lines = out.map((row) => [row.key, row.summary, row.issuetype]
+    .map((value) => csvField(value)).join(','));
+  const csv = `${[TITLES_CSV_HEADER, ...lines].join('\n')}\n`;
+  return { csv, rows: out.length, skipped, filename: titlesCsvFilename(tenant, now) };
+}
+
 /* ------------------------------------------------------------------- toggle */
 
 /** `'on' | 'off' | null` — anything else is not a preference. */

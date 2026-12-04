@@ -3954,6 +3954,9 @@ function titleStatus() {
   return {
     coverage: view,
     keys,
+    // The export's "is there anything to download" count (prd/95): every cached
+    // row for this tenant, not only the keys this page happens to show.
+    titleCount: rows.length,
     oldest,
     newest,
     oldestText: phrase(oldest),
@@ -3991,6 +3994,7 @@ function paintTitleStatus() {
   setText('titles-freshness', [status.oldestText ? `oldest ${status.oldestText}` : '',
     status.newestText ? `newest ${status.newestText}` : ''].filter(Boolean).join(' · ')
     || `no title cached for ${state.tenant || 'this dataset'}`);
+  if (titlesPanel && typeof titlesPanel.refreshCsv === 'function') titlesPanel.refreshCsv();
 }
 
 /**
@@ -4029,12 +4033,16 @@ function renderTitlesPage() {
     cloudId: state.titlesCloudId,
     coverageText: status.coverage.text,
     keyCount: keys.length,
+    titleCount: status.titleCount,
     oldestText: status.oldestText,
     newestText: status.newestText,
     stale: status.stale,
     bookmarkletHref: href,
     bookmarkletNote: note,
   });
+  // `state.titles` is the keys on screen, so the cache answers the export
+  // question exactly ("anything for this tenant?"), not the visible subset.
+  if (titlesPanel) titlesPanel.refreshCsv();
 }
 
 /** One call from every render tail: repaint the toggle, then hydrate. */
