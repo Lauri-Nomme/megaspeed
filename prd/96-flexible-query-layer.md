@@ -1,7 +1,7 @@
 # 96 — The flexible query layer: two protocols
 
-Status: **design revised after independent review; implementation-ready pending
-verification.** `docs/review-96.md` found five critical gaps; every finding in
+Status: **design revision 3 after two independent reviews; implementation-ready
+pending the second verification.** `docs/review-96.md` found five critical gaps; every finding in
 that review is resolved below (§17 maps them). No implementation.
 
 Two protocols, deliberately separate:
@@ -49,7 +49,7 @@ Built once per (tenant, store stamp, calendar), shared by every request.
 | `benchmarks` | segment cohort p50/p85 thresholds | derived |
 | annotations | intervention windows (separate read) | 0 on this store |
 
-Not in the bundle: titles (plugin file, §9), comment text (never), target/link
+Not in the bundle: titles (plugin file, §8), comment text (never), target/link
 facts (fields exist, **not ingested** on this store: 0 of 2,320 stories carry
 either).
 
@@ -65,20 +65,22 @@ capabilities. `distribution` is not a shape: quantiles are aggregates.
 | S3 | bucketed series | `shape: series` | `bucket` |
 | S4 | point-in-time / overlap | `shape: point` | `at` (default snapshot) |
 | S5 | entity rows / timeline | `shape: rows` | `entity` + `fields` |
-| S6 | compare / cohort | `shape: compare` | `compare` |
+| S6 | compare | `shape: compare` | same-cohort compare |
 | S7 | joined dimensions | any shape | dimension `join` + `fanout` |
 | S8 | absence predicate | any shape | boolean dimension in `filters` |
 | S9 | correlation / histogram / threshold | aggregate (phase 4) | `corr`/`histogram`/`reference` |
 | S10 | survival / censoring | any metric shape | per-metric `cohort` |
 
-S9 is specified in §8.10 but deferred to phase 4; v1 ships S1–S8 and S10.
+S9 is specified in §7.9 but deferred to phase 4; v1 ships S1–S8 and S10.
+The four capabilities are joins (S7), absence (S8), S9 and cohorts (S10);
+`window_kind` is a metric property, not a capability.
 Survival curves stay in the digests.
 
 ## 4. Design principles
 
 1. **One AST, two projections.** The plugin forwards; it does not interpret.
 2. **The registry owns semantics**, and every metric has a **sample emitter**
-   proved against the page function that defines it (§6.6).
+   proved against the page function that defines it (acceptance 2, §13).
 3. **Closed vocabulary.** No SQL, no expressions, no free-form paths.
 4. **Push computation down.** Filters before joins; joins before aggregation.
 5. **Explicit hard semantics.** Fan-out, window kind, cohort, clipping, absence
@@ -109,13 +111,24 @@ Therefore every v1 metric gets a **sample emitter** plus an equality test agains
 the block the page renders. "Agreement is structural" was false and is not claimed
 here.
 
-### 5.1 v1 metric set (8–10 metrics, phase 0)
+### 5.1 v1 metric set (ten metrics, phase 0)
 
-`review_wait`, `author_wait`, `queue_wait`, `wip`, `in_flight_age`, `cycle`,
-`segment_hours`, `throughput`, `first_review`, `rounds`.
+| metric | sample | window_kind | cohorts (default) | equality source |
+|---|---|---|---|---|
+| `review_wait` | episode | overlapped | completed, open (completed) | `rules.reviewer_responsiveness` |
+| `author_wait` | episode | overlapped | completed, open (completed) | the author side of the same function |
+| `wip` | gauge_day | sampled | gauge_day, snapshot (gauge_day) | interval overlap; `mean_wait` equals the queue series, quantiles have no page equivalent |
+| `in_flight_age` | snapshot | sampled (snapshot) | all (all) | `aging.in_flight` |
+| `cycle` | pr | closed_in for compare, created for snapshots | completed, open (completed) | `rules.cycle_time` |
+| `segment_hours` | story segment | created | completed, open (completed) | `jira.segment_hours` |
+| `throughput` | pr/story | closed_in | completed (completed) | cycle cohort / sprint delivery |
+| `first_review` | pr | created | completed, open (completed) | `rules.time_to_first_review` |
+| `rounds` | pr | created | completed (completed) | `rules.rework_loops` |
+| `story_count` | story | created | all, completed, open (all) | `jira.cohort` |
 
-Each must emit samples with a stable `sample_id` (so `count_distinct` is
-possible), a unit and a basis. Growth after v1 is additive.
+Each emits samples with a stable `sample_id` (so `count_distinct` is possible), a
+unit and a basis; a count may have `min_n: 0` because a zero is exact. `queue_wait`
+is deferred to phase 2 if the corpus needs it.
 
 ### 5.2 Metric record
 
@@ -129,7 +142,7 @@ review_wait:
                                # | thread | worklog | handover | gauge_day | snapshot
   sample_id: [person, pr]
   window_kind: overlapped      # created | overlapped | closed_in | sampled
-  clip: false                  # default; see §12.2
+  clip: false                  # default; see §11.2
   cohorts: [completed, open]
   censored_cohorts: [open]
   default_cohort: completed
@@ -139,13 +152,23 @@ review_wait:
   aggs: [count, count_distinct, mean, p50, p75, p85, p90, max]
   default_aggs: [count, mean, p50, p85]
   n_basis: samples             # samples | joined_rows | buckets
-  field_pending: []
   computes: rules.reviewer_responsiveness
 ```
 
-`field_pending` names facts the store may never have seen (`target`,
-`links`); a query touching one gets a `gaps` entry and a caveat, never a bare
-negative count (§12.4).
+A gauge metric declares its daily samples explicitly:
+
+```yaml
+wip:
+  unit: items
+  sample: gauge_day
+  window_kind: sampled
+  cohorts: [gauge_day, snapshot]
+  default_cohort: gauge_day
+  aggs: [count, mean, p50, p75, p85, last]
+```
+
+`field_pending` lives on **dimensions**, not on metrics: whether the store ever
+saw targets or links is a store fact the server detects per query (§5.5).
 
 ### 5.3 Dimension record
 
@@ -154,22 +177,25 @@ epic:
   type: string
   cardinality: high
   title_bearing: true
+  multiplicity:
+    pr: many               # via ticket_keys: 136 of 2,574 PRs carry >1 ticket
+    story: one             # story.epic_key
   join:
     from: pr
-    via: ticket_keys        # multi-valued: 136 of 2,574 PRs carry >1 ticket
+    via: ticket_keys
     to: story.epic_key
     to_objects: epic_objects  # left join; unknown keys keep epic_state: "missing"
     fanout: primary         # default; explode allowed only with count_distinct
+  field_pending: false    # the server also detects it per store
 ```
 
-Declared multiplicities:
-
-- **`epic`** (PR → tickets → epic): multi-valued; default `primary` (first
-  ticket's epic); `explode` legal only with `count_distinct`.
-- **`sprint`** (story): multi-valued across carries (3,777 `sprint_added`, 1,969
-  `sprint_removed`); default `primary` = the committed sprint; `explode` legal
-  only with `count_distinct`.
-- Every other dimension is single-valued per sample.
+Multiplicity is per dimension **and per sample kind**. **`epic`** is
+multi-valued for PR samples (via tickets) and single-valued for story samples
+(`story.epic_key`); **`sprint`** is multi-valued for stories across carries
+(3,777 `sprint_added`, 1,969 `sprint_removed`) and single-valued for PR samples.
+Default `primary` (first ticket's epic / the committed sprint); `explode` is
+legal only where the dimension is many **and** only with `count_distinct`.
+Every other dimension is single-valued per sample.
 
 `primary` may undercount and is stated in the block; `explode` repeats samples and
 is stated too. `split` is **removed**: dividing hours rewrites the sample and
@@ -181,18 +207,20 @@ One vocabulary; each metric declares which apply and which are censored:
 
 | cohort | meaning |
 |---|---|
+| `all` | every sample the window selects, whatever its state (arrival counts) |
 | `completed` | finished sample: merged/declined PR, done story, answered episode |
 | `open` | unfinished at the snapshot; values are **elapsed so far** and censored |
-| `opened` | unit was created inside the window (arrival cohort) |
-| `merged` | completion event inside the window (throughput cohort) |
-| `snapshot` | gauge value at the snapshot (WIP, queue length) |
+| `gauge_day` | one sample per person per day inside the window |
+| `snapshot` | the gauge value at the snapshot (current WIP, queue length) |
 
-`open` is legal when listed in `cohorts`; it is labelled `censored: true`, and a
-completion metric that does not list it rejects the request with
-`cohort_not_allowed`. A **compare requires the same cohort on both sides**
-(`cohort_mismatch` otherwise) — different cohorts are different populations, not
-a trend. The tool schema's cohort string is described as "see `describe`"; the
-server derives the allowed set from the registry.
+`window_kind` (created/overlapped/closed_in/sampled) selects samples in time;
+`cohort` selects their state — they are orthogonal, not aliases. `open` is legal
+when listed; it is labelled `censored: true`, and a completion metric that does
+not list it rejects the request with `cohort_not_allowed`. Compare uses each
+metric's declared cohort for both sides by construction (one `metrics` list), so a
+cohort difference is not expressible in one call; ask two queries. The tool
+schema's cohort string is described as "see `describe`"; the server derives the
+allowed set from the registry.
 
 ### 5.5 Absence and pending facts
 
@@ -201,20 +229,21 @@ Boolean dimensions computed by the page's own functions:
 `has_pr`, `has_target`, `has_links`, `merged_open`, `boundary_missing`,
 `unobserved`, `abandoned`, `never_reviewed`, `required`.
 
-`has_target` and `has_links` are `field_pending` on this store. A query using
-them returns the count **plus** `gaps:[{field:"target_end",why:"not ingested yet"}]`
+`has_target` and `has_links` are **dimension** flags, and the server detects
+per store whether the fact was ever ingested. A query using one on this store
+returns the count **plus** `gaps:[{field:"target_end",why:"not ingested yet"}]`
 and `block.pending: true`; "71 of 71 epics unplannable" is never presented as a
 fact.
 
 ### 5.6 Aggregates
 
 - `count` (samples), `count_distinct` (distinct `sample_id`), `mean`, `sum`,
-  `min`, `max`;
+  `min`, `max`, `last` (latest sample; the current gauge);
 - quantiles `p50`, `p75`, `p85`, `p90`, `p95` — **nearest-rank**;
 - phase 4: `corr`, `slope`, `histogram`, `share_over` (with `reference`).
 
 `sum`/`mean`/quantiles are refused under an `explode` join
-(`fanout_required`); only `count_distinct` and dimensions are legal, because an
+(`fanout_not_allowed`); only `count_distinct` and dimensions are legal, because an
 exploded sample is repeated. `n_basis` says whether `n` counts samples, joined
 rows or buckets.
 
@@ -243,11 +272,12 @@ business.
 - `metric` + `name`: one metric record, its dimensions with join/fan-out, aggs,
   cohorts, `window_kind`, defaults, two example queries.
 - `dimensions`: names, types, join, cardinality, `title_bearing`, `field_pending`.
-- `shapes`: the five shapes and four capabilities with one example.
+- `shapes`: the five shapes and the four capabilities (joins, absence, S9, cohorts) with one example.
 - `entity` + `name`: the allowlisted fields of one row entity (`pr`, `story`, …)
   with types and units — so the model does not guess `owner` and retry.
 - `values` + `name`: the ids for a high-value dimension: `person`, `sprint`,
-  `annotation` (≤ 4 KB; if larger, the first 50 with a count).
+  `annotation` (≤ 4 KB; if larger, the first 50 with a count). `sprint` returns
+  each id with its start/end band; `annotation` returns its id, kind and window.
 - `annotations`: ids, kinds, windows (empty on this store; says so).
 
 ### 6.2 `query`
@@ -286,6 +316,7 @@ business.
         "properties": {"dim": {"type": "string"}, "fanout": {"enum": ["primary", "explode"]}}
       }
     },
+    "clip": {"type": "boolean", "description": "overlapped metrics only; default from the metric"},
     "filters": {
       "type": "object", "description": "dimension filters only",
       "additionalProperties": {
@@ -313,7 +344,9 @@ business.
       "type": "object", "required": ["mode"], "additionalProperties": false,
       "properties": {
         "mode": {"enum": ["previous", "window", "annotation"]},
-        "window": {"type": "object"}, "id": {"type": "integer"}
+        "window": {"type": "object", "required": ["start", "end"], "additionalProperties": false,
+                   "properties": {"start": {"type": "string"}, "end": {"type": "string"}}},
+        "id": {"type": "integer"}
       }
     },
     "reference": {
@@ -346,7 +379,8 @@ fetch a page payload to post-process it.*
   "summary": "review_wait for AbCd: n=63, p50 1.24 h, p75 6.54 h, p85 8.00 h (28 days).",
   "as_of": "2026-12-04T…Z",
   "window": {"days": 28, "label": "28 days", "start": "…", "end": "…"},
-  "blocks": [ … ],
+  "blocks": [{"metric": "review_wait", "shape": "aggregate", "rows_returned": 1,
+              "rows_total": 1, "rows": [{"repo": "DEMO/widget", "n": 241}]}],
   "titles": {"attached": 1, "rows": 211, "skipped": 0, "duplicates": 0, "file_age_h": 3},
   "caveats": [],
   "gaps": [],
@@ -379,8 +413,9 @@ throws.
 
 - Wire payload ≤ **3,584 B**; the plugin's title allowance is **512 B**, total
   tool response ≤ **4,096 B**.
-- `limit` ≤ 25 groups; series ≤ 60 points per series and ≤ 240 total, else a
-  `budget` error naming a coarser bucket (never silent down-sampling).
+- `limit` ≤ 25 groups; a series may have ≤ 60 points, and if the complete series
+  does not fit the byte budget a `budget` error names a coarser bucket (never
+  silent down-sampling or trimming).
 - Per block: `rows_returned`, `rows_total`, `points_returned`, `points_total`,
   `truncated`, `suppressed_omitted`. Envelope `truncated` is any-block.
 - Suppressed rows (n < `min_n`) are returned for the first 3; beyond that they are
@@ -416,7 +451,7 @@ Response block:
  "clip": false, "straddling_n": 13, "fanout": [], "min_n": 5,
  "n_basis": "samples", "rows_returned": 3, "rows_total": 3,
  "columns": ["repo", "n", "mean", "p50", "p85"],
- "rows": [{"repo": "DEMO/widget", "n": 395, "mean": 4.1, "p50": 1.2, "p85": 8.0}]}
+ "rows": [{"repo": "DEMO/widget", "n": 241, "mean": 4.1, "p50": 1.2, "p85": 8.0}]}
 ```
 
 Numbers here are illustrative **review-wait** values; the design's earlier
@@ -433,8 +468,11 @@ suppressed rows per §6.5; `clip` and `straddling_n` make the window rule visibl
 
 Block: `bucket`, `gap`, `basis`, `series: [{group, points_total, points_returned,
 points:[{start,end,n,p50,p85}]}]`, `partial_first`, `partial_last`. Rules:
-alignment; partial buckets flagged; per-bucket `min_n`; > 60 points is a `budget`
-error with a coarser-bucket hint; business-day buckets use the calendar.
+alignment; partial buckets flagged; per-bucket `min_n`; more than 60 points per
+series is a `budget` error naming a coarser bucket — a 3,650-day window at month
+grain (≈121 points) is refused rather than silently down-sampled; business-day
+buckets use the calendar. A series is either returned whole or refused; it is
+never trimmed.
 
 ### 7.4 S4 — point
 
@@ -500,26 +538,33 @@ Response: `left`, `right` (each a full block with its own `window`, `n`, `clip`,
   `describe.what=annotations` lists ids; an annotation extending past the
   snapshot is clipped with a caveat; this mode is untestable on this store.
 
-Rules: same cohort both sides (`cohort_mismatch`); groups align by key, missing =
+Rules: the same metric cohort applies to both sides; groups align by key, missing =
 null (not zero); delta null if either side below `min_n`; straddling episodes are
-disclosed on both sides; series comparison is out of scope in v1.
+disclosed on both sides; series comparison is out of scope in v1. A completion
+metric compared over `created` windows is refused with `immature_compare`, because
+slow items in the recent window have not completed yet; use its `closed_in` window
+kind (merged/done in the window) or a window that ends at least one p85 before the
+snapshot. In `annotation` mode `left` is before and `right` is after.
 
 ### 7.7 S7 — joined dimensions
 
 `group_by`: `{"dim":"epic","fanout":"primary"}` or `"explode"`. Default comes from
 the dimension. `explode` is legal only with `count_distinct` (or no aggregates);
-`sum`/`mean`/quantiles are refused with `fanout_required`. The block reports the
+`sum`/`mean`/quantiles are refused with `fanout_not_allowed`. The block reports the
 policy used. `split` does not exist. `primary` undercounts multi-ticket PRs and
 says so; `explode` repeats them and says so. A `fanout` on a single-valued
-dimension is `fanout_required` (400) rather than silently ignored.
+dimension (or for a metric where it is single-valued) is `fanout_not_allowed`
+(400) rather than silently ignored.
 
 ### 7.8 S8 — absence
 
 Boolean dimensions (§5.5), e.g. stories with no PR by epic:
 
 ```json
-{"shape": "aggregate", "metrics": [{"name": "throughput"}], "window": {"days": 28},
- "group_by": [{"dim": "epic"}], "filters": {"has_pr": {"eq": false}}}
+{"shape": "aggregate",
+ "metrics": [{"name": "story_count", "cohort": "open", "aggs": ["count"]}],
+ "window": {"days": 3650}, "group_by": [{"dim": "epic"}],
+ "filters": {"has_pr": {"eq": false}}}
 ```
 
 The boolean comes from the hygiene function, so query and page cannot drift. A
@@ -581,11 +626,10 @@ age, not the data's age.
 - Each title is capped at **120 characters**; a cut title sets
   `title_truncated: true`.
 - The wire cap is 3,584 B; the plugin allows **512 B** for titles, total 4,096 B.
-- Annotations are applied after the server cap; if the total exceeds 4,096 B the
-  plugin drops **tail rows** (never a number inside a kept row) and reports
-  `truncated`/`rows_dropped`.
-- If a `compare.delta` or `point` block cannot fit because of titles, titles are
-  omitted from the largest rows first (`titles_omitted: n`), never the numbers.
+- Annotations are applied after the server cap. If the total exceeds 4,096 B,
+  titles are omitted from the largest rows first (`titles_omitted: n`) — never a
+  number. Tail rows are dropped only when the server payload **alone** is over
+  budget; `truncated`/`rows_dropped` report it.
 - `attached` counts only titles that survive the trim.
 - Multi-key maps are capped at the first 5 keys per row; the rest are reported in
   `titles_omitted`.
@@ -622,7 +666,8 @@ caveat. `catalog_version` changes whenever a definition or allowed value changes
 
 ### 9.2 Query
 
-`POST /api/query?tenant=…` with the document from §6.2.
+`POST /api/query?tenant=…` with the document from §6.2; the plugin adds `v`
+(the current `document_version`) to the body.
 
 Security and tenancy:
 
@@ -635,13 +680,14 @@ Security and tenancy:
 
 ### 9.3 Response
 
-Envelope: `ok`, `shape`, `v`, `catalog_version`, `document_version`, `as_of`,
-`window` (with start/end), `group_by` (names), `fanout`, `blocks`, `caveats`,
+Envelope: `ok`, `shape`, `catalog_version`, `document_version`, `as_of`,
+`window` (with start/end), `group_by` (dimension names; the request uses objects),
+`fanout`, `blocks`, `caveats`,
 `gaps`, `server_ms`, `bytes`, `query_id`, `tenant`, `tenant_source`.
 
 Per block: `metric`/`entity`, `shape`, `unit`, `basis` (actual), `sample`,
 `cohort`, `censored`, `window_kind`, `window` (start/end; compare blocks differ),
-`clip`, `straddling_n`, `fanout`, `min_n`,
+`clip`, `straddling_n` (overlapped only), `fanout`, `min_n`,
 `n_basis`, `rows_returned`, `rows_total`, `points_returned`, `points_total`,
 `truncated`, `suppressed_omitted`, `pending`, then `rows`/`points`/`series`/
 `delta`.
@@ -652,12 +698,13 @@ text or event `attributes`; titles are attached only by the plugin (§8).
 
 ### 9.4 Errors
 
-`400` with `{ok:false, code, error, path, valid?}`. Codes:
+Validation errors are `400` with `{ok:false, code, error, path, valid?}`. Codes:
 `invalid_document`, `unknown_version`, `unknown_metric`, `unknown_dimension`,
 `unknown_aggregate`, `unknown_field`, `bad_window`, `bad_point`,
-`point_after_snapshot`, `cohort_not_allowed`, `cohort_mismatch`, `bad_filter`,
-`fanout_required`, `bad_origin`, `busy`, `budget`. `404` unknown tenant; `503`
-unreadable store or deadline. `valid` ≤ 20 entries.
+`point_after_snapshot`, `cohort_not_allowed`, `immature_compare`, `bad_filter`,
+`fanout_not_allowed`, `budget`. Cross-origin is `403 bad_origin`; excess
+concurrency is `429 busy`; unknown tenant is `404`; an unreadable store or a
+deadline is `503`. `valid` ≤ 20 entries.
 
 ### 9.5 Execution
 
@@ -674,7 +721,7 @@ No LLM, no direct DuckDB outside emitters, no writes.
 
 ### 9.6 Concurrency, deadlines, cache
 
-- Semaphore **2** for queries; excess returns `busy` with a retry hint. Python
+- Semaphore **2** for queries; excess returns `429 busy` with a retry hint. Python
   cannot cancel a running metric function, so the deadline is checked **between**
   stages; a stage that overruns fails the query rather than returning a partial
   number.
@@ -688,8 +735,9 @@ No LLM, no direct DuckDB outside emitters, no writes.
 
 ### 9.7 Limits
 
-3 metrics, 2 group dims, `limit` 25, rows 50, series points 60/series and 240
-total, window 3,650 days, 3,584 B wire, 2 s budget. `describe` 4 KB.
+3 metrics, 2 group dims, `limit` 25 for groups and entity rows, series 60
+points/series, window 3,650 days, 3,584 B wire, 2 s budget. A series is returned
+whole or refused with `budget`; it is never trimmed. `describe` 4 KB.
 
 ### 9.8 Efficiency
 
@@ -754,7 +802,9 @@ straddlers; an episode crossing the boundary is never silently counted twice.
 
 ### 11.3 Cohorts
 
-Per §5.4. One vocabulary; `open` is censored; compare requires the same cohort.
+Per §5.4. One vocabulary; `open` is censored. Compare applies each metric's
+declared cohort to both sides by construction; a cohort difference needs two
+queries.
 
 ### 11.4 Absence
 
@@ -766,7 +816,7 @@ Boolean dimensions; pending facts produce `gaps`, never bare negatives.
 
 ### 11.6 Person facts
 
-`person` excludes the 4 declared bots. A `person_kind` dimension exposes
+`person` excludes the declared bots (`court.bots`). A `person_kind` dimension exposes
 `human|bot|sentinel`; the sentinel's synthetic queue is not a person. This matches
 prd/95 Q17.
 
@@ -787,7 +837,7 @@ of a declared fact is a query.
 | S5 | PRs waiting > 40 h with owner and ticket |
 | S6 | wait this sprint vs last; before/after the annotation |
 | S7 | wait by epic with the fan-out stated |
-| S8 | stories with no PR by epic; epics with no target (with the gap) |
+| S8 | open stories with no PR by epic (maximum window); epics with no target (with the gap) |
 | S9 | phase 4: size vs wait; share over p85 |
 | S10 | time to merge, completed and censored, stated |
 
@@ -797,7 +847,7 @@ Acceptance:
 2. every v1 metric's emitter equals the block function (fixture + live sample);
 3. ≤ 4 KB after titles; warm p95 < 200 ms; `limit` and series caps enforced;
 4. invalid documents return `code` + `path` + bounded `valid`;
-5. `explode` + `sum` refused; compare has both `n`s and the same cohort;
+5. `explode` + `sum` refused; compare uses one cohort and reports both `n`s;
 6. pending facts return `gaps`, not a bare negative;
 7. point defaults to the snapshot, and a gap returns the preceding interval with
    `stale_interval`;
@@ -808,7 +858,7 @@ Acceptance:
 
 | phase | what | effort |
 |---|---|---|
-| 0 | 8–10 v1 metrics with sample emitters + equality tests; registry records; catalog endpoint; `document_version` | 2 days |
+| 0 | ten v1 metrics with sample emitters + equality tests; registry records; catalog endpoint; `document_version` | 2 days |
 | 1 | `/api/query` S1/S2/S3; windows/cohorts/clipping; concurrency, cache, observability | 2 days |
 | 2 | S8 boolean dimensions + S5 rows with entity allowlists and `where` | 1 day |
 | 3 | S4 point (snapshot default, gaps) + S7 join/fan-out | 1 day |
@@ -821,14 +871,12 @@ Acceptance:
 
 1. **Metric count in the index:** families now, but how many atomic metrics can
    `describe.metric` expose before the index needs a second level?
-2. **`clip: true` as a public option:** it is useful and honest, but it creates a
-   second definition of every overlapped metric; keep it or defer?
-3. **Annotation compare** is designed but untestable on this store; is a synthetic
+2. **Annotation compare** is designed but untestable on this store; is a synthetic
    fixture enough to ship it?
-4. **Row entities** are agent-only or product surface? The allowlists decide.
-5. **Tenant default:** keep the warning-only default for loopback, or require an
+3. **Row entities** are agent-only or product surface? The allowlists decide.
+4. **Tenant default:** keep the warning-only default for loopback, or require an
    explicit tenant on `/api/query`?
-6. **Named queries** if the corpus shows repeated boilerplate; not before.
+5. **Named queries** if the corpus shows repeated boilerplate; not before.
 
 ## 16. One incidental finding
 
@@ -844,9 +892,9 @@ into a fact table. One-line fix later.
 | C2 one window, several populations, no anchor | `window_kind` per metric; snapshot anchor; `clip` + `straddling_n`; compare discloses both |
 | C3 cohort contradictions | one cohort table; `cohorts`/`censored_cohorts`/`default_cohort`; `open` legal when declared; compare same-cohort; enum derived from registry |
 | C4 point fails now/gaps | `at` optional, defaults to snapshot; future instant 400; gap returns preceding interval with `stale_interval`/`gap_since` |
-| C5 "structural agreement", phase 0 fiction | v1 = 8–10 metrics with sample emitters + equality tests; index lists families; "structural" removed |
+| C5 "structural agreement", phase 0 fiction | v1 = ten metrics with sample emitters + equality tests; index lists families; "structural" removed |
 | M1 filters mix namespaces | `filters` = dimensions; `where` = rows only; no measure filters on aggregates |
-| M2 budget vs limits; series; per-block trim | `limit` 25; 60 points/series, 240 total, `budget` error; per-block counters; first 3 suppressed then omit |
+| M2 budget vs limits; series; per-block trim | `limit` 25; 60 points/series, `budget` error (no trim); per-block counters; first 3 suppressed then omit |
 | M3 title re-trim, long titles | 120-char cap; 3,584 B wire + 512 B titles; trim tail rows; omit titles before numbers; `attached` after trim |
 | M4 title consistency/tenant/age | attaches `issuetype`; per-row `title_source`, top-level counts only; filename-tenant check; `file_age_h` |
 | M5 pending facts assert negatives | `field_pending`; `gaps` + `block.pending` |
@@ -859,7 +907,7 @@ into a fact table. One-line fix later.
 | m1 time/basis | actual basis in block; business vs UTC stated |
 | m2 n semantics | `n_basis`; `count_distinct` |
 | m3 determinism | group-key tie-break |
-| m4 error taxonomy | dedicated codes; `busy`, `bad_origin`, `cohort_*`, `point_after_snapshot` |
+| m4 error taxonomy | dedicated codes; `busy` 429, `bad_origin` 403, `cohort_not_allowed`, `point_after_snapshot` |
 | m5 WIP | interval-overlap vs gauge stated; no page-equality claim for gauge quantiles |
 | m6 epic join | `to_objects` left join; unknown epic_state |
 | m7 field names | `waiting_hours`; attributes excluded |
@@ -870,6 +918,26 @@ into a fact table. One-line fix later.
 | n1 label | "28 days" |
 | n2 group_by shape | request objects, response names |
 | n3 rows example | single unassigned wait, clarified |
+
+## 18. Verification resolution (revision 3)
+
+`docs/review-96-verification.md` confirmed 29 of 30 original findings fixed and
+raised two new majors plus eleven smaller items. Revision 3 resolves them:
+
+| finding | resolution |
+|---|---|
+| N1 gauge metrics had no cohort (WIP quantiles were n=1) | added `gauge_day` (one sample per person per day) and `snapshot`; `wip` declares `[gauge_day, snapshot]`, default `gauge_day`, agg `last` |
+| N2 v1 could not count stories; S8 example used `throughput` | added `story_count` (`sample: story`, cohorts `all/completed/open`, `jira.cohort`); the S8 example now counts open stories with `has_pr:false` |
+| N3 `opened`/`merged` duplicated window kinds | cohort vocabulary is `all`, `completed`, `open`, `gauge_day`, `snapshot`; window kind is orthogonal and carries arrival/completion |
+| N4 titles could displace numeric rows | titles are omitted from the largest rows first for every block; rows are dropped only when the server payload alone exceeds budget |
+| N5 pending flag was static and duplicated | `field_pending` lives on dimensions; the server detects per store whether the fact was ingested |
+| N6 multiplicity was not per sample kind; code name inverted | dimension `multiplicity` is per sample kind (`epic`: many for PR, one for story); `fanout_not_allowed` |
+| N7 `rows 50`, `busy`/`bad_origin` as 400, `v` vs `document_version` | limit 25 for rows; 429 busy, 403 bad_origin; `v` only in the request, response carries `document_version` |
+| N8 `clip` was not in the schema | `clip` is a documented query field for overlapped metrics |
+| N9 compare of created+completed is censored | `immature_compare`; completion metrics compare on `closed_in` |
+| N10 sprint values lacked bands | `describe values sprint` returns id + start/end; annotations return kind + window |
+| N11 example `n` contradicted its cohort/filter | example changed to an illustrative 241 with the label stated |
+| cross-refs, capability count, S6 label, compare.window schema, cohort mismatch, bot count, straddling scope, annotation sides, series ceiling | corrected; `cohort_mismatch` removed (one metrics list fixes the cohort); `straddling_n` is overlapped-only; series is returned whole or refused; the 240-point ceiling is gone |
 
 ## Decision
 
