@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { test } from 'node:test';
 
-import { DIGEST_CAP, RAW_CAP, byteLength, fitRows } from '../lib/client.js';
+import { DEFAULT_TIMEOUT_MS, DIGEST_CAP, RAW_CAP, byteLength, fitRows } from '../lib/client.js';
 import { attachTitles, catalog, rawPath } from '../lib/tools.js';
 import { register } from '../lib/register.js';
 
@@ -98,10 +98,44 @@ test('the catalogue copy matches the payload the server actually returns', () =>
 
   const overview = byName.get('overview');
   assert.match(overview.description, /all time/);
+  assert.match(overview.description, /hours at stake/);
   assert.doesNotMatch(overview.description, /this week/);
+
+  // M-2: the key arguments must say which entity each tool takes.
+  const epicKey = byName.get('epic').input.properties.key;
+  const ticketKey = byName.get('ticket').input.properties.key;
+  assert.equal(epicKey.pattern, ticketKey.pattern, 'the key shape is shared');
+  assert.match(epicKey.description, /\*\*epic\*\* key/);
+  assert.match(epicKey.description, /story key is rejected/);
+  assert.match(epicKey.description, /use `ticket`/);
+  assert.match(ticketKey.description, /\*\*story\/ticket\*\* key/);
+  assert.match(ticketKey.description, /epic key is rejected/);
+  assert.match(ticketKey.description, /use `epic`/);
+  assert.notEqual(epicKey.description, ticketKey.description);
+
+  // M-4: people's rows carry a mean WIP, not an open-PR count.
+  const people = byName.get('people');
+  assert.match(people.description, /mean concurrent WIP/);
+  assert.match(people.description, /bots excluded/);
+  assert.match(people.description, /pseudonyms/);
+  assert.doesNotMatch(people.description, /open PRs?/);
+
+  // M-3: flow's default is a window with a previous window, not all time.
+  const flow = byName.get('flow');
+  assert.match(flow.description, /last 28 days/);
+  assert.match(flow.description, /pass days/);
+  assert.match(flow.input.properties.days.description, /flow defaults to the last 28 days/);
+
+  // m-5 (round 2): no description may promise a field the payload omits.
+  const ticket = byName.get('ticket');
+  assert.doesNotMatch(ticket.description, /first human review|first-human-review/);
+  assert.doesNotMatch(ticket.description, /review rounds/);
+  assert.match(byName.get('sprint').description, /refusal/);
+  assert.doesNotMatch(byName.get('sprint').description, /forecast or its refusal/);
 
   const reviews = byName.get('reviews');
   assert.match(reviews.description, /p90/);
+  assert.match(reviews.description, /median over merged PRs/);
   assert.doesNotMatch(reviews.description, /p85/);
 
   const worklog = byName.get('worklog');
@@ -226,6 +260,15 @@ test('a 400 detail body is not discarded either', async (t) => {
   assert.match(body.error, /days must be an integer/);
 });
 
+test('the default timeout is 15 s and the README says so', async () => {
+  // M-1: a cold wide overview runs the analysis layer for 4.8–7.0 s; 5 s cut
+  // off a call that was about to answer. Pin the constant, never sleep it.
+  assert.equal(DEFAULT_TIMEOUT_MS, 15000);
+  const fs = await import('node:fs');
+  const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  assert.match(readme, /\|\s*`timeout_ms`\s*\|\s*`15000`\s*\|/);
+});
+
 test('a timeout is reported, not thrown', async (t) => {
   const served = await stub({ '*': { body: ENVELOPE, delay: 250 } });
   t.after(() => served.close());
@@ -234,6 +277,8 @@ test('a timeout is reported, not thrown', async (t) => {
   const body = parse(result);
   assert.equal(body.ok, false);
   assert.match(body.error, /timed out after 30 ms/);
+  assert.match(body.hint, /retry/);
+  assert.doesNotMatch(body.hint, /running/);
 });
 
 test('an unreachable server is a failure the model can read', async () => {
