@@ -1,0 +1,1047 @@
+"""The tool-facing digests (prd/95): one small envelope per question.
+
+A digest is **composition, not a projection**: every number here comes from the
+analysis function the page for the same question already calls — the verdict,
+the ranked rules, ``cycle_time``, ``flow_efficiency``,
+``waiting_time_decomposition``, the epic/sprint/ticket payloads, the delivery
+list, the queues and aging views. This module only chooses what to keep, ranks
+the rows, and writes the one-sentence ``answer``; it never re-derives a metric.
+That is the contract prd/95 §"What follows for the API" makes non-negotiable:
+a tool answer and a screen cannot disagree because they are the same function.
+
+The envelope (prd/95 §"The envelope") is fixed::
+
+    {ok, as_of, tenant, window: {days, label}, hours_mode, answer,
+     kpis: [{label, value, unit, n}], rows: [...], rows_total,
+     caveats: [...], gaps: [{field, why}]}
+
+Rules enforced here, in code rather than in prose:
+
+* ``answer`` contains no number that is not in ``kpis``/``rows`` — the sentence
+  is assembled from the same values the reader can see (``_k`` / ``rows``).
+* a percentage kpi always carries ``n``; a duration kpi is read against
+  ``hours_mode`` (wall-clock or the tenant's business calendar).
+* ``rows`` is the top-N list and ``rows_total`` is the honest population, so a
+  truncated list never hides how much it left out.
+* ``gaps`` names a field the store cannot answer (targets, links, the
+  assignee/reporter split, titles) instead of fabricating a ``null`` value.
+* every payload is trimmed to **4096 bytes** by dropping tail rows — never a
+  number, never a kpi, never the answer.
+
+The module is pure: the server builds the cached analysis bundle once and passes
+the already-computed page payloads / ``court`` / ``jira`` in.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+from analysis import jira as jira_analysis
+from analysis import rules as insights_rules
+from analysis import stability as stability_view
+from analysis.effort import ACTIVE_PHASES
+from ingest.store import iso
+
+#: prd/95: every digest is ≤ 4 KB — the plugin's own response cap is the same
+#: number, so a digest that passed here cannot be silently truncated there.
+BUDGET_BYTES = 4096
+
+#: The previous-window delta needs this many merged PRs before it is quoted.
+#: Below it the digest states the population and the minimum instead of a
+#: difference between two noisy samples (prd/95 Q6).
+MIN_DELTA_N = 5
+
+
+
+# --------------------------------------------------------------------------- #
+# small, shared helpers
+# --------------------------------------------------------------------------- #
+def render(payload: dict) -> str:
+    """The exact bytes ``JSONResponse`` will send (compact, UTF-8, no ASCII escape)."""
+    return json.dumps(
+        payload, ensure_ascii=False, allow_nan=False,
+        separators=(",", ":"),
+    )
+
+
+def size(payload: dict) -> int:
+    return len(render(payload).encode("utf-8"))
+
+
+def window_label(days: float | None) -> str:
+    """A human window label that matches the number in ``window.days``."""
+    if days is None:
+        return "all"
+    days = float(days)
+    if days <= 1.5:
+        return "1 day"
+    if days < 13:
+        return f"{round(days):g} days"
+    if days < 60:
+        return f"{round(days / 7):g} weeks"
+    if days <= 370:
+        return f"{round(days / 30):g} months"
+    return "all"
+
+
+def _window(days: float | None) -> dict:
+    return {"days": None if days is None else round(float(days), 1),
+            "label": window_label(days)}
+
+
+def _k(label: str, value, unit: str, n) -> dict:
+    """One kpi: the value, its unit and the population it was measured over."""
+    return {"label": label, "value": value, "unit": unit, "n": int(n or 0)}
+
+
+def _r(value, digits: int = 2):
+    return None if value is None else round(float(value), digits)
+
+
+def _pct(fraction, digits: int = 1):
+    return None if fraction is None else round(float(fraction) * 100.0, digits)
+
+
+def _median(values) -> float | None:
+    ordered = sorted(float(value) for value in values if value is not None)
+    if not ordered:
+        return None
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2.0
+
+
+def _fmt(value) -> str:
+    """Format a number the way an answer quotes it (no trailing ``.0``)."""
+    number = float(value)
+    if number == int(number):
+        return str(int(number))
+    return f"{number:.2f}".rstrip("0").rstrip(".")
+
+
+def _top(text: str, limit: int = 160) -> str:
+    """Trim free prose to a caveat-sized sentence, never a number-bearing kpi."""
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def store_gaps(jira) -> list[dict]:
+    """The store fields the API cannot answer yet (prd/95's data gaps).
+
+    Every digest carries these, so a model learns the boundary once instead of
+    guessing an owner, a target or a dependency. A field that *is* present is
+    not listed — the gap is about the store, not a permanent disclaimer.
+    """
+    stories = list(getattr(jira, "stories", ()) or ())
+    epics = dict(getattr(jira, "epic_objects", {}) or {})
+    gaps: list[dict] = []
+    targets = any(getattr(story, "target_end", None) for story in stories) or any(
+        (epic or {}).get("target_end") for epic in epics.values()
+    )
+    if not targets:
+        gaps.append({"field": "target_end", "why": "not ingested yet"})
+    links = any(
+        getattr(story, "links_out", ()) or getattr(story, "links_in", ())
+        for story in stories
+    ) or any(
+        (epic or {}).get("links_out") or (epic or {}).get("links_in")
+        for epic in epics.values()
+    )
+    if not links:
+        gaps.append({"field": "links", "why": "not ingested yet"})
+    split = any(getattr(story, "owner_kind", None) for story in stories) or any(
+        (epic or {}).get("owner_kind") for epic in epics.values()
+    )
+    if not split:
+        gaps.append({"field": "assignee", "why": "not split from reporter yet"})
+    gaps.append(
+        {"field": "titles", "why": "never in the API by design; use titles_csv"}
+    )
+    return gaps
+
+
+def _envelope(*, tenant: str, court, days: float | None, answer: str,
+              kpis: list[dict], rows: list[dict], rows_total: int,
+              caveats: list[str], gaps: list[dict]) -> dict:
+    payload = {
+        "ok": True,
+        "as_of": iso(court.snapshot),
+        "tenant": tenant,
+        "window": _window(days),
+        "hours_mode": court.hours_mode,
+        "answer": answer,
+        # a percentage/duration kpi without a value is not a measurement; keep
+        # the entry (the label is the gap) but let ``value: null`` say so.
+        "kpis": [kpi for kpi in kpis if kpi is not None],
+        "rows": rows,
+        "rows_total": int(rows_total),
+        "caveats": [c for c in caveats if c],
+        "gaps": _dedupe_gaps(gaps),
+    }
+    return _fit(payload)
+
+
+def _dedupe_gaps(gaps: list[dict]) -> list[dict]:
+    """One entry per field; the first (most specific) reason wins."""
+    seen: set[str] = set()
+    out: list[dict] = []
+    for gap in gaps:
+        field = str(gap.get("field") or "")
+        if field in seen:
+            continue
+        seen.add(field)
+        out.append(gap)
+    return out
+
+
+def _fit(payload: dict, budget: int = BUDGET_BYTES) -> dict:
+    """Drop tail rows until the payload fits; never drop a number or the answer."""
+    rows = payload["rows"]
+    total = payload["rows_total"]
+    offered = len(rows)
+    while rows and size(payload) > budget:
+        rows.pop()
+    if len(rows) < offered:
+        payload["caveats"].append(
+            f"rows truncated to the top {len(rows)} of {total} for the 4 KB budget"
+        )
+    # The answer and kpis are protected; caveats/gaps are prose and can shrink.
+    while size(payload) > budget and len(payload["caveats"]) > 1:
+        payload["caveats"].pop()
+    while size(payload) > budget and len(payload["gaps"]) > 1:
+        payload["gaps"].pop()
+    return payload
+
+
+# --------------------------------------------------------------------------- #
+# /api/digest/overview — Q1 (the constraint) and Q2 (the one thing)
+# --------------------------------------------------------------------------- #
+def overview(*, tenant: str, court, verdict: dict, insights: dict, jira,
+             days: float | None) -> dict:
+    """The verdict's one constraint plus the top three ranked levers.
+
+    ``verdict`` and ``insights`` are the page payloads verbatim (the same
+    cached deterministic pass ``/api/verdict`` and ``/api/insights`` send), so
+    the constraint hours, the cycle median, the efficiency and the %C&A are
+    literally the page's numbers.
+    """
+    metrics = insights.get("metrics") or {}
+    cycle = metrics.get("cycle_time") or {}
+    flow = metrics.get("flow_efficiency") or {}
+    yield_block = metrics.get("yield") or {}
+    suggestions = list(insights.get("suggestions") or ())
+    constraint = verdict.get("constraint") or {}
+
+    kpis = []
+    if constraint:
+        kpis.append(_k(
+            "constraint removable",
+            _r(constraint.get("removable_hours")),
+            "h", constraint.get("n_completed"),
+        ))
+        kpis.append(_k(
+            "constraint live",
+            _r(constraint.get("removable_now_hours")),
+            "h", constraint.get("open_n"),
+        ))
+    kpis.extend([
+        _k("cycle median", _r(cycle.get("median_hours")), "h", cycle.get("n")),
+        _k("flow efficiency", _pct(flow.get("aggregate_efficiency")), "%", flow.get("n")),
+        _k("rolled yield", _pct(yield_block.get("rolled")), "%", yield_block.get("n")),
+    ])
+    # Q2's levers: the page's own ranked suggestions, with their population.
+    rows = [
+        {
+            "id": suggestion.get("id"),
+            "label": suggestion.get("title"),
+            "hours": _r(suggestion.get("impact_hours"), 1),
+            "n": int(suggestion.get("sample") or 0),
+        }
+        for suggestion in suggestions[:3]
+    ]
+    if constraint and rows:
+        answer = (
+            f"The constraint is {constraint.get('label')} with "
+            f"{_fmt(constraint.get('removable_hours'))} h removable across "
+            f"{_fmt(constraint.get('n_completed'))} completed stories; the top "
+            f"lever is {rows[0]['id']} at {_fmt(rows[0]['hours'])} h."
+        )
+    elif rows:
+        answer = (
+            "No station owes live wait in this window; the top lever is "
+            f"{rows[0]['id']} at {_fmt(rows[0]['hours'])} h."
+        )
+    else:
+        answer = "The window has no ranked lever yet; the store cannot name a constraint."
+    caveats = [
+        _top(verdict.get("note")),
+        "levers are ranked by impact × confidence in the same window as the pages",
+    ]
+    gaps = store_gaps(jira)
+    if not constraint:
+        gaps.insert(0, {"field": "constraint", "why": _top(verdict.get("note"), 100)})
+    return _envelope(
+        tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
+        rows=rows, rows_total=len(suggestions), caveats=caveats, gaps=gaps,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# /api/digest/flow — Q3, Q4, Q5, Q6
+# --------------------------------------------------------------------------- #
+def flow(*, tenant: str, court, jira, window, previous_window, days: float | None) -> dict:
+    """Cycle + tail, efficiency, the waiting split, and the previous-window delta.
+
+    Every metric is the function the Rules/Aging pages call: ``cycle_time`` for
+    the merged PR cycle, ``flow_efficiency`` for active ÷ elapsed,
+    ``waiting_time_decomposition`` for the story segments,
+    ``rework_loops`` for the rounds, and the stability strip for WIP.
+    """
+    cycle = insights_rules.cycle_time(court, window)
+    flow_eff = insights_rules.flow_efficiency(court, window)
+    decomposition = jira_analysis.waiting_time_decomposition(court, jira, window)
+    rounds = insights_rules.rework_loops(court, window)
+    wip = stability_view.payload(court, jira, window)
+    previous_cycle = insights_rules.cycle_time(court, previous_window)
+    previous_rounds = insights_rules.rework_loops(court, previous_window)
+    previous_wip = stability_view.payload(court, jira, previous_window)
+
+    p85 = cycle.get("p85_hours")
+    merged = [row for row in cycle.get("rows") or () if row.get("merged")]
+    tail = [row for row in merged if p85 is not None and (row.get("hours") or 0) > p85]
+    # Q3's "where is the tail": the tail PRs' own measured waiting, by phase —
+    # the same intervals flow_efficiency prices, not a second clock.
+    tail_ids = {row.get("object_id") for row in tail}
+    tail_wait: dict[str, float] = {}
+    for interval in court.intervals:
+        if interval.object_id not in tail_ids or interval.phase in ACTIVE_PHASES:
+            continue
+        if interval.hours > 0:
+            tail_wait[interval.phase] = round(
+                tail_wait.get(interval.phase, 0.0) + interval.hours, 2)
+    tail_total = round(sum(tail_wait.values()), 2)
+    tail_phase = max(tail_wait, key=tail_wait.get) if tail_wait else None
+    tail_label = {
+        "review": "review", "ci": "CI", "waiting": "an idle author",
+        "unobserved": "an unobserved tail", "closed": "a closed wait",
+    }.get(tail_phase, tail_phase)
+    largest = decomposition.get("largest")
+    segments = decomposition.get("segments") or {}
+    largest_entry = segments.get(largest) or {}
+
+    kpis = [
+        _k("cycle median", _r(cycle.get("median_hours")), "h", cycle.get("n")),
+        _k("cycle p85", _r(p85), "h", cycle.get("n")),
+        _k("cycle tail", len(tail), "PRs", cycle.get("n")),
+        _k("flow efficiency", _pct(flow_eff.get("aggregate_efficiency")), "%",
+           flow_eff.get("n")),
+        _k("largest wait share", _pct(largest_entry.get("share")), "%",
+           largest_entry.get("n")),
+        _k("review rounds", _r(rounds.get("mean_rounds")), "rounds/PR",
+           rounds.get("n")),
+    ]
+    if tail_phase and tail_total > 0:
+        kpis.append(_k(
+            "tail wait share", _pct(tail_wait[tail_phase] / tail_total), "%",
+            len(tail),
+        ))
+
+    caveats = [
+        "cycle median/p85 are over merged PRs only; open PRs are right-censored "
+        "and declined PRs never enter the sample",
+        "story segment hours and PR wait hours overlap; they are never summed",
+    ]
+    gaps = store_gaps(jira)
+
+    # Q6: the delta vs the previous window. Below MIN_DELTA_N the difference is
+    # not quoted — the population and the minimum are, instead.
+    if previous_cycle.get("n") is not None and previous_cycle.get("n") >= MIN_DELTA_N:
+        kpis.append(_k(
+            "Δ cycle median",
+            _r((cycle.get("median_hours") or 0) - (previous_cycle.get("median_hours") or 0)),
+            "h", previous_cycle.get("n"),
+        ))
+        kpis.append(_k(
+            "Δ cycle p85",
+            _r((cycle.get("p85_hours") or 0) - (previous_cycle.get("p85_hours") or 0)),
+            "h", previous_cycle.get("n"),
+        ))
+        caveats.append("Δ compares this window with the equally long window before it")
+    else:
+        gaps.insert(0, {
+            "field": "flow.delta",
+            "why": (
+                f"previous window has {previous_cycle.get('n') or 0} merged PRs; "
+                f"minimum {MIN_DELTA_N}"
+            ),
+        })
+    if previous_rounds.get("n") is not None and previous_rounds.get("n") >= MIN_DELTA_N:
+        kpis.append(_k(
+            "Δ review rounds",
+            _r((rounds.get("mean_rounds") or 0) - (previous_rounds.get("mean_rounds") or 0)),
+            "rounds/PR", previous_rounds.get("n"),
+        ))
+    if (
+        wip.get("available") and previous_wip.get("available")
+        and wip.get("wip") and previous_wip.get("wip")
+    ):
+        kpis.append(_k(
+            "Δ WIP",
+            _r(wip["wip"].get("to", 0) - previous_wip["wip"].get("to", 0)),
+            "PRs", wip.get("buckets"),
+        ))
+
+    rows = []
+    for key in decomposition.get("order") or ():
+        entry = segments.get(key) or {}
+        if not entry.get("n"):
+            continue
+        rows.append({
+            "key": key,
+            "label": entry.get("label"),
+            "hours": _r(entry.get("hours")),
+            "share": _pct(entry.get("share")),
+            "n": int(entry.get("n") or 0),
+        })
+    rows.sort(key=lambda row: (-(row["hours"] or 0), row["key"]))
+    if (largest_entry and merged and cycle.get("median_hours") is not None
+            and p85 is not None):
+        tail_sentence = (
+            f"{len(tail)} sit past p85 and their queue is mostly {tail_label} "
+            f"({_fmt(_pct(tail_wait[tail_phase] / tail_total))}% of their waiting)"
+            if tail_phase and tail_total > 0 else
+            f"{len(tail)} sit past p85"
+        )
+        answer = (
+            f"Cycle is {_fmt(cycle.get('median_hours'))} h median and "
+            f"{_fmt(p85)} h p85 over {_fmt(cycle.get('n'))} merged PRs; "
+            f"{tail_sentence}; the largest story segment is "
+            f"{largest_entry.get('label')} at "
+            f"{_fmt(_pct(largest_entry.get('share')))}% of measured story time."
+        )
+    else:
+        answer = (
+            "The window has no merged PR cycle to quote; the waiting split still "
+            f"covers {_fmt(decomposition.get('stories'))} stories."
+        )
+    return _envelope(
+        tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
+        rows=rows, rows_total=len([e for e in segments.values() if e.get("n")]),
+        caveats=caveats, gaps=gaps,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# /api/digest/epics — Q10, Q11
+# --------------------------------------------------------------------------- #
+def epics(*, tenant: str, court, payload: dict, jira, days: float | None) -> dict:
+    """The portfolio ranked by open points × oldest wait, with the target gap."""
+    rows_in = list(payload.get("rows") or ())
+    ranked = []
+    for row in rows_in:
+        open_points = max(0, int(row.get("points_total") or 0) - int(row.get("points_done") or 0))
+        oldest = row.get("oldest_wait_hours")
+        ranked.append({
+            "key": row.get("key"),
+            "state": row.get("state"),
+            "open_points": open_points,
+            "oldest_wait_h": _r(oldest),
+            "done": f"{row.get('stories_done') or 0}/{row.get('stories_total') or 0}",
+            "target": "target_end" in row,
+        })
+    ranked.sort(key=lambda row: (
+        -((row["open_points"] or 0) * (row["oldest_wait_h"] or 0.0)),
+        row["key"] or "",
+    ))
+    total = len(ranked)
+    open_epics = [row for row in ranked if str(row.get("state") or "").lower() != "closed"]
+    unplanned = [row for row in ranked if not row["target"]]
+    kpis = [
+        _k("epics", total, "epics", total),
+        _k("open epics", len(open_epics), "epics", total),
+        _k("unplannable", len(unplanned), "epics", total),
+        _k("open points", sum(row["open_points"] or 0 for row in ranked), "pts", total),
+    ]
+    rows = ranked[:10]
+    if rows:
+        top = rows[0]
+        answer = (
+            f"{total} epics, {len(unplanned)} with no target window; "
+            f"{top['key']} carries the most open points ({top['open_points']}) "
+            f"with its oldest wait at {_fmt(top['oldest_wait_h'] or 0)} h."
+        )
+    else:
+        answer = "The store holds no EPIC objects, so there is no portfolio to rank."
+    caveats = ["rank = open points × oldest current wait, the portfolio table's own order"]
+    gaps = store_gaps(jira)
+    if not payload.get("target_known"):
+        gaps.insert(0, {"field": "target_end", "why": "not ingested yet"})
+    return _envelope(
+        tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
+        rows=rows, rows_total=total, caveats=caveats, gaps=gaps,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# /api/digest/epic/{key} — Q7, Q8, Q9, Q12
+# --------------------------------------------------------------------------- #
+def epic(*, tenant: str, court, payload: dict, jira, key: str) -> dict:
+    """One epic trimmed to its head, its stuck children and its segment totals."""
+    if not payload:
+        return _envelope(
+            tenant=tenant, court=court, days=None,
+            answer=f"The store has no epic {key}.",
+            kpis=[], rows=[], rows_total=0,
+            caveats=[], gaps=[{"field": "epic", "why": "unknown key in this store"}],
+        )
+    head = payload.get("epic") or {}
+    children = list(payload.get("stories") or ())
+    open_children = [child for child in children if child.get("censored")]
+    medians = payload.get("segment_medians") or {}
+    stuck = []
+    for child in open_children:
+        current = child.get("current") or {}
+        segment = current.get("segment")
+        median = (medians.get(segment) or {}).get("median")
+        hours = current.get("hours")
+        if median is not None and hours is not None and hours >= median:
+            stuck.append(child)
+    done_points = head.get("points_done") or 0
+    total_points = head.get("points") or 0
+    created = head.get("created")
+    elapsed = None
+    if created:
+        start = datetime.fromisoformat(str(created).replace("Z", "+00:00")).replace(tzinfo=None)
+        if court.snapshot > start:
+            elapsed = round(court.business_hours(None, start, court.snapshot), 1)
+
+    # Q9: the segment totals the children's own rows already carry, summed.
+    totals: dict[str, dict] = {}
+    for child in children:
+        for segment in child.get("segments") or ():
+            hours = segment.get("hours")
+            entry = totals.setdefault(
+                segment.get("key"),
+                {"key": segment.get("key"), "hours": 0.0, "n": 0},
+            )
+            if hours is not None:
+                entry["hours"] = round(entry["hours"] + float(hours), 2)
+                entry["n"] += 1
+    segment_rows = sorted(
+        (entry for entry in totals.values() if entry["n"]),
+        key=lambda entry: (-entry["hours"], entry["key"] or ""),
+    )
+
+    kpis = [
+        _k("stories done", head.get("stories_done") or 0, "stories",
+           head.get("story_count") or 0),
+        _k("stories total", head.get("story_count") or 0, "stories",
+           head.get("story_count") or 0),
+        _k("points done", done_points, "pts", head.get("story_count") or 0),
+        _k("points total", total_points, "pts", head.get("story_count") or 0),
+        _k("open stories", head.get("open_stories") or 0, "stories",
+           head.get("story_count") or 0),
+        _k("stuck stories", len(stuck), "stories", len(open_children)),
+    ]
+    if elapsed is not None:
+        kpis.append(_k("elapsed", elapsed, "h", 1))
+    for entry in segment_rows[:3]:
+        kpis.append(_k(
+            f"segment {entry['key']}", _r(entry["hours"]), "h", entry["n"],
+        ))
+
+    rows = []
+    for child in sorted(
+        open_children,
+        key=lambda item: -float((item.get("current") or {}).get("hours") or 0.0),
+    )[:6]:
+        current = child.get("current") or {}
+        rows.append({
+            "key": child.get("key"),
+            "segment": current.get("segment"),
+            "age_h": _r(current.get("hours")),
+            "owner": child.get("assignee") or child.get("actor"),
+            "why": child.get("answer_kind"),
+        })
+
+    if children:
+        top = rows[0] if rows else {}
+        answer = (
+            f"{_fmt(head.get('stories_done') or 0)} of "
+            f"{_fmt(head.get('story_count') or 0)} stories and "
+            f"{_fmt(done_points)} of {_fmt(total_points)} points are done; "
+            f"{len(stuck)} open stories are past their segment median"
+            + (
+                f", the oldest {_fmt(top.get('age_h'))} h in {top.get('segment')}."
+                if top and top.get("age_h") is not None else "."
+            )
+        )
+    else:
+        answer = f"{key} has no child stories in this store, so it has no decomposition."
+    notes = payload.get("notes") or {}
+    caveats = [
+        _top(notes.get("target")),
+        "story segment hours overlap PR hours; the two-bar view is never summed",
+    ]
+    gaps = store_gaps(jira)
+    if notes.get("target"):
+        gaps.insert(0, {"field": "target_end", "why": "not ingested yet"})
+    if notes.get("links"):
+        gaps.insert(0, {"field": "links", "why": "not ingested yet"})
+    return _envelope(
+        tenant=tenant, court=court, days=None, answer=answer, kpis=kpis,
+        rows=rows, rows_total=len(open_children), caveats=caveats, gaps=gaps,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# /api/digest/sprint/{id} — Q13, Q14, Q16
+# --------------------------------------------------------------------------- #
+def sprint(*, tenant: str, court, payload: dict, jira, days: float | None = None) -> dict:
+    """The sprint head, at-risk top N, carry counts and the forecast/refusal."""
+    if not payload:
+        return _envelope(
+            tenant=tenant, court=court, days=days,
+            answer="The store holds no such sprint.",
+            kpis=[], rows=[], rows_total=0,
+            caveats=[], gaps=[{"field": "sprint", "why": "unknown id in this store"}],
+        )
+    band = payload.get("sprint") or {}
+    risk = payload.get("at_risk") or {}
+    carry = payload.get("carry_over") or {}
+    clock = payload.get("clock") or {}
+    forecast = payload.get("forecast") or {}
+    kpis = [
+        _k("committed", band.get("committed") or 0, "stories",
+           band.get("story_count") or 0),
+        _k("adopted", band.get("adopted") or 0, "stories",
+           band.get("story_count") or 0),
+        _k("done", band.get("done_by_end") or 0, "stories",
+           band.get("story_count") or 0),
+        _k("at risk", risk.get("count") or 0, "stories",
+           band.get("story_count") or 0),
+        _k("points at risk", risk.get("points_at_risk") or 0, "pts",
+           band.get("story_count") or 0),
+        _k("carry in", carry.get("count_in") or 0, "stories",
+           len(payload.get("stories") or ())),
+        _k("carry out", carry.get("count_out") or 0, "stories",
+           len(payload.get("stories") or ())),
+    ]
+    if clock.get("day") is not None:
+        kpis.append(_k("day", clock.get("day"), "day", clock.get("days") or 1))
+    if clock.get("business_days_left") is not None:
+        kpis.append(_k("business days left", clock.get("business_days_left"), "days", 1))
+
+    rows = [
+        {
+            "key": row.get("key"),
+            "segment": row.get("label") or row.get("reason"),
+            "age_h": _r(row.get("waiting_hours")),
+            "owner": ", ".join(row.get("who") or ()) or None,
+            "pts": row.get("points"),
+            "why": row.get("reason"),
+        }
+        for row in (risk.get("rows") or ())[:6]
+    ]
+    refused = None
+    if not forecast.get("available") and not forecast.get("forecast"):
+        reasons = (forecast.get("assess") or {}).get("reasons") or []
+        refused = (reasons[0] or {}).get("sentence") if reasons else forecast.get("note")
+    elif (forecast.get("delegate") or {}) and not forecast.get("forecast"):
+        refused = (forecast.get("delegate") or {}).get("reason")
+
+    if clock.get("day") is not None:
+        answer = (
+            f"This sprint is day {_fmt(clock.get('day'))} of "
+            f"{_fmt(clock.get('days'))}: {_fmt(band.get('done_by_end') or 0)} of "
+            f"{_fmt(band.get('committed') or 0)} committed stories are done and "
+            f"{_fmt(risk.get('count') or 0)} are at risk "
+            f"({_fmt(risk.get('points_at_risk') or 0)} points)."
+        )
+    else:
+        answer = (
+            f"This sprint has no dated clock; {_fmt(risk.get('count') or 0)} of "
+            f"{_fmt(band.get('committed') or 0)} committed stories are at risk."
+        )
+    caveats = [
+        _top(refused) if refused else None,
+        "at-risk rows are the sprint page's own classes (done-but-unmerged, "
+        "stuck-on, approved-unmerged, no-live-pr)",
+    ]
+    gaps = store_gaps(jira)
+    if refused:
+        gaps.insert(0, {"field": "forecast", "why": _top(refused, 100)})
+    notes = payload.get("notes") or {}
+    if notes.get("owner"):
+        gaps.insert(0, {"field": "assignee", "why": "not split from reporter yet"})
+    return _envelope(
+        tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
+        rows=rows, rows_total=len(risk.get("rows") or ()), caveats=caveats, gaps=gaps,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# /api/digest/ticket/{key} — Q23
+# --------------------------------------------------------------------------- #
+def ticket(*, tenant: str, court, payload: dict, jira, key: str) -> dict:
+    """One ticket: the page's answer in caveats, the numbers as kpis/rows."""
+    if not payload:
+        return _envelope(
+            tenant=tenant, court=court, days=None,
+            answer=f"The store has never seen ticket {key}.",
+            kpis=[], rows=[], rows_total=0,
+            caveats=[], gaps=[{"field": "ticket", "why": "unknown key in this store"}],
+        )
+    story = payload.get("story") or {}
+    segments = payload.get("segments") or {}
+    measured = [
+        row for row in segments.get("rows") or ()
+        if row.get("available") and row.get("hours") is not None
+    ]
+    measured.sort(key=lambda row: -(row.get("hours") or 0.0))
+    total = segments.get("total_hours")
+    biggest = measured[0] if measured else None
+    open_prs = payload.get("open_prs") or []
+    kpis = [
+        _k("cycle", _r(segments.get("cycle_hours") or story.get("cycle_hours")), "h", 1),
+        _k("segments measured", segments.get("measured") or len(measured), "segments",
+           len(segments.get("rows") or ())),
+        _k("PRs", payload.get("pr_count") or 0, "PRs", payload.get("pr_count") or 0),
+        _k("open PRs", len(open_prs), "PRs", payload.get("pr_count") or 0),
+        _k("efficiency", _pct(segments.get("efficiency")), "%", len(measured)),
+    ]
+    if biggest:
+        kpis.append(_k("largest segment", _r(biggest.get("hours")), "h",
+                       segments.get("measured") or len(measured)))
+        kpis.append(_k("largest share", _pct(biggest.get("share")), "%",
+                       segments.get("measured") or len(measured)))
+    rows = [
+        {
+            "key": row.get("key"),
+            "label": row.get("label"),
+            "hours": _r(row.get("hours")),
+            "share": _pct(row.get("share")),
+        }
+        for row in measured
+    ]
+    cycle_hours = _r(segments.get("cycle_hours") or story.get("cycle_hours"))
+    if biggest and cycle_hours is not None:
+        answer = (
+            f"The ticket took {_fmt(cycle_hours)} h "
+            f"from created to done; most went to {biggest.get('label')} "
+            f"({_fmt(_r(biggest.get('hours')))} h, "
+            f"{_fmt(_pct(biggest.get('share')))}% of measured)."
+        )
+    elif biggest:
+        answer = (
+            "The ticket is still open; most measured time went to "
+            f"{biggest.get('label')} ({_fmt(_r(biggest.get('hours')))} h)."
+        )
+    else:
+        answer = (
+            "The store cannot decompose this ticket: no segment has both boundaries."
+        )
+    caveats = [
+        _top(payload.get("answer"), 300),
+        "segment hours are business hours on the assignee's calendar",
+    ]
+    gaps = store_gaps(jira)
+    missing = list(segments.get("missing") or ())
+    if missing:
+        gaps.insert(0, {"field": "boundary", "why": ", ".join(missing)})
+    if not story:
+        gaps.insert(0, {"field": "story", "why": "no STORY object carries this key"})
+    if not payload.get("links", {}).get("out") and not payload.get("links", {}).get("in"):
+        gaps.insert(0, {"field": "links", "why": "not ingested yet"})
+    return _envelope(
+        tenant=tenant, court=court, days=None, answer=answer, kpis=kpis,
+        rows=rows, rows_total=len(measured), caveats=caveats, gaps=gaps,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# /api/digest/people — Q15, Q17, Q18
+# --------------------------------------------------------------------------- #
+def people(*, tenant: str, court, delivery: dict, queues: dict, aging: dict,
+           jira, days: float | None) -> dict:
+    """Per person: PRs owed + oldest/median wait, WIP, stories in flight."""
+    bots = set(court.bots or ())
+    owed: dict[str, list[float]] = {}
+    for row in delivery.get("rows") or ():
+        hours = row.get("waiting_hours")
+        for person in row.get("waiting_on") or ():
+            if not person or person in bots:
+                continue
+            owed.setdefault(person, [])
+            if hours is not None:
+                owed[person].append(float(hours))
+    wip: dict[str, dict] = {}
+    for stream in queues.get("streams") or ():
+        if stream.get("role") == "synthetic" or stream.get("id") in bots:
+            continue
+        summary = stream.get("summary") or {}
+        wip[stream.get("id")] = {
+            "wip": summary.get("mean_wip"),
+            "items": summary.get("items"),
+        }
+    stories: dict[str, int] = {}
+    for row in aging.get("rows") or ():
+        for holder in row.get("holder") or ():
+            if holder.get("role") != "owner" or holder.get("queue"):
+                continue
+            person = holder.get("person")
+            if person and person not in bots:
+                stories[person] = stories.get(person, 0) + 1
+
+    people_ids = set(owed) | set(wip) | set(stories)
+    rows = []
+    for person in people_ids:
+        waits = owed.get(person) or []
+        row = {
+            "person": person,
+            "reviews": len(waits),
+            "oldest_h": _r(max(waits)) if waits else None,
+            "median_h": _r(_median(waits)) if waits else None,
+            "wip": _r((wip.get(person) or {}).get("wip")),
+            "stories": stories.get(person, 0),
+        }
+        if row["reviews"] or row["stories"] or (row["wip"] or 0) > 0:
+            rows.append(row)
+    rows.sort(key=lambda row: (
+        -(row["reviews"] or 0), -(row["wip"] or 0.0), row["person"] or "",
+    ))
+    visible = rows[:10]
+    owed_rows = [
+        row for row in delivery.get("rows") or ()
+        if any(person and person not in bots for person in (row.get("waiting_on") or ()))
+    ]
+    total_prs = len(owed_rows)
+    slots = sum(row["reviews"] for row in rows)
+    oldest = max((row["oldest_h"] or 0.0 for row in rows), default=0.0)
+    kpis = [
+        _k("people", len(rows), "people", len(rows)),
+        _k("PRs owed", total_prs, "PRs", total_prs),
+        _k("review slots", slots, "slots", total_prs),
+        _k("oldest wait", _r(oldest), "h", len(rows)),
+        _k("bots excluded", len(bots), "bots", len(bots)),
+    ]
+    if visible:
+        carrier = max(visible, key=lambda row: (row["wip"] or 0.0, row["person"] or ""))
+        answer = (
+            f"{_fmt(total_prs)} PRs are owed across {_fmt(slots)} review slots by "
+            f"{_fmt(len(rows))} people; the oldest wait is {_fmt(oldest)} h, and "
+            f"{carrier['person']} carries the most WIP "
+            f"({_fmt(carrier['wip'] or 0)} open PRs)."
+        )
+    else:
+        answer = "No human holds an open PR in this window."
+    caveats = [
+        "bots excluded from every queue and count",
+        "concurrent holders share the same wait; person-hours are never summed "
+        "across people",
+    ]
+    return _envelope(
+        tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
+        rows=visible, rows_total=len(rows), caveats=caveats,
+        gaps=store_gaps(jira),
+    )
+
+
+# --------------------------------------------------------------------------- #
+# /api/digest/reviews — Q19, Q20, Q21
+# --------------------------------------------------------------------------- #
+def reviews(*, tenant: str, court, jira, sizes: dict, window,
+            days: float | None) -> dict:
+    """First human review, rounds, size caps and the oversize PRs' cost."""
+    first = insights_rules.time_to_first_review(court, window)
+    rounds = insights_rules.rework_loops(court, window)
+    pr_size = insights_rules.pr_size(court, window, sizes)
+    cost = insights_rules.review_cost(court, window)
+    per_round = cost.get("hours_per_round") or 0.0
+    large = [row for row in pr_size.get("rows") or () if row.get("large")]
+    large.sort(key=lambda row: (-(row.get("commits") or 0), row.get("id") or ""))
+    kpis = [
+        _k("first review median", _r(first.get("median_hours")), "h", first.get("n")),
+        _k("first review p90", _r(first.get("p90_hours")), "h", first.get("n")),
+        _k("median rounds", _r(rounds.get("median_rounds_merged")), "rounds",
+           rounds.get("n")),
+        _k("large PRs", pr_size.get("large_prs") or 0, "PRs", pr_size.get("n")),
+        _k("median commits", _r((pr_size.get("commits") or {}).get("median")), "commits",
+           pr_size.get("n")),
+        _k("hours per round", _r(per_round, 1), "h", cost.get("n")),
+    ]
+    rows = [
+        {
+            "pr": row.get("id"),
+            "commits": row.get("commits"),
+            "rounds": row.get("rounds"),
+            "first_review_h": _r(row.get("first_review_hours")),
+            "est_h": _r(per_round * float(row.get("rounds") or 0), 1),
+        }
+        for row in large[:6]
+    ]
+    answer = (
+        f"First human review waits {_fmt(_r(first.get('median_hours')))} h median "
+        f"over {_fmt(first.get('n'))} PRs; {_fmt(pr_size.get('large_prs') or 0)} PRs "
+        f"are over the size cap and an extra round costs about "
+        f"{_fmt(_r(per_round, 1))} h."
+    )
+    caveats = [
+        _top(first.get("basis"), 300),
+        "diff size is not captured yet, so the size cap reads commits only"
+        if (pr_size.get("diff_size") or {}).get("pending") else None,
+    ]
+    gaps = store_gaps(jira)
+    if (pr_size.get("diff_size") or {}).get("pending"):
+        gaps.insert(0, {"field": "diff_size", "why": "not captured yet"})
+    return _envelope(
+        tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
+        rows=rows, rows_total=pr_size.get("large_prs") or 0,
+        caveats=caveats, gaps=gaps,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# /api/digest/worklog — Q22
+# --------------------------------------------------------------------------- #
+def worklog(*, tenant: str, court, jira, window, days: float | None) -> dict:
+    """Logged vs active hours, the late share and the per-story delay rows."""
+    check = jira_analysis.worklog_cross_check(court, jira, window)
+    kpis = [
+        _k("logged", _r(check.get("logged_hours")), "h", check.get("worklogs")),
+        _k("active (PR)", _r(check.get("active_hours")), "h",
+           check.get("stories_with_prs")),
+        _k("logged / active", _r(check.get("logged_to_active_ratio")), "ratio",
+           check.get("stories_with_prs")),
+        _k("logged late", _pct(check.get("late_share")), "%", check.get("worklogs")),
+        _k("mean delay", _r(check.get("mean_delay_days")), "d", check.get("worklogs")),
+        _k("stories logged", check.get("stories_with_worklogs") or 0, "stories",
+           check.get("stories")),
+    ]
+    rows = [
+        {
+            "key": row.get("key"),
+            "logged_h": _r(row.get("logged_hours")),
+            "logs": row.get("worklogs"),
+            "late": row.get("late_worklogs"),
+            "delay_d": _r(row.get("mean_delay_days")),
+        }
+        for row in (check.get("rows") or ())[:6]
+    ]
+    if check.get("available"):
+        answer = (
+            f"{_fmt(_r(check.get('logged_hours')))} h were logged against "
+            f"{_fmt(_r(check.get('active_hours')))} h of visible PR work, and "
+            f"{_fmt(_pct(check.get('late_share')))}% of "
+            f"{_fmt(check.get('worklogs'))} worklogs were a week late."
+        )
+    else:
+        answer = "The window has no worklog events, so logging cannot be cross-checked."
+    caveats = [
+        "active (PR) counts only PR intervals in an active/rebasing phase; a "
+        "story with no PR adds nothing to the denominator",
+    ]
+    gaps = store_gaps(jira)
+    if not check.get("available"):
+        gaps.insert(0, {"field": "worklogs", "why": _top(check.get("note"), 100)})
+    return _envelope(
+        tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
+        rows=rows, rows_total=check.get("stories_with_worklogs") or 0,
+        caveats=caveats, gaps=gaps,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# /api/digest/hygiene — Q11, Q24 (the new composition)
+# --------------------------------------------------------------------------- #
+def hygiene(*, tenant: str, court, jira, threads: list[dict], delivery: dict,
+            window, days: float | None) -> dict:
+    """The data inconsistencies in one place: the four lists, boundaries, labels.
+
+    This is the digest prd/95 calls **new composition**: each piece already
+    exists (``done_but_open``, the Done-without-merge predicate, the
+    decomposition's missing-boundary census, ``comment_tax``'s label counts),
+    but no screen puts them together.
+    """
+    done = jira_analysis.done_keys(jira)
+    done_open = delivery.get("done_open") or {}
+    merged_open_rows = list(done_open.get("rows") or ())
+    merged_open_keys = {row.get("key") for row in merged_open_rows if row.get("key")}
+
+    closed_unmerged: list[str] = []
+    no_pr: list[str] = []
+    for story in jira.stories:
+        if not story.prs:
+            no_pr.append(story.key)
+            continue
+        if story.key not in done:
+            continue
+        merged = any(state.pr.get("state") == "merged" for state in story.prs)
+        open_pr = any(state.pr.get("closed_ts") is None for state in story.prs)
+        if not merged and not open_pr:
+            closed_unmerged.append(story.key)
+
+    decomposition = jira_analysis.waiting_time_decomposition(court, jira, window)
+    missing = decomposition.get("missing_boundaries") or {}
+    missing_total = sum(int(value) for value in missing.values())
+
+    labels = insights_rules.comment_tax(court, threads, window)
+    kinds = labels.get("kinds") or {}
+    considered = labels.get("threads") or 0
+    classified = labels.get("classified") or 0
+    review = int(kinds.get("review") or 0)
+    admin = int(kinds.get("admin") or 0)
+    bots = int(kinds.get("bot") or 0) + int(kinds.get("bot_request") or 0)
+    ci = int(kinds.get("ci_notice") or 0) + int(kinds.get("ci_finding") or 0)
+    no_fit = max(0, considered - classified)
+    snapshot_age = max(0, (datetime.now(timezone.utc).date() - court.snapshot.date()).days)
+
+    kpis = [
+        _k("merged but open", len(merged_open_keys), "stories", len(jira.stories)),
+        _k("closed without merge", len(closed_unmerged), "stories", len(jira.stories)),
+        _k("stories with no PR", len(no_pr), "stories", len(jira.stories)),
+        _k("missing boundaries", missing_total, "events", decomposition.get("stories")),
+        _k("label review", review, "threads", considered),
+        _k("label admin", admin, "threads", considered),
+        _k("label no-fit", no_fit, "threads", considered),
+        _k("label bot", bots, "threads", considered),
+        _k("label ci", ci, "threads", considered),
+        _k("snapshot age", snapshot_age, "d", 1),
+    ]
+    rows: list[dict] = []
+    for row in merged_open_rows[:4]:
+        rows.append({"kind": "merged_open", "key": row.get("key"),
+                     "pr": row.get("number")})
+    for key in sorted(closed_unmerged)[:4]:
+        rows.append({"kind": "closed_unmerged", "key": key})
+    for key in sorted(no_pr)[:4]:
+        rows.append({"kind": "no_pr", "key": key})
+    for boundary, count in sorted(missing.items()):
+        rows.append({"kind": "boundary", "boundary": boundary, "count": count})
+    answer = (
+        f"{_fmt(len(merged_open_keys))} Done tickets still have an open PR, "
+        f"{_fmt(len(closed_unmerged))} are Done with only unmerged PRs and "
+        f"{_fmt(len(no_pr))} stories have no PR at all; "
+        f"{_fmt(missing_total)} boundaries are missing."
+    )
+    caveats = [
+        _top((labels.get("classifier") or {}).get("note"), 300),
+        "'closed without merge' excludes Done tickets with an open PR — that is "
+        "the merged-but-open list above it",
+    ]
+    gaps = store_gaps(jira)
+    if not jira.stories:
+        gaps.insert(0, {"field": "stories", "why": "no Jira layer in this store"})
+    if not done_open.get("available") and done_open.get("unavailable_reason"):
+        gaps.insert(0, {"field": "merged_open",
+                        "why": _top(done_open.get("unavailable_reason"), 100)})
+    return _envelope(
+        tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
+        rows=rows, rows_total=(
+            len(merged_open_keys) + len(closed_unmerged) + len(no_pr)
+            + len(missing)
+        ),
+        caveats=caveats, gaps=gaps,
+    )

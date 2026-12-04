@@ -35,6 +35,10 @@ one failure this whole feature exists to prevent.
                                               member rows, at-risk, carry-over,
                                               history bars and the forecast
                                               (or its refusal, verbatim)
+    GET  /api/digest/{overview,flow,epics,epic/{key},sprint/{id},ticket/{key},
+                     people,reviews,worklog,hygiene}?days&tenant=
+                                              the tool-facing digests (prd/95):
+                                              one ≤ 4 KB envelope per question
     GET  /api/blocking?level=&days=&repo=&tenant=   wait-hours handover graph (prd/05)
     GET  /api/queues?level=&days=&repo=&tenant=     per-person WIP / throughput series
     GET  /api/delivery?days=&repo=&tenant=          triage list: blocked / oldest waiting
@@ -92,6 +96,7 @@ import sys
 import tempfile
 import threading
 import time
+from datetime import timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -186,6 +191,7 @@ from analysis import trend as trend_view  # noqa: E402  (prd/50 time series)
 from analysis import verdict as verdict_view  # noqa: E402  (prd/58 the verdict)
 from ingest import store as pstore  # noqa: E402  (read helpers + schema guard only)
 from ingest import taxonomy  # noqa: E402  (closed vocabularies, read-only)
+from server import digest as digest_view  # noqa: E402  (prd/95 tool digests)
 from server import query as query  # noqa: E402  (filters, paging, aggregation)
 from server import tenants as tenantreg  # noqa: E402  (tenant = data/<name>.duckdb)
 from server import version as build  # noqa: E402  (prd/32: tag + short SHA)
@@ -1269,6 +1275,342 @@ def sprint_surface(sprint_id: str, request: Request):
 
 
 # --------------------------------------------------------------------------- #
+# the tool-facing digests (prd/95): /api/digest/* — internal, ≤ 4 KB each
+# --------------------------------------------------------------------------- #
+# One route per question the plugin's tools ask. They are *composition*: every
+# number is read from the same cached bundle / analysis function the page for
+# that question uses, then trimmed and ranked here (``server.digest``). The
+# plugin is the only consumer for now, so this family is unversioned and may
+# change; ``/api/digest/raw`` is deliberately not part of this unit — the plugin
+# owns the raw escape hatch.
+DIGEST_DAYS = ("days",)
+
+
+def _digest_tenant(request: Request):
+    try:
+        tenant, path = _tenant_of(request)
+    except UnknownTenant as exc:
+        return None, None, _tenant_error(exc.args[0])
+    return tenant, path, None
+
+
+@app.get("/api/digest/overview")
+def digest_overview(request: Request):
+    """Q1/Q2: the one constraint, and the one lever to pull this week."""
+    unknown = _unknown_params(request, _params(DIGEST_DAYS))
+    if unknown is not None:
+        return unknown
+    try:
+        days = _num_param(request, "days", minimum=0, maximum=3650)
+    except ValueError as exc:
+        return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
+    tenant, path, error = _digest_tenant(request)
+    if error is not None:
+        return error
+    try:
+        with store_conn(path) as con:
+            bundle = _analysis_bundle(con, tenant, path)
+            verdict_payload = _verdict_payload(con, tenant, path, days, None)
+            insights = _insights_payload(
+                con, tenant, path, days, "team", None,
+                insights_rules.size_caps(None),
+            )
+            payload = digest_view.overview(
+                tenant=tenant, court=bundle.court, verdict=verdict_payload,
+                insights=insights, jira=bundle.jira(con), days=days,
+            )
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    return JSONResponse(payload, headers={"X-Tenant": tenant})
+
+
+@app.get("/api/digest/flow")
+def digest_flow(request: Request):
+    """Q3–Q6: cycle and tail, efficiency, the waiting split, the window delta."""
+    unknown = _unknown_params(request, _params(DIGEST_DAYS))
+    if unknown is not None:
+        return unknown
+    try:
+        days = _num_param(request, "days", minimum=0, maximum=3650)
+    except ValueError as exc:
+        return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
+    tenant, path, error = _digest_tenant(request)
+    if error is not None:
+        return error
+    try:
+        with store_conn(path) as con:
+            bundle = _analysis_bundle(con, tenant, path)
+            court = bundle.court
+            jira = bundle.jira(con)
+            window = insights_rules.window_for(court, _days(days), jira)
+            span = (
+                window[1] - window[0] if not days
+                else timedelta(days=float(days))
+            )
+            previous = (window[0] - span, window[0])
+            payload = digest_view.flow(
+                tenant=tenant, court=court, jira=jira, window=window,
+                previous_window=previous, days=days,
+            )
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    return JSONResponse(payload, headers={"X-Tenant": tenant})
+
+
+@app.get("/api/digest/epics")
+def digest_epics(request: Request):
+    """Q10/Q11: the portfolio ranked by open points × oldest wait."""
+    unknown = _unknown_params(request, _params(DIGEST_DAYS))
+    if unknown is not None:
+        return unknown
+    try:
+        days = _num_param(request, "days", minimum=0, maximum=3650)
+    except ValueError as exc:
+        return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
+    tenant, path, error = _digest_tenant(request)
+    if error is not None:
+        return error
+    try:
+        with store_conn(path) as con:
+            bundle = _analysis_bundle(con, tenant, path)
+            jira = bundle.jira(con)
+            payload = _epics_payload(con, tenant, path)
+            if days:
+                activity = _epic_activity(con, tenant, path)
+                window = analyse.window_from_events(bundle.court, _days(days))
+                payload = epic_window(payload, activity, window)
+            digest = digest_view.epics(
+                tenant=tenant, court=bundle.court, payload=payload, jira=jira,
+                days=days,
+            )
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    return JSONResponse(digest, headers={"X-Tenant": tenant})
+
+
+@app.get("/api/digest/epic/{key}")
+def digest_epic(key: str, request: Request):
+    """Q7–Q9/Q12: one epic's head, its stuck children and its segments."""
+    unknown = _unknown_params(request, _params())
+    if unknown is not None:
+        return unknown
+    wanted = ticket_view.normalize_key(key)
+    if not TICKET_KEY_RE.match(wanted):
+        return _bad_request(
+            f"epic key {key!r} is not shaped like PROJ-123",
+            valid=["a key such as DEL-167 (the STORY:/TICKET: prefixes are accepted too)"],
+        )
+    tenant, path, error = _digest_tenant(request)
+    if error is not None:
+        return error
+    try:
+        with store_conn(path) as con:
+            bundle = _analysis_bundle(con, tenant, path)
+            payload = _epic_payload(con, tenant, path, wanted)
+            if payload is None:
+                return JSONResponse(
+                    status_code=404,
+                    content={"ok": False, "error": f"unknown epic {wanted}",
+                             "tenant": tenant},
+                )
+            digest = digest_view.epic(
+                tenant=tenant, court=bundle.court, payload=payload,
+                jira=bundle.jira(con), key=wanted,
+            )
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    return JSONResponse(digest, headers={"X-Tenant": tenant})
+
+
+@app.get("/api/digest/sprint/{sprint_id}")
+def digest_sprint(sprint_id: str, request: Request):
+    """Q13/Q14/Q16: the sprint head, at-risk top N, carry counts and the forecast."""
+    unknown = _unknown_params(request, _params())
+    if unknown is not None:
+        return unknown
+    wanted = str(sprint_id or "").strip().lower()
+    if wanted != "active" and not wanted.isdigit():
+        return _bad_request(
+            f"sprint id {sprint_id!r} is not a number",
+            valid=["a sprint id such as 18568", "or `active` for the sprint in flight"],
+        )
+    tenant, path, error = _digest_tenant(request)
+    if error is not None:
+        return error
+    try:
+        with store_conn(path) as con:
+            bundle = _analysis_bundle(con, tenant, path)
+            payload = _sprint_payload(con, tenant, path, wanted)
+            if payload is None:
+                return JSONResponse(
+                    status_code=404,
+                    content={"ok": False, "tenant": tenant,
+                             "error": ("no sprint in flight" if wanted == "active"
+                                       else f"unknown sprint {wanted}")},
+                )
+            digest = digest_view.sprint(
+                tenant=tenant, court=bundle.court, payload=payload,
+                jira=bundle.jira(con),
+            )
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    return JSONResponse(digest, headers={"X-Tenant": tenant})
+
+
+@app.get("/api/digest/ticket/{key}")
+def digest_ticket(key: str, request: Request):
+    """Q23: one ticket's answer, segments and PRs in one ≤ 4 KB payload."""
+    unknown = _unknown_params(request, _params())
+    if unknown is not None:
+        return unknown
+    wanted = ticket_view.normalize_key(key)
+    if not TICKET_KEY_RE.match(wanted):
+        return _bad_request(
+            f"ticket key {key!r} is not shaped like PROJ-123",
+            valid=["a key such as DEL-167 (the STORY:/TICKET: prefixes are accepted too)"],
+        )
+    tenant, path, error = _digest_tenant(request)
+    if error is not None:
+        return error
+    try:
+        with store_conn(path) as con:
+            bundle = _analysis_bundle(con, tenant, path)
+            payload = _ticket_payload(con, tenant, path, wanted)
+            if payload is None:
+                return JSONResponse(
+                    status_code=404,
+                    content={"ok": False, "tenant": tenant,
+                             "error": f"unknown ticket {wanted}"},
+                )
+            digest = digest_view.ticket(
+                tenant=tenant, court=bundle.court, payload=payload,
+                jira=bundle.jira(con), key=wanted,
+            )
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    return JSONResponse(digest, headers={"X-Tenant": tenant})
+
+
+@app.get("/api/digest/people")
+def digest_people(request: Request):
+    """Q15/Q17/Q18: reviews owed, oldest/median wait, WIP and stories in flight."""
+    unknown = _unknown_params(request, _params(DIGEST_DAYS))
+    if unknown is not None:
+        return unknown
+    try:
+        days = _num_param(request, "days", minimum=0, maximum=3650)
+    except ValueError as exc:
+        return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
+    tenant, path, error = _digest_tenant(request)
+    if error is not None:
+        return error
+    try:
+        with store_conn(path) as con:
+            bundle = _analysis_bundle(con, tenant, path)
+            court = bundle.court
+            jira = bundle.jira(con)
+            delivery = _delivery_payload(con, tenant, path, days, None)
+            window = analyse.window_from_events(court, _days(days))
+            queues = analyse.queue_series(court, "person", window)
+            aging = aging_view.payload(
+                court, jira, kind="story", only="live",
+                window=aging_view.window_for(court, jira, _days(days)),
+            )
+            digest = digest_view.people(
+                tenant=tenant, court=court, delivery=delivery, queues=queues,
+                aging=aging, jira=jira, days=days,
+            )
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    return JSONResponse(digest, headers={"X-Tenant": tenant})
+
+
+@app.get("/api/digest/reviews")
+def digest_reviews(request: Request):
+    """Q19–Q21: first review, rounds, size caps and the oversize PRs' cost."""
+    unknown = _unknown_params(request, _params(DIGEST_DAYS))
+    if unknown is not None:
+        return unknown
+    try:
+        days = _num_param(request, "days", minimum=0, maximum=3650)
+    except ValueError as exc:
+        return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
+    tenant, path, error = _digest_tenant(request)
+    if error is not None:
+        return error
+    try:
+        with store_conn(path) as con:
+            bundle = _analysis_bundle(con, tenant, path)
+            court = bundle.court
+            jira = bundle.jira(con)
+            window = insights_rules.window_for(court, _days(days), jira)
+            digest = digest_view.reviews(
+                tenant=tenant, court=court, jira=jira, sizes=bundle.sizes(con),
+                window=window, days=days,
+            )
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    return JSONResponse(digest, headers={"X-Tenant": tenant})
+
+
+@app.get("/api/digest/worklog")
+def digest_worklog(request: Request):
+    """Q22: logged vs active hours, the late share and the story rows."""
+    unknown = _unknown_params(request, _params(DIGEST_DAYS))
+    if unknown is not None:
+        return unknown
+    try:
+        days = _num_param(request, "days", minimum=0, maximum=3650)
+    except ValueError as exc:
+        return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
+    tenant, path, error = _digest_tenant(request)
+    if error is not None:
+        return error
+    try:
+        with store_conn(path) as con:
+            bundle = _analysis_bundle(con, tenant, path)
+            court = bundle.court
+            jira = bundle.jira(con)
+            window = insights_rules.window_for(court, _days(days), jira)
+            digest = digest_view.worklog(
+                tenant=tenant, court=court, jira=jira, window=window, days=days,
+            )
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    return JSONResponse(digest, headers={"X-Tenant": tenant})
+
+
+@app.get("/api/digest/hygiene")
+def digest_hygiene(request: Request):
+    """Q11/Q24: merged-but-open, closed-without-merge, no-PR, boundaries, labels."""
+    unknown = _unknown_params(request, _params(DIGEST_DAYS))
+    if unknown is not None:
+        return unknown
+    try:
+        days = _num_param(request, "days", minimum=0, maximum=3650)
+    except ValueError as exc:
+        return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
+    tenant, path, error = _digest_tenant(request)
+    if error is not None:
+        return error
+    try:
+        with store_conn(path) as con:
+            bundle = _analysis_bundle(con, tenant, path)
+            court = bundle.court
+            jira = bundle.jira(con)
+            delivery = _delivery_payload(con, tenant, path, days, None)
+            window = insights_rules.window_for(court, _days(days), jira)
+            digest = digest_view.hygiene(
+                tenant=tenant, court=court, jira=jira,
+                threads=bundle.threads(con), delivery=delivery, window=window,
+                days=days,
+            )
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    return JSONResponse(digest, headers={"X-Tenant": tenant})
+
+
+# --------------------------------------------------------------------------- #
 # analysis views (prd/05): read-only projections of the same event log
 # --------------------------------------------------------------------------- #
 class _AnalysisBundle:
@@ -1624,6 +1966,39 @@ def queues(request: Request):
         return _store_error(exc)
 
 
+def _delivery_payload(con, tenant: str, path: Path, days, repo: str | None) -> dict:
+    """The triage list for one (store, calendar, window, repo).
+
+    Extracted from ``/api/delivery`` so ``/api/digest/people`` and
+    ``/api/digest/hygiene`` read the page's own rows. Raises ``ValueError`` for
+    an unknown repo (the route maps it to a 400).
+    """
+    bundle = _analysis_bundle(con, tenant, path)
+    # prd/34 §5: "ticket Done but PR open" needs the ticket layer's end
+    # state; the bundle caches it, so this costs one load per version.
+    jira = bundle.jira(con)
+    court, jira = _repo_scope(bundle.court, jira, repo)
+    window = analyse.window_from_events(court, _days(days))
+    done = jira_analysis.done_keys(jira)
+    payload = analyse.delivery_list(court, window, done_tickets=done)
+    # prd/42 M4: a first-class list of Done-in-Jira tickets with an
+    # open PR, with who owes each — the QA run had to reconstruct it.
+    payload["done_open"] = ticket_view.done_but_open(court, jira, payload)
+    # prd/42 M6: the PR drawer shows open threads instead of a dash.
+    open_threads: dict[tuple, int] = {}
+    for thread in bundle.threads(con):
+        if thread.get("closed_at") is not None:
+            continue
+        pair = (thread.get("repo"), thread.get("pr_id"))
+        open_threads[pair] = open_threads.get(pair, 0) + 1
+    for row in payload.get("rows") or ():
+        row["open_threads"] = open_threads.get((row["repo"], row["number"]), 0)
+    # prd/44 DES-5: the calendar identity travels with the hours.
+    payload["calendar_id"] = court.calendar_id
+    payload["repo"] = repo
+    return payload
+
+
 @app.get("/api/delivery")
 def delivery(request: Request):
     """Triage list: open PRs, what they wait on, and for how long.
@@ -1647,33 +2022,11 @@ def delivery(request: Request):
         return _tenant_error(exc.args[0])
     try:
         with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
             try:
-                repo = _repo_param(request, bundle.court)
+                repo = _repo_param(request, _analysis_bundle(con, tenant, path).court)
             except ValueError as exc:
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["delivery"])))
-            # prd/34 §5: "ticket Done but PR open" needs the ticket layer's end
-            # state; the bundle caches it, so this costs one load per version.
-            jira = bundle.jira(con)
-            court, jira = _repo_scope(bundle.court, jira, repo)
-            window = analyse.window_from_events(court, _days(days))
-            done = jira_analysis.done_keys(jira)
-            payload = analyse.delivery_list(court, window, done_tickets=done)
-            # prd/42 M4: a first-class list of Done-in-Jira tickets with an
-            # open PR, with who owes each — the QA run had to reconstruct it.
-            payload["done_open"] = ticket_view.done_but_open(court, jira, payload)
-            # prd/42 M6: the PR drawer shows open threads instead of a dash.
-            open_threads: dict[tuple, int] = {}
-            for thread in bundle.threads(con):
-                if thread.get("closed_at") is not None:
-                    continue
-                pair = (thread.get("repo"), thread.get("pr_id"))
-                open_threads[pair] = open_threads.get(pair, 0) + 1
-            for row in payload.get("rows") or ():
-                row["open_threads"] = open_threads.get((row["repo"], row["number"]), 0)
-            # prd/44 DES-5: the calendar identity travels with the hours.
-            payload["calendar_id"] = court.calendar_id
-            payload["repo"] = repo
+            payload = _delivery_payload(con, tenant, path, days, repo)
             return payload
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -1951,6 +2304,52 @@ def _compute_advice(con, tenant: str, path: Path, court, jira, window, repo: str
     return report, True
 
 
+def _insights_payload(con, tenant: str, path: Path, days, level: str,
+                      repo: str | None, caps: dict) -> dict:
+    """The rules payload for one (store, calendar, window, level, repo, caps).
+
+    Extracted from ``/api/insights`` so ``/api/digest/overview`` and
+    ``/api/digest/reviews`` read the page's own ranked list. Raises
+    ``ValueError`` for an unknown repo (the route maps it to a 400).
+    """
+    bundle = _analysis_bundle(con, tenant, path)
+    # prd/21: the ticket layer is loaded before the window, because a
+    # Jira-only store's earliest item is a story, not a PR.
+    jira = bundle.jira(con)
+    # prd/49: a repo-scoped rule recomputes against that repo's cohort —
+    # both the PR side and the stories joined to its PRs.
+    court, jira = _repo_scope(bundle.court, jira, repo)
+    window = insights_rules.window_for(court, _days(days), jira)
+    threads = bundle.threads(con)
+    bots = bundle.bots(con)
+    sizes = bundle.sizes(con)
+    cross_check = _advice_payload(con, tenant, path, court, jira, window, repo)
+    payload = insights_rules.insights(
+        court, threads, window, level=level, bots=bots, sizes=sizes,
+        jira=jira, caps=caps,
+        policy_lab=cross_check,
+        # prd/62: the lab-implied step yield (warning dot only); the
+        # measured %C&A never comes from the model.
+        implied=(cross_check or {}).get("implied_yield"),
+        # prd/59: the rules quote the same self-calibrated thresholds
+        # the Aging tab shows, from one cached computation.
+        aging=_aging_thresholds(
+            tenant, path, court, jira, window, repo,
+            aging_view.thresholds_mode(),
+        ),
+    )
+    payload["tenant"] = tenant
+    payload["calendar_id"] = court.calendar_id
+    payload["repo"] = repo
+    # prd/53 §2: the pseudonym legend rides with the rules too, so "who is the
+    # sentinel" is answerable next to the worklog card without visiting Queue.
+    # prd/67 W-02: the same window as the rules, so the chips match the cards.
+    payload["legend"] = analyse.person_legend(
+        court, jira.stories if jira else None, window=window,
+    )
+    return payload
+
+
 @app.get("/api/insights")
 def insights(request: Request):
     """Ranked "change this" rules with evidence and severity (prd/17).
@@ -2006,49 +2405,13 @@ def insights(request: Request):
         return _tenant_error(exc.args[0])
     try:
         with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
             try:
-                repo = _repo_param(request, bundle.court)
+                repo = _repo_param(request, _analysis_bundle(con, tenant, path).court)
             except ValueError as exc:
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["insights"])))
-            # prd/21: the ticket layer is loaded before the window, because a
-            # Jira-only store's earliest item is a story, not a PR.
-            jira = bundle.jira(con)
-            # prd/49: a repo-scoped rule recomputes against that repo's cohort —
-            # both the PR side and the stories joined to its PRs.
-            court, jira = _repo_scope(bundle.court, jira, repo)
-            window = insights_rules.window_for(court, _days(days), jira)
-            threads = bundle.threads(con)
-            bots = bundle.bots(con)
-            sizes = bundle.sizes(con)
-            cross_check = _advice_payload(
-                con, tenant, path, court, jira, window, repo,
-            )
-            payload = insights_rules.insights(
-                court, threads, window, level=level, bots=bots, sizes=sizes,
-                jira=jira, caps=caps,
-                policy_lab=cross_check,
-                # prd/62: the lab-implied step yield (warning dot only); the
-                # measured %C&A never comes from the model.
-                implied=(cross_check or {}).get("implied_yield"),
-                # prd/59: the rules quote the same self-calibrated thresholds
-                # the Aging tab shows, from one cached computation.
-                aging=_aging_thresholds(
-                    tenant, path, court, jira, window, repo,
-                    aging_view.thresholds_mode(),
-                ),
-            )
+            payload = _insights_payload(con, tenant, path, days, level, repo, caps)
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
-    payload["tenant"] = tenant
-    payload["calendar_id"] = court.calendar_id
-    payload["repo"] = repo
-    # prd/53 §2: the pseudonym legend rides with the rules too, so "who is the
-    # sentinel" is answerable next to the worklog card without visiting Queue.
-    # prd/67 W-02: the same window as the rules, so the chips match the cards.
-    payload["legend"] = analyse.person_legend(
-        court, jira.stories if jira else None, window=window,
-    )
     return payload
 
 
@@ -2087,6 +2450,61 @@ def _attach_rule_samples(payload: dict, suggestions) -> dict:
     return payload
 
 
+def _verdict_payload(con, tenant: str, path: Path, days, repo: str | None) -> dict:
+    """The verdict for one (store, calendar, window, repo), cached.
+
+    Extracted from the route so ``/api/digest/overview`` reads **literally the
+    same object** the page sends — the agreement prd/95 §"Acceptance" 3 asks
+    for. Raises ``ValueError`` for an unknown repo; the route turns that into a
+    400, the digest route does the same.
+    """
+    bundle = _analysis_bundle(con, tenant, path)
+    jira = bundle.jira(con)
+    court, jira = _repo_scope(bundle.court, jira, repo)
+    # The same window /api/insights uses, so the advice cache entry (and the
+    # lab note on each rung) is literally the same object.
+    window = insights_rules.window_for(court, _days(days), jira)
+    key = (
+        tenant, str(path), _file_stamp(path), _calendar_key(tenant),
+        days, repo or "", pstore.iso(window[1]),
+    )
+    with _verdict_lock:
+        hit = _verdict_cache.get(key)
+    if hit is not None:
+        return hit
+    cross_check = _advice_payload(con, tenant, path, court, jira, window, repo)
+    # The ladder needs the *ranked* suggestions (titles, impact hours),
+    # exactly the list Rules shows. No new metric is computed here.
+    insights = insights_rules.insights(
+        court, bundle.threads(con), window, level="team",
+        bots=bundle.bots(con), sizes=bundle.sizes(con), jira=jira,
+        policy_lab=cross_check,
+        implied=(cross_check or {}).get("implied_yield"),
+        aging=_aging_thresholds(
+            tenant, path, court, jira, window, repo,
+            aging_view.thresholds_mode(),
+        ),
+    )
+    payload = verdict_view.verdict(
+        court, jira, window, insights.get("suggestions") or (),
+        cross_check,
+    )
+    # UI-7: every rung rule whose headline is a percentage carries the
+    # cohort that produced it.
+    _attach_rule_samples(payload, insights.get("suggestions") or ())
+    payload.update({
+        "tenant": tenant,
+        "repo": repo,
+        "assumption": court.assumption,
+        **court.calendar_warning(),
+    })
+    with _verdict_lock:
+        if len(_verdict_cache) >= VERDICT_CACHE_SIZE:
+            _verdict_cache.clear()
+        _verdict_cache[key] = payload
+    return payload
+
+
 @app.get("/api/verdict")
 def verdict(request: Request):
     """The one current constraint, its holders, and the exploit → elevate ladder.
@@ -2116,60 +2534,15 @@ def verdict(request: Request):
         return _tenant_error(exc.args[0])
     try:
         with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
             try:
-                repo = _repo_param(request, bundle.court)
+                repo = _repo_param(request, _analysis_bundle(con, tenant, path).court)
             except ValueError as exc:
                 return _bad_request(
                     str(exc), valid=list(_params(ANALYSIS_PARAMS["verdict"])),
                 )
-            jira = bundle.jira(con)
-            court, jira = _repo_scope(bundle.court, jira, repo)
-            # The same window /api/insights uses, so the advice cache entry (and
-            # the lab note on each rung) is literally the same object.
-            window = insights_rules.window_for(court, _days(days), jira)
-            key = (
-                tenant, str(path), _file_stamp(path), _calendar_key(tenant),
-                days, repo or "", pstore.iso(window[1]),
-            )
-            with _verdict_lock:
-                hit = _verdict_cache.get(key)
-            if hit is not None:
-                return JSONResponse(hit, headers={"X-Tenant": tenant})
-            cross_check = _advice_payload(
-                con, tenant, path, court, jira, window, repo,
-            )
-            # The ladder needs the *ranked* suggestions (titles, impact hours),
-            # exactly the list Rules shows. No new metric is computed here.
-            insights = insights_rules.insights(
-                court, bundle.threads(con), window, level="team",
-                bots=bundle.bots(con), sizes=bundle.sizes(con), jira=jira,
-                policy_lab=cross_check,
-                implied=(cross_check or {}).get("implied_yield"),
-                aging=_aging_thresholds(
-                    tenant, path, court, jira, window, repo,
-                    aging_view.thresholds_mode(),
-                ),
-            )
-            payload = verdict_view.verdict(
-                court, jira, window, insights.get("suggestions") or (),
-                cross_check,
-            )
-            # UI-7: every rung rule whose headline is a percentage carries the
-            # cohort that produced it.
-            _attach_rule_samples(payload, insights.get("suggestions") or ())
+            payload = _verdict_payload(con, tenant, path, days, repo)
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
-    payload.update({
-        "tenant": tenant,
-        "repo": repo,
-        "assumption": court.assumption,
-        **court.calendar_warning(),
-    })
-    with _verdict_lock:
-        if len(_verdict_cache) >= VERDICT_CACHE_SIZE:
-            _verdict_cache.clear()
-        _verdict_cache[key] = payload
     return JSONResponse(payload, headers={"X-Tenant": tenant})
 
 
