@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1786** (1,764 passed, 22 skipped, 466 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) green.
+Tests: **1786** (1,764 passed, 22 skipped, 466 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **25** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,31 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.42.0 — `tools.megaspeed.*`: the tool namespace ships
+
+- **An OpenCode V2 plugin** (`deploy/opencode-plugin`): `Plugin.define` → `ctx.tool.transform`,
+  one namespace and eleven tools over `/api/digest/*` — overview, flow, epics, epic,
+  sprint, ticket, people, reviews, worklog, hygiene, raw. Closed JSON-Schema inputs,
+  `codemode: true`, no free text beyond a key/window/path. The promise API of
+  `@opencode/plugin@2.4.4` is what the V2 docs describe; the repo's earlier plugin
+  package (1.3.15) was the V1 shape, so this is a versioned dependency of the plugin
+  directory, installed there (`bun install`), not of the app.
+- **Verified against the real loader, not only the docs.** OpenCode 2.4.3 logs
+  `loading plugin … megaspeed` with no error; the plugin is activated in
+  `~/.config/opencode/opencode.json` (backup `…bak-plugins-20261204-035813`), and this
+  session's own Code Mode now lists `tools.megaspeed.*` and calls them.
+- **The 24-question benchmark passes:** 24/24 answered, 0 failures, 0 over budget,
+  largest **2,421 B** of 4,096 (`hygiene`). `raw` refuses `/api/eval`, writes and
+  foreign origins without a request, and a body over 64 KB is refused before it enters
+  context; a non-200, a timeout and a stopped server are `{ok:false, error, hint}`,
+  never a thrown turn.
+- **Titles at the edge.** `titles_csv` is read from disk at setup and re-read on mtime,
+  every attached title labelled `title_source: "user-file"`; the store still holds no
+  title and the server never sees one. A missing file is a named `gaps` entry.
+- **25 plugin node tests** against a stub HTTP server (envelope, tenant, budget,
+  tail-row trimming, titles, raw allowlist and caps, failures) plus the live bench.
+  The app suites are unchanged: 957 node, 1,764 pytest / 466 subtests, 99 scrape.
 
 ## v0.41.1 — the digest's count agrees with its noun
 

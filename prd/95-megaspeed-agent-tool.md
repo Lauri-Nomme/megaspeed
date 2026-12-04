@@ -1,8 +1,9 @@
 # 95 — megaspeed as a tool namespace: the catalogue, benchmarked against questions
 
-Status: **approved 2026-12-04; API and titles export shipped in v0.41.0**
-(ten digest routes measured at 1.4–2.5 KB against the 4 KB budget; the plugin
-namespace itself is phase 2, not built). Decision: an
+Status: **shipped 2026-12-04 (v0.41.0 API + titles export, v0.42.0 plugin).**
+Ten digest routes measured at 1.4–2.5 KB against the 4 KB budget; the plugin
+namespace registers eleven tools verified through the real OpenCode 2.4.3 loader
+and the 24-question bench (24/24, largest 2,421 B). Decision: an
 **OpenCode V2 plugin** namespace (`tools.megaspeed.*`), not an MCP server and not
 a skill. `/api/digest/*` stays **internal**; `raw` is **kept** (64 KB, GET
 allowlist); titles come from a **user-supplied `titles_csv`** that the web UI can
@@ -273,6 +274,20 @@ row per cached title. No request, no server involvement.
   and the header pinned by node tests; no request on click (harness-verified).
 - Every digest carries `gaps` for `titles`, `target_end`, `links`, `assignee`
   (and `forecast` where the model refuses) on the current store.
+
+### Shipped in v0.42.0 — the plugin
+
+- `deploy/opencode-plugin`: `@opencode/plugin@2.4.4` promise API, `Plugin.define`
+  → `ctx.tool.transform`, `editor.namespace({name: 'megaspeed'})`, eleven tools,
+  `codemode: true`, closed JSON-Schema inputs.
+- Activation: one `plugins` entry in `~/.config/opencode/opencode.json`; the real
+  loader logs `loading plugin … megaspeed` with no error and the tools appear in
+  `search()` / `tools.megaspeed.*`.
+- `bench.mjs` (the 24 questions): 24/24 answered, largest 2,421 B, 0 over budget;
+  `raw` refuses writes/eval/screenshot/simulate and caps at 64 KB; failures are
+  `{ok:false, error, hint}` rather than exceptions.
+- Titles: `titles_csv` read from disk, mtime re-read, `title_source: "user-file"`,
+  missing file reported in `gaps`; the store stays title-free.
 
 ### Open
 
