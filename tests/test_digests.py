@@ -78,10 +78,11 @@ class Fixture:
             attributes={"actor_kind": kind},
         )
 
-    def epic(self, key: str = EPIC, created: datetime = T0) -> None:
+    def epic(self, key: str = EPIC, created: datetime = T0,
+             state: str = "open") -> None:
         self._object(
             "EPIC", f"EPIC:{key}", ticket_keys=[key], actor="AaAa",
-            state="open", created_at=created,
+            state=state, created_at=created,
             attributes={"summary_class": "feature"},
         )
 
@@ -211,6 +212,17 @@ class Fixture:
         self._story_object(key, created, None)
         self.event(key, "created", created, "AaAa")
 
+    def in_progress_story(self, key: str, created: datetime,
+                          number: int | None = None) -> None:
+        """A live story with an open PR the author still holds (a fresh push)."""
+        number = number or 100 + self._count
+        self._story_object(key, created, None, points=2)
+        self._pr_object(number, created + 1 * HOUR, state="open", closed=None,
+                        tickets=(key,))
+        self.event(key, "created", created, "AaAa")
+        self.event(number, "pr_opened", created + 1 * HOUR, "AaAa")
+        self.event(number, "pr_pushed", created + 4 * HOUR, "AaAa")
+
     def thread(self, object_id: str, number: int, created: datetime,
                kind: str, comment_type: str | None = None,
                outcome: str | None = None) -> None:
@@ -263,6 +275,11 @@ def fixture() -> Fixture:
     """
     fx = Fixture()
     fx.epic()
+    # B3: the page's states include done/wont_do/duplicate; only open epics
+    # belong in the ranked portfolio.
+    fx.epic("DEMO-101", state="done")
+    fx.epic("DEMO-102", state="wont_do")
+    fx.epic("DEMO-103", state="duplicate")
     fx.sprint(SPRINT_CLOSED, T0, T0 + 14 * DAY, state="closed")
     fx.sprint(SPRINT_ACTIVE, AS_OF - 6 * DAY, AS_OF + 8 * DAY, state="active")
 
@@ -280,15 +297,32 @@ def fixture() -> Fixture:
             number=200 + index, points=3 + index,
             sprint_id=SPRINT_ACTIVE if index < 3 else None,
         )
+    # enough completed work in the window for the verdict's statistical minimum
+    # (20 completed stories), so overview's constraint path is exercised too
+    for index in range(14):
+        fx.story(
+            f"DEMO-{700 + index}", AS_OF - 26 * DAY + index * DAY,
+            number=700 + index, points=2,
+        )
     # Q24's three lists
     fx.unmerged_story("DEMO-400", AS_OF - 15 * DAY, done_at=AS_OF - 8 * DAY,
                       number=400)
     fx.declined_story("DEMO-401", AS_OF - 14 * DAY, done_at=AS_OF - 7 * DAY,
                       number=401)
     fx.no_pr_story("DEMO-402", AS_OF - 12 * DAY)
+    # a live in-progress story whose owner is the ball holder, so "people
+    # active" (owner or reviewer) is a different population from "people who
+    # owe reviews" (M4)
+    fx.in_progress_story("DEMO-503", AS_OF - 3 * DAY, number=503)
+    # a live review wait long enough for the verdict's removable-hours floor
+    fx.story("DEMO-504", AS_OF - 6 * DAY, done=False, number=504,
+             approved=False, reviewed=False)
     # a live story in the active sprint, waiting on a reviewer (people/sprint)
     fx.story("DEMO-500", AS_OF - 4 * DAY, done=False, number=500,
              sprint_id=SPRINT_ACTIVE, approved=False, reviewed=False)
+    # M5: an open PR with no pending reviewer, and the longest wait in the store
+    fx._pr_object(901, AS_OF - 20 * DAY, state="open", closed=None, tickets=())
+    fx.event(901, "pr_opened", AS_OF - 20 * DAY, "AaAa")
     # a worklog that was filled in a week late, on a delivered story
     fx.worklog("DEMO-20", AS_OF - 10 * DAY, seconds=3 * 3600,
                delay_days=9.0, bucket="late")
@@ -492,13 +526,14 @@ class DigestApiTests(unittest.TestCase):
         insights = get("/api/insights", tenant="demo", days=28).json()
         kpis = {kpi["label"]: kpi for kpi in digest["kpis"]}
         constraint = verdict["constraint"]
-        self.assertEqual(kpis["constraint removable"]["value"],
-                         constraint["removable_hours"])
-        self.assertEqual(kpis["constraint removable"]["n"],
-                         constraint["n_completed"])
+        # m3: live and tail are paired with their own populations; the combined
+        # "removable" number is never measured over the completed-story count.
         self.assertEqual(kpis["constraint live"]["value"],
                          constraint["removable_now_hours"])
         self.assertEqual(kpis["constraint live"]["n"], constraint["open_n"])
+        self.assertEqual(kpis["constraint tail"]["value"],
+                         constraint["tail_hours"])
+        self.assertEqual(kpis["constraint tail"]["n"], constraint["n_completed"])
         cycle = insights["metrics"]["cycle_time"]
         self.assertEqual(kpis["cycle median"]["value"], cycle["median_hours"])
         self.assertEqual(kpis["cycle median"]["n"], cycle["n"])
@@ -541,6 +576,7 @@ class DigestApiTests(unittest.TestCase):
             self.assertEqual(kpi["value"], totals[key])
         # the stuck count is the page's open children past their own median
         stuck = 0
+        stuck_keys = set()
         medians = page["segment_medians"]
         for child in page["stories"]:
             if not child["censored"]:
@@ -550,8 +586,12 @@ class DigestApiTests(unittest.TestCase):
             if (median is not None and current.get("hours") is not None
                     and current["hours"] >= median):
                 stuck += 1
+                stuck_keys.add(child["key"])
         self.assertEqual(kpis["stuck stories"]["value"], stuck)
-        self.assertEqual(len(digest["rows"]), min(6, page["epic"]["open_stories"]))
+        # M3: the rows are the stuck population, not every open child.
+        self.assertEqual(len(digest["rows"]), min(6, stuck))
+        self.assertEqual(digest["rows_total"], stuck)
+        self.assertTrue({row["key"] for row in digest["rows"]} <= stuck_keys)
 
     def test_sprint_agrees_with_the_sprint_page(self):
         digest = get(f"/api/digest/sprint/{SPRINT_ACTIVE}", tenant="demo").json()
@@ -675,23 +715,263 @@ class DigestApiTests(unittest.TestCase):
         self.assertLessEqual(get("/api/digest/flow", tenant="demo", days=1).size(),
                              4096)
 
+    def test_flow_without_a_current_cycle_has_no_delta(self):
+        # B1: the current window has no merged PRs at all; a previous-window
+        # delta would be `null - previous`, i.e. an invented number.
+        body = get("/api/digest/flow", tenant="demo", days=2).json()
+        kpis = {kpi["label"]: kpi for kpi in body["kpis"]}
+        self.assertEqual(kpis["cycle median"]["value"], None)
+        self.assertEqual(kpis["cycle median"]["n"], 0)
+        self.assertNotIn("Δ cycle median", kpis)
+        self.assertNotIn("Δ cycle p85", kpis)
+        gaps = {gap["field"]: gap["why"] for gap in body["gaps"]}
+        self.assertIn("flow.delta", gaps)
+        # the reason names both populations, not only the previous one
+        self.assertIn("current window has 0 merged PRs", gaps["flow.delta"])
+        self.assertIn("previous window has", gaps["flow.delta"])
+        self.assertIn("minimum", gaps["flow.delta"])
+
+    def test_flow_answer_names_the_delta_and_its_efficiency(self):
+        # M15: Q4/Q6 must be answerable from the sentence, not only the kpis.
+        # The fixture's PR intervals price to 0 business hours, so pin the page
+        # function's paired populations here (the digest only composes them).
+        with mock.patch.object(
+            digest_view.insights_rules, "flow_efficiency",
+            side_effect=lambda court, window: {
+                "aggregate_efficiency": 0.50 if window[1] == AS_OF else 0.40,
+                "n": 6,
+            },
+        ):
+            body = get("/api/digest/flow", tenant="demo", days=28).json()
+        kpis = {kpi["label"]: kpi for kpi in body["kpis"]}
+        self.assertIn("Δ cycle median", kpis)
+        self.assertIn("Δ cycle p85", kpis)
+        self.assertEqual(kpis["Δ flow efficiency"]["value"], 10.0)
+        self.assertEqual(kpis["Δ flow efficiency"]["n"], 6)
+        self.assertIn("previous window", body["answer"])
+        self.assertIn("moved", body["answer"])
+
+    def test_open_ticket_is_elapsed_not_a_completed_cycle(self):
+        # B2: the story is right-censored; "took N h from created to done" is
+        # a lie even though cycle_hours is non-null.
+        body = get("/api/digest/ticket/DEMO-500", tenant="demo").json()
+        page = get("/api/ticket/DEMO-500", tenant="demo").json()
+        self.assertTrue(page["story"]["censored"], page["story"])
+        kpis = {kpi["label"]: kpi for kpi in body["kpis"]}
+        self.assertIn("open for", kpis)
+        self.assertNotIn("cycle", kpis)
+        self.assertIn("open for", body["answer"])
+        self.assertIn("so far", body["answer"])
+        self.assertIn("No completed cycle yet", body["answer"])
+        self.assertNotIn("from created to done", body["answer"])
+        self.assertTrue(any("still open" in caveat for caveat in body["caveats"]))
+
+    def test_closed_ticket_keeps_the_completed_cycle_wording(self):
+        body = get("/api/digest/ticket/DEMO-20", tenant="demo").json()
+        page = get("/api/ticket/DEMO-20", tenant="demo").json()
+        self.assertFalse(page["story"]["censored"], page["story"])
+        kpis = {kpi["label"]: kpi for kpi in body["kpis"]}
+        self.assertIn("cycle", kpis)
+        self.assertNotIn("open for", kpis)
+        self.assertIn("from created to done", body["answer"])
+        self.assertNotIn("so far", body["answer"])
+
+    def test_open_ticket_with_no_measured_segment_still_says_open(self):
+        # B2 also covers a censored ticket whose segments are unmeasurable: the
+        # sentence must still say it is open and give the elapsed hours.
+        class _Court:
+            snapshot = AS_OF
+            hours_mode = "business"
+
+        class _Jira:
+            stories = ()
+            epic_objects: dict = {}
+
+        payload = {
+            "story": {"censored": True, "cycle_hours": 12.0},
+            "segments": {"cycle_hours": 12.0, "rows": [], "measured": 0},
+            "pr_count": 0,
+            "open_prs": [],
+            "answer": "Still open in Jira (right-censored).",
+        }
+        body = digest_view.ticket(
+            tenant="demo", court=_Court(), payload=payload, jira=_Jira(),
+            key="DEMO-505",
+        )
+        self.assertIn("open for 12 h so far", body["answer"])
+        self.assertIn("cannot decompose", body["answer"])
+        self.assertIn("No completed cycle yet", body["answer"])
+        self.assertNotIn("from created to done", body["answer"])
+
+    def test_epics_counts_states_and_ranks_only_open(self):
+        # B3: /api/epics states are open/done/wont_do/duplicate, never "closed".
+        body = get("/api/digest/epics", tenant="demo").json()
+        page = get("/api/epics", tenant="demo").json()
+        kpis = {kpi["label"]: kpi for kpi in body["kpis"]}
+        states: dict[str, int] = {}
+        for row in page["rows"]:
+            states[str(row.get("state"))] = states.get(str(row.get("state")), 0) + 1
+        self.assertEqual(kpis["epics"]["value"], page["count"])
+        self.assertEqual(kpis["open epics"]["value"], states.get("open", 0))
+        self.assertEqual(kpis["done epics"]["value"], states.get("done", 0))
+        self.assertEqual(kpis["won't-do epics"]["value"], states.get("wont_do", 0))
+        self.assertEqual(kpis["duplicate epics"]["value"],
+                         states.get("duplicate", 0))
+        self.assertEqual(
+            kpis["open epics"]["value"] + kpis["done epics"]["value"]
+            + kpis["won't-do epics"]["value"] + kpis["duplicate epics"]["value"],
+            kpis["epics"]["value"],
+        )
+        # only open epics are ranked, and rows_total is that population
+        self.assertEqual({row["state"] for row in body["rows"]}, {"open"})
+        self.assertEqual(body["rows_total"], states.get("open", 0))
+        self.assertNotIn("DEMO-101", {row["key"] for row in body["rows"]})
+        self.assertIn("open", body["answer"])
+
+    def test_epics_empty_window_names_the_store_population(self):
+        # m1: an empty window is not an empty store.
+        body = get("/api/digest/epics", tenant="demo", days=1).json()
+        page = get("/api/epics", tenant="demo", days=1).json()
+        self.assertEqual(page["count"], 0)
+        self.assertEqual(body["rows"], [])
+        kpis = {kpi["label"]: kpi for kpi in body["kpis"]}
+        self.assertEqual(kpis["epics in store"]["value"], page["total"])
+        self.assertIn("No epic changed in this window", body["answer"])
+        self.assertNotIn("no EPIC objects", body["answer"])
+
+    def test_overview_refuses_a_verdict_below_the_minimum(self):
+        # M1: days=2 is under the verdict's statistical minimum; the answer may
+        # not present a removable-hours pool as a verdict.
+        body = get("/api/digest/overview", tenant="demo", days=2).json()
+        page = get("/api/verdict", tenant="demo", days=2).json()
+        self.assertFalse(page["available"])
+        kpis = {kpi["label"]: kpi for kpi in body["kpis"]}
+        self.assertNotIn("constraint live", kpis)
+        self.assertNotIn("constraint tail", kpis)
+        self.assertIn("No verdict is available", body["answer"])
+        self.assertIn("completed stories", body["answer"])
+        self.assertIn("no verdict", " ".join(body["caveats"]))
+        self.assertIn("constraint", {gap["field"] for gap in body["gaps"]})
+
+    def test_people_separates_debtors_from_active_and_reports_unassigned(self):
+        body = get("/api/digest/people", tenant="demo", days=28).json()
+        delivery = get("/api/delivery", tenant="demo", days=28).json()
+        kpis = {kpi["label"]: kpi for kpi in body["kpis"]}
+        bots = set(delivery.get("bots_excluded") or ())
+        debtors = {
+            person for row in delivery["rows"]
+            for person in (row.get("waiting_on") or ())
+            if person and person not in bots
+        }
+        self.assertEqual(kpis["people owing reviews"]["value"], len(debtors))
+        # M4: active people and people who owe are different populations.
+        self.assertNotEqual(kpis["people active"]["value"], len(debtors))
+        self.assertIn("mean concurrent WIP", body["answer"])
+        self.assertNotIn("open PRs", body["answer"])
+        # M5: the unassigned wait is its own kpi and exceeds the assigned max.
+        unassigned = [
+            float(row["waiting_hours"]) for row in delivery["rows"]
+            if not (row.get("waiting_on") or ())
+            and row.get("waiting_hours") is not None
+        ]
+        self.assertTrue(unassigned)
+        self.assertEqual(kpis["unassigned wait"]["value"],
+                         round(max(unassigned), 2))
+        self.assertGreater(kpis["unassigned wait"]["value"],
+                           kpis["oldest wait"]["value"])
+        self.assertIn("no pending reviewer", body["answer"])
+
+    def test_hygiene_is_store_wide_and_days_invariant(self):
+        # M6: consistency checks are store-wide, not windowed.
+        one = get("/api/digest/hygiene", tenant="demo", days=1)
+        wide = get("/api/digest/hygiene", tenant="demo", days=3650)
+        self.assertEqual(one.body, wide.body)
+        body = one.json()
+        self.assertEqual(body["window"], {"days": None, "label": "store"})
+        self.assertIn("store-wide", body["answer"])
+
+    def test_reviews_reports_the_rounds_shape(self):
+        # M11: Q19 needs p90/target/over-target, not only a median.
+        body = get("/api/digest/reviews", tenant="demo", days=28).json()
+        page = get("/api/insights", tenant="demo", days=28).json()
+        rounds = page["metrics"]["rework_loops"]
+        kpis = {kpi["label"]: kpi for kpi in body["kpis"]}
+        self.assertEqual(kpis["rounds p90"]["value"], rounds["p90_rounds"])
+        self.assertEqual(kpis["rounds target"]["value"], rounds["target_rounds"])
+        self.assertEqual(kpis["PRs over round target"]["value"],
+                         rounds["prs_over_target"])
+        self.assertIn("review rounds", body["answer"])
+        self.assertIn("target", body["answer"])
+
+    def test_sprint_names_its_identity_and_in_sprint_population(self):
+        # M12/m2: the id/no and the 41-story denominator travel with the answer.
+        body = get(f"/api/digest/sprint/{SPRINT_ACTIVE}", tenant="demo").json()
+        page = get(f"/api/sprint/{SPRINT_ACTIVE}", tenant="demo").json()
+        band = page["sprint"]
+        kpis = {kpi["label"]: kpi for kpi in body["kpis"]}
+        self.assertEqual(kpis["sprint no"]["value"], band["sprint_no"])
+        self.assertEqual(kpis["sprint id"]["value"], band["sprint_id"])
+        self.assertEqual(kpis["in sprint"]["value"], band["story_count"])
+        self.assertIn(f"Sprint S{band['sprint_no']}", body["answer"])
+        self.assertIn("in-sprint stories", body["answer"])
+        self.assertIn("adopted", body["answer"])
+
+    def test_every_answer_states_its_window(self):
+        # M2: a five-year total must never read as "this week".
+        pattern = re.compile(
+            r"Window: (all time|store-wide|the last [\d.]+ days?)\.$"
+        )
+        for path, query in ROUTES:
+            with self.subTest(path=path):
+                body = get(path, tenant="demo", **query).json()
+                self.assertRegex(body["answer"], pattern)
+        # with no days the window is all time, not the default 28-day page view
+        body = get("/api/digest/overview", tenant="demo").json()
+        self.assertIn("Window: all time.", body["answer"])
+
+    def test_window_label_zero_is_not_one_day(self):
+        # n1: days=0 was labelled "1 day"; the envelope must not inflate it.
+        self.assertNotEqual(digest_view.window_label(0), "1 day")
+        self.assertEqual(digest_view.window_label(0), "0 days")
+        body = get("/api/digest/flow", tenant="demo", days=0).json()
+        self.assertEqual(body["window"]["label"], "0 days")
+        self.assertIn("Window: the last 0 days.", body["answer"])
+
+    def test_verdict_note_singular_typo_is_fixed(self):
+        # n2: the analysis note says "storiey" for a single story.
+        note = digest_view._verdict_note(
+            {"note": "no verdict: the window has 1 completed storiey (needs 20)"}
+        )
+        self.assertIn("completed story", note)
+        self.assertNotIn("storiey", note)
+
     def test_hygiene_composes_all_four_lists_and_the_labels(self):
         body = get("/api/digest/hygiene", tenant="demo", days=1882).json()
         kpis = {kpi["label"]: kpi for kpi in body["kpis"]}
         self.assertEqual(kpis["merged but open"]["value"], 1)
         self.assertEqual(kpis["closed without merge"]["value"], 1)
+        # DEMO-402 has no PR; DEMO-503 is live but has an open PR
         self.assertEqual(kpis["stories with no PR"]["value"], 1)
         self.assertEqual(kpis["label review"]["value"], 2)
         self.assertEqual(kpis["label admin"]["value"], 1)
         self.assertEqual(kpis["label bot"]["value"], 1)
         self.assertEqual(kpis["label ci"]["value"], 1)
-        self.assertEqual(kpis["label no-fit"]["value"], 4)
+        # M7: "unclassified" is the complement of classified, not a label kind;
+        # the displayed label kinds partition the considered threads.
+        self.assertEqual(kpis["unclassified threads"]["value"],
+                         kpis["considered threads"]["value"]
+                         - kpis["classified threads"]["value"])
+        labels = [kpi["value"] for label, kpi in kpis.items()
+                  if label.startswith("label ")]
+        self.assertEqual(sum(labels), kpis["considered threads"]["value"])
         self.assertGreaterEqual(kpis["missing boundaries"]["value"], 0)
         self.assertIn("snapshot age", kpis)
         kinds = {row.get("kind") for row in body["rows"]}
         self.assertIn("merged_open", kinds)
         self.assertIn("closed_unmerged", kinds)
         self.assertIn("no_pr", kinds)
+        # M8: rows_total is the number of rows shown, not four populations summed.
+        self.assertEqual(body["rows_total"], len(body["rows"]))
 
     def test_unknown_entities_are_404_and_unknown_params_are_400(self):
         self.assertEqual(get("/api/digest/epic/DEMO-99999", tenant="demo").status, 404)
