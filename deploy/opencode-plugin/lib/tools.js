@@ -60,14 +60,27 @@ const daysSchema = {
   type: 'integer',
   minimum: 1,
   maximum: 3650,
-  description: 'Window in days. Omit for the server default; a bigger window includes older items.',
+  description: 'Window in days. Omit for this tool’s default (flow defaults to the last 28 days so '
+    + 'a previous window exists for its delta; the other day tools default to all time). A bigger '
+    + 'window includes older items.',
 };
 
-const keySchema = {
-  type: 'string',
-  pattern: '^[A-Za-z][A-Za-z0-9_]*-[0-9]+$',
-  description: 'A ticket or epic key, e.g. DEMO-12345.',
-};
+/**
+ * The two entity tools take the same key shape but not the same kind of object.
+ * The server rejects a cross-kind key, so the description has to carry the
+ * distinction: a model cannot discover it from the schema alone (QA round 2, M-2).
+ */
+const KEY_PATTERN = '^[A-Za-z][A-Za-z0-9_]*-[0-9]+$';
+function keySchema(description) {
+  return { type: 'string', pattern: KEY_PATTERN, description };
+}
+
+const epicKeySchema = keySchema(
+  'An **epic** key (e.g. DEMO-12345). A story key is rejected — use `ticket`.',
+);
+const ticketKeySchema = keySchema(
+  'A **story/ticket** key (e.g. DEMO-12345). An epic key is rejected — use `epic`.',
+);
 
 function objectSchema(properties, required = []) {
   const schema = { type: 'object', properties, additionalProperties: false };
@@ -150,10 +163,10 @@ const DIGESTS = [
     name: 'overview',
     args: { days: daysSchema },
     description:
-      'The project constraint and the lever to pull: removable hours (live + tail), the top levers with n, '
-      + 'cycle time and first-pass yield. The window is the requested one — pass days for a recent window; '
-      + 'omitted, it is all time, and the answer says which. Start here for "how is the project doing" '
-      + 'or "what should we fix first".',
+      'The project constraint and the lever to pull: removable hours (live + tail), the top levers '
+      + 'each with the hours at stake and the population they cover, cycle time and rolled yield. '
+      + 'The window is the requested one — pass days for a recent window; omitted, it is all time, '
+      + 'and the answer says which. Start here for "how is the project doing" or "what should we fix first".',
     days: true,
     path: (input) => digestPath('overview', input),
   },
@@ -162,7 +175,9 @@ const DIGESTS = [
     args: { days: daysSchema },
     description:
       'Flow health: cycle median and p85 with the tail, flow efficiency, where the waiting happens, '
-      + 'and the change against the previous window. Use for "are we getting faster", not for one ticket.',
+      + 'and the change against the previous window when both windows have enough merged PRs. '
+      + 'Defaults to the last 28 days so a previous window exists for the delta; pass days for '
+      + 'another window. Use for "are we getting faster", not for one ticket.',
     days: true,
     path: (input) => digestPath('flow', input),
   },
@@ -170,17 +185,17 @@ const DIGESTS = [
     name: 'epics',
     args: { days: daysSchema },
     description:
-      'The epic portfolio ranked by open points and oldest wait, with whether each epic has a target '
+      'The epic portfolio ranked by open points × oldest wait, with whether each epic has a target '
       + 'window. Use to decide which epic to open first.',
     days: true,
     path: (input) => digestPath('epics', input),
   },
   {
     name: 'epic',
-    args: { key: keySchema },
+    args: { key: epicKeySchema },
     description:
-      'One epic: stories/points done, at-risk children ranked with owner and wait, segment totals, and '
-      + 'which fields (targets, dependencies) the store cannot answer.',
+      'One epic: stories/points done, the stuck children past their segment median ranked with owner '
+      + 'and wait, the top segment totals, and which fields (targets, dependencies) the store cannot answer.',
     required: ['key'],
     path: (input) => digestPath('epic', input),
   },
@@ -196,16 +211,16 @@ const DIGESTS = [
     },
     description:
       'One sprint (default: active): the clock, committed vs adopted, done, the at-risk list, the '
-      + 'forecast or its refusal, and carry-in/carry-out counts. Take its numeric id from the payload, '
-      + 'not from an S-number.',
+      + 'refusal when the store will not forecast, and carry-in/carry-out counts. Take its numeric id '
+      + 'from the payload, not from an S-number.',
     path: (input) => digestPath('sprint', input),
   },
   {
     name: 'ticket',
-    args: { key: keySchema },
+    args: { key: ticketKeySchema },
     description:
-      'One ticket: the one-sentence answer, measured segments in hours, its PRs and review rounds, '
-      + 'first human review, and whether the history is censored.',
+      'One ticket: the one-sentence answer, measured segments in hours, its PRs and open PRs, '
+      + 'efficiency, and whether the history is censored.',
     required: ['key'],
     path: (input) => digestPath('ticket', input),
   },
@@ -213,8 +228,9 @@ const DIGESTS = [
     name: 'people',
     args: { days: daysSchema },
     description:
-      'Per person (pseudonyms only, bots excluded): PRs owed, oldest wait, review load, open PRs. '
-      + 'Use for "who owes reviews" and "who is carrying the most WIP".',
+      'Per person (pseudonyms only, bots excluded): PRs owed, oldest and median wait, stories in '
+      + 'flight and the mean concurrent WIP each carries — a mean, not a live open-PR count. Use for '
+      + '"who owes reviews" and "who is carrying the most WIP".',
     days: true,
     path: (input) => digestPath('people', input),
   },
@@ -222,8 +238,9 @@ const DIGESTS = [
     name: 'reviews',
     args: { days: daysSchema },
     description:
-      'Review process health: first-human-review median and p90 (the payload’s tail quantile), rounds, PR size '
-      + 'against the cap, and what an extra round costs.',
+      'Review process health: first-human-review median and p90 (the payload’s tail quantile), review '
+      + 'rounds (the median over merged PRs, plus the p90 and over-target counts), PR size against the '
+      + 'cap, and what an extra round costs.',
     days: true,
     path: (input) => digestPath('reviews', input),
   },

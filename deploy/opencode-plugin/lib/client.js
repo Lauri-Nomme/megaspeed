@@ -16,7 +16,11 @@
 export const DEFAULT_BASE = 'http://127.0.0.1:8766';
 export const DIGEST_CAP = 4096;
 export const RAW_CAP = 64 * 1024;
-export const DEFAULT_TIMEOUT_MS = 5000;
+/* 15 s, not 5: the first call for a new window runs the analysis layer, and
+ * the server's own cold timings are 4.8 s at days=400, 5.6 s at 500 and 7.0 s
+ * at 700 (QA round 2, M-1). A 5 s budget cut off a call that was about to
+ * answer. Warm calls are sub-second, so this costs nothing in the common case. */
+export const DEFAULT_TIMEOUT_MS = 15000;
 
 /** Bytes, not UTF-16 units: the budget in prd/95 is a byte budget. */
 export function byteLength(text) {
@@ -139,7 +143,17 @@ export async function getJson({
     const message = timedOut
       ? `timed out after ${Number(timeoutMs) || DEFAULT_TIMEOUT_MS} ms`
       : String(error && error.message ? error.message : error);
-    return { ok: false, status: 0, bytes: 0, error: message, tenantOverride };
+    return {
+      ok: false,
+      status: 0,
+      bytes: 0,
+      error: message,
+      // A timeout is not a dead server: the wide/cold window is the cost.
+      hint: timedOut
+        ? 'The server is still working on this window (the first call runs the analysis); retry the same call.'
+        : undefined,
+      tenantOverride,
+    };
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', relayAbort);

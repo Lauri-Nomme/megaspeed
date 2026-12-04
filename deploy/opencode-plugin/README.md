@@ -11,14 +11,14 @@ a tool answer and a screen cannot disagree.
 
 | tool | args | answers |
 |---|---|---|
-| `overview` | `days?` | the constraint, removable hours, the top levers, cycle, yield |
-| `flow` | `days?` | cycle median/p85 + tail, efficiency, waiting split, change vs previous window |
+| `overview` | `days?` | the constraint, removable hours, the top levers with hours at stake and scope, cycle, yield |
+| `flow` | `days?` | cycle median/p85 + tail, efficiency, waiting split, change vs previous window (default 28 d) |
 | `epics` | `days?` | portfolio ranked by open points × oldest wait, target availability |
-| `epic` | `key` | one epic: done/total, at-risk children with owner, segments, gaps |
-| `sprint` | `id?` | numeric sprint id or omit for active; payload names the sprint number; clock, committed vs adopted, at-risk, forecast or refusal, carry |
-| `ticket` | `key` | the one-sentence answer, segments, PRs, rounds, first review, censoring |
-| `people` | `days?` | per person (pseudonyms, bots out): PRs owed, oldest wait, WIP |
-| `reviews` | `days?` | first-human-review median/p90 (the payload’s tail quantile), rounds, size vs cap, oversize cost |
+| `epic` | `key` | one epic: done/total, stuck children with owner, top segments, gaps |
+| `sprint` | `id?` | numeric sprint id or omit for active; payload names the sprint number; clock, committed vs adopted, at-risk, forecast refusal, carry |
+| `ticket` | `key` | the one-sentence answer, segments, PRs, efficiency, censoring |
+| `people` | `days?` | per person (pseudonyms, bots out): PRs owed, oldest/median wait, mean concurrent WIP |
+| `reviews` | `days?` | first-human-review median/p90 (the payload’s tail quantile), rounds median over merged PRs + p90, size vs cap, oversize cost |
 | `worklog` | `days?` | logged vs visible PR hours: per-story outliers plus the aggregate, late worklogs |
 | `hygiene` | `days?` | Done-with-open-PR, closed-unmerged, no-PR, missing boundaries, labels |
 | `raw` | `path` | GET one allowlisted `/api/…` read path, max 64 KB, labelled `raw: true` |
@@ -71,7 +71,7 @@ Options:
 |---|---|---|
 | `url` | `http://127.0.0.1:8766` | megaspeed base URL; must be http(s), no credentials |
 | `tenant` | server default | dataset name; the configured tenant overrides any `?tenant=` on a path |
-| `timeout_ms` | `5000` | per-request budget |
+| `timeout_ms` | `15000` | per-request budget; 15 s covers the first (cold) call for a wide window |
 | `titles_csv` | none | the operator's exported titles file (see below) |
 
 ## Titles
