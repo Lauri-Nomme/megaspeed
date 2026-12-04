@@ -1,7 +1,7 @@
 # 96 — The flexible query layer: two protocols
 
-Status: **design revision 3 after two independent reviews; implementation-ready
-pending the second verification.** `docs/review-96.md` found five critical gaps; every finding in
+Status: **design revision 4 after two independent reviews; verified
+implementation-ready, with the round-3 minors closed pending a delta check.** `docs/review-96.md` found five critical gaps; every finding in
 that review is resolved below (§17 maps them). No implementation.
 
 Two protocols, deliberately separate:
@@ -113,17 +113,17 @@ here.
 
 ### 5.1 v1 metric set (ten metrics, phase 0)
 
-| metric | sample | window_kind | cohorts (default) | equality source |
+| metric | sample | window_kinds | cohorts (default) | equality source |
 |---|---|---|---|---|
-| `review_wait` | episode | overlapped | completed, open (completed) | `rules.reviewer_responsiveness` |
-| `author_wait` | episode | overlapped | completed, open (completed) | the author side of the same function |
-| `wip` | gauge_day | sampled | gauge_day, snapshot (gauge_day) | interval overlap; `mean_wait` equals the queue series, quantiles have no page equivalent |
+| `review_wait` | episode | overlapped, closed_in | completed, open (completed) | `rules.reviewer_responsiveness` |
+| `author_wait` | episode | overlapped, closed_in | completed, open (completed) | the author side of the same function |
+| `wip` | gauge_day | sampled | gauge_day, snapshot (gauge_day) | interval overlap; its `mean` equals the queue series' mean WIP, quantiles have no page equivalent |
 | `in_flight_age` | snapshot | sampled (snapshot) | all (all) | `aging.in_flight` |
-| `cycle` | pr | closed_in for compare, created for snapshots | completed, open (completed) | `rules.cycle_time` |
-| `segment_hours` | story segment | created | completed, open (completed) | `jira.segment_hours` |
+| `cycle` | pr | created, closed_in | completed, open (completed) | `rules.cycle_time` |
+| `segment_hours` | story segment | created, closed_in | completed, open (completed) | `jira.segment_hours` |
 | `throughput` | pr/story | closed_in | completed (completed) | cycle cohort / sprint delivery |
-| `first_review` | pr | created | completed, open (completed) | `rules.time_to_first_review` |
-| `rounds` | pr | created | completed (completed) | `rules.rework_loops` |
+| `first_review` | pr | created, closed_in | completed, open (completed) | `rules.time_to_first_review` |
+| `rounds` | pr | created, closed_in | completed (completed) | `rules.rework_loops` |
 | `story_count` | story | created | all, completed, open (all) | `jira.cohort` |
 
 Each emits samples with a stable `sample_id` (so `count_distinct` is possible), a
@@ -141,7 +141,7 @@ review_wait:
   sample: episode              # episode | interval | pr | story | sprint
                                # | thread | worklog | handover | gauge_day | snapshot
   sample_id: [person, pr]
-  window_kind: overlapped      # created | overlapped | closed_in | sampled
+  window_kinds: [overlapped, closed_in]  # created | overlapped | closed_in | sampled
   clip: false                  # default; see §11.2
   cohorts: [completed, open]
   censored_cohorts: [open]
@@ -161,7 +161,8 @@ A gauge metric declares its daily samples explicitly:
 wip:
   unit: items
   sample: gauge_day
-  window_kind: sampled
+  window_kinds: [sampled]
+  min_n: 5
   cohorts: [gauge_day, snapshot]
   default_cohort: gauge_day
   aggs: [count, mean, p50, p75, p85, last]
@@ -186,7 +187,7 @@ epic:
     to: story.epic_key
     to_objects: epic_objects  # left join; unknown keys keep epic_state: "missing"
     fanout: primary         # default; explode allowed only with count_distinct
-  field_pending: false    # the server also detects it per store
+  field_pending: false    # default; the server detects the real value per store
 ```
 
 Multiplicity is per dimension **and per sample kind**. **`epic`** is
@@ -242,7 +243,10 @@ fact.
 - quantiles `p50`, `p75`, `p85`, `p90`, `p95` — **nearest-rank**;
 - phase 4: `corr`, `slope`, `histogram`, `share_over` (with `reference`).
 
-`sum`/`mean`/quantiles are refused under an `explode` join
+`count` and `last` are exact and exempt from `min_n`; `mean` and the quantiles
+use the metric's floor, so a one-point `snapshot` gauge still returns its current
+value while its quantiles are null. `sum`/`mean`/quantiles are refused under an
+`explode` join
 (`fanout_not_allowed`); only `count_distinct` and dimensions are legal, because an
 exploded sample is repeated. `n_basis` says whether `n` counts samples, joined
 rows or buckets.
@@ -270,7 +274,7 @@ business.
   `min_n`, dimension **names**, shape names, limits, `document_version`,
   `catalog_version`, and the plugin's `titles` state. ≤ 4 KB.
 - `metric` + `name`: one metric record, its dimensions with join/fan-out, aggs,
-  cohorts, `window_kind`, defaults, two example queries.
+  cohorts, `window_kinds`, defaults, two example queries.
 - `dimensions`: names, types, join, cardinality, `title_bearing`, `field_pending`.
 - `shapes`: the five shapes and the four capabilities (joins, absence, S9, cohorts) with one example.
 - `entity` + `name`: the allowlisted fields of one row entity (`pr`, `story`, …)
@@ -296,7 +300,8 @@ business.
         "properties": {
           "name": {"type": "string"},
           "aggs": {"type": "array", "items": {"type": "string"}},
-          "cohort": {"type": "string"}
+          "cohort": {"type": "string"},
+          "window_kind": {"enum": ["created", "overlapped", "closed_in", "sampled"]}
         }
       }
     },
@@ -376,11 +381,12 @@ fetch a page payload to post-process it.*
 ```json
 {
   "ok": true,
-  "summary": "review_wait for AbCd: n=63, p50 1.24 h, p75 6.54 h, p85 8.00 h (28 days).",
-  "as_of": "2026-12-04T…Z",
+  "summary": "review_wait for DEMO/widget: n=241, mean 4.10 h, p50 1.20 h, p85 8.00 h (28 days).",
+  "as_of": "2026-11-22T05:00:44Z",
   "window": {"days": 28, "label": "28 days", "start": "…", "end": "…"},
   "blocks": [{"metric": "review_wait", "shape": "aggregate", "rows_returned": 1,
-              "rows_total": 1, "rows": [{"repo": "DEMO/widget", "n": 241}]}],
+              "rows_total": 1, "rows": [{"repo": "DEMO/widget", "n": 241,
+              "mean": 4.10, "p50": 1.20, "p85": 8.00}]}],
   "titles": {"attached": 1, "rows": 211, "skipped": 0, "duplicates": 0, "file_age_h": 3},
   "caveats": [],
   "gaps": [],
@@ -429,11 +435,11 @@ throws.
 
 | shape | required | forbidden | defaults |
 |---|---|---|---|
-| `aggregate` | `metrics`, `window` | `at`, `entity`, `bucket`, `where` | `group_by: []`, aggs from metric |
-| `series` | `metrics`, `window`, `bucket` | `at`, `entity`, `where` | `group_by: []`, gap `null` |
-| `rows` | `entity`, `fields` | `metrics`, `bucket`, `at` | window = all time, `limit: 20` |
+| `aggregate` | `metrics`, `window` | `at`, `entity`, `bucket`, `where` | `group_by: []`, aggs from metric, `window_kind` = metric default |
+| `series` | `metrics`, `window`, `bucket` | `at`, `entity`, `where` | `group_by: []`, gap `null`, `window_kind` = metric default |
+| `rows` | `entity`, `fields` | `metrics`, `bucket`, `at`, `window_kind` | window = all time, `limit: 20` |
 | `point` | `entity` (holder/wip) | `metrics`, `window`, `bucket`, `where` | `at: "snapshot"` |
-| `compare` | `metrics`, `compare`; `window` unless mode=annotation | `at`, `entity`, `bucket` | `group_by: []` |
+| `compare` | `metrics`, `compare`; `window` unless mode=annotation | `at`, `entity`, `bucket`, `where` | `group_by: []`, `window_kind: closed_in` |
 
 ### 7.2 S1/S2 — aggregate and quantiles
 
@@ -472,7 +478,9 @@ alignment; partial buckets flagged; per-bucket `min_n`; more than 60 points per
 series is a `budget` error naming a coarser bucket — a 3,650-day window at month
 grain (≈121 points) is refused rather than silently down-sampled; business-day
 buckets use the calendar. A series is either returned whole or refused; it is
-never trimmed.
+never trimmed. With `group_by`, the byte cap binds before the point cap (about
+five groups fit at 60 points each), so the server returns `budget` rather than a
+partial set: ask for fewer groups or a coarser bucket.
 
 ### 7.4 S4 — point
 
@@ -538,13 +546,20 @@ Response: `left`, `right` (each a full block with its own `window`, `n`, `clip`,
   `describe.what=annotations` lists ids; an annotation extending past the
   snapshot is clipped with a caveat; this mode is untestable on this store.
 
-Rules: the same metric cohort applies to both sides; groups align by key, missing =
-null (not zero); delta null if either side below `min_n`; straddling episodes are
-disclosed on both sides; series comparison is out of scope in v1. A completion
-metric compared over `created` windows is refused with `immature_compare`, because
-slow items in the recent window have not completed yet; use its `closed_in` window
-kind (merged/done in the window) or a window that ends at least one p85 before the
-snapshot. In `annotation` mode `left` is before and `right` is after.
+Rules: `left` is always the older/before side and `right` the newer/after side —
+`previous` puts the previous window on the left and the current on the right;
+annotation puts before on the left and after on the right; `delta` is
+`right − left`. The metric cohort applies to both sides; groups align by key,
+missing = null (not zero); delta null if either side below `min_n`; straddling
+episodes are disclosed on both sides; series comparison is out of scope in v1.
+
+Compare defaults to the metric's `closed_in` window kind when it has one (merged
+or done inside each window), so a recent window is not biased by items that have
+not completed yet. A metric without `closed_in`, or an explicit `created` choice
+with a `completed` cohort, is refused with `immature_compare` unless the window
+ends at least one p85 before the snapshot. A `closed_in` compare is a
+completed-in-window cohort, not the page's created cohort: the block is labelled
+non-page-equal, exactly like `clip: true`.
 
 ### 7.7 S7 — joined dimensions
 
@@ -569,6 +584,10 @@ Boolean dimensions (§5.5), e.g. stories with no PR by epic:
 
 The boolean comes from the hygiene function, so query and page cannot drift. A
 pending fact (`has_target`, `has_links`) adds `gaps` and `block.pending: true`.
+`story_count` with `cohort: open` is a **current-state count gated by the
+window**: it means "open stories created in the window". The 3,650-day maximum
+covers this store's whole history (its first event is ≈1,890 days before the
+snapshot), so the S8 question is answerable; the block says so.
 
 ### 7.9 S9 — correlation, histogram, threshold (phase 4)
 
@@ -895,7 +914,7 @@ into a fact table. One-line fix later.
 | C5 "structural agreement", phase 0 fiction | v1 = ten metrics with sample emitters + equality tests; index lists families; "structural" removed |
 | M1 filters mix namespaces | `filters` = dimensions; `where` = rows only; no measure filters on aggregates |
 | M2 budget vs limits; series; per-block trim | `limit` 25; 60 points/series, `budget` error (no trim); per-block counters; first 3 suppressed then omit |
-| M3 title re-trim, long titles | 120-char cap; 3,584 B wire + 512 B titles; trim tail rows; omit titles before numbers; `attached` after trim |
+| M3 title re-trim, long titles | 120-char cap; 3,584 B wire + 512 B titles; omit titles before numbers, then drop tail rows only if the payload alone exceeds budget; `attached` after trim |
 | M4 title consistency/tenant/age | attaches `issuetype`; per-row `title_source`, top-level counts only; filename-tenant check; `file_age_h` |
 | M5 pending facts assert negatives | `field_pending`; `gaps` + `block.pending` |
 | M6 annotation compare underspecified | `describe.annotations`; window forbidden; clip at snapshot; marked untestable here |
@@ -938,6 +957,19 @@ raised two new majors plus eleven smaller items. Revision 3 resolves them:
 | N10 sprint values lacked bands | `describe values sprint` returns id + start/end; annotations return kind + window |
 | N11 example `n` contradicted its cohort/filter | example changed to an illustrative 241 with the label stated |
 | cross-refs, capability count, S6 label, compare.window schema, cohort mismatch, bot count, straddling scope, annotation sides, series ceiling | corrected; `cohort_mismatch` removed (one metrics list fixes the cohort); `straddling_n` is overlapped-only; series is returned whole or refused; the 240-point ceiling is gone |
+
+## 19. Round-3 minors (revision 4)
+
+`docs/review-96-verification-2.md` found no blocker and four minors; revision 4
+closes them and the seven nits:
+
+| item | resolution |
+|---|---|
+| A summary disagreed with its only block | the §6.3 summary and row now both say DEMO/widget, n=241, mean/p50/p85 |
+| B compare window kind not selectable (N9 residual) | metrics declare `window_kinds`; the query may choose one; compare defaults to `closed_in` and labels it non-page-equal; `created` + `completed` is `immature_compare` unless mature |
+| C gauge `min_n` unstated | `count`/`last` are exempt from the floor; `wip` declares `min_n: 5`, so a one-point snapshot returns its value and null quantiles |
+| D left/right orientation | left = older/before, right = newer/after for every mode; delta = right − left; the example is previous→current |
+| nits | wip source names `mean`, not `mean_wait`; `closed_in` compares labelled non-page-equal; `story_count open` says "created in the window"; `field_pending` comment says the server overrides; `where` is forbidden outside `rows`; §17's M3 row states the new title order; series with `group_by` says the byte cap binds (about five groups) |
 
 ## Decision
 
