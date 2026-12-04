@@ -1,132 +1,231 @@
-# 95 — megaspeed as an agent tool
+# 95 — megaspeed as a tool namespace: the catalogue, benchmarked against questions
 
-Status: **analysis / draft. No implementation.**
+Status: **design; no implementation.** Decision: an **OpenCode V2 plugin**
+namespace (`tools.megaspeed.*`), not an MCP server and not a skill.
 
-## The question
+## Why the plugin
 
-Can an LLM running inside this OpenCode build (V2, code mode) call megaspeed as a
-tool — "how is the project doing?", "why is DEMO-347 late?", "who owes reviews?" —
-instead of a human opening the dashboard?
+- Code mode **can** `fetch` loopback (verified: `/api/health` 200 from `execute`), so
+  a plugin tool needs no new transport, no child process, and no MCP hop.
+- A V2 plugin registers tools with `ctx.tool.transform(editor => …)`:
+  `editor.namespace({name: 'megaspeed'})` plus `add({ name, description, input,
+  options: { namespace: 'megaspeed', codemode: true }, execute })` — exactly the
+  `tools.megaspeed.*` surface the model should see.
+- It ships with the repo (`deploy/opencode-plugin/`), is testable in this repo
+  (schemas + a live benchmark), and needs no protocol layer to maintain.
 
-## What this build actually supports (verified, not assumed)
+Requirement to verify first (**30-minute spike**): `@opencode/plugin@2.4.x` is not
+installed here (`@opencode-ai/plugin@1.3.15` is, and it has the older
+`tool({args, execute})` shape). The spike installs `@opencode/plugin`, registers a
+`megaspeed_probe` tool, and confirms it appears in `search()`/`tools.megaspeed`.
+If the V2 namespace API is unavailable in 2.4.3, the fallback is the V1-style
+`tool({...})` export with `codemode: false` (direct-call only) — worse, but still
+better than the status quo.
 
-| fact | evidence |
-|---|---|
-| Code mode can `fetch` loopback | `fetch('http://127.0.0.1:8766/api/health')` → 200 from `execute` |
-| Tools come from **MCP servers** and **plugins** | `mcp.servers` + a `perplexity-computer` namespace already in `search()`; plugins doc: "adds tools" |
-| Local MCP servers are a first-class CLI path | `opencode mcp add <name> -- <command…>` |
-| V2 plugin tools exist (`ctx.tool.transform`, `options.codemode`, `namespace`) | V2 docs `/build/plugins/server` |
-| The **installed** plugin package is older | `@opencode-ai/plugin@1.3.15` has the V1 `tool({args, execute})` shape; `@opencode/plugin@2.4.4` (the V2 API) is on npm but **not installed** |
-| opencode version | `v2.4.3` |
+## The benchmark: 24 real questions
 
-So: three viable transports. The deciding constraint is not the transport but the
-**payload size** and the **semantics** of what a question needs.
+Written as the lead of a team would ask them, not as endpoints. Each row states
+what a **good** answer contains, and what the current API can do today.
 
-## Payload reality (tenant `demo-tlla`, v0.40.0)
+Legend — **Y** answerable now, **P** partial, **N** cannot (data or composition).
 
-| endpoint | size | usable raw? |
-|---|---:|---|
-| `/api/insights` | **1,119 KB** | no — it is the whole metrics bundle |
-| `/api/sprint/active` | **191 KB** | no — 41 rows with events |
-| `/api/aging` | 66 KB | borderline |
-| `/api/verdict` | 33 KB | borderline |
-| `/api/queues` | 22 KB | borderline |
-| `/api/delivery` | 17 KB | borderline |
-| `/api/epics` | 14 KB | yes |
-| `/api/trend` | 13 KB | yes |
-| `/api/ticket/{key}` | 11 KB | yes |
-| `/api/epic/{key}` | ~11 KB | yes |
-| `/api/blocking` | 1.8 KB | yes |
-| `/api/health` | 1 KB | yes |
+### Project health (the weekly loop)
 
-A naive `fetch + JSON` tool would put ~1.4 MB into context for one question. The
-tool surface must return **digests** (≤ 2–4 KB each), not payloads.
+| # | question | a good answer | tool | now |
+|---|---|---|---|---|
+| Q1 | "How is the project doing — what's the constraint?" | one named constraint, removable hours (live + tail), the population, the top 3 levers with `n` | `overview` | P — `/api/verdict` 33 KB + `/api/insights` 1.1 MB |
+| Q2 | "If I do one thing this week, what?" | the top lever, its hours, its cohort, what it does **not** fix | `overview` | P |
+| Q3 | "What's our cycle time, and where's the tail?" | median/p85, the tail count, the tail's segment | `flow` | P — `/api/insights` only |
+| Q4 | "Is flow efficiency improving?" | the metric, the delta vs 4 weeks/quarter, n per bucket, the caveat | `flow` | P — `/api/trend` 13 KB, no delta |
+| Q5 | "How much time is lost to review vs work?" | the waiting decomposition, shares, efficiency per segment | `flow` | N — composition only inside `/api/insights` |
+| Q6 | "What changed this week?" | cycle, P85, review rounds, WIP, the biggest mover, and what is noise | `flow` | N — no delta endpoint |
 
-## Three options
+### Epic (the unit a DM manages)
 
-| | A. Skill + `fetch` | B. **MCP server** | C. V2 plugin namespace |
-|---|---|---|---|
-| works today | **yes** (proven) | yes (`mcp add`) | needs `bun add @opencode/plugin@2.4.x` |
-| tools in code mode | no — the model hand-writes `fetch` | **yes**, as a namespace | **yes**, `tools.megaspeed.*` |
-| digests | the model does them, badly | in the server | in the plugin |
-| other clients (Claude, IDE) | no | **yes** | no (opencode only) |
-| extra process | no | one (stdio, per session) | none |
-| coupling | endpoint docs only | JSON-RPC + digest contract | the plugin API version |
-| testable in this repo | n/a | **yes** (pytest over JSON-RPC) | node/ts only |
-| context cost | high (raw payloads) | low | low |
+| # | question | a good answer | tool | now |
+|---|---|---|---|---|
+| Q7 | "How is epic DEMO-12345 doing?" | stories/points done vs total, elapsed, target window, the at-risk count | `epic` | Y — `/api/epic/{key}` ~11 KB |
+| Q8 | "What's stuck in it right now, and who owns it?" | top 5 open stories: segment, age, owner, why | `epic` | P — payload has it, 11 KB, no ranking in the answer |
+| Q9 | "Where did its time go?" | segment aggregate with `n`, the overlap caveat, the two-bar view | `epic` | P |
+| Q10 | "Which epic should I look at first?" | the portfolio ranked by open points × oldest wait, with the trouble sentence | `epics` | Y — `/api/epics` 14 KB |
+| Q11 | "Which epics are unplannable (no target)?" | the count and the list, and why the field is absent | `hygiene` | N — target ingest pending |
+| Q12 | "What does this epic depend on, and what depends on it?" | blocks / blocked-by edges with the other key and state | `epic` | N — dependency ingest pending |
 
-**Recommendation: B (MCP server), with A as the same-day interim and C only if the
-child process turns out to be annoying.**
+### Sprint (commitment)
 
-Why not C first: the V2 plugin API is newer than the installed package, it only
-serves OpenCode, and its tool code runs inside the opencode server, where a
-megaspeed crash becomes an opencode bug. MCP is the documented, portable edge.
+| # | question | a good answer | tool | now |
+|---|---|---|---|---|
+| Q13 | "How is sprint S353 going — will it land?" | clock, committed/adopted, done, at-risk, forecast **or its refusal** | `sprint` | P — `/api/sprint` 191 KB |
+| Q14 | "Was it planned, or did scope creep?" | adopted count + points, the adoption dates, the states | `sprint` | P |
+| Q15 | "Who's overloaded in this sprint?" | per owner: open stories, points, the segments they wait in | `sprint` / `people` | P |
+| Q16 | "What carried in, and what will carry out?" | counts, the first sprint for each carry-in, the stuck segment for each carry-out | `sprint` | P |
 
-## The digest contract (the actual work)
+### People and reviews
 
-Add a read-only route family to megaspeed — `/api/digest/…` — so the MCP server is
-a **thin 1:1 proxy** and every digest is unit-tested in this repo. This also makes
-the digests reusable by a future UI or a weekly automation.
+| # | question | a good answer | tool | now |
+|---|---|---|---|---|
+| Q17 | "Who owes reviews now, and how old are they?" | per person: PRs, oldest wait, median wait — **bots excluded** | `people` | P — `/api/queues` 22 KB |
+| Q18 | "Who is carrying the most WIP?" | per person: open PRs, stories in flight, the queue they sit in | `people` | P — `/api/aging` 66 KB |
+| Q19 | "Is our review process healthy?" | rounds distribution, PR size vs the cap, first-review median/p85 | `reviews` | P — spread across `/api/insights` |
+| Q20 | "How fast is the first human review, honestly?" | the median/p85 **by the prd/81 definition**, bots and admin notes excluded, `n` | `reviews` | P — metric exists, needs a digest |
+| Q21 | "Which PRs are too big, and what do they cost?" | the oversize list, their rounds, the estimated hours | `reviews` | P |
+| Q22 | "Is anyone's logging trustworthy?" | logged vs active per person, the gap, the population | `worklog` | P — `/api/insights` `worklog_cross_check` |
 
-| tool | input | returns (≤ 4 KB) |
+### Tickets and hygiene
+
+| # | question | a good answer | tool | now |
+|---|---|---|---|---|
+| Q23 | "Why is DEMO-347 late?" | the one-sentence answer, the 8/10 segments, the PRs, censoring | `ticket` | Y — `/api/ticket/{key}` 11 KB, answer included |
+| Q24 | "What's inconsistent in the data?" | merged-but-open stories, closed-without-merged, no-PR stories, missing boundaries, mislabelled admin/no-fit counts | `hygiene` | N — pieces exist, no composition |
+
+**Scorecard:** 2 answered, 14 partial, 8 impossible today. The impossible ones are
+three data gaps (titles, targets, dependencies) and five composition gaps (no
+digest that puts existing numbers into one answer).
+
+## The tool catalogue
+
+Eleven tools, one shape, four-kilobyte budget each. Few and opinionated: a model
+should not have to know which of 30 endpoints holds a number.
+
+### The envelope (every tool returns this)
+
+```json
+{ "ok": true, "as_of": "2026-12-04T…Z", "tenant": "demo-tlla",
+  "window": {"days": 28, "label": "4 weeks"}, "hours_mode": "business",
+  "answer": "one sentence, the same one the dashboard would say",
+  "kpis": [{"label": "cycle median", "value": 3.1, "unit": "d", "n": 2393}],
+  "rows": [{"key": "DEMO-347", "segment": "review", "age_h": 112, "owner": "AbCd"}],
+  "caveats": ["bots excluded", "story hours overlap"],
+  "gaps": [{"field": "target_end", "why": "not ingested yet"}] }
+```
+
+Rules: `answer` never contains a number absent from `kpis`/`rows`; a percentage
+carries `n`; a duration carries `hours_mode`; `gaps` is explicit, so the model
+knows what it cannot know; rows are top-N with a `total` beside them.
+
+### The tools
+
+| tool | args | answers |
 |---|---|---|
-| `megaspeed_health` | — | version, snapshot age, tenant, counts, hours mode |
-| `megaspeed_overview` | `days?` | the constraint verdict (label, removable h, live vs tail), the top 3 levers with `n`, cycle median/p85, first-pass yield, comment tax |
-| `megaspeed_epics` | `days?` | 71 → windowed rows: key, state, stories done/total, points, oldest wait, assignee |
-| `megaspeed_epic` | `key` | head, segment aggregate, top 5 at-risk (story, segment, age, owner, why), the two inverse gaps, review summary (rounds, size, first review) |
-| `megaspeed_sprint` | `id?` (default active) | clock (day N/M, business days left), committed/adopted, done, at-risk count+points, forecast **or its refusal**, top 5 at-risk, carry-over counts |
-| `megaspeed_ticket` | `key` | the one-sentence answer, 8/10 segments with hours, PRs (merged/open, lines, rounds, first review), first-pass line, censoring |
-| `megaspeed_people` | `days?` | per person: queue hours owed, open PRs, median first review — **bots filtered** |
-| `megaspeed_reviews` | `days?` | review rounds distribution, PR size vs the cap, first-review median/p85, no-fit share |
-| `megaspeed_worklog` | `days?` | logged vs active, the gap, per-person |
-| `megaspeed_raw` | `path` | **GET only**, `/api/…` allowlist, 64 KB cap, labelled "raw, not a digest" |
+| `overview` | `days?` | Q1, Q2 |
+| `flow` | `days?` | Q3, Q4, Q5, Q6 |
+| `epic` | `key`, `top?` | Q7, Q8, Q9, Q12 |
+| `epics` | `days?` | Q10, Q11 |
+| `sprint` | `id?`, `top?` | Q13, Q14, Q16 |
+| `ticket` | `key` | Q23 |
+| `people` | `days?` | Q15, Q17, Q18 |
+| `reviews` | `days?` | Q19, Q20, Q21 |
+| `worklog` | `days?` | Q22 |
+| `hygiene` | `days?` | Q11, Q24 |
+| `raw` | `path` | escape hatch: GET, `/api/…` allowlist, 64 KB cap, labelled raw |
 
-Every digest carries `as_of`, `tenant`, `window`, `n` where a number needs it
-(UI-7), and the hours mode. No titles (see the limitation below).
+`ticket` is the only tool where the entity is required; the others default to
+"everything in the window", because that is how the questions are asked.
 
-## Security and the invariants
+### Deliberately absent
 
-- Bind to `127.0.0.1:8766` only; the MCP server never reads the DuckDB.
-- **GET only**; no `/api/eval`, `/api/screenshot`, annotations, ingest,
-  recategorize, or any write. `megaspeed_raw` is an explicit allowlist, not a proxy.
-- No SQL, no LLM calls, no store access. The pseudonymisation contract is
-  inherited from the API (keys, pseudonyms, closed labels only).
-- A digest is a **projection**, so the MCP server cannot leak what the API would
-  not: no comment text, no diffs, no titles.
+- **No `search`** until titles exist: without them a search can only match keys,
+  and a key-shaped search is `ticket` by another name.
+- **No `sql`/`query`**: the pseudonymisation contract and the UI's own metrics are
+  the boundary; an open query tool would let an agent invent numbers.
+- **No write tools.** The plugin is read-only over a read-only API.
 
-## The honest limitation: no titles
+## What follows for the API: `/api/digest/*`
 
-The store has no titles by design (prd/02), and the browser's title cache belongs
-to the operator's origin — a stdio MCP server cannot read it. So every tool answer
-is **key-shaped**: an agent can say "DEMO-347 has waited 14 days for a review" but
-not "…for the parser fix". Two ways out, both deliberate:
+The catalogue is the spec for the API layer. The plugin is a thin proxy; the
+digests live in megaspeed, are composed from the bundle it already caches, and are
+tested with pytest. Ten read-only routes (each ≤ 4 KB, `?days=` where a window
+applies):
 
-1. accept it — the agent reasons about health, queues and flow, and the human
-   maps the key; or
-2. a *manual* context file the agent may read (`--titles <csv>` produced by the
-   Titles panel's export), outside the API and never uploaded. Still no transit
-   through megaspeed.
+| route | composes | new work |
+|---|---|---|
+| `/api/digest/overview` | verdict + levers + cycle + yield | trim `/api/verdict`, drop the 1.1 MB bundle |
+| `/api/digest/flow` | cycle, flow efficiency, waiting decomposition, trend delta | **new**: a delta vs the previous window |
+| `/api/digest/epic/{key}` | epic payload, ranked at-risk, gaps | trim + rank + sum |
+| `/api/digest/epics` | portfolio rows | trim |
+| `/api/digest/sprint/{id}` | sprint head, at-risk top N, refusal, carry | trim (191 KB → 4 KB) |
+| `/api/digest/ticket/{key}` | one answer + segments + PRs | trim |
+| `/api/digest/people` | queues + aging | join, bots out |
+| `/api/digest/reviews` | rounds, size, first review, labels | join from insights |
+| `/api/digest/worklog` | cross-check | trim |
+| `/api/digest/hygiene` | merged-open, closed-unmerged, no-PR, missing boundaries, label counts | **new composition** |
+
+Two guards: a digest **must not** be a generic projection of a payload (that is
+`raw`); and every digest's numbers must come from the same functions the
+dashboard uses, so a tool answer and a screen cannot disagree — the failure mode
+this repo spent a week fixing.
+
+### The data gaps the benchmark names
+
+| gap | blocks | fix |
+|---|---|---|
+| **titles** | "what is this about?", any name search | browser-only by design; the plugin may take `titles_csv` as a **user-supplied option**, never the API |
+| **target window** | plan vs actual, "unplannable" epics | prd/86, pending the Jira re-scrape |
+| **dependencies** | Q12, critical path | prd/87, pending the Jira re-scrape |
+| **assignee/owner split** | "who owns it" when unassigned | prd/86, pending the Jira re-scrape |
+| **sprint goal** | "was this sprint's goal met?" | closed vocabulary only; not planned |
+| **team/squad dimension** | "how are the squads doing?" | the team scope exists for Jira import; not in the API yet |
+
+Until the three ingest items land, every tool returns them in `gaps` rather than
+inventing an owner, a target, or a dependency — the same rule the pages follow.
+
+## The plugin, concretely
+
+```
+deploy/opencode-plugin/
+  package.json            name opencode-megaspeed, deps @opencode/plugin ^2.4
+  index.js                Plugin.define({ id: 'megaspeed', setup })
+  tools.js                the 11 definitions (pure: name, description, schema, fn)
+  tools.test.mjs          schema shape, budget, one fixture per tool
+```
+
+- `setup(ctx)` registers one namespace and eleven tools with
+  `options: { namespace: 'megaspeed', codemode: true }`.
+- Every tool calls `http://127.0.0.1:8766/api/digest/…` with a 5 s timeout, a
+  **4 KB response cap** (truncate rows, never numbers), and `context.signal`.
+- A tool **never throws**: a non-200 or a timeout returns `{ok: false, error,
+  hint}` so the model can say "the store is unreachable" instead of failing the
+  turn.
+- No caching in the plugin: the API already caches per store version.
+- Load with an absolute path in `~/.config/opencode/opencode.json` (`plugins`),
+  `bun install` inside the plugin dir; the repo holds the source, the install is
+  a deploy step (outside the repo, like the env file).
+
+## Acceptance — the benchmark is the test
+
+1. **Question suite**: a runner (`deploy/opencode-plugin/bench.mjs`) executes all
+   24 questions against the live store, records each digest's bytes, and asserts
+   the envelope fields. Pass: every question ≤ 4 KB and no `answer` without its
+   numbers.
+2. **Coverage**: ≥ 20 of 24 questions answered with a populated `answer` and at
+   least one `kpi`; the rest may be answered with an explicit `gaps` entry (the
+   three data gaps), never a fabricated value.
+3. **Agreement**: for the five questions that also exist as screens (Q1, Q7, Q13,
+   Q17, Q23), the digest's numbers equal the page's, field by field.
+4. **Safety**: `raw` refuses anything outside the GET allowlist; no digest calls
+   an LLM, reads DuckDB, or returns text (titles included).
+5. **Schemas**: each tool's `input` is a closed JSON schema; the plugin test
+   asserts no tool accepts free text beyond a key/window/path.
 
 ## Phases
 
 | phase | what | effort |
 |---|---|---|
-| 0 (today) | a `megaspeed` skill: the endpoint map, the digest recipe for the four questions, the "do not fetch `/api/insights` raw" rule | ~1 h, no code |
-| 1 | `/api/digest/*` in megaspeed + pytest per digest (≤ 4 KB, `n`/window/as_of) | ~1 day |
-| 2 | stdio MCP server (stdlib JSON-RPC, ~250 lines) proxying the digests; `opencode mcp add megaspeed --global -- python3 …`; a JSON-RPC fixture test | ~1 day |
-| 3 (optional) | V2 plugin namespace `megaspeed` (`bun add @opencode/plugin@2.4.x`, `codemode: true`) — same digest client, no child process | ~half a day |
-| 4 (optional) | an automation: `cron 0 9 * * 1` → `megaspeed_overview` → ntfy topic (the same `ntfy.locals.tf/megaspeed`) | ~1 h |
-
-Verification gates: each digest ≤ its size budget on the live store; the MCP
-server's `tools/list` matches the table; a raw call to a non-allowlisted path is
-refused with a reason; the weekly automation posts a digest whose numbers match
-the dashboard.
+| 0 | spike: `@opencode/plugin` install + a probe tool in `search()` | 30 min |
+| 1 | `/api/digest/*` for the nine tools + 24-question pytest bench | ~2 days |
+| 2 | plugin: 11 tools over the digests + schema tests | ~1 day |
+| 3 | the question suite as a scored bench in CI (sizes + coverage + agreement) | ~½ day |
+| 4 | optional: the data gaps after the Jira re-scrape (targets, deps, owner) promote three Ns to Y | with ingest |
 
 ## Open questions
 
-1. **Cross-client?** If yes, MCP is the only answer; if OpenCode-only, C is nicer.
-2. **Digests as product API?** Adding `/api/digest/*` grows the public surface. It
-   is read-only and testable, but it is a contract to keep.
-3. **Titles**: accept key-shaped answers, or a manual context file?
-4. **Who runs the MCP server?** stdio per session (simplest) or one shared HTTP
-   MCP process on the box (reusable, but another listener).
+1. **Titles**: accept key-shaped answers, or a `titles_csv` plugin option (the
+   user's own export, outside the API)? The benchmark cannot include "what is
+   this about?" until one is chosen.
+2. **`/api/digest/*` is a contract.** Keep it internal (unversioned, may change)
+   or advertise it? The plugin only needs internal.
+3. **`raw`**: keep it at all? It is how the model escapes a gap, but it is also
+   how it puts 191 KB into context. Proposal: allow it only for paths without a
+   digest, and cap at 64 KB.
+4. **One shared plugin for all projects?** The plugin is repo-scoped by path; a
+   multi-repo user would load it per project, which is how OpenCode already works.
