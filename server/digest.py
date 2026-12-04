@@ -40,6 +40,7 @@ from datetime import datetime, timezone
 from analysis import jira as jira_analysis
 from analysis import rules as insights_rules
 from analysis import stability as stability_view
+from analysis import verdict as verdict_analysis
 from analysis.effort import ACTIVE_PHASES
 from ingest.store import iso
 
@@ -74,6 +75,10 @@ def window_label(days: float | None) -> str:
     if days is None:
         return "all"
     days = float(days)
+    if days <= 0:
+        # ``days=0`` is the analysis layer's smallest window (``_days`` clamps
+        # it to 0.1 day); "1 day" was a lie and "all" would be a bigger one.
+        return "0 days"
     if days <= 1.5:
         return "1 day"
     if days < 13:
@@ -88,6 +93,21 @@ def window_label(days: float | None) -> str:
 def _window(days: float | None) -> dict:
     return {"days": None if days is None else round(float(days), 1),
             "label": window_label(days)}
+
+
+def _scope_phrase(days: float | None, scope: str | None = None) -> str:
+    """The window clause every answer ends with (M2).
+
+    A five-year total must never read as "this week": the sentence says
+    "all time", "the last 28 days" or the digest's own scope word ("store-wide"
+    for the consistency checks).
+    """
+    if scope:
+        return f"Window: {scope}."
+    if days is None:
+        return "Window: all time."
+    value = float(days)
+    return f"Window: the last {value:g} day{'' if value == 1 else 's'}."
 
 
 def _k(label: str, value, unit: str, n) -> dict:
@@ -138,6 +158,17 @@ def _top(text: str, limit: int = 160) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def _verdict_note(verdict: dict) -> str:
+    """The verdict's own note, with its one-character pluralisation slip fixed.
+
+    ``analysis.verdict`` builds ``"N completed storie" + ("s" if n != 1 else
+    "y")``, which spells "storiey" for a single story. The digest is the copy
+    the model reads, so it normalises the word here rather than repeating the
+    typo (the analysis module is out of this change's scope).
+    """
+    return _top(str(verdict.get("note") or "").replace("storiey", "story"))
+
+
 def store_gaps(jira) -> list[dict]:
     """The store fields the API cannot answer yet (prd/95's data gaps).
 
@@ -175,12 +206,18 @@ def store_gaps(jira) -> list[dict]:
 
 def _envelope(*, tenant: str, court, days: float | None, answer: str,
               kpis: list[dict], rows: list[dict], rows_total: int,
-              caveats: list[str], gaps: list[dict]) -> dict:
+              caveats: list[str], gaps: list[dict],
+              scope: str | None = None, window: dict | None = None,
+              rows_total_shown: bool = False) -> dict:
+    # M2: the answer always names its window, so a store-wide total is never
+    # read as "this week". ``scope`` overrides the phrase for hygiene's
+    # store-wide checks; ``window`` overrides the envelope's own window block.
+    answer = f"{answer} {_scope_phrase(days, scope)}".strip()
     payload = {
         "ok": True,
         "as_of": iso(court.snapshot),
         "tenant": tenant,
-        "window": _window(days),
+        "window": window if window is not None else _window(days),
         "hours_mode": court.hours_mode,
         "answer": answer,
         # a percentage/duration kpi without a value is not a measurement; keep
@@ -191,7 +228,12 @@ def _envelope(*, tenant: str, court, days: float | None, answer: str,
         "caveats": [c for c in caveats if c],
         "gaps": _dedupe_gaps(gaps),
     }
-    return _fit(payload)
+    payload = _fit(payload)
+    if rows_total_shown:
+        # M8: hygiene's ``rows_total`` is the number of rows the reader got,
+        # with each kind's population in ``kpis`` beside it.
+        payload["rows_total"] = len(payload["rows"])
+    return payload
 
 
 def _dedupe_gaps(gaps: list[dict]) -> list[dict]:
@@ -244,19 +286,32 @@ def overview(*, tenant: str, court, verdict: dict, insights: dict, jira,
     yield_block = metrics.get("yield") or {}
     suggestions = list(insights.get("suggestions") or ())
     constraint = verdict.get("constraint") or {}
+    # M1: below the statistical minimum the verdict says ``available: false``
+    # and names the population it needs. The digest must not dress a pool up as
+    # a verdict; the reason travels in the answer, caveats and gaps.
+    available = verdict.get("available") is not False
+    completed_n = max(
+        (int(pool.get("n_completed") or 0) for pool in verdict.get("pools") or ()),
+        default=0,
+    )
 
     kpis = []
-    if constraint:
-        kpis.append(_k(
-            "constraint removable",
-            _r(constraint.get("removable_hours")),
-            "h", constraint.get("n_completed"),
-        ))
+    if available and constraint:
+        # m3: the removable number is live + tail, over two different
+        # populations. Pair each half with its own n instead of reusing the
+        # completed-story count for a live-PR figure.
         kpis.append(_k(
             "constraint live",
             _r(constraint.get("removable_now_hours")),
             "h", constraint.get("open_n"),
         ))
+        kpis.append(_k(
+            "constraint tail",
+            _r(constraint.get("tail_hours")),
+            "h", constraint.get("n_completed"),
+        ))
+    if not available:
+        kpis.append(_k("completed stories", completed_n, "stories", completed_n))
     kpis.extend([
         _k("cycle median", _r(cycle.get("median_hours")), "h", cycle.get("n")),
         _k("flow efficiency", _pct(flow.get("aggregate_efficiency")), "%", flow.get("n")),
@@ -272,12 +327,37 @@ def overview(*, tenant: str, court, verdict: dict, insights: dict, jira,
         }
         for suggestion in suggestions[:3]
     ]
-    if constraint and rows:
+    note = _verdict_note(verdict)
+    if not available:
+        why = (
+            f"only {_fmt(completed_n)} completed stories, below the "
+            "minimum the verdict needs"
+            if completed_n < verdict_analysis.MIN_COMPLETED
+            else "the largest removable pool is under one waiting week"
+        )
+        answer = f"No verdict is available in this window: {why}, so no constraint is named."
+        if rows:
+            answer += (
+                f" The highest-ranked lever is {rows[0]['id']} at "
+                f"{_fmt(rows[0]['hours'])} h."
+            )
+    elif constraint and rows:
         answer = (
-            f"The constraint is {constraint.get('label')} with "
-            f"{_fmt(constraint.get('removable_hours'))} h removable across "
-            f"{_fmt(constraint.get('n_completed'))} completed stories; the top "
-            f"lever is {rows[0]['id']} at {_fmt(rows[0]['hours'])} h."
+            f"The constraint is {constraint.get('label')}: "
+            f"{_fmt(constraint.get('removable_now_hours'))} h owed now across "
+            f"{_fmt(constraint.get('open_n'))} open stories"
+        )
+        if (constraint.get("tail_hours") or 0) > 0:
+            answer += (
+                f", plus a {_fmt(constraint.get('tail_hours'))} h historical "
+                f"tail across {_fmt(constraint.get('n_completed'))} completed stories"
+            )
+        answer += f"; the top lever is {rows[0]['id']} at {_fmt(rows[0]['hours'])} h."
+    elif constraint:
+        answer = (
+            f"The constraint is {constraint.get('label')}: "
+            f"{_fmt(constraint.get('removable_now_hours'))} h owed now across "
+            f"{_fmt(constraint.get('open_n'))} open stories."
         )
     elif rows:
         answer = (
@@ -287,12 +367,12 @@ def overview(*, tenant: str, court, verdict: dict, insights: dict, jira,
     else:
         answer = "The window has no ranked lever yet; the store cannot name a constraint."
     caveats = [
-        _top(verdict.get("note")),
+        note,
         "levers are ranked by impact × confidence in the same window as the pages",
     ]
     gaps = store_gaps(jira)
-    if not constraint:
-        gaps.insert(0, {"field": "constraint", "why": _top(verdict.get("note"), 100)})
+    if not available or not constraint:
+        gaps.insert(0, {"field": "constraint", "why": _top(note, 100)})
     return _envelope(
         tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
         rows=rows, rows_total=len(suggestions), caveats=caveats, gaps=gaps,
@@ -316,6 +396,7 @@ def flow(*, tenant: str, court, jira, window, previous_window, days: float | Non
     rounds = insights_rules.rework_loops(court, window)
     wip = stability_view.payload(court, jira, window)
     previous_cycle = insights_rules.cycle_time(court, previous_window)
+    previous_eff = insights_rules.flow_efficiency(court, previous_window)
     previous_rounds = insights_rules.rework_loops(court, previous_window)
     previous_wip = stability_view.payload(court, jira, previous_window)
 
@@ -366,41 +447,65 @@ def flow(*, tenant: str, court, jira, window, previous_window, days: float | Non
     ]
     gaps = store_gaps(jira)
 
-    # Q6: the delta vs the previous window. Below MIN_DELTA_N the difference is
-    # not quoted — the population and the minimum are, instead.
-    if previous_cycle.get("n") is not None and previous_cycle.get("n") >= MIN_DELTA_N:
-        kpis.append(_k(
-            "Δ cycle median",
-            _r((cycle.get("median_hours") or 0) - (previous_cycle.get("median_hours") or 0)),
-            "h", previous_cycle.get("n"),
-        ))
-        kpis.append(_k(
-            "Δ cycle p85",
-            _r((cycle.get("p85_hours") or 0) - (previous_cycle.get("p85_hours") or 0)),
-            "h", previous_cycle.get("n"),
-        ))
-        caveats.append("Δ compares this window with the equally long window before it")
+    # Q6: the delta vs the previous window. B1: a delta needs **both** windows
+    # at MIN_DELTA_N and a non-null current median/p85 — never ``null or 0``.
+    current_n = int(cycle.get("n") or 0)
+    previous_n = int(previous_cycle.get("n") or 0)
+    delta_n = min(current_n, previous_n)
+    current_median = cycle.get("median_hours")
+    previous_median = previous_cycle.get("median_hours")
+    current_p85 = cycle.get("p85_hours")
+    previous_p85 = previous_cycle.get("p85_hours")
+    cycle_delta = None
+    if (current_n >= MIN_DELTA_N and previous_n >= MIN_DELTA_N
+            and current_median is not None and previous_median is not None
+            and current_p85 is not None and previous_p85 is not None):
+        delta_median = _r(float(current_median) - float(previous_median))
+        delta_p85 = _r(float(current_p85) - float(previous_p85))
+        kpis.append(_k("Δ cycle median", delta_median, "h", delta_n))
+        kpis.append(_k("Δ cycle p85", delta_p85, "h", delta_n))
+        caveats.append(
+            f"Δ compares this window ({current_n} merged PRs) with the equally "
+            f"long window before it ({previous_n} merged PRs)"
+        )
+        cycle_delta = (delta_median, delta_p85)
     else:
         gaps.insert(0, {
             "field": "flow.delta",
             "why": (
-                f"previous window has {previous_cycle.get('n') or 0} merged PRs; "
-                f"minimum {MIN_DELTA_N}"
+                f"current window has {current_n} merged PRs; previous window has "
+                f"{previous_n}; minimum {MIN_DELTA_N}"
             ),
         })
-    if previous_rounds.get("n") is not None and previous_rounds.get("n") >= MIN_DELTA_N:
+    # M15: Q4's "is efficiency improving?" needs the same paired guard.
+    current_eff = flow_eff.get("aggregate_efficiency")
+    previous_efficiency = previous_eff.get("aggregate_efficiency")
+    eff_n = min(int(flow_eff.get("n") or 0), int(previous_eff.get("n") or 0))
+    if (current_eff is not None and previous_efficiency is not None
+            and int(flow_eff.get("n") or 0) >= MIN_DELTA_N
+            and int(previous_eff.get("n") or 0) >= MIN_DELTA_N):
+        kpis.append(_k(
+            "Δ flow efficiency",
+            round((float(current_eff) - float(previous_efficiency)) * 100.0, 1),
+            "%", eff_n,
+        ))
+    current_rounds_mean = rounds.get("mean_rounds")
+    previous_rounds_mean = previous_rounds.get("mean_rounds")
+    if (current_rounds_mean is not None and previous_rounds_mean is not None
+            and int(rounds.get("n") or 0) >= MIN_DELTA_N
+            and int(previous_rounds.get("n") or 0) >= MIN_DELTA_N):
         kpis.append(_k(
             "Δ review rounds",
-            _r((rounds.get("mean_rounds") or 0) - (previous_rounds.get("mean_rounds") or 0)),
-            "rounds/PR", previous_rounds.get("n"),
+            _r(float(current_rounds_mean) - float(previous_rounds_mean)),
+            "rounds/PR",
+            min(int(rounds.get("n") or 0), int(previous_rounds.get("n") or 0)),
         ))
-    if (
-        wip.get("available") and previous_wip.get("available")
-        and wip.get("wip") and previous_wip.get("wip")
-    ):
+    current_to = (wip.get("wip") or {}).get("to")
+    previous_to = (previous_wip.get("wip") or {}).get("to")
+    if (wip.get("available") and previous_wip.get("available")
+            and current_to is not None and previous_to is not None):
         kpis.append(_k(
-            "Δ WIP",
-            _r(wip["wip"].get("to", 0) - previous_wip["wip"].get("to", 0)),
+            "Δ WIP", _r(float(current_to) - float(previous_to)),
             "PRs", wip.get("buckets"),
         ))
 
@@ -432,6 +537,14 @@ def flow(*, tenant: str, court, jira, window, previous_window, days: float | Non
             f"{largest_entry.get('label')} at "
             f"{_fmt(_pct(largest_entry.get('share')))}% of measured story time."
         )
+        if cycle_delta is not None:
+            # Q4/Q6 answerable from the sentence, not only the kpis. The signed
+            # value is the kpi's own number (no abs() that would be invisible).
+            answer += (
+                f" Against the equally long previous window the cycle median "
+                f"moved {_fmt(cycle_delta[0])} h and p85 moved "
+                f"{_fmt(cycle_delta[1])} h."
+            )
     else:
         answer = (
             "The window has no merged PR cycle to quote; the waiting split still "
@@ -467,31 +580,60 @@ def epics(*, tenant: str, court, payload: dict, jira, days: float | None) -> dic
         row["key"] or "",
     ))
     total = len(ranked)
-    open_epics = [row for row in ranked if str(row.get("state") or "").lower() != "closed"]
-    unplanned = [row for row in ranked if not row["target"]]
+    # B3: the page's state vocabulary is open / done / wont_do / duplicate —
+    # there is no "closed". Only ``open`` epics are rankable work.
+    states: dict[str, int] = {}
+    for row in ranked:
+        state = str(row.get("state") or "").lower()
+        states[state] = states.get(state, 0) + 1
+    open_epics = [row for row in ranked if str(row.get("state") or "").lower() == "open"]
+    unplanned = [row for row in open_epics if not row["target"]]
+    store_total = int(payload.get("total") or total)
     kpis = [
         _k("epics", total, "epics", total),
         _k("open epics", len(open_epics), "epics", total),
-        _k("unplannable", len(unplanned), "epics", total),
-        _k("open points", sum(row["open_points"] or 0 for row in ranked), "pts", total),
+        _k("done epics", states.get("done", 0), "epics", total),
+        _k("won't-do epics", states.get("wont_do", 0), "epics", total),
+        _k("duplicate epics", states.get("duplicate", 0), "epics", total),
+        _k("unplannable", len(unplanned), "epics", len(open_epics)),
+        _k("open points", sum(row["open_points"] or 0 for row in open_epics),
+           "pts", len(open_epics)),
     ]
-    rows = ranked[:10]
+    if store_total != total:
+        kpis.append(_k("epics in store", store_total, "epics", store_total))
+    rows = open_epics[:10]
     if rows:
         top = rows[0]
         answer = (
-            f"{total} epics, {len(unplanned)} with no target window; "
-            f"{top['key']} carries the most open points ({top['open_points']}) "
-            f"with its oldest wait at {_fmt(top['oldest_wait_h'] or 0)} h."
+            f"{total} epics in this window: {len(open_epics)} open, "
+            f"{states.get('done', 0)} done, {states.get('wont_do', 0)} won't-do "
+            f"and {states.get('duplicate', 0)} duplicate; {len(unplanned)} open "
+            f"epics have no target window; {top['key']} carries the most open "
+            f"points ({top['open_points']}) with its oldest wait at "
+            f"{_fmt(top['oldest_wait_h'] or 0)} h."
+        )
+    elif store_total > total:
+        # m1: a window with no activity is not an empty store.
+        answer = (
+            f"No epic changed in this window; {store_total} exist in the store."
+        )
+    elif total:
+        answer = (
+            f"No open epic in this window; all {total} are done, won't-do or "
+            "duplicate."
         )
     else:
         answer = "The store holds no EPIC objects, so there is no portfolio to rank."
-    caveats = ["rank = open points × oldest current wait, the portfolio table's own order"]
+    caveats = [
+        "rank = open points × oldest current wait, the portfolio table's own "
+        "order; only open epics are ranked",
+    ]
     gaps = store_gaps(jira)
     if not payload.get("target_known"):
         gaps.insert(0, {"field": "target_end", "why": "not ingested yet"})
     return _envelope(
         tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
-        rows=rows, rows_total=total, caveats=caveats, gaps=gaps,
+        rows=rows, rows_total=len(open_epics), caveats=caveats, gaps=gaps,
     )
 
 
@@ -564,10 +706,10 @@ def epic(*, tenant: str, court, payload: dict, jira, key: str) -> dict:
         ))
 
     rows = []
-    for child in sorted(
-        open_children,
+    stuck.sort(
         key=lambda item: -float((item.get("current") or {}).get("hours") or 0.0),
-    )[:6]:
+    )
+    for child in stuck[:6]:
         current = child.get("current") or {}
         rows.append({
             "key": child.get("key"),
@@ -585,7 +727,8 @@ def epic(*, tenant: str, court, payload: dict, jira, key: str) -> dict:
             f"{_fmt(done_points)} of {_fmt(total_points)} points are done; "
             f"{len(stuck)} open stories are past their segment median"
             + (
-                f", the oldest {_fmt(top.get('age_h'))} h in {top.get('segment')}."
+                f", the oldest stuck {_fmt(top.get('age_h'))} h in "
+                f"{top.get('segment')}."
                 if top and top.get("age_h") is not None else "."
             )
         )
@@ -603,7 +746,7 @@ def epic(*, tenant: str, court, payload: dict, jira, key: str) -> dict:
         gaps.insert(0, {"field": "links", "why": "not ingested yet"})
     return _envelope(
         tenant=tenant, court=court, days=None, answer=answer, kpis=kpis,
-        rows=rows, rows_total=len(open_children), caveats=caveats, gaps=gaps,
+        rows=rows, rows_total=len(stuck), caveats=caveats, gaps=gaps,
     )
 
 
@@ -624,10 +767,14 @@ def sprint(*, tenant: str, court, payload: dict, jira, days: float | None = None
     carry = payload.get("carry_over") or {}
     clock = payload.get("clock") or {}
     forecast = payload.get("forecast") or {}
+    sprint_no = band.get("sprint_no")
+    sprint_id = band.get("sprint_id")
     kpis = [
         _k("committed", band.get("committed") or 0, "stories",
            band.get("story_count") or 0),
         _k("adopted", band.get("adopted") or 0, "stories",
+           band.get("story_count") or 0),
+        _k("in sprint", band.get("story_count") or 0, "stories",
            band.get("story_count") or 0),
         _k("done", band.get("done_by_end") or 0, "stories",
            band.get("story_count") or 0),
@@ -640,6 +787,12 @@ def sprint(*, tenant: str, court, payload: dict, jira, days: float | None = None
         _k("carry out", carry.get("count_out") or 0, "stories",
            len(payload.get("stories") or ())),
     ]
+    # M12: the sprint's own identity, so a model can confirm it is S353 and
+    # quote the numeric id the route takes without a 2.2 MB /api/sprints read.
+    if sprint_no is not None:
+        kpis.append(_k("sprint no", sprint_no, "sprint", 1))
+    if sprint_id is not None:
+        kpis.append(_k("sprint id", sprint_id, "id", 1))
     if clock.get("day") is not None:
         kpis.append(_k("day", clock.get("day"), "day", clock.get("days") or 1))
     if clock.get("business_days_left") is not None:
@@ -663,18 +816,24 @@ def sprint(*, tenant: str, court, payload: dict, jira, days: float | None = None
     elif (forecast.get("delegate") or {}) and not forecast.get("forecast"):
         refused = (forecast.get("delegate") or {}).get("reason")
 
+    identity = f"Sprint S{_fmt(sprint_no)} " if sprint_no is not None else "This sprint "
     if clock.get("day") is not None:
         answer = (
-            f"This sprint is day {_fmt(clock.get('day'))} of "
+            f"{identity}is day {_fmt(clock.get('day'))} of "
             f"{_fmt(clock.get('days'))}: {_fmt(band.get('done_by_end') or 0)} of "
             f"{_fmt(band.get('committed') or 0)} committed stories are done and "
-            f"{_fmt(risk.get('count') or 0)} are at risk "
-            f"({_fmt(risk.get('points_at_risk') or 0)} points)."
+            f"{_fmt(risk.get('count') or 0)} of "
+            f"{_fmt(band.get('story_count') or 0)} in-sprint stories are at risk "
+            f"({_fmt(risk.get('points_at_risk') or 0)} points, from "
+            f"{_fmt(band.get('committed') or 0)} committed + "
+            f"{_fmt(band.get('adopted') or 0)} adopted)."
         )
     else:
         answer = (
-            f"This sprint has no dated clock; {_fmt(risk.get('count') or 0)} of "
-            f"{_fmt(band.get('committed') or 0)} committed stories are at risk."
+            f"{identity}has no dated clock; {_fmt(risk.get('count') or 0)} of "
+            f"{_fmt(band.get('story_count') or 0)} in-sprint stories are at risk "
+            f"({_fmt(band.get('committed') or 0)} committed + "
+            f"{_fmt(band.get('adopted') or 0)} adopted)."
         )
     caveats = [
         _top(refused) if refused else None,
@@ -715,8 +874,12 @@ def ticket(*, tenant: str, court, payload: dict, jira, key: str) -> dict:
     total = segments.get("total_hours")
     biggest = measured[0] if measured else None
     open_prs = payload.get("open_prs") or []
+    # B2: a right-censored story's cycle is elapsed-so-far, not a completed
+    # cycle. The page's own ``story.censored`` flag is the truth.
+    censored = bool(story.get("censored"))
+    cycle_hours = _r(segments.get("cycle_hours") or story.get("cycle_hours"))
     kpis = [
-        _k("cycle", _r(segments.get("cycle_hours") or story.get("cycle_hours")), "h", 1),
+        _k("open for" if censored else "cycle", cycle_hours, "h", 1),
         _k("segments measured", segments.get("measured") or len(measured), "segments",
            len(segments.get("rows") or ())),
         _k("PRs", payload.get("pr_count") or 0, "PRs", payload.get("pr_count") or 0),
@@ -737,8 +900,15 @@ def ticket(*, tenant: str, court, payload: dict, jira, key: str) -> dict:
         }
         for row in measured
     ]
-    cycle_hours = _r(segments.get("cycle_hours") or story.get("cycle_hours"))
-    if biggest and cycle_hours is not None:
+    if biggest and cycle_hours is not None and censored:
+        answer = (
+            f"The ticket is open for {_fmt(cycle_hours)} h so far; most measured "
+            f"time has gone to {biggest.get('label')} "
+            f"({_fmt(_r(biggest.get('hours')))} h, "
+            f"{_fmt(_pct(biggest.get('share')))}% of measured). "
+            "No completed cycle yet."
+        )
+    elif biggest and cycle_hours is not None:
         answer = (
             f"The ticket took {_fmt(cycle_hours)} h "
             f"from created to done; most went to {biggest.get('label')} "
@@ -751,13 +921,34 @@ def ticket(*, tenant: str, court, payload: dict, jira, key: str) -> dict:
             f"{biggest.get('label')} ({_fmt(_r(biggest.get('hours')))} h)."
         )
     else:
-        answer = (
-            "The store cannot decompose this ticket: no segment has both boundaries."
-        )
-    caveats = [
-        _top(payload.get("answer"), 300),
-        "segment hours are business hours on the assignee's calendar",
-    ]
+        if censored:
+            if cycle_hours is not None:
+                answer = (
+                    f"The ticket is open for {_fmt(cycle_hours)} h so far; the "
+                    "store cannot decompose it because no segment has both "
+                    "boundaries. No completed cycle yet."
+                )
+            else:
+                answer = (
+                    "The ticket is open; the store cannot decompose it because no "
+                    "segment has both boundaries. No completed cycle yet."
+                )
+        else:
+            answer = (
+                "The store cannot decompose this ticket: no segment has both boundaries."
+            )
+    if censored:
+        caveats = [
+            "the story is still open: its cycle is elapsed so far, right-censored "
+            "at the snapshot (not a completed cycle)",
+            _top(payload.get("answer"), 240),
+            "segment hours are business hours on the assignee's calendar",
+        ]
+    else:
+        caveats = [
+            _top(payload.get("answer"), 300),
+            "segment hours are business hours on the assignee's calendar",
+        ]
     gaps = store_gaps(jira)
     missing = list(segments.get("missing") or ())
     if missing:
@@ -830,22 +1021,52 @@ def people(*, tenant: str, court, delivery: dict, queues: dict, aging: dict,
     ]
     total_prs = len(owed_rows)
     slots = sum(row["reviews"] for row in rows)
-    oldest = max((row["oldest_h"] or 0.0 for row in rows), default=0.0)
+    debtors = [row for row in rows if row["reviews"] > 0]
+    oldest = max((row["oldest_h"] or 0.0 for row in debtors), default=0.0)
+    # M5: the unassigned open-PR wait the review slots cannot see.
+    unassigned_waits = [
+        float(row["waiting_hours"]) for row in delivery.get("rows") or ()
+        if not (row.get("waiting_on") or ())
+        and row.get("waiting_hours") is not None
+    ]
+    unassigned = max(unassigned_waits) if unassigned_waits else None
     kpis = [
-        _k("people", len(rows), "people", len(rows)),
+        _k("people owing reviews", len(debtors), "people", len(debtors)),
+        _k("people active", len(rows), "people", len(rows)),
         _k("PRs owed", total_prs, "PRs", total_prs),
         _k("review slots", slots, "slots", total_prs),
-        _k("oldest wait", _r(oldest), "h", len(rows)),
+        _k("oldest wait", _r(oldest), "h", slots),
         _k("bots excluded", len(bots), "bots", len(bots)),
     ]
+    if unassigned is not None:
+        kpis.append(_k("unassigned wait", _r(unassigned), "h",
+                       len(unassigned_waits)))
     if visible:
-        carrier = max(visible, key=lambda row: (row["wip"] or 0.0, row["person"] or ""))
+        carriers = [row for row in rows if (row["wip"] or 0) > 0]
+        carrier = max(
+            carriers, key=lambda row: (row["wip"] or 0.0, row["person"] or ""),
+        ) if carriers else None
         answer = (
             f"{_fmt(total_prs)} PRs are owed across {_fmt(slots)} review slots by "
-            f"{_fmt(len(rows))} people; the oldest wait is {_fmt(oldest)} h, and "
-            f"{carrier['person']} carries the most WIP "
-            f"({_fmt(carrier['wip'] or 0)} open PRs)."
+            f"{_fmt(len(debtors))} people; {_fmt(len(rows))} people are active in "
+            f"the window and the oldest assigned review wait is {_fmt(oldest)} h."
         )
+        if unassigned is not None:
+            if unassigned > oldest:
+                answer += (
+                    f" The longest open-PR wait with no pending reviewer is "
+                    f"{_fmt(unassigned)} h, longer than any assigned wait."
+                )
+            else:
+                answer += (
+                    f" The longest open-PR wait with no pending reviewer is "
+                    f"{_fmt(unassigned)} h."
+                )
+        if carrier is not None:
+            answer += (
+                f" {carrier['person']} carries the highest mean concurrent WIP "
+                f"({_fmt(carrier['wip'])} on average)."
+            )
     else:
         answer = "No human holds an open PR in this window."
     caveats = [
@@ -878,6 +1099,12 @@ def reviews(*, tenant: str, court, jira, sizes: dict, window,
         _k("first review p90", _r(first.get("p90_hours")), "h", first.get("n")),
         _k("median rounds", _r(rounds.get("median_rounds_merged")), "rounds",
            rounds.get("n")),
+        # M11: the rounds distribution Q19 asks for, from the same
+        # ``rework_loops`` the Rules card reads (no invented p85).
+        _k("rounds p90", _r(rounds.get("p90_rounds")), "rounds", rounds.get("n")),
+        _k("rounds target", rounds.get("target_rounds"), "rounds", rounds.get("n")),
+        _k("PRs over round target", rounds.get("prs_over_target") or 0, "PRs",
+           rounds.get("n")),
         _k("large PRs", pr_size.get("large_prs") or 0, "PRs", pr_size.get("n")),
         _k("median commits", _r((pr_size.get("commits") or {}).get("median")), "commits",
            pr_size.get("n")),
@@ -899,6 +1126,12 @@ def reviews(*, tenant: str, court, jira, sizes: dict, window,
         f"are over the size cap and an extra round costs about "
         f"{_fmt(_r(per_round, 1))} h."
     )
+    if rounds.get("p90_rounds") is not None:
+        answer += (
+            f" The p90 PR has {_fmt(rounds.get('p90_rounds'))} review rounds "
+            f"against a target of {_fmt(rounds.get('target_rounds'))}; "
+            f"{_fmt(rounds.get('prs_over_target') or 0)} PRs exceed the target."
+        )
     caveats = [
         _top(first.get("basis"), 300),
         "diff size is not captured yet, so the size cap reads commits only"
@@ -994,19 +1227,25 @@ def hygiene(*, tenant: str, court, jira, threads: list[dict], delivery: dict,
         if not merged and not open_pr:
             closed_unmerged.append(story.key)
 
-    decomposition = jira_analysis.waiting_time_decomposition(court, jira, window)
+    # M6: these are store-consistency checks, not a windowed metric. Every
+    # population below is all-time, so ``days`` cannot change a count.
+    store_window = insights_rules.window_for(court, None, jira)
+    decomposition = jira_analysis.waiting_time_decomposition(court, jira, store_window)
     missing = decomposition.get("missing_boundaries") or {}
     missing_total = sum(int(value) for value in missing.values())
 
-    labels = insights_rules.comment_tax(court, threads, window)
+    labels = insights_rules.comment_tax(court, threads, store_window)
     kinds = labels.get("kinds") or {}
-    considered = labels.get("threads") or 0
-    classified = labels.get("classified") or 0
+    considered = int(labels.get("threads") or 0)
+    classified = int(labels.get("classified") or 0)
     review = int(kinds.get("review") or 0)
     admin = int(kinds.get("admin") or 0)
     bots = int(kinds.get("bot") or 0) + int(kinds.get("bot_request") or 0)
     ci = int(kinds.get("ci_notice") or 0) + int(kinds.get("ci_finding") or 0)
-    no_fit = max(0, considered - classified)
+    # M7: the kinds partition the considered threads; "unclassified" is the
+    # complement of ``classified``, a second axis — never a label beside them.
+    other = max(0, considered - (review + admin + bots + ci))
+    unclassified = max(0, considered - classified)
     snapshot_age = max(0, (datetime.now(timezone.utc).date() - court.snapshot.date()).days)
 
     kpis = [
@@ -1014,13 +1253,20 @@ def hygiene(*, tenant: str, court, jira, threads: list[dict], delivery: dict,
         _k("closed without merge", len(closed_unmerged), "stories", len(jira.stories)),
         _k("stories with no PR", len(no_pr), "stories", len(jira.stories)),
         _k("missing boundaries", missing_total, "events", decomposition.get("stories")),
+        _k("boundary kinds", len(missing), "kinds", len(missing)),
+        _k("considered threads", considered, "threads", considered),
+        _k("classified threads", classified, "threads", considered),
+        _k("unclassified threads", unclassified, "threads", considered),
         _k("label review", review, "threads", considered),
         _k("label admin", admin, "threads", considered),
-        _k("label no-fit", no_fit, "threads", considered),
+        # bot_request/ci_notice/ci_finding are folded into their family so the
+        # four label kinds below sum to the considered threads.
         _k("label bot", bots, "threads", considered),
         _k("label ci", ci, "threads", considered),
         _k("snapshot age", snapshot_age, "d", 1),
     ]
+    if other:
+        kpis.append(_k("label other", other, "threads", considered))
     rows: list[dict] = []
     for row in merged_open_rows[:4]:
         rows.append({"kind": "merged_open", "key": row.get("key"),
@@ -1032,14 +1278,17 @@ def hygiene(*, tenant: str, court, jira, threads: list[dict], delivery: dict,
     for boundary, count in sorted(missing.items()):
         rows.append({"kind": "boundary", "boundary": boundary, "count": count})
     answer = (
-        f"{_things(len(merged_open_keys), 'Done ticket')} "
+        f"Store-wide, {_things(len(merged_open_keys), 'Done ticket')} "
         f"{'has' if len(merged_open_keys) == 1 else 'have'} an open PR, "
         f"{_fmt(len(closed_unmerged))} are Done with only unmerged PRs and "
         f"{_fmt(len(no_pr))} stories have no PR at all; "
-        f"{_fmt(missing_total)} boundaries are missing."
+        f"{_fmt(missing_total)} boundaries are missing across "
+        f"{_fmt(len(missing))} kinds. The rows list the first few of each story "
+        "list plus every boundary kind."
     )
     caveats = [
-        _top((labels.get("classifier") or {}).get("note"), 300),
+        _top((labels.get("classifier") or {}).get("note"), 240),
+        "store-wide consistency checks: days does not change these counts",
         "'closed without merge' excludes Done tickets with an open PR — that is "
         "the merged-but-open list above it",
     ]
@@ -1050,10 +1299,8 @@ def hygiene(*, tenant: str, court, jira, threads: list[dict], delivery: dict,
         gaps.insert(0, {"field": "merged_open",
                         "why": _top(done_open.get("unavailable_reason"), 100)})
     return _envelope(
-        tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
-        rows=rows, rows_total=(
-            len(merged_open_keys) + len(closed_unmerged) + len(no_pr)
-            + len(missing)
-        ),
-        caveats=caveats, gaps=gaps,
+        tenant=tenant, court=court, days=None, answer=answer, kpis=kpis,
+        rows=rows, rows_total=len(rows),
+        caveats=caveats, gaps=gaps, scope="store-wide",
+        window={"days": None, "label": "store"}, rows_total_shown=True,
     )
