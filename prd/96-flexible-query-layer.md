@@ -1,7 +1,7 @@
 # 96 — The flexible query layer: two protocols
 
-Status: **design revision 4 after two independent reviews; verified
-implementation-ready, with the round-3 minors closed pending a delta check.** `docs/review-96.md` found five critical gaps; every finding in
+Status: **design revision 4, delta-confirmed by the independent reviewer; the
+last wording nits are closed. No implementation.** `docs/review-96.md` found five critical gaps; every finding in
 that review is resolved below (§17 maps them). No implementation.
 
 Two protocols, deliberately separate:
@@ -73,7 +73,7 @@ capabilities. `distribution` is not a shape: quantiles are aggregates.
 
 S9 is specified in §7.9 but deferred to phase 4; v1 ships S1–S8 and S10.
 The four capabilities are joins (S7), absence (S8), S9 and cohorts (S10);
-`window_kind` is a metric property, not a capability.
+`window_kinds` is a metric property and the query selects one, not a capability.
 Survival curves stay in the digests.
 
 ## 4. Design principles
@@ -243,7 +243,7 @@ fact.
 - quantiles `p50`, `p75`, `p85`, `p90`, `p95` — **nearest-rank**;
 - phase 4: `corr`, `slope`, `histogram`, `share_over` (with `reference`).
 
-`count` and `last` are exact and exempt from `min_n`; `mean` and the quantiles
+`count`, `count_distinct` and `last` are exact and exempt from `min_n`; `mean` and the quantiles
 use the metric's floor, so a one-point `snapshot` gauge still returns its current
 value while its quantiles are null. `sum`/`mean`/quantiles are refused under an
 `explode` join
@@ -439,7 +439,7 @@ throws.
 | `series` | `metrics`, `window`, `bucket` | `at`, `entity`, `where` | `group_by: []`, gap `null`, `window_kind` = metric default |
 | `rows` | `entity`, `fields` | `metrics`, `bucket`, `at`, `window_kind` | window = all time, `limit: 20` |
 | `point` | `entity` (holder/wip) | `metrics`, `window`, `bucket`, `where` | `at: "snapshot"` |
-| `compare` | `metrics`, `compare`; `window` unless mode=annotation | `at`, `entity`, `bucket`, `where` | `group_by: []`, `window_kind: closed_in` |
+| `compare` | `metrics`, `compare`; `window` unless mode=annotation | `at`, `entity`, `bucket`, `where` | `group_by: []`, `window_kind` = `closed_in` when the metric has it, else the metric default |
 
 ### 7.2 S1/S2 — aggregate and quantiles
 
@@ -555,9 +555,11 @@ episodes are disclosed on both sides; series comparison is out of scope in v1.
 
 Compare defaults to the metric's `closed_in` window kind when it has one (merged
 or done inside each window), so a recent window is not biased by items that have
-not completed yet. A metric without `closed_in`, or an explicit `created` choice
-with a `completed` cohort, is refused with `immature_compare` unless the window
-ends at least one p85 before the snapshot. A `closed_in` compare is a
+not completed yet. A metric with a **`completed` cohort and no `closed_in` kind**,
+or an explicit `created` choice with a `completed` cohort, is refused with
+`immature_compare` unless the window ends at least one p85 before the snapshot.
+Metrics without a completion cohort (`wip`, `in_flight_age`, `story_count`)
+compare on their own window kind and are not refused. A `closed_in` compare is a
 completed-in-window cohort, not the page's created cohort: the block is labelled
 non-page-equal, exactly like `clip: true`.
 
@@ -969,6 +971,7 @@ closes them and the seven nits:
 | B compare window kind not selectable (N9 residual) | metrics declare `window_kinds`; the query may choose one; compare defaults to `closed_in` and labels it non-page-equal; `created` + `completed` is `immature_compare` unless mature |
 | C gauge `min_n` unstated | `count`/`last` are exempt from the floor; `wip` declares `min_n: 5`, so a one-point snapshot returns its value and null quantiles |
 | D left/right orientation | left = older/before, right = newer/after for every mode; delta = right − left; the example is previous→current |
+| round-3 residual | compare refusal is limited to metrics with a `completed` cohort and no `closed_in`; `wip`/`in_flight_age`/`story_count` compare on their own kind; `count_distinct` joins the `min_n` exemption; `window_kinds` is described as a metric property with a per-query choice |
 | nits | wip source names `mean`, not `mean_wait`; `closed_in` compares labelled non-page-equal; `story_count open` says "created in the window"; `field_pending` comment says the server overrides; `where` is forbidden outside `rows`; §17's M3 row states the new title order; series with `group_by` says the byte cap binds (about five groups) |
 
 ## Decision
