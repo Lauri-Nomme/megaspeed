@@ -1113,6 +1113,33 @@ class DigestApiTests(unittest.TestCase):
         self.assertIn("median rounds", gaps)
         self.assertIn("merged PRs", gaps["median rounds"])
 
+    def test_a_window_with_no_first_review_answers_instead_of_503(self):
+        # A legal window with no measured first review used to call _fmt(None)
+        # and turn the digest into a 503. It must answer, honestly.
+        for days in (7, 2):
+            with self.subTest(days=days):
+                reply = get("/api/digest/reviews", tenant="demo", days=days)
+                self.assertEqual(reply.status, 200, reply.body)
+                payload = reply.json()
+                self.assertTrue(payload["ok"])
+                self.assertTrue(ENVELOPE_KEYS <= set(payload))
+                self.assertIn(
+                    "No measured first human review in this window",
+                    payload["answer"],
+                )
+                self.assertNotIn("None", payload["answer"])
+                kpis = {kpi["label"]: kpi for kpi in payload["kpis"]}
+                self.assertIsNone(kpis["first review median"]["value"])
+                self.assertEqual(kpis["first review median"]["n"], 0)
+                self.assertIsNone(kpis["first review p90"]["value"])
+                gaps = {gap["field"]: gap["why"] for gap in payload["gaps"]}
+                self.assertIn("first review", gaps)
+                # no fabricated number: every token is a kpi/row value
+                allowed = allowed_numbers(payload)
+                for token in numbers_in_answer(payload["answer"]):
+                    self.assertIn(token, allowed, payload["answer"])
+                self.assertLessEqual(reply.size(), 4096)
+
     def test_sprint_names_its_identity_and_in_sprint_population(self):
         # M12/m2: the id/no and the 41-story denominator travel with the answer.
         body = get(f"/api/digest/sprint/{SPRINT_ACTIVE}", tenant="demo").json()

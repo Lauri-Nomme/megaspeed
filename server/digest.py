@@ -1224,17 +1224,34 @@ def reviews(*, tenant: str, court, jira, sizes: dict, window,
         }
         for row in large[:6]
     ]
-    answer = (
-        f"First human review waits {_fmt(_r(first.get('median_hours')))} h median "
-        f"over {_fmt(first.get('n'))} PRs; {_fmt(pr_size.get('large_prs') or 0)} PRs "
-        f"are over the size cap and an extra round costs about "
-        f"{_fmt(_r(per_round, 1))} h."
-    )
+    if first.get("median_hours") is not None:
+        answer = (
+            f"First human review waits {_fmt(_r(first.get('median_hours')))} h "
+            f"median over {_fmt(first.get('n') or 0)} PRs; "
+            f"{_fmt(pr_size.get('large_prs') or 0)} PRs are over the size cap and "
+            f"an extra round costs about {_fmt(_r(per_round, 1))} h."
+        )
+    else:
+        # No first review is *measured* (an empty window, or PRs with no review
+        # remark yet). The old sentence called ``_fmt(None)`` and turned a legal
+        # call into a 503; a null is not a number and must read as one.
+        answer = (
+            "No measured first human review in this window; "
+            f"{_fmt(pr_size.get('large_prs') or 0)} PRs are over the size cap and "
+            f"an extra round costs about {_fmt(_r(per_round, 1))} h."
+        )
     if rounds.get("p90_rounds") is not None:
+        # the target is a constant in ``rework_loops``, but a cached/older
+        # payload may not carry it — never format a null into the sentence
+        target = rounds.get("target_rounds")
+        against = (
+            f"against a target of {_fmt(target)}; " if target is not None
+            else "against the round target; "
+        )
         answer += (
             f" The p90 PR has {_fmt(rounds.get('p90_rounds'))} review rounds "
-            f"against a target of {_fmt(rounds.get('target_rounds'))}; "
-            f"{_fmt(rounds.get('prs_over_target') or 0)} PRs exceed the target."
+            f"{against}{_fmt(rounds.get('prs_over_target') or 0)} PRs exceed "
+            "the target."
         )
     caveats = [
         _top(first.get("basis"), 300),
@@ -1242,6 +1259,12 @@ def reviews(*, tenant: str, court, jira, sizes: dict, window,
         if (pr_size.get("diff_size") or {}).get("pending") else None,
     ]
     gaps = store_gaps(jira)
+    if first.get("median_hours") is None:
+        # the null kpi is honest only with the reason beside it
+        gaps.insert(0, {
+            "field": "first review",
+            "why": "no measured first human review in this window",
+        })
     if median_rounds is None:
         # M-5: a null median with a non-zero population was the bug; say why
         # the median has no population of its own instead of pairing it with
