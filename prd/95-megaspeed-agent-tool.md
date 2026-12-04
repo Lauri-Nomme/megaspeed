@@ -1,9 +1,10 @@
 # 95 — megaspeed as a tool namespace: the catalogue, benchmarked against questions
 
-Status: **shipped 2026-12-04 (v0.41.0 API + titles export, v0.42.0 plugin).**
-Ten digest routes measured at 1.4–2.5 KB against the 4 KB budget; the plugin
-namespace registers eleven tools verified through the real OpenCode 2.4.3 loader
-and the 24-question bench (24/24, largest 2,421 B). Decision: an
+Status: **shipped 2026-12-04 (v0.41.0 API + titles export, v0.42.0 plugin,
+v0.43.0 the QA correctness pass).** Ten digest routes measured at 1.4–2.8 KB
+against the 4 KB budget; the plugin namespace registers eleven tools verified
+through the real OpenCode 2.4.3 loader and the 24-question bench (24/24 + raw,
+largest 2,820 B). Decision: an
 **OpenCode V2 plugin** namespace (`tools.megaspeed.*`), not an MCP server and not
 a skill. `/api/digest/*` stays **internal**; `raw` is **kept** (64 KB, GET
 allowlist); titles come from a **user-supplied `titles_csv`** that the web UI can
@@ -288,6 +289,15 @@ row per cached title. No request, no server involvement.
   `{ok:false, error, hint}` rather than exceptions.
 - Titles: `titles_csv` read from disk, mtime re-read, `title_source: "user-file"`,
   missing file reported in `gaps`; the store stays title-free.
+- **v0.43.0 — the QA pass (`docs/qa-tools.md`).** Three blockers (flow delta from
+  a null window, open ticket "took N h to done", 71 "open" epics) and every major
+  are fixed: verdict availability, window wording, stuck-row populations, people
+  debtors vs active and the unassigned wait, store-wide hygiene with a real label
+  partition, rounds p90, sprint identity, Δ efficiency, API error bodies, the
+  tenant boundary, and a bench that calls `ticket` with a Done ticket and a
+  semantic pass rule. Correction to the benchmark: **Q20's tail is p90, not p85**
+  (the payload has no p85) and **Q22's worklog rows are per story, not per
+  person**; both are stated as such in the tool descriptions.
 
 ### Open
 

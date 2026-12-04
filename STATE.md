@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1786** (1,764 passed, 22 skipped, 466 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **25** (`deploy/opencode-plugin`) green.
+Tests: **1801** (1,779 passed, 22 skipped, 476 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **31** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,48 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.43.0 — the tool QA's correctness pass
+
+- **The QA found three blockers; all three are fixed and reproduced against the
+  live store.** `/flow` no longer quotes a Δ when either window has fewer than
+  `MIN_DELTA_N` merged PRs or a null median (`days=2` now: no Δ, gap "current
+  window has 0 merged PRs; previous window has 5; minimum 5"). `ticket` says
+  "open for N h so far … no completed cycle yet" for a right-censored story and
+  keeps "took N h from created to done" only for a completed one. `epics` counts
+  the page's real state vocabulary: **22 open, 40 done, 6 won't-do, 3 duplicate**
+  (was "71 open"), ranks open epics only, and `rows_total` is the 22.
+- **Populations and sentences, not just arithmetic.** `overview` refuses to name
+  a constraint when `/api/verdict` is unavailable ("no verdict … below the
+  minimum"), and every answer now states its window ("all time" / "the last N
+  days" / "store-wide") so a five-year total cannot read as this week. `epic`'s
+  rows are the stuck population it counts (`rows_total 8`, top 6 shown).
+  `people` separates **6 people owing** from 32 active, labels 0.75 as *mean
+  concurrent WIP*, and surfaces the **40 h** open-PR wait with no reviewer.
+  `hygiene` is store-wide and byte-identical at `days=1` and `days=3650`, its
+  label kinds partition the 12,938 considered threads (with `unclassified` as a
+  separate count), and `rows_total` is the rows shown with per-kind totals beside
+  it. `reviews` carries rounds p90 6 / target 2 / 682 over target; `flow?days=28`
+  holds Δ cycle −1.48 h, Δ p85 −11.16 h, **Δ efficiency +1.3 %**, and names the
+  movement in its answer; `sprint` says **S353**, `sprint no 353`, `sprint id
+  18568`, and "39 of 41 in-sprint (33 committed + 8 adopted)".
+- **Plugin edge.** A 400/404 body is no longer discarded: `unknown sprint
+  99999999 (HTTP 404)`, `valid: a sprint id such as 18568 or active`, `… is a
+  story; use ticket`. The configured tenant is a boundary: it overrides an
+  explicit `?tenant=`, and with none configured a tenant query is **refused
+  before the network**. `titles` metadata carries `skipped`/`duplicates`.
+- **The bench can no longer lie about coverage.** 25 calls = 24 PRD questions +
+  raw, `ticket` resolved at run time (a **Done** ticket named by hygiene, so the
+  completed-cycle sentence is exercised), and the pass rule is semantic: an
+  answer must cite a kpi/row value, raw must be labelled. Live: **24/24, 0
+  failed, 0 over budget, largest 2,820 B**.
+- **Known, deliberately not fixed here:** `reviews?days=1` 503s inside the
+  analysis layer (pre-existing); `raw` still fetches an over-cap payload before
+  refusing it; `reviews` rows carry a repo slug; the `storiey` typo remains on
+  the page (`analysis/verdict.py`); the payload has no p85 (p90 is the honest
+  tail); `days=0` is labelled "0 days". See `docs/qa-tools.md` § Resolution.
+- 1,779 pytest / 476 subtests (31 digest tests, 15 new), 957 node, 99 scrape,
+  31 plugin.
 
 ## v0.42.0 — `tools.megaspeed.*`: the tool namespace ships
 

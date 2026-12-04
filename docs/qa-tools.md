@@ -591,3 +591,38 @@ re-serialisation, `epics?days=1` wording.
 The scaffold — one namespace, one envelope, `gaps`, read-only GET, 4 KB cap,
 titles from a user file — is the right shape. The failures are composition and
 copy, not architecture; they are fixable without changing the tool surface.
+
+## Resolution (v0.43.0)
+
+Every blocker and every major in this report was fixed, unless listed otherwise.
+The blockers were re-run against the live store after the fix.
+
+| finding | status | evidence |
+|---|---|---|
+| B1 flow delta from a null current window | **fixed** | `days=2`: no Δ kpis, gap names both populations |
+| B2 open ticket "took N h to done" | **fixed** | "open for 24 h so far … No completed cycle yet" |
+| B3 71 "open" epics | **fixed** | 22 open / 40 done / 6 won't-do / 3 duplicate; open-only ranking |
+| M1 constraint without a verdict | **fixed** | `days=2` names no constraint and says why |
+| M2 window not stated | **fixed** | every answer ends "Window: all time / the last N days / store-wide" |
+| M3 epic rows ≠ stuck population | **fixed** | `rows_total 8`, rows are stuck children (top 6) |
+| M4 people debtors vs active, mean WIP | **fixed** | "6 people owing … 32 active … mean concurrent WIP" |
+| M5 unassigned 40 h wait hidden | **fixed** | kpi `unassigned wait 40` and a sentence |
+| M6 hygiene ignored days | **fixed** | store-wide, identical at `days=1` and `days=3650` |
+| M7 label partition | **fixed** | kinds sum to 12,938 considered; `unclassified` separate |
+| M8 `rows_total` mixed populations | **fixed** | rows shown + per-kind totals |
+| M9 p85 promised, p90 shipped | **fixed in docs** | description says p90; the payload has no p85 |
+| M10 worklog "per person" | **fixed in docs** | description says per-story outliers + aggregate |
+| M11 no rounds distribution | **fixed** | p90 6, target 2, 682 over target |
+| M12 sprint identity | **fixed** | `sprint no 353`, `sprint id 18568`, answer says S353 |
+| M13 API error body discarded | **fixed** | server sentences and `valid` surfaced |
+| M14 bench omitted ticket | **fixed** | 25 calls; Done ticket; semantic pass rule |
+| M15 no Δ efficiency / no deltas in answer | **fixed** | `Δ flow efficiency +1.3 % n=80`; answer names movement |
+| M16 raw crossed tenants | **fixed** | configured tenant overrides; unconfigured tenant query refused pre-network |
+| m1–m3, n1–n2 | **fixed** | wording/pairing/label/typo normalised |
+| m4 repo slug in `reviews` rows | open | row ids still carry the repo; scrub before quoting |
+| n4 titles skipped/duplicates | **fixed** | in `titles {…}` metadata |
+| n5 byte difference from re-serialisation | accepted | JSON normalisation only; no number changes |
+
+Still open and out of scope here: `reviews?days=1` (and `days=0`) 503s inside the
+analysis layer; `raw` fetches an over-cap body before refusing it; the page still
+prints "storiey"; `days=0` is labelled "0 days".
