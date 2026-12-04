@@ -1,0 +1,361 @@
+/* The megaspeed tool catalogue (prd/95).
+ *
+ * Eleven tools, one envelope. The names and arguments were chosen from the
+ * 24-question benchmark in the PRD, not from the endpoint list: a model should
+ * ask "what's the constraint", not "which of thirty routes holds cycle time".
+ *
+ * `catalog()` is pure apart from the title source it closes over, so the tests
+ * exercise the real definitions against a stub HTTP server.
+ */
+
+import fs from 'node:fs';
+
+import {
+  DEFAULT_TIMEOUT_MS, DIGEST_CAP, RAW_CAP, byteLength, digestPath, failure, fitRows, getJson, validateBase,
+} from './client.js';
+import { createTitleSource } from './titles.js';
+
+export const NAMESPACE = {
+  name: 'megaspeed',
+  description:
+    'Read-only project flow and delivery digests from the local megaspeed server: constraint, '
+    + 'cycle time, epics, sprints, tickets, review queues, worklog and data hygiene. Every answer '
+    + 'carries as_of, window and n; `gaps` names what the store cannot answer. Never write.',
+};
+
+/** A digest row key can look like a ticket; ticket-digest rows carry segment ids. */
+const TICKET_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
+
+/**
+ * The GET paths `/raw` may reach: the read-only dashboard surface, minus the
+ * expensive or unsafe ones (`/api/simulate` runs a simulation, `/api/eval` and
+ * `/api/screenshot` drive a browser, annotations write on POST/DELETE). The
+ * allowlist is the safety boundary — never a proxy.
+ */
+const RAW_PATHS = [
+  /^\/api\/(health|meta|tenants|calendar)$/,
+  /^\/api\/events(\/counts)?$/,
+  /^\/api\/objects$/,
+  /^\/api\/ticket\/[A-Za-z][A-Za-z0-9_]*-[0-9]+$/,
+  /^\/api\/epic\/[A-Za-z][A-Za-z0-9_]*-[0-9]+$/,
+  /^\/api\/(epics|sprints)$/,
+  /^\/api\/sprint\/[A-Za-z0-9_-]+$/,
+  /^\/api\/(blocking|queues|delivery|aging|insights|verdict|pr-size|forecast|trend|trend\/compare|annotations)$/,
+  /^\/api\/digest\/[a-z]+(\/[A-Za-z0-9_-]+)?$/,
+];
+
+const envelopeHint =
+  'Envelope: answer, kpis[{label,value,unit,n}], rows, rows_total, caveats, gaps. '
+  + 'A `gaps` entry means the store cannot answer that field yet — say so, never fill it in.';
+
+const daysSchema = {
+  type: 'integer',
+  minimum: 1,
+  maximum: 3650,
+  description: 'Window in days. Omit for the server default; a bigger window includes older items.',
+};
+
+const keySchema = {
+  type: 'string',
+  pattern: '^[A-Za-z][A-Za-z0-9_]*-[0-9]+$',
+  description: 'A ticket or epic key, e.g. DEMO-12345.',
+};
+
+function objectSchema(properties, required = []) {
+  const schema = { type: 'object', properties, additionalProperties: false };
+  if (required.length) schema.required = required;
+  return schema;
+}
+
+/** The ticket for one row's key, if the row has a ticket-shaped key and a title. */
+function titleFor(source, key) {
+  if (!source || typeof key !== 'string' || !TICKET_KEY.test(key)) return null;
+  const found = source.get(key);
+  return found && found.summary ? found : null;
+}
+
+/**
+ * Attach titles where the file has them, and report the file's own state.
+ *
+ * Titles are labelled `title_source: "user-file"` so a reader can never mistake
+ * them for store data — the store has none, by design (prd/02).
+ */
+export function attachTitles(payload, source, extraKey) {
+  const out = { ...payload };
+  // clone the row objects: attaching a title must not edit the caller's payload
+  const rows = Array.isArray(out.rows) ? out.rows.map((row) => ({ ...row })) : [];
+  if (Array.isArray(out.rows)) out.rows = rows;
+  let attached = 0;
+  for (const row of rows) {
+    const found = titleFor(source, row && row.key);
+    if (!found) continue;
+    row.title = found.summary;
+    if (found.issuetype) row.issuetype = found.issuetype;
+    row.title_source = 'user-file';
+    attached += 1;
+  }
+  const top = titleFor(source, extraKey);
+  if (top) {
+    out.title = top.summary;
+    if (top.issuetype) out.issuetype = top.issuetype;
+    out.title_source = 'user-file';
+    attached += 1;
+  }
+  const stats = source && typeof source.stats === 'function' ? source.stats() : { configured: false };
+  if (attached) {
+    out.titles = {
+      source: 'user-file',
+      attached,
+      rows: stats.rows,
+      age_h: stats.ageMs === null || stats.ageMs === undefined ? null : Math.round(stats.ageMs / 36e5),
+    };
+  } else if (stats.configured && stats.error) {
+    // configured but unusable: say why, do not silently drop the feature
+    out.gaps = Array.isArray(out.gaps) ? out.gaps.slice() : [];
+    if (!out.gaps.some((gap) => gap && gap.field === 'titles_csv')) {
+      out.gaps.push({ field: 'titles_csv', why: stats.error });
+    }
+  }
+  return out;
+}
+
+/** `/api/…` GET path → normalized pathname, or `null` when it is not allowed. */
+export function rawPath(value) {
+  const raw = String(value === undefined || value === null ? '' : value).trim();
+  if (!raw || raw.length > 512) return null;
+  if (/[\u0000-\u001f\\]/.test(raw)) return null;
+  let url;
+  try {
+    url = new URL(raw, 'http://megaspeed.local');
+  } catch {
+    return null;
+  }
+  if (url.origin !== 'http://megaspeed.local') return null;
+  if (!RAW_PATHS.some((pattern) => pattern.test(url.pathname))) return null;
+  return `${url.pathname}${url.search}`;
+}
+
+const DIGESTS = [
+  {
+    name: 'overview',
+    args: { days: daysSchema },
+    description:
+      'The project constraint and the one lever to pull this week: removable hours (live + tail), '
+      + 'the top levers with n, cycle time and first-pass yield. Start here for "how is the project doing" '
+      + 'or "what should we fix first".',
+    days: true,
+    path: (input) => digestPath('overview', input),
+  },
+  {
+    name: 'flow',
+    args: { days: daysSchema },
+    description:
+      'Flow health: cycle median and p85 with the tail, flow efficiency, where the waiting happens, '
+      + 'and the change against the previous window. Use for "are we getting faster", not for one ticket.',
+    days: true,
+    path: (input) => digestPath('flow', input),
+  },
+  {
+    name: 'epics',
+    args: { days: daysSchema },
+    description:
+      'The epic portfolio ranked by open points and oldest wait, with whether each epic has a target '
+      + 'window. Use to decide which epic to open first.',
+    days: true,
+    path: (input) => digestPath('epics', input),
+  },
+  {
+    name: 'epic',
+    args: { key: keySchema },
+    description:
+      'One epic: stories/points done, at-risk children ranked with owner and wait, segment totals, and '
+      + 'which fields (targets, dependencies) the store cannot answer.',
+    required: ['key'],
+    path: (input) => digestPath('epic', input),
+  },
+  {
+    name: 'sprint',
+    args: {
+      id: {
+        type: 'string',
+        pattern: '^[A-Za-z0-9_-]{1,32}$',
+        description: 'Sprint id as the store names it. Omit for the active sprint.',
+      },
+    },
+    description:
+      'One sprint (default: active): the clock, committed vs adopted, done, the at-risk list, the '
+      + 'forecast or its refusal, and carry-in/carry-out counts.',
+    path: (input) => digestPath('sprint', input),
+  },
+  {
+    name: 'ticket',
+    args: { key: keySchema },
+    description:
+      'One ticket: the one-sentence answer, measured segments in hours, its PRs and review rounds, '
+      + 'first human review, and whether the history is censored.',
+    required: ['key'],
+    path: (input) => digestPath('ticket', input),
+  },
+  {
+    name: 'people',
+    args: { days: daysSchema },
+    description:
+      'Per person (pseudonyms only, bots excluded): PRs owed, oldest wait, review load, open PRs. '
+      + 'Use for "who owes reviews" and "who is carrying the most WIP".',
+    days: true,
+    path: (input) => digestPath('people', input),
+  },
+  {
+    name: 'reviews',
+    args: { days: daysSchema },
+    description:
+      'Review process health: first-human-review median and p85, rounds distribution, PR size against '
+      + 'the cap, and what an extra round costs.',
+    days: true,
+    path: (input) => digestPath('reviews', input),
+  },
+  {
+    name: 'worklog',
+    args: { days: daysSchema },
+    description:
+      'Logged hours versus visible PR work per person, plus how many worklogs were filed late — the '
+      + 'trust check on time reporting.',
+    days: true,
+    path: (input) => digestPath('worklog', input),
+  },
+  {
+    name: 'hygiene',
+    args: { days: daysSchema },
+    description:
+      'Data consistency: Done tickets with an open PR, closed-without-merge, stories with no PR, '
+      + 'missing segment boundaries, and the label/snapshot counts. Use before trusting a number.',
+    days: true,
+    path: (input) => digestPath('hygiene', input),
+  },
+];
+
+/**
+ * Build the tool definitions. `options`: `url`, `tenant`, `timeoutMs`,
+ * `titles_csv` (a path), `fetch` (tests). Each definition is exactly what
+ * `editor.add` takes, minus the namespace, which `index.js` sets once.
+ */
+export function catalog(options = {}) {
+  const base = validateBase(options.url);
+  const tenant = options.tenant === undefined || options.tenant === null || options.tenant === ''
+    ? undefined
+    : String(options.tenant);
+  const timeoutMs = Number(options.timeoutMs) || DEFAULT_TIMEOUT_MS;
+  const fetchImpl = options.fetch || fetch;
+  const titles = options.titles !== undefined
+    ? options.titles
+    : (options.titles_csv ? createTitleSource({ path: options.titles_csv, fs: options.fs || fs }) : null);
+
+  function digestTool(def) {
+    return {
+      name: def.name,
+      description: `${def.description} ${envelopeHint}`,
+      input: objectSchema(def.args, def.required || []),
+      options: { namespace: NAMESPACE.name, codemode: true },
+      async execute(input, context) {
+        try {
+          const args = input && typeof input === 'object' ? input : {};
+          const path = def.path(args);
+          const result = await getJson({
+            base, path, tenant, timeoutMs, signal: context && context.signal, fetchImpl,
+          });
+          if (!result.ok) {
+            return {
+              content: failure(def.name, result.error, result.status === 0
+                ? 'Is the megaspeed server running on the configured url?'
+                : `The server answered ${result.status}; the digest may be unavailable for this tenant.`),
+              metadata: { tool: def.name, ok: false, status: result.status },
+            };
+          }
+          const key = def.name === 'ticket' || def.name === 'epic' ? args.key : undefined;
+          const withTitles = attachTitles(result.json, titles, key);
+          const fitted = fitRows(withTitles, DIGEST_CAP);
+          if (fitted.over) {
+            return {
+              content: failure(def.name, `digest is ${fitted.bytes} bytes after trimming rows`, 'Ask for a narrower window or use /raw for this route.'),
+              metadata: { tool: def.name, ok: false, bytes: fitted.bytes },
+            };
+          }
+          return {
+            content: JSON.stringify(fitted.payload),
+            metadata: { tool: def.name, ok: true, status: result.status, bytes: fitted.bytes },
+          };
+        } catch (error) {
+          return {
+            content: failure(def.name, error && error.message ? error.message : error),
+            metadata: { tool: def.name, ok: false },
+          };
+        }
+      },
+    };
+  }
+
+  const tools = DIGESTS.map(digestTool);
+
+  tools.push({
+    name: 'raw',
+    description:
+      'Escape hatch when no digest covers a question: GET one allowlisted read-only /api/… path '
+      + `(max ${Math.round(RAW_CAP / 1024)} KB). The result is labelled raw: true and is not a digest: `
+      + 'no answer, no caveats, possibly large. Prefer a digest.',
+    input: objectSchema({
+      path: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 512,
+        description: 'An /api/… GET path, e.g. /api/epics?days=28. Query strings are kept.',
+      },
+    }, ['path']),
+    options: { namespace: NAMESPACE.name, codemode: true },
+    async execute(input, context) {
+      try {
+        const wanted = rawPath(input && input.path);
+        if (!wanted) {
+          return {
+            content: failure('raw', `path ${JSON.stringify(input && input.path)} is not an allowlisted GET /api/… path`,
+              'Allowed: health, meta, events, objects, ticket, epic, epics, sprint, sprints, blocking, queues, '
+              + 'delivery, aging, insights, verdict, pr-size, forecast, trend, annotations (GET), digest. '
+              + 'Writes, eval, screenshot and simulate are never reachable.'),
+            metadata: { tool: 'raw', ok: false },
+          };
+        }
+        const result = await getJson({
+          base, path: wanted, tenant, timeoutMs, signal: context && context.signal, fetchImpl,
+        });
+        if (!result.ok) {
+          return {
+            content: failure('raw', result.error),
+            metadata: { tool: 'raw', ok: false, status: result.status },
+          };
+        }
+        if (result.bytes > RAW_CAP) {
+          return {
+            content: failure('raw', `${result.bytes} bytes exceeds the ${RAW_CAP}-byte raw cap`,
+              'Use a digest for this route, or add a window/repo filter to the path.'),
+            metadata: { tool: 'raw', ok: false, bytes: result.bytes },
+          };
+        }
+        return {
+          content: JSON.stringify({
+            ok: true, raw: true, path: wanted, status: result.status, bytes: result.bytes,
+            body: result.json === null ? result.text : result.json,
+          }),
+          metadata: { tool: 'raw', ok: true, status: result.status, bytes: result.bytes },
+        };
+      } catch (error) {
+        return {
+          content: failure('raw', error && error.message ? error.message : error),
+          metadata: { tool: 'raw', ok: false },
+        };
+      }
+    },
+  });
+
+  return { namespace: NAMESPACE, tools };
+}
+
+export { byteLength, digestPath, rawPath as normalizeRawPath };

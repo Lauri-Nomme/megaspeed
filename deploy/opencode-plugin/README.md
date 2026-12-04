@@ -1,0 +1,105 @@
+# opencode-megaspeed
+
+The OpenCode V2 plugin part of prd/95: one tool namespace (`tools.megaspeed.*`)
+over the local megaspeed server's `/api/digest/*` family.
+
+Read-only. GET only. Loopback by default. No store access, no SQL, no model
+calls: every number comes from the same cached bundle the dashboard renders, so
+a tool answer and a screen cannot disagree.
+
+## Tools
+
+| tool | args | answers |
+|---|---|---|
+| `overview` | `days?` | the constraint, removable hours, the top levers, cycle, yield |
+| `flow` | `days?` | cycle median/p85 + tail, efficiency, waiting split, change vs previous window |
+| `epics` | `days?` | portfolio ranked by open points × oldest wait, target availability |
+| `epic` | `key` | one epic: done/total, at-risk children with owner, segments, gaps |
+| `sprint` | `id?` | clock, committed vs adopted, at-risk, forecast or refusal, carry |
+| `ticket` | `key` | the one-sentence answer, segments, PRs, rounds, first review, censoring |
+| `people` | `days?` | per person (pseudonyms, bots out): PRs owed, oldest wait, WIP |
+| `reviews` | `days?` | first-human-review median/p85, rounds, size vs cap, oversize cost |
+| `worklog` | `days?` | logged vs visible PR hours per person, late worklogs |
+| `hygiene` | `days?` | Done-with-open-PR, closed-unmerged, no-PR, missing boundaries, labels |
+| `raw` | `path` | GET one allowlisted `/api/…` read path, max 64 KB, labelled `raw: true` |
+
+Every digest returns the same envelope:
+
+```json
+{"ok": true, "as_of": "…", "tenant": "demo", "window": {"days": 28, "label": "4 weeks"},
+ "hours_mode": "business", "answer": "one sentence",
+ "kpis": [{"label": "…", "value": 1, "unit": "d", "n": 10}],
+ "rows": [], "rows_total": 10, "caveats": [], "gaps": [{"field": "target_end", "why": "…"}]}
+```
+
+`gaps` is the honesty mechanism: when the store cannot answer a field (titles,
+target windows, dependencies, the assignee split), it is named there — never
+null, never guessed. A tool never throws: an unreachable server is
+`{"ok": false, "error": "…", "hint": "…"}`.
+
+## Install (deploy step, outside the repo's tests)
+
+```bash
+cd deploy/opencode-plugin
+bun install            # or: npm install
+```
+
+Then add the directory to `~/.config/opencode/opencode.json`:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "/absolute/path/to/deploy/opencode-plugin",
+      "options": {
+        "url": "http://127.0.0.1:8766",
+        // "tenant": "demo-tlla",
+        "titles_csv": "/home/you/megaspeed-titles-demo-tlla-20261204.csv"
+      }
+    }
+  ]
+}
+```
+
+Restart OpenCode; the tools appear as `tools.megaspeed.*` (and through
+`search()`). A project-local `.opencode/plugins/` directory also loads
+automatically, if you would rather scope it to one repo.
+
+Options:
+
+| option | default | meaning |
+|---|---|---|
+| `url` | `http://127.0.0.1:8766` | megaspeed base URL; must be http(s), no credentials |
+| `tenant` | server default | dataset name; added as `?tenant=` |
+| `timeout_ms` | `5000` | per-request budget |
+| `titles_csv` | none | the operator's exported titles file (see below) |
+
+## Titles
+
+The store has no titles by design. In the web UI's Titles panel, **Download
+titles CSV** writes `megaspeed-titles-<tenant>-<YYYYMMDD>.csv`
+(`key,summary,issuetype`, RFC 4180). Point `titles_csv` at that file; the plugin
+reads it from disk, labels every attached title `title_source: "user-file"`,
+re-reads on mtime change, and never writes, fetches or forwards it.
+
+## Test and benchmark
+
+```bash
+node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test test   # stub server, no deps
+MEGASPEED_EPIC=DEMO-123 node bench.mjs                            # 24 questions, live
+```
+
+The benchmark is the acceptance test from the PRD: each question must answer,
+name a number and fit 4 KB. Failures exit non-zero.
+
+## Safety boundary
+
+- `/raw` is an explicit allowlist of read-only paths. Writes (`POST`/`DELETE`),
+  `/api/eval`, `/api/screenshot` and `/api/simulate` are unreachable, foreign
+  origins are refused, and a response over 64 KB is refused before it enters
+  context.
+- Digests are trimmed by dropping **tail rows only**; `rows_total`,
+  `rows_dropped` and `truncated` keep the reader honest, and a number is never
+  trimmed.
+- Nothing here authenticates: the server is expected to be the operator's own
+  loopback instance (bind `127.0.0.1`).
