@@ -1,5 +1,7 @@
 # Verification — prd/96 revision 2
 
+Status: **addressed in prd/96 revision 3; second verification pending.**
+
 Verified `prd/96-flexible-query-layer.md` at `930255f` against the 30 findings
 in `docs/review-96.md`. Every status below comes from the body of the revised
 design, not from its §17 table. Read-only checks: all 12 `json` blocks parsed;
