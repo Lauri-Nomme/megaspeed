@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1764** (1,743 passed, 21 skipped) + **99** (`scrape/tests`) + **824** (node `app/test`) green.
+Tests: **1785** (1,763 passed, 22 skipped, 466 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,37 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.41.0 — the agent tool's two edges: the digests and the titles file
+
+- **`/api/digest/*` (prd/95).** Ten read-only GET routes — overview, flow, epics,
+  epic/{key}, sprint/{id} and /active, ticket/{key}, people, reviews, worklog,
+  hygiene — each one ≤ 4 KB envelope (`answer`, `kpis` with `n`, ranked `rows` +
+  `rows_total`, `caveats`, `gaps`). Measured on the live store: largest **2,456 B**
+  (`/flow` at 28 d), overview 1,441 B (28 d) / 1,576 B (full range), sprint 2,014 B,
+  hygiene 2,390 B. The family is **internal and unversioned**; the OpenCode plugin
+  is its only consumer. `raw` is not here — the plugin owns the escape hatch.
+- **They are composition, not a second metric.** The verdict, insights and
+  delivery route bodies were extracted into cached `_verdict_payload`,
+  `_insights_payload`, `_delivery_payload`, so each digest reads literally the
+  object its page reads. Agreement is a test: overview, epic, sprint, ticket and
+  people match the page payloads field by field on the live store.
+- **Two genuinely new pieces.** `/flow` carries a **previous-window delta** (cycle
+  median, p85, review rounds, WIP) and refuses below 5 merged PRs with an explicit
+  gap instead of comparing noise; `/hygiene` composes merged-but-open,
+  closed-without-merge, no-PR stories, missing boundaries by boundary, and the
+  label counts with the snapshot age.
+- **Titles file (prd/95 § Decisions).** The Titles panel gains **Download titles
+  CSV**: pure `exportTitlesCsv` with RFC 4180 quoting pinned at the byte level
+  (comma, quote, CR, LF, doubled quotes), `key,summary,issuetype`, sorted keys,
+  `megaspeed-titles-<tenant>-<YYYYMMDD>.csv`, Blob + `<a download>` — no request,
+  disabled on an empty cache. This is the plugin's `titles_csv` input; titles still
+  never transit the server.
+- **Honest absence.** Titles, target windows, dependencies, the assignee/reporter
+  split, sprint goal and the team dimension are returned in `gaps`, never as null
+  or invented values; oversize-PR diff size and the rolled %C&A rate state their
+  own refusal.
+- 957 node tests (12 new), 1,763 pytest / 466 subtests (15 new), 99 scrape.
 
 ## v0.40.0 — the Trend line reads with the crosshair
 
