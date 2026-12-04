@@ -15,11 +15,11 @@ a tool answer and a screen cannot disagree.
 | `flow` | `days?` | cycle median/p85 + tail, efficiency, waiting split, change vs previous window |
 | `epics` | `days?` | portfolio ranked by open points × oldest wait, target availability |
 | `epic` | `key` | one epic: done/total, at-risk children with owner, segments, gaps |
-| `sprint` | `id?` | clock, committed vs adopted, at-risk, forecast or refusal, carry |
+| `sprint` | `id?` | numeric sprint id or omit for active; payload names the sprint number; clock, committed vs adopted, at-risk, forecast or refusal, carry |
 | `ticket` | `key` | the one-sentence answer, segments, PRs, rounds, first review, censoring |
 | `people` | `days?` | per person (pseudonyms, bots out): PRs owed, oldest wait, WIP |
-| `reviews` | `days?` | first-human-review median/p85, rounds, size vs cap, oversize cost |
-| `worklog` | `days?` | logged vs visible PR hours per person, late worklogs |
+| `reviews` | `days?` | first-human-review median/p90 (the payload’s tail quantile), rounds, size vs cap, oversize cost |
+| `worklog` | `days?` | logged vs visible PR hours: per-story outliers plus the aggregate, late worklogs |
 | `hygiene` | `days?` | Done-with-open-PR, closed-unmerged, no-PR, missing boundaries, labels |
 | `raw` | `path` | GET one allowlisted `/api/…` read path, max 64 KB, labelled `raw: true` |
 
@@ -70,7 +70,7 @@ Options:
 | option | default | meaning |
 |---|---|---|
 | `url` | `http://127.0.0.1:8766` | megaspeed base URL; must be http(s), no credentials |
-| `tenant` | server default | dataset name; added as `?tenant=` |
+| `tenant` | server default | dataset name; the configured tenant overrides any `?tenant=` on a path |
 | `timeout_ms` | `5000` | per-request budget |
 | `titles_csv` | none | the operator's exported titles file (see below) |
 
@@ -85,12 +85,18 @@ re-reads on mtime change, and never writes, fetches or forwards it.
 ## Test and benchmark
 
 ```bash
-node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test test   # stub server, no deps
-MEGASPEED_EPIC=DEMO-123 node bench.mjs                            # 24 questions, live
+node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test test/*.test.mjs   # stub server, no deps
+MEGASPEED_EPIC=DEMO-123 node bench.mjs                                     # 24 PRD questions + raw, live
 ```
 
-The benchmark is the acceptance test from the PRD: each question must answer,
-name a number and fit 4 KB. Failures exit non-zero.
+The benchmark is the acceptance test from the PRD: 24 PRD questions plus the
+`raw` escape hatch (25 calls). It resolves a real ticket at run time
+(`epics` → first epic → its first measurable ticket-shaped child → `ticket`), so
+the ticket question is always executed. A pass is semantic, not only `ok: true`: every
+digest answer must be non-empty and cite at least one `kpis`/`rows` value, and
+`raw` must be labelled `raw: true`. Epic questions are visibly skipped when
+`MEGASPEED_EPIC` is unset; per-tool call counts are printed so a missing tool is
+obvious. Failures exit non-zero.
 
 ## Safety boundary
 
@@ -98,6 +104,9 @@ name a number and fit 4 KB. Failures exit non-zero.
   `/api/eval`, `/api/screenshot` and `/api/simulate` are unreachable, foreign
   origins are refused, and a response over 64 KB is refused before it enters
   context.
+- The configured tenant is the boundary: it replaces any `tenant` query in a raw
+  path, and with no tenant configured an explicit `tenant` is refused before the
+  network — a raw path cannot choose another store.
 - Digests are trimmed by dropping **tail rows only**; `rows_total`,
   `rows_dropped` and `truncated` keep the reader honest, and a number is never
   trimmed.
