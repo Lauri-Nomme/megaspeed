@@ -1,330 +1,587 @@
-# 96 — a query layer the tools can push down to
+# 96 — The flexible query layer: two protocols
 
-Status: **analysis / draft. No implementation.**
+Status: **design complete, no implementation.** Merges the former prd/97 (bundle
+inventory and shape coverage) into this document.
 
-Companion: **prd/97** inventories the analysis bundle and asks whether this
-design's vocabulary is wide enough for it — it is not (three of ten shapes).
+The design has two protocols, deliberately separate:
 
-## The test that failed
+- **P1, the tool protocol** — how the model talks to the plugin (`describe`,
+  `query`). Closed JSON, validated at the tool boundary, small response envelope.
+- **P2, the wire protocol** — how the plugin talks to the service (`GET
+  /api/query/catalog`, `POST /api/query`). The authoritative grammar, the registry,
+  the execution contract.
+
+They share **one AST**. P1 is a projection of P2: the plugin adds no metric
+semantics, no arithmetic and no defaults. That is what keeps a tool answer and a
+page from disagreeing.
+
+## 1. The test that failed
 
 A lead asked, in plain words:
 
-> "What is one reviewer's WIP and the wait on them at the 50th, 75th and 85th percentile?"
+> "What is one reviewer's WIP and the wait on them at the 50th, 75th and 85th
+> percentile?"
 
 That is one ordinary question. The 11-tool catalogue could not answer it:
 
 - `people` reports per-person **mean** WIP and **median** wait; no quantiles.
 - `reviews` reports the process-wide median/p90; no per-person distribution.
 - `raw` cannot reach `/api/insights` (1,118,313 B) because the cap is 64 KB, and
-  even if it could, the model would hold ~1.1 MB to read one row.
+  even then the model would hold ~1.1 MB to read one row.
 - Answering it honestly required a **throwaway Python script** importing the
-  analysis layer and calling `_episodes()` by hand.
+  analysis layer and calling the episode function by hand.
 
 Measured after the fact: once the analysis bundle is loaded, the full review-wait
 episode set is **8,968 episodes across 67 people in 0.04 s** (bundle build 1.57 s,
 cached thereafter). The data and the compute were never the problem. The
-**surface** was: the catalogue has eleven fixed questions and no way to express
-"this metric, grouped by that dimension, at these quantiles, in this window".
+**surface** was: eleven fixed questions and no way to say "this metric, grouped by
+that dimension, at these quantiles, in this window".
 
-This is the gap the next layer has to close.
+## 2. What the bundle already holds
 
-## What "flexible" has to mean
+The bundle is built once per (tenant, store stamp, calendar) and shared by every
+request. It is not just page input; it is a set of facts.
 
-Not "arbitrary SQL". A bounded set of **question shapes** covers the corpus:
+| slot | grain | live size |
+|---|---|---:|
+| `court.intervals` | PR × holder × phase × **time span**, with roster, pending set, approved set, author-debt, ready, CI, abandoned, per-holder business hours | **32,237** |
+| `court.prs` | PR header + events + commit timestamps + intervals | 2,574 PRs, 16,605 commits, 5,545 pushes |
+| `jira.stories` | story header + events + PR links + cycle memo: state, points, epic, issue type, target window, assignee/reporter split, links in/out | 2,320 stories |
+| `jira.sprints` | dates, length, goal class, committed/adopted, done by close, carry | 106 sprints |
+| `jira.epic_objects` | epic key/state/timestamps | 71 epics |
+| `threads` | review threads: `comment_kind`, `thread_outcome`, classifier version, severity, anchor, PR/repo/times | 12,938 |
+| worklogs | `worklogged` events with seconds and logger | 14,368 |
+| `sizes` | diff lines when captured | optional, partial |
+| `benchmarks` | per-segment cohort p50/p85 thresholds | derived |
 
-| shape | example | today |
+Not in the bundle: titles (browser-only), comment text (never), annotations (read
+separately), and the two pending ingest fields (targets, dependencies) which exist
+as fields but are empty on this store.
+
+The **interval grain** matters most: who held what, when, for how long, alongside
+whom, and whether they were still required. It is the reason a per-person
+percentile is cheap.
+
+## 3. The ten shapes
+
+The layer must express these; the current design covers the first two and half of
+the third.
+
+| # | shape | example from these facts |
 |---|---|---|
-| scalar | "median cycle, 28 d" | digest |
-| ranked groups | "top reviewers by p85 wait" | digest (fixed ranks) |
-| **distribution** | "one reviewer's wait, p50/p75/p85" | **missing** |
-| **grouped distribution** | "p85 wait by repo" | **missing** |
-| trend/series | "weekly p50 wait" | missing (trend digest is fixed) |
-| filtered list | "PRs waiting > 40 h, with owner" | partially (`people`, `sprint`) |
-| composition | "why is this epic late" | digest (correctly fixed) |
+| S1 | aggregate by dimension | median wait by person/repo |
+| S2 | distribution / quantiles | one reviewer's p50/p75/p85 wait |
+| S3 | bucketed series | weekly p85 wait; sprint-on-sprint delivery |
+| S4 | point-in-time / overlap | who held PR X on date D; WIP at 14:00; pending at merge |
+| S5 | entity rows / timeline | PRs waiting > 40 h with owner; a story's event trail |
+| S6 | compare / cohort | this window vs previous; before/after an annotation; sprint N vs N−1 |
+| S7 | joined dimensions / graph | wait by epic (PR → ticket → epic); story → sprint → goal class |
+| S8 | absence / negative predicate | stories with no PR; Done with an open PR; epics with no target |
+| S9 | correlation / histogram / threshold | size vs wait; rounds histogram; share over p85 |
+| S10 | survival / censoring | time-to-merge including open PRs; story cycle with censoring |
 
-The missing column is one shape: **aggregate a declared metric over a declared
-dimension, in a declared window, at declared quantiles**. That is a semantic-layer
-query, not a graph traversal and not free-form analytics.
+S10 is exposed as a **declared cohort** on the aggregate shapes, not as a curve;
+survival curves themselves stay in the digests.
 
-## Why the current protocol cannot express it
+## 4. Design principles
 
-1. The plugin is a 1:1 proxy to ten digest routes. Its flexibility is the union of
-   their arguments (`days`, `key`, `id`).
-2. The digests are compositions, not primitives: they answer a narrative question
-   and choose their own population, quantiles and top-N. There is no way to ask
-   for a different grouping or a different quantile without a new route.
-3. The one "flexible" escape hatch, `raw`, is a byte pipe: it fetches whole page
-   payloads and caps at 64 KB. It pushes **none** of the computation down.
-4. Adding one route per question does not scale: each new percentile × dimension ×
-   window is a new endpoint, test and release.
+1. **One AST, two projections.** P1 and P2 carry the same document; the plugin
+   only validates, forwards and caps.
+2. **The registry owns semantics.** A metric names the function that computes it;
+   no query re-implements a metric.
+3. **Closed vocabulary.** No SQL, no expressions, no free-form paths. Only
+   declared metrics × dimensions × aggregates × filters.
+4. **Push computation down.** The service resolves, filters, joins, groups and
+   aggregates; the model receives a table, never a payload to post-process.
+5. **Explicit hard semantics.** Fan-out, censoring, bucket gaps, absence and
+   compare populations are declared, not inferred by the reader.
+6. **No number without its population.** Every aggregate carries `n`; ratios carry
+   numerator and denominator; below `min_n` the value is null with a reason.
+7. **Digests stay.** Narrative questions ("what matters", "why") are still fixed
+   compositions; query returns slices.
+8. **Read-only.** POST is the transport of a read; no writes, no jobs, no LLM.
 
-## Options
+### Why not GraphQL
 
-| option | expressiveness | pushes computation down | safety | model ergonomics | verdict |
-|---|---|---|---|---|---|
-| A. more parameters on the 11 tools (`person`, `quantiles`) | low — each metric still fixed | yes | good | good | useful stop-gap, combinatorial |
-| B. **GraphQL** in plugin → API | medium for graphs, weak for aggregates | only via custom resolvers | more surface (depth, aliases, per-field auth) | a second language inside a tool argument | **no** as the foundation |
-| C. **JSON query document + metric registry** | high for the shapes above | **yes** — server owns execution | closed vocabulary, validatable | native to tool calling | **recommended** |
-| D. read-only SQL over views | maximal | yes (DuckDB) | schema leak, cost/DoS, model errors, pseudonymity boundary | models write SQL badly | operator-only escape hatch, not a tool |
-| E. Malloy / PRQL | high | yes (compiler → SQL) | needs the semantic layer anyway | new language to learn | overkill |
-| F. OData `$filter`/`$expand` | low | partly | okay | verbose | no aggregations/quantiles |
+GraphQL is a projection language, not an aggregation language: no standard
+`group by`, no quantiles, no cohorts. You would add resolver arguments and custom
+fields until the query is a bespoke DSL inside GraphQL syntax. Grouped quantiles
+become N+1 resolver calls or a batch loader that reimplements the registry; the
+model hands over an opaque string with no JSON-Schema validation at the tool
+boundary; depth/complexity/cost limiting and per-field authorisation all become
+custom. It also solves problems we do not have (many clients, partial projections
+of an entity graph). A future GraphQL facade over the same resolvers is
+reasonable; it should not own the aggregates.
 
-### GraphQL, examined properly
+## 5. The registry
 
-What it would buy:
+The registry is the contract and the safety boundary. It already exists in three
+places and must be **unified**, not duplicated:
 
-- one typed schema and introspection, so a client can discover fields;
-- selection sets and aliases, so one round trip can shape the response;
-- nesting (`person → PRs → reviews`) without bespoke endpoints;
-- schema evolution without URL versioning.
+- `analysis/trend.py` — metric ids, labels, units, `higher_is_better`,
+  definitions, `min_n`, bucket kinds and per-metric × bucket floors;
+- `rules.metrics()` — ~27 metric blocks with `available`, `n`, basis notes, rows;
+- `jira.metrics()` — the Jira-side metric catalogue.
 
-Why it does not fit this problem:
+Each registry metric names the function that computes it, so agreement is
+structural rather than re-tested field by field.
 
-- **GraphQL has no standard aggregation, grouping or quantiles.** You add
-  arguments and custom fields (`person(name: "X") { wait(window: 28) { p85 } }`),
-  at which point the "query language" is a bespoke DSL wearing GraphQL syntax.
-- **Resolvers fan out.** A `groupBy` or a per-person quantile either becomes one
-  resolver call per person (N+1) or a batch loader that reimplements the registry
-  anyway. GraphQL does not push down; the registry does.
-- **The model pays for syntax.** Today the tool arguments are JSON validated by a
-  JSON Schema. A GraphQL query is an opaque string inside a tool argument: no
-  schema validation at the tool boundary, longer error messages, and a new class
-  of mistakes (selection sets, fragments) that have nothing to do with the
-  question.
-- **Caching and limits become bespoke.** Query documents arrive as POST bodies;
-  depth/complexity/cost limits are all custom; per-field authorisation is more
-  surface than one read-only query document.
-- **It solves a problem we do not have.** There is one client (the plugin), one
-  local service, and aggregate-heavy questions. GraphQL's strengths are many
-  clients and partial projections of an entity graph.
-
-Where GraphQL *could* appear later: as a thin facade over the same registry
-resolvers, if a second client (web/IDE) needs typed entity graphs. It should not
-be the foundation, and it should not replace the registry.
-
-## The recommended design
-
-**A versioned JSON query document, executed server-side against a metric
-registry; two plugin tools (`describe` and `query`); the eleven digests stay for
-narrative questions.**
-
-The plugin stays a thin, dumb proxy: it validates the document shape, forwards
-it, caps the response and never encodes metric semantics. The server owns the
-vocabulary, the populations and the execution.
-
-### 1. The registry
-
-Each metric declares what it is and what may be asked of it:
+### 5.1 Metric record
 
 ```yaml
 review_wait:
+  label: Review wait
   unit: h
-  basis: business          # hours_mode
-  sample: episode          # one sample per (person, PR) wait run
-  min_n: 5
+  basis: business            # business | wall | items | count | ratio
+  sample: episode            # episode | interval | pr | story | sprint | thread
+                             # | worklog | handover | gauge_day | snapshot
+  cohorts: [completed, open] # what counts as a sample; see §8.2
+  default_cohort: completed
+  min_n: {default: 5}
   dims: [person, role, repo, pr, ticket, required, state]
   aggs: [count, mean, p50, p75, p85, p90, max]
-
-wip:
-  unit: items
-  basis: items
-  sample: day              # one sample per person-day gauge
-  min_n: 7
-  dims: [person, role, repo, date]
-  aggs: [mean, p50, p75, p85, max, last]
+  default_aggs: [count, mean, p50, p85]
+  computes: rules.reviewer_responsiveness
 ```
 
-The registry is the contract. It is also the **safety boundary**: nothing that is
-not a declared metric × declared dimension × declared aggregate can be requested.
+### 5.2 Dimension record
 
-Start with the metrics that already exist as functions and answer the missing
-shapes: `review_wait`, `author_wait`, `queue_wait`, `wip`, `wip_age`, `cycle`,
-`segment_hours`, `first_review`, `rounds`, `throughput`. Dimensions from the
-closed vocabularies: `person`, `role`, `repo`, `ticket`, `epic`, `sprint`,
-`segment`, `state`, `required`, `label`, `day`/`week`.
+```yaml
+epic:
+  type: string
+  cardinality: high
+  join:
+    from: pr
+    via: ticket_keys        # multi-valued on the PR side
+    to: story.epic_key
+    fanout: explode         # explode | primary | split
+```
 
-The distinction that matters and the current API blurs: **`sample: episode`
-versus `sample: day`**. A wait distribution is over episodes; a WIP distribution
-is over daily gauges. They cannot share a row; the response must not pretend they
-do.
+The fan-out policy is part of the dimension, because a PR naming three tickets
+must not silently triple its wait hours:
 
-### 2. The query document
+- `explode` — the row appears once per joined value; sums are forbidden across an
+  exploded dimension.
+- `primary` — the first/owning ticket only; may undercount.
+- `split` — hours divided by the number of joined values; the only policy under
+  which summing a decomposed dimension is defensible.
+
+### 5.3 Absence dimensions
+
+Half of hygiene is a negative, so absence is declared as boolean dimensions
+computed by the same functions the page uses:
+
+`has_pr`, `has_target`, `has_links`, `merged_open`, `boundary_missing`,
+`unobserved`, `abandoned`, `never_reviewed`.
+
+`filters: {"has_pr": {"eq": false}}` is then a legitimate, testable query; no
+`not_exists` join language is needed in phase 1.
+
+### 5.4 Aggregates
+
+- `count`, `sum`, `mean`, `min`, `max`;
+- quantiles `p50`, `p75`, `p85`, `p90`, `p95` — **nearest-rank**, the repo's rule;
+- `share` (count ÷ population), `ratio` (declared numerator ÷ denominator);
+- phase 4: `histogram` (page bins, versioned), `corr`, `slope`.
+
+Every aggregate declares the sample it counts. A ratio is never summed.
+
+### 5.5 Buckets
+
+`day` (UTC calendar day, store tz), `week` (Monday 00:00), `sprint` (its band),
+`month`. Every bucket declares a gap policy (`null`, `zero`, `drop`) and inherits
+the trend catalogue's `min_n` floor for that metric × bucket. Business-day
+series use the tenant calendar; wall-clock series say so.
+
+## 6. Protocol 1 — the tool protocol (model ↔ plugin)
+
+Two tools, no more. The vocabulary grows; the surface does not.
+
+### 6.1 `describe`
 
 ```json
 {
-  "version": 1,
+  "what": "index" | "metric" | "dimensions" | "shapes",
+  "name": "review_wait"
+}
+```
+
+- `index` (default): metric names with unit, sample, `min_n`, dimension count;
+  dimension names with type; shape names; limits; `catalog_version`. ≤ 4 KB.
+- `metric` + `name`: one metric's record, its dimensions with join/fan-out, its
+  aggregates, cohorts, and two example queries. ≤ 4 KB.
+- `dimensions`: the dimension catalogue with join paths and cardinality.
+- `shapes`: the ten shapes with one example each.
+
+The index is the "introspection" GraphQL would have given us, except it is a tool
+call whose result the model can cache mentally for the session.
+
+### 6.2 `query`
+
+Input (JSON Schema, `additionalProperties: false` at every level):
+
+```json
+{
+  "type": "object",
+  "required": ["shape", "metrics"],
+  "additionalProperties": false,
+  "properties": {
+    "shape": {"enum": ["aggregate", "distribution", "series", "rows", "point", "compare"]},
+    "metrics": {
+      "type": "array", "minItems": 1, "maxItems": 3,
+      "items": {
+        "type": "object", "required": ["name"], "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string"},
+          "aggs": {"type": "array", "items": {"type": "string"}},
+          "cohort": {"enum": ["completed", "open", "opened", "merged"]}
+        }
+      }
+    },
+    "window": {
+      "oneOf": [
+        {"type": "object", "required": ["days"], "properties": {"days": {"type": "integer", "minimum": 1, "maximum": 3650}}},
+        {"type": "object", "required": ["start", "end"], "properties": {"start": {"type": "string"}, "end": {"type": "string"}}}
+      ]
+    },
+    "at": {"type": "string", "description": "point shape only"},
+    "bucket": {"enum": ["day", "week", "sprint", "month"]},
+    "group_by": {
+      "type": "array", "maxItems": 2,
+      "items": {"type": "object", "properties": {"dim": {"type": "string"}}, "required": ["dim"]}
+    },
+    "filters": {"type": "object"},
+    "compare": {"type": "object"},
+    "reference": {"type": "object"},
+    "order_by": {"type": "array", "items": {"type": "string"}},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+    "row_limit": {"type": "integer", "minimum": 1, "maximum": 50},
+    "fields": {"type": "array", "items": {"type": "string"}},
+    "min_n": {"type": "integer", "minimum": 1}
+  }
+}
+```
+
+The tool description carries the two canonical examples (the percentile question;
+"PRs waiting > 40 h") and the rule: *call `describe` when a name or an aggregate is
+rejected; never fetch a page payload to post-process it.*
+
+### 6.3 Model-facing response
+
+The same blocks as P2, plus a mechanical `summary` and minus server internals:
+
+```json
+{
+  "ok": true,
+  "summary": "review_wait for AbCd: n=63, p50 1.24 h, p75 6.54 h, p85 8.00 h (28 d).",
+  "as_of": "2026-12-04T…Z",
+  "window": {"days": 28, "label": "4 weeks"},
+  "blocks": [ … ],
+  "caveats": [],
+  "gaps": [],
+  "truncated": false,
+  "catalog_version": "2026-12-05.1"
+}
+```
+
+`summary` is generated from the first block and must satisfy the same rule as every
+digest answer: every number it quotes appears in the block. For multi-metric or
+multi-row responses it is omitted rather than guessed.
+
+### 6.4 Tool errors
+
+A tool never throws. A rejected document returns:
+
+```json
+{"ok": false, "error": "unknown aggregate \"p99\" for review_wait",
+ "hint": "valid: count, mean, p50, p75, p85, p90, max",
+ "valid": ["count", "mean", "p50", "p75", "p85", "p90", "max"]}
+```
+
+The server's error text is surfaced verbatim (prd/95 M13); the plugin adds only the
+transport hint when there is no server sentence.
+
+### 6.5 Budgets at the tool boundary
+
+- query response ≤ **4 KB**; the server trims group rows to fit and sets
+  `truncated` / `rows_total`; a number inside a returned row is never trimmed.
+- `describe` ≤ 4 KB; index pagination is by `what`, not by truncation.
+- timeout 15 s (the plugin default), server budget 2 s for the query itself.
+- the plugin does not cache results; it may cache the catalog by
+  `catalog_version`.
+
+## 7. Protocol 2 — the wire protocol (plugin ↔ service)
+
+Internal, unversioned publicly, versioned in the document. Read-only.
+
+### 7.1 Catalog
+
+`GET /api/query/catalog?section=index|metric|dimensions|shapes&name=…&tenant=…`
+
+Returns the registry projection, an `ETag`/`catalog_version`, and the limits. The
+plugin forwards it as `describe`; the UI may use it later to build a query form.
+The catalog is generated from the three existing metric catalogues plus the
+dimension table; it is not hand-maintained twice.
+
+### 7.2 Query
+
+`POST /api/query?tenant=…` with:
+
+```json
+{
+  "v": 1,
+  "shape": "distribution",
   "metrics": [
     {"name": "review_wait", "aggs": ["count", "mean", "p50", "p75", "p85"]},
-    {"name": "wip", "aggs": ["mean", "p50", "p75", "p85", "last"]}
+    {"name": "wip", "aggs": ["mean", "p50", "p75", "p85"]}
   ],
   "window": {"days": 28},
-  "group_by": ["person"],
-  "filters": {"person": ["AbCd"]},
-  "min_n": 5,
-  "limit": 50
+  "group_by": [{"dim": "person"}],
+  "filters": {"person": {"in": ["AbCd"]}}
 }
 ```
 
 Rules:
 
-- `window` is `{days}` or `{start, end}`; the response echoes the resolved window
-  and the `as_of`.
-- `group_by` may be empty (one row), one dimension, or two (bounded cardinality).
-- `filters` are equality/`in` only, on declared dimensions; no expressions.
-- `aggs` are a subset of the metric's declared aggregates; `p*` uses the repo's
-  **nearest-rank** rule, documented in the response.
-- `min_n` is per metric; below it the aggregate is `null` with a `gap`, never a
-  number over three samples.
-- `limit` bounds groups; `rows_total` reports how many existed.
+- `v` must be known; unknown versions are a 400, not a best-effort parse.
+- `window` is required for S1/S2/S3/S6; `at` is required for S4 and forbidden for
+  the others; `bucket` is required for S3 and forbidden elsewhere; `fields` and
+  `row_limit` are required for S5.
+- `filters` are `{"eq": …}`, `{"in": […] }`, `{"range": {"gte": …, "lt": …}}` and,
+  for boolean dimensions, `{"eq": true|false}`. No expressions.
+- `order_by` names an aggregate or dimension in the block; `limit` bounds groups;
+  `row_limit` bounds entity rows.
+- `min_n` may only raise a metric's floor, never lower it.
 
-### 3. The response
+### 7.3 Response blocks
 
-Blocks, because metrics have different sample units:
+One block per metric, because sample units differ and must not be merged into one
+row:
 
 ```json
 {
-  "ok": true,
-  "as_of": "2026-12-04T…Z",
-  "window": {"days": 28, "label": "4 weeks"},
-  "group_by": ["person"],
-  "blocks": [
-    {"metric": "review_wait", "unit": "h", "basis": "business", "sample": "episode",
-     "min_n": 5, "rows_total": 1,
-     "columns": ["person", "n", "mean", "p50", "p75", "p85"],
-     "rows": [{"person": "AbCd", "n": 63, "mean": 4.78, "p50": 1.24, "p75": 6.54, "p85": 8.0}]},
-    {"metric": "wip", "unit": "items", "basis": "items", "sample": "day",
-     "min_n": 7, "rows_total": 1,
-     "columns": ["person", "n", "mean", "p50", "p75", "p85", "last"],
-     "rows": [{"person": "AbCd", "n": 29, "mean": 2.17, "p50": 1, "p75": 4, "p85": 5, "last": 1}]}
-  ],
-  "caveats": [],
-  "gaps": []
+  "metric": "review_wait",
+  "shape": "distribution",
+  "unit": "h",
+  "basis": "business",
+  "sample": "episode",
+  "cohort": "completed",
+  "min_n": 5,
+  "rows_total": 1,
+  "columns": ["person", "n", "mean", "p50", "p75", "p85"],
+  "rows": [
+    {"person": "AbCd", "n": 63, "mean": 4.78, "p50": 1.24, "p75": 6.54, "p85": 8.0}
+  ]
 }
 ```
 
-That question becomes **one call, ~400 bytes**, instead of 1.1 MB or a script.
+Other shapes reuse the block with different payloads:
 
-### 4. Efficiency: where the push-down actually comes from
+- `series` — `bucket`, `columns`, `points: [{start, end, values, n}]`;
+- `rows` — `entity`, `fields`, `rows`, `rows_total`;
+- `point` — `at`, `rows` (the holder/roster snapshot);
+- `compare` — `left`, `right`, each a block, plus `delta` with both `n`s.
 
-GraphQL would not make this faster; **reusing the cached analysis bundle and
-aggregating near the data** does.
+### 7.4 Errors
 
-- The service already caches one bundle per (tenant, store stamp, calendar). The
-  first build is ~1.6 s; after that it is memory.
-- The all-time review episodes are 8,968 rows in 0.04 s; sorting one person's 63
-  values is free. A warm query should be **< 50 ms**; cold is the existing bundle
-  cost, the same as any page.
-- Scale path, only if needed: materialise `fact_review_episode`, `fact_author_wait`,
-  `gauge_wip_daily`, `fact_segment` at ingest (or lazily per store stamp) and let
-  DuckDB do `group by` + `quantile_cont`. Then the Python aggregation disappears
-  and the cold cost becomes a table scan of ~10⁴–10⁶ rows.
-- Cache key: `(tenant, store stamp, calendar stamp, canonical query JSON)`; LRU.
-  Quantile requests are cheap enough that caching is an optimisation, not a
-  correctness requirement.
+`400` with `{ok:false, code, error, path, valid?}`. Codes:
+`invalid_document`, `unknown_version`, `unknown_metric`, `unknown_dimension`,
+`unknown_aggregate`, `unknown_field`, `bad_window`, `bad_filter`,
+`fanout_required`, `too_many_groups`, `budget`. `404` for unknown tenant; `503`
+for a store that cannot be read. The `valid` list is bounded (≤ 20 entries).
 
-### 5. The protocol surface
+### 7.5 Execution pipeline
 
-- `GET /api/query/catalog` — registry version, metrics, dims, aggs, sample units,
-  min_n, units. Internal, ≤ 4 KB; used by `describe`.
-- `POST /api/query` — the document above. POST because the document is structured
-  and may be long; the operation is **read-only and idempotent**, and follows no
-  redirects.
-- Errors: `400` with `ok:false`, a sentence, and a bounded `valid` list
-  (`unknown metric "wait"`, `valid: review_wait, author_wait, queue_wait`).
-- Budget: server trims groups to 4 KB; never trims a number out of a returned
-  row. `rows_total` and `truncated` keep the reader honest.
+1. validate document, resolve tenant and the cached bundle;
+2. resolve window/point and each metric's cohort;
+3. apply filters on the fact family (push down before any join);
+4. join declared dimensions in their declared fan-out mode;
+5. group, aggregate, compute quantiles, apply `min_n`;
+6. order, limit, trim to budget;
+7. envelope with `as_of`, window, caveats, gaps, `catalog_version`;
+8. cache by `(tenant, store stamp, canonical document)`; the catalog by version.
 
-### 6. Why not just SQL
+No step calls an LLM, reads DuckDB directly outside the metric functions, or
+writes anything. `POST` is transport, not mutation.
 
-A read-only SQL view would be more expressive, and DuckDB would execute it fast.
-It is rejected as a **tool** because:
+### 7.6 Cost and limits
 
-- it exposes the store's schema and invites joins the pseudonymity/allowlist
-  contract never agreed to;
-- cost control becomes query planning (scans, cartesian joins) rather than a
-  registry;
-- the model is materially worse at writing correct SQL than at filling a closed
-  JSON schema, and every mistake is a failed turn;
-- "no SQL, no store access" is a stated invariant of the tool layer (prd/95).
+- max 3 metrics, 2 group dimensions, 100 groups, 50 entity rows, 3,650-day window;
+- one query budget of 2 s; a query that exceeds it is a 503-class failure with a
+  sentence, not a partial number;
+- byte cap 4 KB (the plugin's cap is the same);
+- no query may touch raw events, comment text, titles, annotations text, or
+  another tenant.
 
-SQL remains a legitimate **execution backend** behind the registry, invisible to
-the model, and an operator-only escape hatch outside the tool surface if it ever
-earns its keep.
+### 7.7 Efficiency
 
-## What this does not replace
+The warm bundle makes the common case cheap: 32k intervals, 9k wait episodes in
+0.04 s. Targets: **warm p95 < 200 ms**, cold within the bundle build (~1.6 s).
+Only if that misses, materialise per fact family and let DuckDB aggregate:
 
-The digests are not made redundant. They answer composed, opinionated questions:
-the constraint and the lever; the sprint forecast or its refusal; the epic's stuck
-list; the hygiene composition. Those are **narratives with chosen populations**,
-and choosing the population is the analysis. A query layer returns slices; it
-should not guess which slice is the story.
+| table | rows | grain |
+|---|---:|---|
+| `fact_holder_interval` | 32,237 | PR × holder × phase × span |
+| `fact_wait_episode` | ~9,000 | person × PR × contiguous wait |
+| `fact_pr` | 2,574 | PR |
+| `fact_story` | 2,320 | story |
+| `fact_story_segment` | ~10 × stories | story × segment |
+| `fact_sprint` | 106 | sprint |
+| `fact_thread` | 12,938 | thread |
+| `fact_worklog` | 14,368 | worklog |
+| `gauge_wip_daily` | people × days | person × day |
 
-The rule of thumb:
+The tables are a backend, never an exposed schema.
 
-- **query** when the question names a metric, a slice and a shape;
-- **digest** when the question asks "what matters" or "why".
+## 8. How the two protocols map
 
-## Evaluation: a flex corpus
+| P1 tool field | P2 document field | owner of the meaning |
+|---|---|---|
+| `shape` | `shape` | registry (valid shapes per metric) |
+| `metrics[].name` | `metrics[].name` | registry |
+| `metrics[].aggs` | `metrics[].aggs` | registry |
+| `metrics[].cohort` | `metrics[].cohort` | registry |
+| `window` / `at` | same | server (resolves to timestamps) |
+| `bucket` | same | server (bucket catalogue) |
+| `group_by[].dim` | same | registry (join + fan-out) |
+| `filters` | same | registry (types, allowed values) |
+| `compare` | same | server (populations) |
+| `reference` | same | registry + server |
+| `order_by`/`limit`/`row_limit` | same | server |
+| `fields` | same | registry (allowlist) |
+| `min_n` | same | registry (floor is a minimum) |
+| — | `v` | plugin adds `1` |
+| tenant option | `?tenant=` | plugin (configured tenant is the boundary) |
+| summary | — | plugin (mechanical, from the first block) |
 
-Add 20–30 questions of the missing shapes, with expected answer shapes, to the
-existing 24:
+Responsibilities:
 
-1. one person's wait at p50/p75/p85 (the test that started this);
-2. top 5 reviewers by p85 first-review wait, `n ≥ 10`;
-3. WIP distribution by role over 28 days;
-4. longest review waits by repo (median/p85);
-5. story cycle by epic at p50/p85;
-6. segment hours by sprint;
-7. weekly p50/p85 wait trend;
-8. PRs waiting > 40 h, with owner and ticket;
-9. throughput by repo and week;
-10. "who owes the most right now" as a current gauge.
+- **plugin**: validate shape against its schema, add `v`, apply the configured
+  tenant, forward, cap bytes, surface server errors, generate `summary`, cache the
+  catalog by version. Nothing else.
+- **server**: everything semantic — metric resolution, cohorts, joins, fan-out,
+  filters, aggregation, quantiles, trimming, caching, limits.
+
+Validation is two-stage by design: the tool schema stops malformed shapes before a
+round trip; the server is authoritative for names, values and floors.
+
+## 9. The four hard semantics
+
+### 9.1 Fan-out
+
+`group_by: epic` on PR waits must choose `explode`, `primary` or `split` (§5.2).
+The default is declared by the dimension, not chosen by the model. `explode` with
+`sum`/`mean` is rejected: the server returns `fanout_required` and names the
+alternatives. This is the class of error that produced doubled numbers in earlier
+iterations; it must be impossible to make silently.
+
+### 9.2 Censoring
+
+Every metric declares its cohort. Open PRs and open stories are `open`, not
+`completed`; a quantile over `completed` says so in the block. Asking for
+`cohort: open` on a completion metric is a 400 with the valid cohorts listed. A
+survival curve is a digest, not a query.
+
+### 9.3 Absence
+
+Declared boolean dimensions, computed by the page's own functions, filtered with
+`eq`. This keeps "stories with no PR" and "Done with an open PR" agreeing with the
+hygiene page by construction, instead of re-deriving a negative join.
+
+### 9.4 Buckets and compare
+
+Series require a bucket and a gap policy; compare requires both populations and
+returns their `n` beside the delta. A delta without its two populations is the
+round-1 B1 bug in a new place and is rejected by the envelope tests.
+
+## 10. What stays a digest
+
+Query returns **slices**. These need a decision about what matters, or inference,
+and stay fixed:
+
+- the constraint verdict and lever ranking;
+- the sprint forecast and its refusal;
+- the policy-lab simulation;
+- before/after **inference** (bootstrap CI, Mann-Whitney) — the comparison table
+  may come from S6, the verdict does not;
+- narrative compositions: the epic's stuck five, hygiene's four lists, "why late".
+
+Rule: if the answer needs *choosing the population*, it is a digest; if it needs a
+*slice of a declared fact*, it is a query.
+
+## 11. Corpus and acceptance
+
+Add one or two questions per shape to the 24-question corpus:
+
+| shape | question |
+|---|---|
+| S1 | median wait by repo, 28 d |
+| S2 | one reviewer's wait at p50/p75/p85 |
+| S3 | weekly p85 wait, last 12 weeks |
+| S4 | who holds PR #123 right now; WIP at the sprint midpoint |
+| S5 | PRs waiting > 40 h with owner and ticket |
+| S6 | wait this sprint vs last; before/after the annotation |
+| S7 | wait by epic, with the multi-ticket fan-out stated |
+| S8 | stories with no PR, by epic; epics with no target |
+| S9 | PR size vs first-review wait; share of reviews over p85 |
+| S10 | time to merge, completed and censored, stated |
 
 Acceptance:
 
-- each corpus question answerable in **one** `query` call after one `describe`;
-- every returned number agrees with the page/analysis function that defines it;
-- response ≤ 4 KB, warm latency < 200 ms (p95), cold within the bundle cost;
-- invalid metric/dimension/aggregate returns a sentence and a bounded `valid` list;
-- no request can reach raw events, comments, titles or another tenant.
+1. every corpus question answerable in **one** `query` after one `describe`;
+2. every number agrees with the page/function that defines it;
+3. responses ≤ 4 KB, warm p95 < 200 ms;
+4. invalid documents return a code, a sentence and a bounded `valid` list;
+5. `explode` + `sum` is refused; a compare block carries both `n`s; a cohort
+   mismatch is refused;
+6. no request reaches raw events, comment text, titles, another tenant, or a write.
 
-## Phases
+## 12. Phases
 
 | phase | what | effort |
 |---|---|---|
-| 0 | flex corpus + registry draft (10 metrics, 8 dims) | ½ day |
-| 1 | `/api/query` + catalog for `review_wait`, `wip`, `queue_wait`; person/repo; quantiles; pytest agreement | 1½ days |
-| 2 | plugin `describe` + `query`, JSON schema, error surface, 4 KB cap; node tests | ½ day |
-| 3 | flex bench (coverage, bytes, latency) + fuzz invalid documents | ½ day |
-| 4 | expand metrics and row lists; optionally re-implement digests on the registry | 1–2 days |
-| 5 | materialised facts + DuckDB quantiles **only if** p95 latency misses the target | 1 day |
+| 0 | unify the three catalogues; registry records; `shape`/`cohort`/`v`; catalog endpoint | ½ day |
+| 1 | `/api/query` for S1/S2/S3 over holder intervals + PR/story facts; person/repo; quantiles; agreement tests | 1½ days |
+| 2 | S8 boolean dimensions + S5 rows with field allowlists | 1 day |
+| 3 | S4 point/overlap + S7 join/fan-out policy | 1 day |
+| 4 | S6 compare + S9 reference/histogram/corr | 1 day |
+| 5 | plugin `describe`/`query`, schemas, errors, 4 KB cap, summary; node tests | 1 day |
+| 6 | materialised facts only if p95 latency misses | 1 day |
 
-## Open questions
+## 13. Open questions
 
-1. **One call, many metrics?** The blocks model assumes different sample units in
-   one response; the alternative is one metric per call (simpler, more round trips).
-2. **Dynamic tool schema?** The plugin can fetch the catalog at setup and generate
-   enums for `query` (better validation) at the cost of a startup dependency and a
-   reload when the catalog changes.
-3. **Row-level lists.** "Which PRs" needs ids, tickets, ages, owners. Which fields
-   are allowlisted, and is a top-N list still a digest-shaped answer?
-4. **Quantile rule.** nearest-rank is already the repo's rule (`_percentile`);
-   continuous interpolation would change p85 values. Stick to nearest-rank and say so.
-5. **min_n per metric**, not global: 5 episodes and 7 daily gauges are different
-   populations; the registry must carry it.
-6. **Named queries.** A tiny server-side library ("owed reviews", "top wait")
-   would save tokens and mistakes, but it is the fixed catalogue again. Prefer the
-   registry; add named queries only if the corpus shows repeated boilerplate.
-7. **Does the UI get the query API too?** If the registry is the semantic layer,
-   the pages could eventually read from it; that is a larger migration and not
-   required for the tools.
-8. **GraphQL later?** If a second client needs typed entity graphs, a GraphQL
-   facade over the same resolvers is cheap. It should not own the aggregates.
+1. **One call, many metrics?** Blocks assume different sample units in one
+   response; the alternative is one metric per call.
+2. **Dynamic tool schema:** generate `query` enums from the catalog at plugin
+   setup (better validation, startup dependency) or keep strings and rely on the
+   server's `valid` list?
+3. **Row entities:** which fields are allowlisted per entity, and is a row list a
+   product surface or an agent-only convenience?
+4. **Fan-out default** per dimension: `primary` is least surprising for per-ticket
+   reporting; `explode` for per-ticket workload. Should the metric or the query
+   choose?
+5. **Histogram bins:** reuse and version the page's bins; never accept edges from
+   the model.
+6. **Named queries:** a small server-side library would save tokens but recreates
+   the fixed catalogue; let the corpus decide.
+7. **Does the UI consume the query API?** If the registry is the semantic layer,
+   pages could eventually read from it; a larger migration, not required for the
+   tools.
+8. **GraphQL facade later?** Cheap over the same resolvers if a second client
+   needs typed entity graphs; it must not own aggregates.
+
+## 14. One incidental finding
+
+`BallCourt.open_prs` checks `pr.get("closed_at")`, but PR dicts carry `closed_ts`
+— so the property returns every PR as open. Nothing calls it today, which is why
+it has not mattered; a new fact table must not copy it. One-line fix in a later
+change.
 
 ## Decision
 
-Adopt **C**. Keep the digests, add a **versioned JSON query document + registry**
-executed server-side over the cached analysis bundle, and expose exactly two new
-tools: `describe` (the vocabulary) and `query` (the slice). Reject GraphQL as the
-foundation; it is a projection language without aggregation, and the push-down we
-need lives in the registry and the cached data, not in the wire format.
+Adopt the two-protocol design. Keep the eleven digests for narrative and
+inference; add a **unified metric registry** and a **versioned JSON query
+document** executed server-side over the cached bundle (materialised facts only if
+latency demands), exposed to the model as exactly two tools: `describe` and
+`query`. One AST, two projections; the plugin adds no semantics; the registry owns
+every definition, population, join and floor.
