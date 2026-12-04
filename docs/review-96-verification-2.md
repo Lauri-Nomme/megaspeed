@@ -1,5 +1,7 @@
 # Verification 2 — prd/96 revision 3
 
+Status: **no blocker; the four minors and seven nits are closed in revision 4; delta confirmation pending.**
+
 Verified `prd/96-flexible-query-layer.md` at `589ef16` against the two majors,
 eleven smaller issues and ten nits in `docs/review-96-verification.md`, then
 spot-checked the 30 original findings for regressions. Statuses come from the
