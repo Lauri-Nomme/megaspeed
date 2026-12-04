@@ -1,5 +1,7 @@
 # Review — prd/96 flexible query layer
 
+Status: **addressed in the revised prd/96 (revision 2); verification pending.**
+
 Reviewed: `prd/96-flexible-query-layer.md` at `34e2965`, against prd/95, both QA
 rounds, and the analysis/plugin code. Read-only checks: the analysis layer loaded
 from the live store path (never printed), four `curl` reads of the live server on
