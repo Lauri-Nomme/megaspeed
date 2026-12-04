@@ -146,17 +146,39 @@ async function execute(byName, name, args) {
 }
 
 /**
- * Resolve the ticket question from the store: the portfolio's first epic, then
- * its ticket-shaped child rows in order. A child whose digest cannot decompose
- * (the honest "no segment has both boundaries" answer) is not a useful ticket
- * question, so the first child that actually cites a number is used; the skipped
- * children are reported. A store with no measurable ticket is a visible
- * resolution failure, never an omitted call.
+ * Resolve the ticket question from the store, preferring a **closed** ticket so
+ * the completed-cycle sentence is exercised (an open one can only say "open for
+ * N h so far").
+ *
+ * Two sources, cheapest first: `hygiene` names Done tickets with a PR problem
+ * (merged-but-open, closed-unmerged) — those have a completed cycle; then the
+ * portfolio's children, where the first citable answer is used. A store with no
+ * citable ticket is a visible resolution failure, never an omitted call.
  */
 async function resolveTicket(byName) {
-  const portfolio = await execute(byName, 'epics', {});
-  let calls = 1;
+  let calls = 0;
   let skippedChildren = 0;
+
+  const hygiene = await execute(byName, 'hygiene', {});
+  calls += 1;
+  if (hygiene.ok) {
+    const doneKeys = (hygiene.body.rows || [])
+      .filter((row) => row && (row.kind === 'merged_open' || row.kind === 'closed_unmerged'))
+      .map((row) => row.key)
+      .filter((key) => typeof key === 'string' && TICKET_KEY.test(key));
+    for (const key of doneKeys.slice(0, 4)) {
+      const trial = await execute(byName, 'ticket', { key });
+      calls += 1;
+      if (trial.ok && evaluate('ticket', trial.body).semantic
+          && /from created to done/i.test(trial.body.answer || '')) {
+        return { key, calls, skippedChildren, source: 'hygiene' };
+      }
+      skippedChildren += 1;
+    }
+  }
+
+  const portfolio = await execute(byName, 'epics', {});
+  calls += 1;
   if (!portfolio.ok) {
     return { error: `epics failed: ${portfolio.error}`, calls, skippedChildren };
   }
@@ -173,7 +195,7 @@ async function resolveTicket(byName) {
       const trial = await execute(byName, 'ticket', { key: child.key });
       calls += 1;
       if (trial.ok && evaluate('ticket', trial.body).semantic) {
-        return { key: child.key, epic: epicKey, calls, skippedChildren };
+        return { key: child.key, epic: epicKey, calls, skippedChildren, source: 'epic' };
       }
       skippedChildren += 1;
     }
@@ -293,10 +315,12 @@ async function main() {
     + `tools: ${TOOL_ORDER.map((name) => `${name} ${counts[name] || 0}`).join(', ')}`,
   );
   if (resolution.key) {
+    const why = resolution.source === 'hygiene'
+      ? 'a Done ticket named by hygiene'
+      : `first measurable child of epic ${resolution.epic}`;
     console.log(
-      `ticket resolved at run time: ${resolution.key}`
-      + ` (first measurable child of epic ${resolution.epic}; ${resolution.calls} preflight call(s)`
-      + `${resolution.skippedChildren ? `, ${resolution.skippedChildren} unmeasurable child(ren) skipped` : ''})`,
+      `ticket resolved at run time: ${resolution.key} (${why}; ${resolution.calls} preflight call(s)`
+      + `${resolution.skippedChildren ? `, ${resolution.skippedChildren} skipped candidate(s)` : ''})`,
     );
   } else {
     console.log(`ticket resolution FAILED: ${resolution.error}`);
