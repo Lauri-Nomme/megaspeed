@@ -92,6 +92,29 @@ test('registration puts one namespace and eleven tools on the editor', () => {
   assert.equal(built.namespace.name, 'megaspeed');
 });
 
+test('the catalogue copy matches the payload the server actually returns', () => {
+  const { tools } = catalog({ url: 'http://127.0.0.1:9', titles: null });
+  const byName = new Map(tools.map((tool) => [tool.name, tool]));
+
+  const overview = byName.get('overview');
+  assert.match(overview.description, /all time/);
+  assert.doesNotMatch(overview.description, /this week/);
+
+  const reviews = byName.get('reviews');
+  assert.match(reviews.description, /p90/);
+  assert.doesNotMatch(reviews.description, /p85/);
+
+  const worklog = byName.get('worklog');
+  assert.match(worklog.description, /per-story/);
+  assert.doesNotMatch(worklog.description, /per person|per-person/);
+
+  const sprint = byName.get('sprint');
+  assert.equal(sprint.input.properties.id.pattern, '^[0-9]+$');
+  assert.doesNotMatch(sprint.input.properties.id.pattern, /A-Za-z/);
+  assert.match(sprint.input.properties.id.description, /sprint number/);
+  assert.match(sprint.description, /S-number/);
+});
+
 test('a digest call returns the envelope, adds the tenant, and stays in budget', async (t) => {
   const served = await stub({ '*': { body: ENVELOPE } });
   t.after(() => served.close());
@@ -155,8 +178,52 @@ test('a non-200 becomes a readable failure, never a throw', async (t) => {
   const body = parse(result);
   assert.equal(body.ok, false);
   assert.match(body.error, /HTTP 500/);
+  assert.match(body.error, /store locked/);
   assert.match(body.hint, /server answered 500/);
   assert.equal(result.metadata.ok, false);
+});
+
+test('a 400 error body is surfaced, not replaced by "HTTP 400"', async (t) => {
+  const served = await stub({
+    '*': {
+      status: 400,
+      body: {
+        ok: false,
+        error: 'unknown sprint 99999999',
+        valid: ['a sprint id such as 1', 'or active'],
+      },
+    },
+  });
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, titles: null });
+  const body = parse(await call(tools, 'sprint', { id: '99999999' }));
+  assert.equal(body.ok, false);
+  assert.equal(body.tool, 'sprint');
+  assert.match(body.error, /unknown sprint 99999999/);
+  assert.match(body.hint, /a sprint id such as 1/);
+  assert.match(body.hint, /or active/);
+});
+
+test('a 404 story passed to epic keeps the server’s "use ticket" sentence', async (t) => {
+  const served = await stub({
+    '*': { status: 404, body: { ok: false, error: 'DEMO-55844 is a story; use ticket' } },
+  });
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, titles: null });
+  const body = parse(await call(tools, 'epic', { key: 'DEMO-55844' }));
+  assert.equal(body.ok, false);
+  assert.match(body.error, /DEMO-55844 is a story; use ticket/);
+  assert.match(body.hint, /does not hold that object/);
+  assert.doesNotMatch(body.hint, /unavailable for this tenant/);
+});
+
+test('a 400 detail body is not discarded either', async (t) => {
+  const served = await stub({ '*': { status: 400, body: { detail: 'days must be an integer' } } });
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, titles: null });
+  const body = parse(await call(tools, 'flow', { days: 0 }));
+  assert.equal(body.ok, false);
+  assert.match(body.error, /days must be an integer/);
 });
 
 test('a timeout is reported, not thrown', async (t) => {
@@ -211,7 +278,7 @@ test('titles attach to ticket-shaped rows only, labelled user-file', async (t) =
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'megaspeed-titles-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'titles.csv');
-  fs.writeFileSync(file, 'key,summary,issuetype\nDEMO-100,"Epic, the whole thing",epic\nDEMO-1,"Fix, the parser",story\n');
+  fs.writeFileSync(file, 'key,summary,issuetype\nDEMO-100,"Epic, the whole thing",epic\nDEMO-1,"Fix, the parser",story\nDEMO-200,First,story\nDEMO-200,Second,story\nnot-a-key,Nope,story\n');
   const served = await stub({
     '*': {
       body: {
@@ -235,6 +302,8 @@ test('titles attach to ticket-shaped rows only, labelled user-file', async (t) =
   assert.equal(body.rows[1].title, undefined, 'a segment id is not a ticket key');
   assert.equal(body.titles.attached, 2);
   assert.equal(body.titles.source, 'user-file');
+  assert.equal(body.titles.skipped, 1, 'a malformed row is visible in the metadata');
+  assert.equal(body.titles.duplicates, 1, 'a duplicate key is visible in the metadata');
 });
 
 test('a configured but missing titles file is a named gap, not silence', async (t) => {
@@ -267,13 +336,17 @@ test('attachTitles is pure about the rows it is given', () => {
   const source = {
     configured: true,
     get: () => ({ summary: 'A title', issuetype: 'story' }),
-    stats: () => ({ configured: true, rows: 1, skipped: 0, duplicates: 0, error: null, mtime: null, ageMs: 36e5 }),
+    stats: () => ({
+      configured: true, rows: 1, skipped: 4, duplicates: 2, error: null, mtime: null, ageMs: 36e5,
+    }),
   };
   const payload = { ...ENVELOPE, rows: [{ key: 'DEMO-1' }] };
   const out = attachTitles(payload, source, 'DEMO-2');
   assert.equal(out.rows[0].title, 'A title');
   assert.equal(out.title, 'A title');
   assert.equal(out.titles.age_h, 1);
+  assert.equal(out.titles.skipped, 4);
+  assert.equal(out.titles.duplicates, 2);
   assert.equal(payload.rows[0].title, undefined, 'the caller’s payload is not mutated');
 });
 
@@ -288,6 +361,34 @@ test('raw reaches an allowlisted GET and is labelled raw', async (t) => {
   assert.equal(body.path, '/api/epics?days=28');
   assert.ok(served.requests[0].startsWith('/api/epics?days=28'));
   assert.match(served.requests[0], /tenant=demo/);
+});
+
+test('a configured tenant overrides an explicit tenant on a raw path', async (t) => {
+  const served = await stub({ '*': { body: { ok: true, tenant: 'demo' } } });
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, tenant: 'demo', titles: null });
+  const result = await call(tools, 'raw', { path: '/api/digest/overview?tenant=other' });
+  const body = parse(result);
+  assert.equal(body.ok, true);
+  assert.equal(served.requests.length, 1);
+  assert.match(served.requests[0], /tenant=demo/);
+  assert.doesNotMatch(served.requests[0], /tenant=other/);
+  assert.equal(body.tenant, 'demo');
+  assert.equal(body.tenant_override, 'other');
+  assert.match(body.url, /tenant=demo/);
+  assert.equal(result.metadata.tenant_override, 'other');
+});
+
+test('without a configured tenant, raw refuses an explicit tenant before the network', async (t) => {
+  const served = await stub({ '*': { body: { ok: true } } });
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, titles: null });
+  const body = parse(await call(tools, 'raw', { path: '/api/digest/overview?tenant=other' }));
+  assert.equal(body.ok, false);
+  assert.match(body.error, /refusing tenant="other"/);
+  assert.match(body.error, /no tenant is configured/);
+  assert.match(body.hint, /configured tenant is the boundary/);
+  assert.equal(served.requests.length, 0, 'a cross-tenant raw path never reaches the network');
 });
 
 test('raw refuses writes, eval, screenshot, simulate and foreign origins', async (t) => {

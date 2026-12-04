@@ -11,7 +11,8 @@
 import fs from 'node:fs';
 
 import {
-  DEFAULT_TIMEOUT_MS, DIGEST_CAP, RAW_CAP, byteLength, digestPath, failure, fitRows, getJson, validateBase,
+  DEFAULT_TIMEOUT_MS, DIGEST_CAP, RAW_CAP, byteLength, digestPath, failure, fitRows, getJson,
+  serverFailure, validateBase,
 } from './client.js';
 import { createTitleSource } from './titles.js';
 
@@ -47,6 +48,13 @@ const RAW_PATHS = [
 const envelopeHint =
   'Envelope: answer, kpis[{label,value,unit,n}], rows, rows_total, caveats, gaps. '
   + 'A `gaps` entry means the store cannot answer that field yet — say so, never fill it in.';
+
+/** The note that a configured tenant replaced an explicit `?tenant=` query. */
+function tenantMeta(result) {
+  return result && result.tenantOverride !== null && result.tenantOverride !== undefined
+    ? { tenant_override: result.tenantOverride }
+    : {};
+}
 
 const daysSchema = {
   type: 'integer',
@@ -107,6 +115,8 @@ export function attachTitles(payload, source, extraKey) {
       source: 'user-file',
       attached,
       rows: stats.rows,
+      skipped: stats.skipped,
+      duplicates: stats.duplicates,
       age_h: stats.ageMs === null || stats.ageMs === undefined ? null : Math.round(stats.ageMs / 36e5),
     };
   } else if (stats.configured && stats.error) {
@@ -140,8 +150,9 @@ const DIGESTS = [
     name: 'overview',
     args: { days: daysSchema },
     description:
-      'The project constraint and the one lever to pull this week: removable hours (live + tail), '
-      + 'the top levers with n, cycle time and first-pass yield. Start here for "how is the project doing" '
+      'The project constraint and the lever to pull: removable hours (live + tail), the top levers with n, '
+      + 'cycle time and first-pass yield. The window is the requested one — pass days for a recent window; '
+      + 'omitted, it is all time, and the answer says which. Start here for "how is the project doing" '
       + 'or "what should we fix first".',
     days: true,
     path: (input) => digestPath('overview', input),
@@ -178,13 +189,15 @@ const DIGESTS = [
     args: {
       id: {
         type: 'string',
-        pattern: '^[A-Za-z0-9_-]{1,32}$',
-        description: 'Sprint id as the store names it. Omit for the active sprint.',
+        pattern: '^[0-9]+$',
+        description: 'Numeric sprint id, e.g. 18568. Omit for the sprint in flight: an S-number such '
+          + 'as S353 is rejected by the server. The payload names the sprint number it answered for.',
       },
     },
     description:
       'One sprint (default: active): the clock, committed vs adopted, done, the at-risk list, the '
-      + 'forecast or its refusal, and carry-in/carry-out counts.',
+      + 'forecast or its refusal, and carry-in/carry-out counts. Take its numeric id from the payload, '
+      + 'not from an S-number.',
     path: (input) => digestPath('sprint', input),
   },
   {
@@ -209,8 +222,8 @@ const DIGESTS = [
     name: 'reviews',
     args: { days: daysSchema },
     description:
-      'Review process health: first-human-review median and p85, rounds distribution, PR size against '
-      + 'the cap, and what an extra round costs.',
+      'Review process health: first-human-review median and p90 (the payload’s tail quantile), rounds, PR size '
+      + 'against the cap, and what an extra round costs.',
     days: true,
     path: (input) => digestPath('reviews', input),
   },
@@ -218,8 +231,9 @@ const DIGESTS = [
     name: 'worklog',
     args: { days: daysSchema },
     description:
-      'Logged hours versus visible PR work per person, plus how many worklogs were filed late — the '
-      + 'trust check on time reporting.',
+      'Logged hours versus visible PR work, plus late worklogs: the per-story outliers with their logged '
+      + 'hours and late count, and the aggregate. The digest does not break logging down by individual; '
+      + 'use it as the trust check on time reporting.',
     days: true,
     path: (input) => digestPath('worklog', input),
   },
@@ -264,11 +278,13 @@ export function catalog(options = {}) {
             base, path, tenant, timeoutMs, signal: context && context.signal, fetchImpl,
           });
           if (!result.ok) {
+            const explained = serverFailure(result);
             return {
-              content: failure(def.name, result.error, result.status === 0
-                ? 'Is the megaspeed server running on the configured url?'
-                : `The server answered ${result.status}; the digest may be unavailable for this tenant.`),
-              metadata: { tool: def.name, ok: false, status: result.status },
+              content: failure(def.name, explained.error, explained.hint),
+              metadata: {
+                tool: def.name, ok: false, status: result.status,
+                ...tenantMeta(result),
+              },
             };
           }
           const key = def.name === 'ticket' || def.name === 'epic' ? args.key : undefined;
@@ -282,7 +298,10 @@ export function catalog(options = {}) {
           }
           return {
             content: JSON.stringify(fitted.payload),
-            metadata: { tool: def.name, ok: true, status: result.status, bytes: fitted.bytes },
+            metadata: {
+              tool: def.name, ok: true, status: result.status, bytes: fitted.bytes,
+              ...tenantMeta(result),
+            },
           };
         } catch (error) {
           return {
@@ -327,9 +346,13 @@ export function catalog(options = {}) {
           base, path: wanted, tenant, timeoutMs, signal: context && context.signal, fetchImpl,
         });
         if (!result.ok) {
+          const explained = serverFailure(result);
           return {
-            content: failure('raw', result.error),
-            metadata: { tool: 'raw', ok: false, status: result.status },
+            content: failure('raw', explained.error, explained.hint),
+            metadata: {
+              tool: 'raw', ok: false, status: result.status,
+              ...tenantMeta(result),
+            },
           };
         }
         if (result.bytes > RAW_CAP) {
@@ -341,10 +364,16 @@ export function catalog(options = {}) {
         }
         return {
           content: JSON.stringify({
-            ok: true, raw: true, path: wanted, status: result.status, bytes: result.bytes,
+            ok: true, raw: true, path: wanted, ...(result.url ? { url: result.url } : {}),
+            ...(tenant ? { tenant } : {}),
+            ...tenantMeta(result),
+            status: result.status, bytes: result.bytes,
             body: result.json === null ? result.text : result.json,
           }),
-          metadata: { tool: 'raw', ok: true, status: result.status, bytes: result.bytes },
+          metadata: {
+            tool: 'raw', ok: true, status: result.status, bytes: result.bytes,
+            ...tenantMeta(result),
+          },
         };
       } catch (error) {
         return {

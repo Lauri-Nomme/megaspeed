@@ -63,6 +63,11 @@ export function digestPath(name, { days, id, key } = {}) {
  * become a request somewhere else. The response is read as text first so a
  * non-JSON body (an HTML error page from a proxy) is reported as such instead
  * of throwing inside `JSON.parse`.
+ *
+ * **The configured tenant is the boundary.** When one is configured it replaces
+ * any `tenant` on the URL (the replacement is reported as `tenantOverride`);
+ * when none is configured, an explicit `tenant` is refused before the network,
+ * so a raw path cannot choose another store.
  */
 export async function getJson({
   base, path, tenant, timeoutMs = DEFAULT_TIMEOUT_MS, signal, fetchImpl = fetch,
@@ -76,7 +81,22 @@ export async function getJson({
   if (url.origin !== new URL(base).origin) {
     return { ok: false, status: 0, bytes: 0, error: 'path must stay on the megaspeed origin' };
   }
-  if (tenant && !url.searchParams.has('tenant')) url.searchParams.set('tenant', tenant);
+  const askedTenant = url.searchParams.get('tenant');
+  let tenantOverride = null;
+  if (tenant) {
+    if (askedTenant !== null && askedTenant !== tenant) tenantOverride = askedTenant;
+    url.searchParams.set('tenant', tenant);
+  } else if (askedTenant !== null) {
+    return {
+      ok: false,
+      status: 0,
+      bytes: 0,
+      error: `refusing tenant=${JSON.stringify(askedTenant)}: no tenant is configured for this plugin`,
+      hint: 'The configured tenant is the boundary. Remove the tenant query, or set the `tenant` '
+        + 'plugin option if that store is the one you mean.',
+      refused: 'tenant',
+    };
+  }
 
   const controller = new AbortController();
   let timedOut = false;
@@ -111,13 +131,15 @@ export async function getJson({
       bytes: byteLength(text),
       text,
       json,
+      tenantOverride,
+      url: `${url.pathname}${url.search}`,
       error: parseError || (response.ok ? null : `HTTP ${response.status}`),
     };
   } catch (error) {
     const message = timedOut
       ? `timed out after ${Number(timeoutMs) || DEFAULT_TIMEOUT_MS} ms`
       : String(error && error.message ? error.message : error);
-    return { ok: false, status: 0, bytes: 0, error: message };
+    return { ok: false, status: 0, bytes: 0, error: message, tenantOverride };
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', relayAbort);
@@ -160,4 +182,40 @@ export function failure(tool, error, hint) {
     error: String(error || 'unknown error'),
     hint: hint || 'The megaspeed server may be down or the store locked; ask the operator to start it.',
   });
+}
+
+/**
+ * The server's own explanation of a non-200, if it sent one.
+ *
+ * megaspeed answers failures with `{ok:false, error, valid?, hint?, detail?}`
+ * (`unknown sprint 99999999`, `sprint id 'S353' is not a number`). Replacing
+ * that with "HTTP 404" throws away the only sentence that can tell a model what
+ * to do next, so it is kept and paired with `valid`/`hint`.
+ */
+export function serverFailure(result) {
+  const body = result && result.json && typeof result.json === 'object' ? result.json : null;
+  const messages = body ? [body.error, body.detail, body.reason] : [];
+  const message = messages.find((value) => typeof value === 'string' && value.trim());
+  const status = result && result.status ? `HTTP ${result.status}` : '';
+  const fallback = result && result.error ? String(result.error) : (status || 'unknown error');
+  const error = message ? `${message.trim()}${status ? ` (${status})` : ''}` : fallback;
+
+  const parts = [];
+  if (body && Array.isArray(body.valid) && body.valid.length) {
+    parts.push(`valid: ${body.valid.map((value) => String(value)).join(' ')}`);
+  }
+  if (body && typeof body.hint === 'string' && body.hint.trim()) parts.push(body.hint.trim());
+  if (!parts.length) {
+    const status = result && result.status;
+    parts.push(result && result.hint ? String(result.hint) : (
+      status === 0
+        ? 'Is the megaspeed server running on the configured url?'
+        : status === 400
+          ? 'The server rejected the arguments; the error above is its reason.'
+          : status === 404
+            ? 'The store does not hold that object; check the key or window.'
+            : `The server answered ${status}; the digest may be unavailable for this tenant.`
+    ));
+  }
+  return { error, hint: parts.join(' ') };
 }
