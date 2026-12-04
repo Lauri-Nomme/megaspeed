@@ -2,6 +2,9 @@
 
 Status: **analysis / draft. No implementation.**
 
+Companion: **prd/97** inventories the analysis bundle and asks whether this
+design's vocabulary is wide enough for it — it is not (three of ten shapes).
+
 ## The test that failed
 
 A lead asked, in plain words:

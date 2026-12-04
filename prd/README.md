@@ -150,3 +150,4 @@ Draft. Iterating in committed slices. **No implementation yet.**
 | `93-timeline-canvas.md` | The timeline canvas shows the window, and only the window (queued) |
 | `95-megaspeed-agent-tool.md` | megaspeed as an agent tool (MCP vs plugin vs skill) — analysis, no impl |
 | `96-flexible-query-layer.md` | A query layer the tools can push down to (registry + JSON query, GraphQL analysis) |
+| `97-bundle-inventory-and-query-shapes.md` | What the analysis bundle already holds and the query shapes that unlocks (coverage of 96) |
