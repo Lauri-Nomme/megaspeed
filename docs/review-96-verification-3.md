@@ -1,5 +1,7 @@
 # Delta verification — prd/96 revision 4
 
+Status: **confirmed with nits; the wording nits are closed on `main` (revision 4 final).**
+
 Delta only: `prd/96-flexible-query-layer.md` at `d28360a` (revision 4), read as
 the diff from `589ef16` plus the touched sections in full. No code or store
 was exercised. Checks that were re-run: all 11 complete `json` blocks parse and
