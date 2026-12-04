@@ -1,7 +1,10 @@
 # 96 — The flexible query layer: two protocols
 
-Status: **design complete, no implementation.** Supersedes the former prd/97
-(bundle inventory and shape coverage), which is folded in here.
+Status: **design draft — not implementation-ready.** An independent review
+(`docs/review-96.md`) found five critical gaps (fan-out cannot be chosen, window
+population rules, cohort contradictions, point shape vs a stale snapshot, and a
+registry claim that does not hold); the must-fixes are open. No implementation.
+Supersedes the former prd/97, which is folded in here.
 
 Two protocols, deliberately separate:
 
