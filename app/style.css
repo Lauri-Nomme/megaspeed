@@ -3566,6 +3566,11 @@ tr.response-row:hover td, tr.response-row:focus-visible td { background: var(--b
   color: var(--text-secondary);
 }
 .titles-coverage { margin: 0; font-size: 14px; font-weight: 600; }
+/* The export sits beside the coverage line (prd/95 § The export). */
+.titles-csv-row { margin: 0 0 8px; }
+.titles-csv-row .titles-coverage { margin-right: auto; }
+.titles-csv-row .chip:disabled { opacity: .55; cursor: not-allowed; }
+#titles-export-line { margin: 0 0 8px; }
 .titles-warn {
   margin: 8px 0 0;
   padding: 6px 8px;
