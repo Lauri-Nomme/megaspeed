@@ -1,7 +1,10 @@
 # 95 — megaspeed as a tool namespace: the catalogue, benchmarked against questions
 
-Status: **design; no implementation.** Decision: an **OpenCode V2 plugin**
-namespace (`tools.megaspeed.*`), not an MCP server and not a skill.
+Status: **approved 2026-12-04; implementation in progress.** Decision: an
+**OpenCode V2 plugin** namespace (`tools.megaspeed.*`), not an MCP server and not
+a skill. `/api/digest/*` stays **internal**; `raw` is **kept** (64 KB, GET
+allowlist); titles come from a **user-supplied `titles_csv`** that the web UI can
+export (§ Decisions).
 
 ## Why the plugin
 
@@ -217,15 +220,49 @@ deploy/opencode-plugin/
 | 3 | the question suite as a scored bench in CI (sizes + coverage + agreement) | ~½ day |
 | 4 | optional: the data gaps after the Jira re-scrape (targets, deps, owner) promote three Ns to Y | with ingest |
 
-## Open questions
+## Decisions (2026-12-04)
 
-1. **Titles**: accept key-shaped answers, or a `titles_csv` plugin option (the
-   user's own export, outside the API)? The benchmark cannot include "what is
-   this about?" until one is chosen.
-2. **`/api/digest/*` is a contract.** Keep it internal (unversioned, may change)
-   or advertise it? The plugin only needs internal.
-3. **`raw`**: keep it at all? It is how the model escapes a gap, but it is also
-   how it puts 191 KB into context. Proposal: allow it only for paths without a
-   digest, and cap at 64 KB.
-4. **One shared plugin for all projects?** The plugin is repo-scoped by path; a
-   multi-repo user would load it per project, which is how OpenCode already works.
+1. **Titles: `titles_csv`.** The plugin takes a `titles_csv` **option** — a path to
+   a file the operator produced, read from disk, never through the API. The web UI
+   gains a **Download titles CSV** action in the Titles panel (§ The export), so
+   producing it is one click. Tools attach `title` (and `issuetype`) to every row
+   they already return, and label them `source: "user-file"` so nothing pretends
+   the store holds them.
+2. **`/api/digest/*` is internal.** Unversioned, may change, not advertised; the
+   plugin is its only consumer for now.
+3. **`raw` stays**, capped at 64 KB, GET-only, allowlisted, and the result is
+   labelled `raw: true` so the model knows it is not a digest.
+4. The plugin is repo-scoped by path, like every OpenCode plugin.
+
+### The titles file
+
+- **Columns** (the same allowlist the resolver fetches, prd/80):
+  `key,summary,issuetype` — header row, RFC 4180 quoting, UTF-8, no BOM
+  (Excel opens it regardless; the parser strips a BOM if present).
+- **Filename**: `megaspeed-titles-<tenant>-<YYYYMMDD>.csv`.
+- **Generated** from the browser's IndexedDB cache by the Titles panel; the
+  button is disabled with a count when the cache is empty ("no titles to export").
+- **Parsed** once at plugin setup and again when the file's mtime changes; a
+  malformed line is skipped and counted, never a partial map. Keys are normalised
+  (`ticketKey`), so `DEMO-1`, `STORY:DEMO-1` and lowercase all resolve.
+- **Never written** by the plugin, never read from the network, never sent to the
+  API; the file is the operator's, in the operator's directory.
+- Missing file ⇒ tools simply omit titles and add a `gaps` entry
+  (`titles_csv not configured`); a stale file is used as-is and its mtime is
+  reported in `caveats` (`titles file 3 days old`).
+
+### The export (web UI)
+
+In the Titles panel, beside the coverage line: **Download titles CSV**.
+`exportTitlesCsv(rows, {tenant, now})` is a pure function in `app/titles.js`
+(RFC 4180 quoting, header, sort by key), the panel wires it to a `Blob` +
+`<a download>`, and a node test pins the quoting (commas, quotes, newlines) and
+the header. The harness verifies a real download event and that the file has one
+row per cached title. No request, no server involvement.
+
+### Open
+
+- **One shared plugin for all projects?** Repo-scoped by path; a multi-repo user
+  loads it per project, which is how OpenCode already works.
+- **Digest stability**: since the family is internal, changing it is allowed; the
+  bench (24 questions) is the regression test that keeps the plugin honest.
