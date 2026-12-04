@@ -1,6 +1,8 @@
 # 95 — megaspeed as a tool namespace: the catalogue, benchmarked against questions
 
-Status: **approved 2026-12-04; implementation in progress.** Decision: an
+Status: **approved 2026-12-04; API and titles export shipped in v0.41.0**
+(ten digest routes measured at 1.4–2.5 KB against the 4 KB budget; the plugin
+namespace itself is phase 2, not built). Decision: an
 **OpenCode V2 plugin** namespace (`tools.megaspeed.*`), not an MCP server and not
 a skill. `/api/digest/*` stays **internal**; `raw` is **kept** (64 KB, GET
 allowlist); titles come from a **user-supplied `titles_csv`** that the web UI can
@@ -259,6 +261,18 @@ In the Titles panel, beside the coverage line: **Download titles CSV**.
 `<a download>`, and a node test pins the quoting (commas, quotes, newlines) and
 the header. The harness verifies a real download event and that the file has one
 row per cached title. No request, no server involvement.
+
+### Shipped in v0.41.0
+
+- `/api/digest/*`: all ten routes, live-measured 1,402–2,433 B (largest `/flow`,
+  then `/hygiene` 2,386 B), agreement field-by-field with `/api/verdict`,
+  `/api/insights`, `/api/epic`, `/api/sprint`, `/api/ticket`, `/api/delivery`,
+  `/api/queues`, `/api/aging`. `MIN_DELTA_N = 5` merged PRs for `/flow`'s
+  previous-window delta; `/sprint` reports the forecast's refusal in `gaps`.
+- Titles panel: **Download titles CSV**, pure `exportTitlesCsv`, RFC 4180 quoting
+  and the header pinned by node tests; no request on click (harness-verified).
+- Every digest carries `gaps` for `titles`, `target_end`, `links`, `assignee`
+  (and `forecast` where the model refuses) on the current store.
 
 ### Open
 
