@@ -686,3 +686,30 @@ epic questions.
 The scaffold — one namespace, one envelope, `gaps`, read-only GET, 4 KB cap, titles
 from a user file — is still the right shape. The failures are cold-path latency,
 argument copy and a handful of population/answer edges, not architecture.
+
+## Resolution (v0.43.1)
+
+| finding | status | evidence |
+|---|---|---|
+| M-1 cold wide `overview` hits the 5 s cap | **fixed** | default timeout 15 s; cold 8.8 s ok, warm 0.9 s |
+| M-2 both tools advertise "ticket or epic key"; wrong kind is opaque | **fixed** | distinct key descriptions; 400 "… is a story; use /api/digest/ticket/…" and the reverse |
+| M-3 `flow` default cannot answer Q4/Q6; sentence omits Δ efficiency | **fixed** | default 28 days; "Flow efficiency moved 1.3 pp" |
+| M-4 lever hours/cohort mis-paired | **fixed** | row: hours 9,697.8 (n=15, evidence sprint), `at_stake_hours` 504,082.9; answer says "at stake across the pool" |
+| M-5 `median rounds` merged-only with all-PR n | **fixed** | days=7: 2 / n=9; no merged → null n=0 + gap |
+| m-2 0 % over no population | **fixed** | kpi omitted when n=0 |
+| m-3 yield null without reason | **fixed** | gap carries the page's `rolled_reason` |
+| m-5 ticket description promised absent fields | **fixed** | copy audit; descriptions match the payload |
+| m-6 people description said "open PRs" | **fixed** | "mean concurrent WIP — a mean, not a live open-PR count" |
+| n-4 Δ efficiency labelled % | **fixed** | unit now `pp` |
+| `reviews` empty window 503 (round-1 known) | **fixed** | days=1 → 200, sentence + null kpis + reason |
+| m-1 epics rank caveat copy | open | wording only |
+| m-4 sprint says "Window: all time" | open | sprint is a fixed band, not a window; wording |
+| m-7 titles 4 KB edge / title count | open | titles not configured; needs a size test with 200 titles |
+| m-8 bench blind spots | partly | semantic pass exists; no Δ/answer-shape assertions |
+| m-9 `as_of` freshness | open | not in answers |
+| m-10 schema coercion at the real surface | open | enforced by the OpenCode loader, not plugin code |
+| n-1 grammar in three answers | open | wording |
+| n-2 `valid`/hint spacing | open | cosmetic |
+| n-3 raw rejects a trailing slash | open | strictness; a model may add one |
+| 138 `kpi.n` = parent population | accepted | one convention; only the median-rounds case was wrong |
+| round-1 m4 repo slug in `reviews` rows | open | scrub before quoting |

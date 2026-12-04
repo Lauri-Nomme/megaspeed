@@ -1,7 +1,7 @@
 # 95 — megaspeed as a tool namespace: the catalogue, benchmarked against questions
 
 Status: **shipped 2026-12-04 (v0.41.0 API + titles export, v0.42.0 plugin,
-v0.43.0 the QA correctness pass).** Ten digest routes measured at 1.4–2.8 KB
+v0.43.0 the QA correctness pass, v0.43.1 the round-2 QA).** Ten digest routes measured at 1.4–2.8 KB
 against the 4 KB budget; the plugin namespace registers eleven tools verified
 through the real OpenCode 2.4.3 loader and the 24-question bench (24/24 + raw,
 largest 2,820 B). Decision: an
@@ -298,6 +298,13 @@ row per cached title. No request, no server involvement.
   semantic pass rule. Correction to the benchmark: **Q20's tail is p90, not p85**
   (the payload has no p85) and **Q22's worklog rows are per story, not per
   person**; both are stated as such in the tool descriptions.
+- **v0.43.1 — round 2 (`docs/qa-tools-round2.md`).** `flow` defaults to 28 days
+  so Q4/Q6 have a previous window and the answer names efficiency movement; the
+  all-time lever sentence separates evidence-cohort hours from at-stake pool
+  hours; `reviews` rounds `n` follows its merged basis; wrong entity kinds get a
+  400 redirect and the story→epic sentence exists; a window with no first review
+  answers instead of 503; the plugin timeout is 15 s (cold wide windows) and the
+  entity key arguments are distinct.
 
 ### Open
 

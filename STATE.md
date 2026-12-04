@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1801** (1,779 passed, 22 skipped, 476 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **31** (`deploy/opencode-plugin`) green.
+Tests: **1810** (1,788 passed, 22 skipped, 478 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **32** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,35 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.43.1 — the round-2 QA: populations, defaults and edges
+
+- **`flow` answers Q4/Q6 at its default.** The route now defaults to **28 days**
+  (byte-identical to `days=28`), so a previous window exists; the sentence names
+  efficiency movement: *"Flow efficiency moved 1.3 pp against the same previous
+  window."* The B1 guard (both windows ≥ 5 merged, non-null medians) is intact.
+- **The all-time top lever no longer mis-pairs hours and cohort.** Rows carry the
+  evidence cohort's own `hours` (9,697.8 h), `n` (15), `n_basis`, `scope`, and
+  `at_stake_hours` (504,082.9 h); the answer says the pool hours are *at stake*
+  across the pool, with the evidence population named.
+- **`reviews` rounds `n` follows its basis.** Merged-only median + `rounds_cycle_n`
+  (days=7: 2 rounds / n=9, was /16); no merged PRs → `null, n=0` plus a named gap.
+- **Wrong entity kind is a redirect, not a shrug.** `epic(<story>)` → 400
+  *"… is a story; use /api/digest/ticket/…"*; `ticket(<epic>)` → the reverse.
+  The story→epic sentence that round 1 claimed now exists: *"It belongs to epic
+  DEMO-…"*.
+- **Edges.** A window with no measured first review answers instead of **503**
+  (`reviews?days=1` → 200, null kpis + reason). Rolled-yield null carries the
+  page's reason; 0 %-over-zero kpis are omitted; `days=3650` labels itself
+  "3650 days" instead of "all"; Δ efficiency is in **pp**, its real unit.
+- **Plugin.** The default timeout is **15 s** (cold `overview(days=900)` = 8.8 s,
+  warm 0.9 s; the old 5 s cap cut it off), `epic` and `ticket` have distinct key
+  descriptions, `people` says *mean concurrent WIP* (not open PRs), `flow`
+  documents its 28-day default, and five more descriptions lost promises the
+  payload does not keep (ticket review rounds, sprint forecast value, …).
+- 1,788 pytest / 478 subtests (40 digest tests, 9 new), 957 node, 99 scrape,
+  32 plugin; bench **24/24 + raw, largest 2,820 B**. `docs/qa-tools-round2.md`
+  carries the Resolution table.
 
 ## v0.43.0 — the tool QA's correctness pass
 
