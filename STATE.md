@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1785** (1,763 passed, 22 skipped, 466 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) green.
+Tests: **1786** (1,764 passed, 22 skipped, 466 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,15 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.41.1 — the digest's count agrees with its noun
+
+- `/api/digest/hygiene` said "1 Done tickets still have an open PR". A count is
+  now formatted with its noun (`_things`: `1 Done ticket`, `2 Done tickets`) and
+  the verb follows (`has`/`have`); `entry`/`entries` is expressible. Unit-tested.
+- The hardcoded fallback version was still `0.40.0` after the v0.41.0 release;
+  the version test caught it on the next run. Bumped to `0.41.1`, so a tree with
+  neither git metadata nor `VERSION` no longer reports the previous release.
 
 ## v0.41.0 — the agent tool's two edges: the digests and the titles file
 
