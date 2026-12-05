@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1810** (1,788 passed, 22 skipped, 478 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **32** (`deploy/opencode-plugin`) green.
+Tests: **1882** (1,858 passed, 24 skipped, 478 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **63** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,37 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.44.0 — the query layer, first half: registry, emitters, tools
+
+- **The registry is real, not a claim.** Ten v1 metrics (`review_wait`,
+  `author_wait`, `wip`, `in_flight_age`, `cycle`, `segment_hours`, `throughput`,
+  `first_review`, `rounds`, `story_count`) each have a sample emitter with a
+  stable `sample_id`, a cohort/window contract and an equality test against the
+  page function that defines it. `wip` is daily gauges; counts and `last` are
+  exact and exempt from `min_n`.
+- **`/api/query` (aggregate + series) and `/api/query/catalog`.** Closed document,
+  snapshot-anchored relative windows, cohorts (completed/open/all/gauge_day/
+  snapshot), `window_kind`, typed filters, ≤2 direct dimensions, aggregates and
+  nearest-rank quantiles, suppression, limit 25, bucketed series with gaps/
+  partial flags and whole-or-refused budgets, 3,584 B wire trim, per-block
+  counters, `server_ms`/`bytes`/`query_id`, same-origin POST, tenant boundary,
+  semaphore 2, cooperative deadline, per-tenant single-flight bundle cache and a
+  result cache keyed by `catalog_version`.
+- **The motivating question is answered in one call.** `review_wait` + `wip` for
+  one reviewer at p50/p75/p85 (28 d) returns **1,612 B** through the plugin
+  (1,724 B on the wire), with `review_wait` n=71, p50 0.56, p75 3.28, p85 6.14 h
+  and `wip` n=29, p50 0, p75/p85 2. Earlier this needed a throwaway Python script.
+  Catalog index is 3,554 B; cold query 1.5 s, warm tens of ms.
+- **Plugin.** `describe` and `query` register as the twelfth and thirteenth
+  tools; closed nested schemas, server errors passed through with `code`/`path`/
+  `valid`, a single-block mechanical summary, catalog cached by version, and the
+  full title layer (per-object `title_source`, `issuetype`, 120-char cap,
+  tenant filename check, `titles_omitted` before any row drop).
+- **Deliberately not implemented:** `rows`/`point`/`compare`, joined `epic` on PR
+  samples and `sprint`, absence predicates, `explode`, `clip: true`, S9. They
+  return `not_implemented` with the phase that adds them; no silent substitute.
+- 1,858 pytest / 478 subtests (68 query tests), 957 node, 99 scrape, 63 plugin.
 
 ## v0.43.1 — the round-2 QA: populations, defaults and edges
 

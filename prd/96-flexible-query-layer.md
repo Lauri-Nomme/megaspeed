@@ -1,7 +1,8 @@
 # 96 — The flexible query layer: two protocols
 
-Status: **design revision 4, delta-confirmed by the independent reviewer; the
-last wording nits are closed. No implementation.** `docs/review-96.md` found five critical gaps; every finding in
+Status: **design revision 4, delta-confirmed. Phases 0/1/5 implemented in
+v0.44.0 (registry, emitters, aggregate/series API, describe/query tools);
+rows/point/compare, joins, absence, explode/clip and S9 remain.** `docs/review-96.md` found five critical gaps; every finding in
 that review is resolved below (§17 maps them). No implementation.
 
 Two protocols, deliberately separate:
@@ -31,6 +32,8 @@ answer required a throwaway script calling the episode function by hand.
 
 Measured: 8,968 review-wait episodes over 67 people in 0.04 s once the bundle is
 warm (build 1.57 s). The data and compute were never the problem; the surface was.
+**Implemented in v0.44.0:** the same question is one `query` call, 1,612 B, with
+p50/p75/p85 for both metrics.
 
 ## 2. What the bundle already holds
 
