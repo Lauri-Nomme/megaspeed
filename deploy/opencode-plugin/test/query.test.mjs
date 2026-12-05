@@ -523,12 +523,205 @@ test('buildSummary refuses a sentence whose number is not in the block', () => {
   assert.equal(sentence, 'review_wait for DEMO/widget: n=2, mean 1.5 h.');
 });
 
+test('an aggregate whose unit the summariser cannot know is omitted, not guessed', () => {
+  const sentence = buildSummary({
+    shape: 'aggregate',
+    blocks: [{
+      metric: 'review_wait', shape: 'aggregate', unit: 'h', rows_total: 1, rows_returned: 1,
+      rows: [{ repo: 'DEMO/widget', n: 2, median_wait: 1.5 }],
+    }],
+  });
+  assert.equal(sentence, 'review_wait for DEMO/widget: n=2.');
+  assert.doesNotMatch(sentence, /median_wait|1\.5/);
+});
+
 test('an empty single block still summarises its zero rows', () => {
   const sentence = buildSummary({
     shape: 'aggregate',
     blocks: [{ metric: 'review_wait', shape: 'aggregate', rows: [], rows_total: 0, rows_returned: 0 }],
   });
   assert.equal(sentence, 'review_wait: 0 rows.');
+});
+
+test('each aggregate is quoted with its own unit and label (QA B5)', () => {
+  const cases = [
+    [{
+      shape: 'aggregate',
+      group_by: ['epic'],
+      blocks: [{
+        metric: 'review_wait', shape: 'aggregate', unit: 'h', rows_total: 1, rows_returned: 1,
+        rows: [{ epic: 'DEMO-52121', epic_state: 'open', n: 95, count_distinct: 95 }],
+      }],
+    }, 'review_wait for epic DEMO-52121: n=95, count_distinct 95 items.'],
+    [{
+      shape: 'aggregate',
+      blocks: [{
+        metric: 'first_review', shape: 'aggregate', unit: 'h', pair: 'size_wait',
+        slope_key: 'slope_h_per_100_lines', slope_unit: 'h/100 lines',
+        rows_total: 1, rows_returned: 1,
+        rows: [{ n: 263, r: 0.119, slope_h_per_100_lines: 0.09, coverage: 1 }],
+      }],
+    }, 'first_review (size_wait): r=0.119, n=263, slope 0.09 h/100 lines, coverage 1.00.'],
+    [{
+      shape: 'aggregate',
+      blocks: [{
+        metric: 'first_review', shape: 'aggregate', histogram: 'pr_size_lines', unit: 'lines',
+        n: 286, eligible: 286, coverage: 1, counts: [1904, 543, 93],
+      }],
+    }, 'first_review histogram: n=286, coverage 1.00.'],
+    [{
+      shape: 'aggregate',
+      blocks: [{
+        metric: 'review_wait', shape: 'aggregate', unit: 'h', rows_total: 1, rows_returned: 1,
+        reference_value: 6.09, reference_n: 185, reference_quantile: 'p85',
+        rows: [{ n: 286, p85: 8, over: 74, share: 0.259 }],
+      }],
+    }, 'review_wait: 74 of 286 over 6.09 h (p85).'],
+    [{
+      shape: 'aggregate',
+      blocks: [{
+        metric: 'throughput', shape: 'aggregate', unit: 'items', sample: 'pr/story',
+        rows_total: 1, rows_returned: 1, rows: [{ n: 101, sum: 101 }],
+      }],
+    }, 'throughput: n=101, sum 101 items.'],
+    [{
+      shape: 'aggregate',
+      group_by: ['epic'],
+      blocks: [{
+        metric: 'story_count', shape: 'aggregate', unit: 'stories',
+        rows_total: 1, rows_returned: 1,
+        rows: [{ epic: null, epic_state: 'missing', n: 86 }],
+      }],
+    }, 'story_count for epic (missing): n=86.'],
+    [{
+      shape: 'aggregate',
+      group_by: ['epic'],
+      blocks: [{
+        metric: 'review_wait', shape: 'aggregate', unit: 'h',
+        rows_total: 25, rows_returned: 1,
+        rows: [{ epic: 'DEMO-52121', epic_state: 'open', n: 92, mean: 4.1, p50: 1.2, p85: 8 }],
+      }],
+    }, 'review_wait for epic DEMO-52121: n=92, mean 4.1 h, p50 1.2 h, p85 8 h (1 of 25 groups).'],
+  ];
+  for (const [envelope, expected] of cases) {
+    assert.equal(buildSummary(envelope), expected);
+  }
+});
+
+test('a censored, pending, suppressed or composite block gets no sentence', () => {
+  assert.equal(buildSummary({
+    blocks: [{ metric: 'cycle', shape: 'aggregate', unit: 'h', censored: true, rows: [{ n: 8, mean: 3 }] }],
+  }), null, 'a censored cohort is not a finished measurement');
+  assert.equal(buildSummary({
+    blocks: [{ entity: 'epic', shape: 'rows', pending: true, rows_total: 169, rows_returned: 1, rows: [{ epic: 'DEMO-1' }] }],
+  }), null, 'a pending fact is not a measurement');
+  assert.equal(buildSummary({
+    blocks: [{
+      metric: 'review_wait', shape: 'aggregate', unit: 'h',
+      rows: [{ person: 'AbCd', n: 2, mean: 1, suppressed: true }],
+    }],
+  }), null, 'a suppressed row is not a number to quote');
+});
+
+test('rows and point summaries state the entity and its population, never a column value', () => {
+  const rows = {
+    entity: 'pr',
+    shape: 'rows',
+    fields: ['pr', 'tickets', 'state', 'waiting_hours'],
+    rows_total: 1,
+    rows_returned: 1,
+    rows: [{
+      pr: 'DEMO/widget#11030', tickets: ['DEMO-56715'], state: 'open', waiting_hours: 40,
+    }],
+  };
+  assert.equal(buildSummary({ shape: 'rows', blocks: [rows] }), 'pr rows: 1 of 1.');
+  assert.doesNotMatch(buildSummary({ shape: 'rows', blocks: [rows] }), /40|open/);
+
+  assert.equal(buildSummary({
+    shape: 'rows',
+    blocks: [{ ...rows, rows_total: 8, rows_returned: 1 }],
+  }), 'pr rows: 1 of 8.');
+
+  assert.equal(buildSummary({
+    shape: 'point',
+    blocks: [{
+      entity: 'holder', shape: 'point', at: '2026-11-22T05:00:44Z',
+      rows_total: 8, rows_returned: 8,
+      rows: [{ pr: 'DEMO/widget#11030', phase: 'review' }],
+    }],
+  }), 'holder point: 8 of 8.');
+});
+
+test('gap is in the query schema and a zero series answers with zero points', async (t) => {
+  assert.deepEqual(QUERY_SCHEMA.properties.gap.enum, ['null', 'zero', 'drop']);
+
+  const series = {
+    ok: true,
+    shape: 'series',
+    catalog_version: '2026-12-05.1',
+    document_version: 1,
+    blocks: [{
+      metric: 'review_wait', shape: 'series', unit: 'h', bucket: 'week', gap: 'zero',
+      series: [{
+        points_total: 2,
+        points_returned: 2,
+        points: [
+          { bucket: '2026-11-01', n: 6, p85: 0 },
+          { bucket: '2026-11-08', n: 52, p85: 7.36 },
+        ],
+      }],
+    }],
+    caveats: [], gaps: [], truncated: false,
+  };
+  const served = await stub((request) => (
+    request.pathname === '/api/query' ? { body: series } : catalogReply(request)
+  ));
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, tenant: 'demo', titles: null });
+  const body = parse(await call(tools, 'query', {
+    shape: 'series', metrics: [{ name: 'review_wait' }], window: { days: 14 }, bucket: 'week', gap: 'zero',
+  }));
+  assert.equal(body.ok, true);
+  assert.equal(served.requests[0].body.gap, 'zero', 'the loader now forwards gap');
+  assert.equal(body.blocks[0].gap, 'zero');
+  assert.equal(body.blocks[0].series[0].points[0].p85, 0, 'an empty bucket is zero, not null');
+
+  const rejected = parse(await call(tools, 'query', {
+    shape: 'series', metrics: [{ name: 'review_wait' }], window: { days: 14 }, bucket: 'week', gap: 'forward',
+  }));
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.code, 'invalid_document');
+  assert.equal(rejected.path, 'gap');
+  assert.deepEqual(rejected.valid, ['null', 'zero', 'drop']);
+  assert.equal(served.calls, 1, 'an unknown gap policy never reaches the network');
+});
+
+test('row_limit is declared so it reaches the plugin, then rejected with a hint to limit', async (t) => {
+  assert.ok(Object.prototype.hasOwnProperty.call(QUERY_SCHEMA.properties, 'row_limit'),
+    'the loader must not strip the removed key before validateDocument sees it');
+
+  const served = await stub(() => ({ body: queryResponse() }));
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, tenant: 'demo', titles: null });
+
+  for (const input of [
+    { shape: 'rows', entity: 'pr', fields: ['pr'], row_limit: 5 },
+    { shape: 'rows', entity: 'pr', fields: ['pr'], limit: 5, row_limit: 5 },
+    { shape: 'rows', entity: 'pr', fields: ['pr'], row_limit: '5' },
+  ]) {
+    const body = parse(await call(tools, 'query', input));
+    assert.equal(body.ok, false);
+    assert.equal(body.code, 'invalid_document');
+    assert.equal(body.path, 'row_limit');
+    assert.match(body.error, /row_limit/);
+    assert.match(body.hint, /limit/, 'the hint names the replacement, not a silent alias');
+  }
+  assert.equal(served.calls, 0, 'a removed key never reaches the network');
+
+  const valid = parse(await call(tools, 'query', { shape: 'rows', entity: 'pr', fields: ['pr'], limit: 5 }));
+  assert.equal(valid.ok, true);
+  assert.equal(served.requests[0].body.limit, 5);
+  assert.equal(served.requests[0].body.row_limit, undefined);
 });
 
 /* ----------------------------------------------------------------- budgets */
