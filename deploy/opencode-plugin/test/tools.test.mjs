@@ -66,7 +66,7 @@ function parse(result) {
   return JSON.parse(result.content);
 }
 
-test('registration puts one namespace and eleven tools on the editor', () => {
+test('registration puts one namespace and thirteen tools on the editor', () => {
   const editor = {
     namespaceValue: null,
     tools: [],
@@ -75,10 +75,13 @@ test('registration puts one namespace and eleven tools on the editor', () => {
   };
   const built = register(editor, { url: 'http://127.0.0.1:9', fetch: async () => { throw new Error('not called'); } });
   assert.equal(editor.namespaceValue.name, 'megaspeed');
-  assert.equal(editor.tools.length, 11);
+  assert.equal(editor.tools.length, 13);
   assert.deepEqual(
     editor.tools.map((tool) => tool.name).sort(),
-    ['epic', 'epics', 'flow', 'hygiene', 'overview', 'people', 'raw', 'reviews', 'sprint', 'ticket', 'worklog'],
+    [
+      'describe', 'epic', 'epics', 'flow', 'hygiene', 'overview', 'people', 'query', 'raw', 'reviews',
+      'sprint', 'ticket', 'worklog',
+    ],
   );
   for (const tool of editor.tools) {
     assert.equal(tool.options.namespace, 'megaspeed');

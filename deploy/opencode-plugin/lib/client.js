@@ -9,8 +9,9 @@
  *   - **a tool never throws.** A stopped server, a slow store or a non-200 is a
  *     result the model can read (`{ok:false, error, hint}`), not a failed turn.
  *
- * Nothing here writes, and nothing reads the store: GET only, loopback by
- * default, same-origin paths only.
+ * Nothing here writes, and nothing reads the store: GET for digests and the
+ * catalog, POST only as the idempotent query transport, loopback by default,
+ * same-origin paths only.
  */
 
 export const DEFAULT_BASE = 'http://127.0.0.1:8766';
@@ -61,29 +62,21 @@ export function digestPath(name, { days, id, key } = {}) {
 }
 
 /**
- * One GET, bounded by `timeoutMs` and by the caller's abort signal.
- *
- * `redirect: 'error'` matters: a same-origin path that answers 30x must not
- * become a request somewhere else. The response is read as text first so a
- * non-JSON body (an HTML error page from a proxy) is reported as such instead
- * of throwing inside `JSON.parse`.
- *
- * **The configured tenant is the boundary.** When one is configured it replaces
- * any `tenant` on the URL (the replacement is reported as `tenantOverride`);
- * when none is configured, an explicit `tenant` is refused before the network,
- * so a raw path cannot choose another store.
+ * Resolve a same-origin URL and enforce the tenant boundary shared by GET and
+ * POST. The configured tenant replaces any `tenant` on the URL (the
+ * replacement is reported as `tenantOverride`); with no tenant configured an
+ * explicit `tenant` is refused before the network, so a path cannot choose
+ * another store.
  */
-export async function getJson({
-  base, path, tenant, timeoutMs = DEFAULT_TIMEOUT_MS, signal, fetchImpl = fetch,
-} = {}) {
+function resolveUrl(base, path, tenant) {
   let url;
   try {
     url = new URL(path, base.endsWith('/') ? base : `${base}/`);
   } catch {
-    return { ok: false, status: 0, bytes: 0, error: `invalid path ${JSON.stringify(path)}` };
+    return { error: `invalid path ${JSON.stringify(path)}` };
   }
   if (url.origin !== new URL(base).origin) {
-    return { ok: false, status: 0, bytes: 0, error: 'path must stay on the megaspeed origin' };
+    return { error: 'path must stay on the megaspeed origin' };
   }
   const askedTenant = url.searchParams.get('tenant');
   let tenantOverride = null;
@@ -92,15 +85,33 @@ export async function getJson({
     url.searchParams.set('tenant', tenant);
   } else if (askedTenant !== null) {
     return {
-      ok: false,
-      status: 0,
-      bytes: 0,
       error: `refusing tenant=${JSON.stringify(askedTenant)}: no tenant is configured for this plugin`,
       hint: 'The configured tenant is the boundary. Remove the tenant query, or set the `tenant` '
         + 'plugin option if that store is the one you mean.',
       refused: 'tenant',
     };
   }
+  return { url, tenantOverride };
+}
+
+/**
+ * One request, bounded by `timeoutMs` and by the caller's abort signal, shared
+ * by the digest GETs and the query protocol.
+ *
+ * `redirect: 'error'` matters: a same-origin path that answers 30x must not
+ * become a request somewhere else. The response is read as text first so a
+ * non-JSON body (an HTML error page from a proxy) is reported as such instead
+ * of throwing inside `JSON.parse`. Post bodies are JSON by contract; the
+ * content-type is what the server's same-origin check reads.
+ */
+async function requestJson({
+  base, path, tenant, method = 'GET', body, timeoutMs = DEFAULT_TIMEOUT_MS, signal, fetchImpl = fetch,
+} = {}) {
+  const resolved = resolveUrl(base, path, tenant);
+  if (!resolved.url) {
+    return { ok: false, status: 0, bytes: 0, error: resolved.error, hint: resolved.hint, refused: resolved.refused };
+  }
+  const { url, tenantOverride } = resolved;
 
   const controller = new AbortController();
   let timedOut = false;
@@ -115,9 +126,12 @@ export async function getJson({
   }
 
   try {
+    const headers = { accept: 'application/json' };
+    if (method === 'POST') headers['content-type'] = 'application/json';
     const response = await fetchImpl(url, {
-      method: 'GET',
-      headers: { accept: 'application/json' },
+      method,
+      headers,
+      body: method === 'POST' ? JSON.stringify(body === undefined ? {} : body) : undefined,
       redirect: 'error',
       signal: controller.signal,
     });
@@ -135,6 +149,7 @@ export async function getJson({
       bytes: byteLength(text),
       text,
       json,
+      timedOut,
       tenantOverride,
       url: `${url.pathname}${url.search}`,
       error: parseError || (response.ok ? null : `HTTP ${response.status}`),
@@ -148,6 +163,7 @@ export async function getJson({
       status: 0,
       bytes: 0,
       error: message,
+      timedOut,
       // A timeout is not a dead server: the wide/cold window is the cost.
       hint: timedOut
         ? 'The server is still working on this window (the first call runs the analysis); retry the same call.'
@@ -158,6 +174,16 @@ export async function getJson({
     clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', relayAbort);
   }
+}
+
+/** One GET (digests, raw, the query catalog). */
+export async function getJson(options = {}) {
+  return requestJson({ ...options, method: 'GET' });
+}
+
+/** One POST of a JSON document (`POST /api/query`). */
+export async function postJson(options = {}) {
+  return requestJson({ ...options, method: 'POST' });
 }
 
 /**

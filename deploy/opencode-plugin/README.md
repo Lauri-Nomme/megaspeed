@@ -1,11 +1,12 @@
 # opencode-megaspeed
 
-The OpenCode V2 plugin part of prd/95: one tool namespace (`tools.megaspeed.*`)
-over the local megaspeed server's `/api/digest/*` family.
+The OpenCode V2 plugin part of prd/95 and prd/96: one tool namespace
+(`tools.megaspeed.*`) over the local megaspeed server's `/api/digest/*` family
+and the closed query protocol (`describe` / `query`).
 
-Read-only. GET only. Loopback by default. No store access, no SQL, no model
-calls: every number comes from the same cached bundle the dashboard renders, so
-a tool answer and a screen cannot disagree.
+Read-only. GET and one idempotent POST. Loopback by default. No store access, no
+SQL, no model calls: every number comes from the same cached bundle the
+dashboard renders, so a tool answer and a screen cannot disagree.
 
 ## Tools
 
@@ -22,6 +23,8 @@ a tool answer and a screen cannot disagree.
 | `worklog` | `days?` | logged vs visible PR hours: per-story outliers plus the aggregate, late worklogs |
 | `hygiene` | `days?` | Done-with-open-PR, closed-unmerged, no-PR, missing boundaries, labels |
 | `raw` | `path` | GET one allowlisted `/api/…` read path, max 64 KB, labelled `raw: true` |
+| `describe` | `what?`, `name?` | the query registry: index (default), metric, dimensions, shapes, entity, values, annotations; ≤ 4 KB |
+| `query` | the closed query document | aggregate / series / rows / point / compare, metrics ≤ 3, limit ≤ 25 |
 
 Every digest returns the same envelope:
 
@@ -36,6 +39,28 @@ Every digest returns the same envelope:
 target windows, dependencies, the assignee split), it is named there — never
 null, never guessed. A tool never throws: an unreachable server is
 `{"ok": false, "error": "…", "hint": "…"}`.
+
+## The query layer (prd/96)
+
+`describe` and `query` are a second, small protocol: a closed JSON document in,
+a block envelope out. The plugin adds **no metric semantics, arithmetic or
+defaults** — the server applies and echoes them — and only:
+
+- adds `v` (the document version) and the configured `?tenant=`;
+- caches the catalog by `catalog_version` (queries are never cached, so a title
+  edit or a definition change shows immediately);
+- summarises a **single-block** response in one sentence, quoting only numbers
+  that block carries, never for `compare`/multi-block, never a title;
+- applies the operator's titles (§ Titles) after the server's 3,584 B cap;
+- keeps the whole tool response at or under 4,096 B.
+
+Shapes: `aggregate`, `series`, `rows`, `point`, `compare`. Filters are
+dimensions (`filters`); entity rows use `where`; `window` is `{days}` or
+`{start,end}`; `at` defaults to the snapshot on `point`. The plugin rejects
+unknown top-level **and nested** keys before the network (the tool surface does
+not enforce nested schemas, QA m-10), and surfaces the server's
+`{code, error, path, valid, hint}` verbatim. Call `describe` when a name, field
+or value is rejected; two calls answer the corpus.
 
 ## Install (deploy step, outside the repo's tests)
 
@@ -73,6 +98,7 @@ Options:
 | `tenant` | server default | dataset name; the configured tenant overrides any `?tenant=` on a path |
 | `timeout_ms` | `15000` | per-request budget; 15 s covers the first (cold) call for a wide window |
 | `titles_csv` | none | the operator's exported titles file (see below) |
+| `document_version` | `1` / last seen | the `v` sent with a query before any catalog response has been read; updated from every response |
 
 ## Titles
 
@@ -81,6 +107,20 @@ titles CSV** writes `megaspeed-titles-<tenant>-<YYYYMMDD>.csv`
 (`key,summary,issuetype`, RFC 4180). Point `titles_csv` at that file; the plugin
 reads it from disk, labels every attached title `title_source: "user-file"`,
 re-reads on mtime change, and never writes, fetches or forwards it.
+
+Digest rows get `title`/`issuetype`. Query responses follow prd/96 §8:
+
+- a group/row `ticket` → `ticket_title`, `epic`/`epic_key` → `epic_title`,
+  `key` → `title`; `tickets`/`ticket_keys` arrays → `<field>_titles` maps
+  (first five keys); `issuetype` rides on the object;
+- each title is capped at 120 characters (`title_truncated: true` when cut);
+- the top-level `titles` block carries counts and the file's mtime age only
+  (`available`, `attached`, `rows`, `skipped`, `duplicates`, `file_age_h`,
+  `mtime`, `warning?`, `titles_omitted?`) — never a second source label;
+- if the filename names another tenant, **nothing is attached** and `warning`
+  says so; an unparseable filename attaches with the same kind of warning;
+- a missing or malformed file is `{available: false, reason}` — the query still
+  answers.
 
 ## Test and benchmark
 
@@ -104,11 +144,16 @@ obvious. Failures exit non-zero.
   `/api/eval`, `/api/screenshot` and `/api/simulate` are unreachable, foreign
   origins are refused, and a response over 64 KB is refused before it enters
   context.
+- `query` posts one idempotent JSON document to `/api/query`; it sends no
+  cookies, follows no redirects, and never puts a title, tenant or free text in
+  a filter or metric.
 - The configured tenant is the boundary: it replaces any `tenant` query in a raw
-  path, and with no tenant configured an explicit `tenant` is refused before the
-  network — a raw path cannot choose another store.
+  path or on a query, and with no tenant configured an explicit `tenant` is
+  refused before the network — a raw path cannot choose another store.
 - Digests are trimmed by dropping **tail rows only**; `rows_total`,
   `rows_dropped` and `truncated` keep the reader honest, and a number is never
-  trimmed.
+  trimmed. Query responses drop titles from the largest rows first (a title
+  allowance of 512 B), and drop tail rows only when the server payload alone is
+  over its 3,584 B wire cap.
 - Nothing here authenticates: the server is expected to be the operator's own
   loopback instance (bind `127.0.0.1`).
