@@ -165,8 +165,8 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(len(shapes["capabilities"]), 4)
         status = {shape["name"]: shape["status"] for shape in shapes["shapes"]}
         self.assertEqual(status["rows"], "available")
-        self.assertEqual(status["point"], "not_implemented")
-        self.assertEqual(status["compare"], "not_implemented")
+        self.assertEqual(status["point"], "available")
+        self.assertEqual(status["compare"], "available")
         capabilities = {
             cap["name"]: cap["status"] for cap in shapes["capabilities"]
         }
@@ -174,10 +174,27 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(capabilities["absence"], "available")
         self.assertEqual(capabilities["S9"], "not_implemented")
 
-    def test_only_annotations_remain_not_implemented(self):
-        annotations = query_registry.catalog("annotations")
-        self.assertFalse(annotations["implemented"])
-        self.assertEqual(annotations["code"], "not_implemented")
+    def test_point_entities_are_typed_and_allowlisted(self):
+        self.assertEqual(
+            set(query_registry.POINT_FIELDS), set(query_registry.POINT_ENTITIES),
+        )
+        holder = query_registry.point_fields("holder")
+        for name in ("pr", "tickets", "holders", "pending", "approved",
+                     "phase", "ball", "waiting_since", "age_hours"):
+            self.assertIn(name, holder)
+        wip = query_registry.point_fields("wip")
+        self.assertEqual(set(wip), {"person", "person_kind", "wip"})
+        self.assertEqual(wip["wip"]["unit"], "items")
+        # no free text or title reaches a point row
+        for fields in query_registry.POINT_FIELDS.values():
+            for name, _type, _unit in fields:
+                self.assertNotIn(name, {"note", "title", "text", "attributes"})
+
+    def test_only_s9_remains_not_implemented(self):
+        with self.assertRaises(ValueError):
+            query_registry.catalog("annotations")
+        with self.assertRaises(ValueError):
+            query_registry.catalog("values")
         with self.assertRaises(ValueError):
             query_registry.catalog("entity")
         with self.assertRaises(KeyError):

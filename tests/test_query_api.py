@@ -16,7 +16,7 @@ Run against the real ASGI app with temp tenants (no running server, no
 * byte trimming by tail rows only;
 * determinism, error codes and ``valid``;
 * tenant boundary, same-origin, busy, cache version and observability;
-* point/compare/S9 still ``not_implemented`` with their phase.
+* point/compare execute (phase 3/4); S9 still ``not_implemented`` with its phase.
 """
 
 from __future__ import annotations
@@ -268,12 +268,19 @@ class CatalogTests(ApiCase):
             self.assertIn("end", sprint)
         self.assertLessEqual(len(sprints.body), 4096)
 
-        # annotations stay not implemented (phase 4), never an empty fake
-        for section, name in (("annotations", None), ("values", "annotation")):
-            reply = self.get(section, name)
-            self.assertEqual(reply.status, 400)
-            self.assertEqual(reply.json()["code"], "not_implemented")
-            self.assertEqual(reply.json()["phase"], 4)
+        # phase 4: the annotation catalogue reads the store; with none it says
+        # so explicitly instead of pretending a fake empty list is a fact
+        listed = self.get("annotations")
+        self.assertEqual(listed.status, 200)
+        self.assertTrue(listed.json()["ok"])
+        self.assertEqual(listed.json()["annotations"], [])
+        self.assertEqual(listed.json()["total"], 0)
+        self.assertIn("no annotations", listed.json()["reason"])
+        values = self.get("values", "annotation")
+        self.assertEqual(values.status, 200)
+        self.assertEqual(values.json()["values"], [])
+        self.assertLessEqual(len(listed.body), 4096)
+        self.assertLessEqual(len(values.body), 4096)
 
     def test_unknown_metric_and_section(self):
         reply = self.get("metric", "nope")
@@ -782,17 +789,7 @@ class BudgetTests(ApiCase):
 # protocol, concurrency, tenancy, observability
 # --------------------------------------------------------------------------- #
 class ProtocolTests(ApiCase):
-    def test_point_compare_and_s9_stay_not_implemented(self):
-        point = self.post({"shape": "point", "entity": "holder"})
-        self.assertEqual(point.status, 400)
-        self.assertEqual(point.json()["code"], "not_implemented")
-        self.assertEqual(point.json()["phase"], 3)
-        compare = self.post({"shape": "compare",
-                             "metrics": [{"name": "review_wait"}],
-                             "compare": {"mode": "previous"}})
-        self.assertEqual(compare.status, 400)
-        self.assertEqual(compare.json()["code"], "not_implemented")
-        self.assertEqual(compare.json()["phase"], 4)
+    def test_s9_stays_not_implemented(self):
         reference = self.agg(
             [{"name": "review_wait"}],
             reference={"metric": "review_wait", "quantile": 0.85},
@@ -800,6 +797,14 @@ class ProtocolTests(ApiCase):
         self.assertEqual(reference.status, 400)
         self.assertEqual(reference.json()["code"], "not_implemented")
         self.assertEqual(reference.json()["phase"], 6)
+        # point and compare execute in phases 3/4; only S9 is still refused
+        point = self.post({"shape": "point", "entity": "holder"})
+        self.assertEqual(point.status, 200)
+        compare = self.post({
+            "shape": "compare", "metrics": [{"name": "review_wait"}],
+            "window": {"days": 28}, "compare": {"mode": "previous"},
+        })
+        self.assertEqual(compare.status, 200)
 
     def test_a_fanout_on_a_single_valued_dimension_is_refused(self):
         explode = self.agg([{"name": "review_wait"}],

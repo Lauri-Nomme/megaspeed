@@ -20,8 +20,10 @@ Phase 2 executes **S5 rows** (one entity per call, allowlisted fields and
 types), **S8 absence** (boolean dimensions computed by the page's own
 functions) and **S7 joins** (``epic``/``sprint`` with a per-sample-kind
 multiplicity and an explicit ``primary``/``explode`` policy), plus
-``clip: true`` for overlapped metrics. Point (S4), compare (S6) and S9 are still
-declared ``not_implemented`` with their phase, never silently substituted.
+``clip: true`` for overlapped metrics. Phase 3 adds **S4 point** (``holder`` /
+``wip`` at an instant; ``at`` defaults to the snapshot) and phase 4 adds **S6
+compare** (``previous``/``window``/``annotation`` over aggregate metrics). S9
+stays ``not_implemented`` with its phase, never silently substituted.
 
 Row entities are listed in :data:`ENTITY_FIELDS`: each field is typed and
 unit-labelled and comes from the page function that renders it, so
@@ -33,7 +35,7 @@ from __future__ import annotations
 
 #: A grammar/definition change bumps this. The result cache keys on it, so a
 #: stale answer can never be served across a definition change (§9.6).
-CATALOG_VERSION = "2026-12-05.3"
+CATALOG_VERSION = "2026-12-05.4"
 
 #: The wire/document grammar version the server accepts. It is sent as ``v``
 #: in a query body and echoed as ``document_version`` in every response.
@@ -450,6 +452,51 @@ ENTITY_META: dict[str, dict] = {
 #: ``attributes`` blob.
 TIMELINE_FIELDS = ("ts", "activity", "actor", "state")
 
+#: S4 point entities (§7.4): one instant, no window and no metric. ``holder``
+#: reads the interval row containing ``at`` for the filtered PRs; ``wip`` is the
+#: per-person holder count at ``at`` by exact interval overlap — **not** the
+#: page's daily gauge (``mean_wip``). The fields are the §7.4 allowlist, typed
+#: like the row entities so the model never guesses a name.
+POINT_ENTITIES = ("holder", "wip")
+POINT_FIELDS: dict[str, tuple[tuple, ...]] = {
+    "holder": (
+        ("pr", "string", None),
+        ("tickets", "string[]", None),
+        ("holders", "string[]", None),
+        ("pending", "string[]", None),
+        ("approved", "string[]", None),
+        ("phase", "string", None),
+        ("ball", "string", None),
+        ("waiting_since", "timestamp", None),
+        ("age_hours", "number", "h"),
+        ("stale_interval", "boolean", None),
+        ("gap_since", "timestamp", None),
+    ),
+    "wip": (
+        ("person", "string", None),
+        ("person_kind", "string", None),
+        ("wip", "integer", "items"),
+    ),
+}
+
+#: The dimensions a point filter may name. A holder is filtered by the PR it
+#: belongs to (``pr``/``repo``/``ticket``) or the person holding it; a wip slice
+#: by the person (and the person kind). These are the same identifiers the
+#: metric dimensions use, so a point and an aggregate cannot drift.
+POINT_FILTER_DIMS: dict[str, tuple[str, ...]] = {
+    "holder": ("pr", "repo", "ticket", "person"),
+    "wip": ("person", "person_kind"),
+}
+
+
+def point_fields(name: str) -> dict[str, dict]:
+    """The typed allowlist of one point entity, field name -> ``{type, unit}``."""
+    return {
+        field: {"type": type_, **({"unit": unit} if unit else {})}
+        for field, type_, unit in POINT_FIELDS.get(name, ())
+    }
+
+
 #: The high-value dimensions ``describe.what=values`` may list.
 VALUE_SETS = ("person", "sprint", "annotation")
 
@@ -810,6 +857,21 @@ def validate_registry() -> None:
         for field in meta["order"]:
             if field not in entity_fields(entity):
                 raise ValueError(f"{entity}: default order field {field!r} is not listed")
+    for entity, fields in POINT_FIELDS.items():
+        if entity not in POINT_ENTITIES:
+            raise ValueError(f"{entity}: point fields for an undeclared entity")
+        names = [field for field, _type, _unit in fields]
+        if len(names) != len(set(names)):
+            raise ValueError(f"{entity}: duplicate point field name")
+        for field, type_, _unit in fields:
+            if type_ not in {
+                "string", "integer", "number", "boolean", "timestamp",
+                "string[]", "integer[]",
+            }:
+                raise ValueError(f"{entity}.{field}: unknown point field type")
+        for dim in POINT_FILTER_DIMS[entity]:
+            if dim not in DIMENSIONS:
+                raise ValueError(f"{entity}: point filter {dim!r} is not a dimension")
 
 
 #: Metric name -> the emitter attribute in ``analysis.query_facts``. Tests
@@ -975,8 +1037,18 @@ def shapes_projection() -> dict:
                          "fields": ["pr", "tickets", "state", "waiting_hours",
                                     "holder_label"],
                          "order_by": ["waiting_hours"], "limit": 20}},
-            {"name": "point", "status": "not_implemented", "phase": 3},
-            {"name": "compare", "status": "not_implemented", "phase": 4},
+            {"name": "point", "status": "available",
+             "example": {"shape": "point", "entity": "holder",
+                         "at": "snapshot",
+                         "filters": {"pr": {"in": ["DEMO/widget#123"]}},
+                         "fields": ["pr", "tickets", "holders", "pending",
+                                    "approved", "phase"]}},
+            {"name": "compare", "status": "available",
+             "example": {"shape": "compare",
+                         "metrics": [{"name": "review_wait",
+                                      "aggs": ["p50", "p85"]}],
+                         "window": {"days": 28},
+                         "compare": {"mode": "previous"}}},
         ],
         "capabilities": [
             {"name": "joins", "status": "available",
@@ -996,29 +1068,35 @@ def catalog(section: str = "index", name: str | None = None) -> dict:
     """The registry projection for ``GET /api/query/catalog``.
 
     ``entity`` returns the typed field allowlist of one row entity.
-    ``values`` needs the tenant bundle and is projected by
-    :func:`analysis.query_facts.describe_values`; ``annotations`` stays
-    ``not_implemented`` (phase 4) rather than pretending the store has none.
+    ``values`` and ``annotations`` need the tenant store and are projected by
+    :func:`analysis.query_facts.describe_values` /
+    :func:`analysis.query_facts.describe_annotations` (the store has no
+    annotations to fake here).
     """
     if section not in {"index", "metric", "dimensions", "shapes", "entity",
                        "values", "annotations"}:
         raise KeyError(section)
-    if section == "annotations":
-        return {
-            "section": section,
-            "implemented": False,
-            "code": "not_implemented",
-            "phase": 4,
-            "reason": (
-                "annotation windows arrive with compare (phase 4); this store "
-                "has none"
-            ),
-        }
-    if section == "values":
-        raise ValueError("values requires the tenant bundle")
+    if section in {"values", "annotations"}:
+        raise ValueError(f"{section} requires the tenant store")
     if section == "entity":
         if not name:
             raise ValueError("entity requires name")
+        if name in POINT_FIELDS:
+            return {
+                "section": "entity",
+                "entity": name,
+                "key": "pr" if name == "holder" else "person",
+                "window_anchor": None,
+                "timeline": False,
+                "point": True,
+                "default_order": (["pr"] if name == "holder"
+                                  else ["wip", "person"]),
+                "fields": [
+                    {"name": field, **spec}
+                    for field, spec in point_fields(name).items()
+                ],
+                "field_count": len(POINT_FIELDS[name]),
+            }
         if name not in ENTITY_FIELDS:
             raise KeyError(name)
         return entity_projection(name)
