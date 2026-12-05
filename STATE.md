@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1931** (1,907 passed, 24 skipped, 478 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **63** (`deploy/opencode-plugin`) green.
+Tests: **1959** (1,935 passed, 24 skipped, 478 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **63** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,32 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.46.0 — the query layer: point-in-time and compare
+
+- **S4 point.** `at` defaults to `"snapshot"`; a future instant is
+  `point_after_snapshot` naming the snapshot. `entity: holder` returns the interval
+  row containing `at` with holders, pending, approved, phase and ball; a point in
+  an interval gap returns the **preceding** interval with `stale_interval: true`
+  and `gap_since`. `entity: wip` counts exact interval overlap per person at the
+  instant (not the daily gauge), bots excluded, `page_equal: false`.
+  `describe.annotations` / `values annotation` now read the store (empty here,
+  stated).
+- **S6 compare.** `previous`, `window` and `annotation` modes; `left` older,
+  `right` newer, `delta = right − left`; each side is a full block with its own
+  window, `n`, `n_basis` and `page_equal_note`; groups align and are dropped
+  together; both `n`s always present. Completion metrics default to `closed_in`
+  and are labelled non-page-equal; `created` + completed is `immature_compare`
+  unless mature; `wip`/`in_flight_age`/`story_count` compare on their own kind.
+  Annotation mode forbids `window`, splits on the annotation date with symmetric
+  sides and clips at the snapshot; the store has no annotations, so that path is
+  fixture-tested only.
+- Measured live: holder at snapshot 826 B / 20 ms; WIP at a past instant 1,078 B /
+  15 ms; `review_wait` 28 d vs previous 2,341 B / 40 ms (left n=57, right n=71,
+  Δp85 +2.59 h). Compare lives inside one composite block in `blocks` (the plugin
+  handles that placement).
+- Still `not_implemented`: S9 (`reference`, correlation, histogram, share_over).
+- 1,935 pytest / 478 subtests (146 query tests), 957 node, 99 scrape, 63 plugin.
 
 ## v0.45.0 — the query layer's second half: rows, absence, joins, clipping
 

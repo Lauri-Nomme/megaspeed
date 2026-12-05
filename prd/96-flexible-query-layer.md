@@ -1,8 +1,8 @@
 # 96 — The flexible query layer: two protocols
 
 Status: **design revision 4, delta-confirmed. Phases 0/1/2 and joins/clip are
-implemented (v0.44.0 core + tools, v0.45.0 rows/absence/joins/clip); point,
-compare and S9 remain.** `docs/review-96.md` found five critical gaps; every finding in
+implemented (v0.44.0 core + tools, v0.45.0 rows/absence/joins/clip,
+v0.46.0 point/compare); S9 remains.** `docs/review-96.md` found five critical gaps; every finding in
 that review is resolved below (§17 maps them). No implementation.
 
 Two protocols, deliberately separate:
