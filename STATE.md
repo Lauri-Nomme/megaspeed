@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1959** (1,935 passed, 24 skipped, 478 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **63** (`deploy/opencode-plugin`) green.
+Tests: **1984** (1,960 passed, 24 skipped, 478 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **63** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,31 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.47.0 — S9: correlation, histogram and reference thresholds
+
+- **`corr`/`slope` for pinned pairs only.** `rounds_cycle` (review rounds → cycle
+  hours) carries the page's exclusions (pre-first-review pushes, approval-losing
+  pure rebases, push-induced unapprovals, open cycles, declined PRs) and reports
+  the excluded counts; live r=0.532, 4.12 h/round, n=244, equal to
+  `rules.rework_loops`. `size_wait` (changed lines → first human review) reports
+  `coverage` for partial diff-size capture; live r=0.119, coverage 1.0, n=263.
+- **`histogram` uses the page's bins only** — no model-provided edges, no filters,
+  no grouping. The PR-size ladder returns the same 177/90/15/1/… counts as the
+  page (n=286, 1,255 B); requesting it on a metric without bins is
+  `unknown_aggregate` with a hint to use `first_review`.
+- **`reference` + `share_over`.** `population: all|previous|window` (default
+  previous); the server computes the threshold and its own `n`, then counts the
+  filtered samples at or above it, naming **both** populations. Live: previous
+  p85 6.09 h (n=185), 74 of 286 reviews over it (25.9%, 1,567 B). A same-window
+  threshold is allowed but flagged `threshold_circular: true`.
+- Statistics may not mix with ordinary aggregates or leave `shape: aggregate`;
+  series comparison remains out of scope. `document_version` stays 1; catalog
+  version `2026-12-05.5`.
+- **The query layer is now complete against the design**: S1–S10, five shapes,
+  ten metrics, joins, absence, clipping, point, compare and S9. 1,960 pytest /
+  478 subtests (171 query tests), 957 node, 99 scrape, 63 plugin. A QA pass on the
+  layer itself is the next step.
 
 ## v0.46.0 — the query layer: point-in-time and compare
 
