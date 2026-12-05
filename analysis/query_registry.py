@@ -16,18 +16,24 @@ Three source catalogues seeded this registry but none is identical to it:
 The registry therefore declares **samples**, and every metric has an emitter
 proved against the page function named in ``computes``.
 
-Only phase-0/1 surfaces are executable: S1 aggregate, S2 quantiles and S3
-series. Rows/point/compare, joined dimensions and absence predicates are
-declared in the dimension catalogue but their ``available`` flag is false and
-the server refuses them with ``not_implemented`` rather than inventing a
-number.
+Phase 2 executes **S5 rows** (one entity per call, allowlisted fields and
+types), **S8 absence** (boolean dimensions computed by the page's own
+functions) and **S7 joins** (``epic``/``sprint`` with a per-sample-kind
+multiplicity and an explicit ``primary``/``explode`` policy), plus
+``clip: true`` for overlapped metrics. Point (S4), compare (S6) and S9 are still
+declared ``not_implemented`` with their phase, never silently substituted.
+
+Row entities are listed in :data:`ENTITY_FIELDS`: each field is typed and
+unit-labelled and comes from the page function that renders it, so
+``describe.what=entity`` can answer *"does this row have ``owner``?"* without
+the model guessing and retrying.
 """
 
 from __future__ import annotations
 
 #: A grammar/definition change bumps this. The result cache keys on it, so a
 #: stale answer can never be served across a definition change (§9.6).
-CATALOG_VERSION = "2026-12-05.1"
+CATALOG_VERSION = "2026-12-05.2"
 
 #: The wire/document grammar version the server accepts. It is sent as ``v``
 #: in a query body and echoed as ``document_version`` in every response.
@@ -97,7 +103,13 @@ DIMENSIONS: dict[str, dict] = {
     ),
     "epic": _dim(
         "epic", "string", "high", title_bearing=True,
-        multiplicity={"pr": "many", "story": "one"},
+        # per sample kind: a PR reaches epics through its tickets (many); a
+        # story names one (``story.epic_key``). ``episode``/``snapshot`` are
+        # PR-shaped samples, ``pr/story`` mixes both and is therefore many.
+        multiplicity={
+            "pr": "many", "episode": "many", "snapshot": "many",
+            "story": "one", "story_segment": "one", "pr/story": "many",
+        },
         join={
             "from": "pr",
             "via": "ticket_keys",
@@ -105,15 +117,19 @@ DIMENSIONS: dict[str, dict] = {
             "to_objects": "epic_objects",
             "fanout": "primary",
         },
-        available=False, phase=3,
+        phase=3,
         note=(
-            "direct on story samples (story.epic_key); a PR-sample join via "
-            "tickets is phase 3"
+            "direct on story samples (story.epic_key); on PR-shaped samples a "
+            "join via ticket_keys. ``primary`` is the canonical ticket's epic; "
+            "``explode`` repeats a multi-ticket PR and needs count_distinct"
         ),
     ),
     "sprint": _dim(
-        "sprint", "string", "high",
-        multiplicity={"story": "many", "pr": "one"},
+        "sprint", "integer", "high",
+        multiplicity={
+            "story": "many", "story_segment": "many", "pr/story": "many",
+            "pr": "one", "episode": "one", "snapshot": "one",
+        },
         join={
             "from": "pr",
             "via": "ticket_keys",
@@ -121,8 +137,11 @@ DIMENSIONS: dict[str, dict] = {
             "to_objects": "sprint",
             "fanout": "primary",
         },
-        available=False, phase=3,
-        note="multi-valued for stories across carries; not executable in v1",
+        phase=3,
+        note=(
+            "multi-valued for stories across carries (primary = the committed "
+            "sprint); single-valued for a PR sample through its ticket"
+        ),
     ),
     "state": _dim("state", "string", "low", note=(
         "merged|declined|open for a PR; the store's story state otherwise"
@@ -135,23 +154,64 @@ DIMENSIONS: dict[str, dict] = {
         "a workflow segment from jira.segment_keys"
     )),
     "kind": _dim("kind", "string", "low", note="pr|story sample kind"),
-    "has_pr": _dim("has_pr", "boolean", "low", available=False, phase=2),
+    "has_pr": _dim(
+        "has_pr", "boolean", "low", phase=2,
+        note=(
+            "story samples: the story has at least one PR naming its key "
+            "(the hygiene digest's 'stories with no PR'); a PR sample is "
+            "always true"
+        ),
+    ),
     "has_target": _dim(
-        "has_target", "boolean", "low", field_pending=True, available=False,
-        phase=2,
+        "has_target", "boolean", "low", field_pending=True, phase=2,
+        note=(
+            "the ticket carries a target window (target_start/target_end); "
+            "``field_pending`` when this store never ingested one — the block "
+            "is then marked pending with a gap, never a bare negative"
+        ),
     ),
     "has_links": _dim(
-        "has_links", "boolean", "low", field_pending=True, available=False,
-        phase=2,
+        "has_links", "boolean", "low", field_pending=True, phase=2,
+        note=(
+            "the ticket carries an issue link (links_out/links_in); pending "
+            "on a store that never ingested links"
+        ),
     ),
-    "merged_open": _dim("merged_open", "boolean", "low", available=False, phase=2),
+    "merged_open": _dim(
+        "merged_open", "boolean", "low", phase=2,
+        note=(
+            "the ticket is Done while a PR is still open (aging.liveness "
+            "``unmerged`` / the Delivery 'Done in Jira, PR open' list)"
+        ),
+    ),
     "boundary_missing": _dim(
-        "boundary_missing", "boolean", "low", available=False, phase=2,
+        "boundary_missing", "boolean", "low", phase=2,
+        note=(
+            "the story's cycle is missing at least one status boundary "
+            "(jira.waiting_time_decomposition's missing_boundaries)"
+        ),
     ),
-    "unobserved": _dim("unobserved", "boolean", "low", available=False, phase=2),
-    "abandoned": _dim("abandoned", "boolean", "low", available=False, phase=2),
+    "unobserved": _dim(
+        "unobserved", "boolean", "low", phase=2,
+        note=(
+            "no open PR and no human event inside the dead window: the tail "
+            "is unmeasured (aging.liveness ``unobserved``) — or, for a PR "
+            "sample, the Delivery row's own unobserved flag"
+        ),
+    ),
+    "abandoned": _dim(
+        "abandoned", "boolean", "low", phase=2,
+        note=(
+            "no open PR and no human event for 10 business days "
+            "(aging.liveness ``dead``); re-plan, never chase"
+        ),
+    ),
     "never_reviewed": _dim(
-        "never_reviewed", "boolean", "low", available=False, phase=2,
+        "never_reviewed", "boolean", "low", phase=2,
+        note=(
+            "a PR sample with no human review remark (ballcourt.first_review "
+            "is None — rules.time_to_first_review's ``missing``)"
+        ),
     ),
 }
 
@@ -161,6 +221,234 @@ ABSENCE_DIMENSIONS = frozenset({
     "has_pr", "has_target", "has_links", "merged_open", "boundary_missing",
     "unobserved", "abandoned", "never_reviewed",
 })
+
+#: Dimension -> the sample kind it was declared for. Multiplicity is per
+#: dimension **and** sample kind (§5.3); the sample kinds that are not named in
+#: a dimension's ``multiplicity`` map are single-valued for it.
+SAMPLE_FAMILY = {
+    "episode": "pr",
+    "snapshot": "pr",
+    "pr": "pr",
+    "story": "story",
+    "story_segment": "story",
+    "pr/story": "pr/story",
+    "gauge_day": "person",
+    "interval": "pr",
+    "thread": "thread",
+    "worklog": "worklog",
+    "sprint": "sprint",
+    "handover": "handover",
+}
+
+
+def sample_family(sample_kind: str) -> str:
+    return SAMPLE_FAMILY.get(sample_kind, sample_kind)
+
+
+def multiplicity(dim: str, sample_kind: str) -> str:
+    """``"many"``/``"one"`` for one dimension on one metric's sample kind."""
+    declared = DIMENSIONS[dim]["multiplicity"]
+    return declared.get(sample_family(sample_kind), "one")
+
+
+# --------------------------------------------------------------------------- #
+# row entities (S5, §7.5): allowlisted fields and their types
+# --------------------------------------------------------------------------- #
+#: ``(name, type, unit)``. The types are the store's, not JSON Schema enums:
+#: ``string`` · ``integer`` · ``number`` · ``boolean`` · ``timestamp`` and the
+#: two array forms. A field is here only when a page renders the same fact; no
+#: comment text, no event ``attributes`` blob and no title is ever listed.
+ENTITY_FIELDS: dict[str, tuple[tuple, ...]] = {
+    "pr": (
+        ("pr", "string", None),
+        ("repo", "string", None),
+        ("number", "integer", None),
+        ("tickets", "string[]", None),
+        ("author", "string", None),
+        ("state", "string", None),
+        ("created", "timestamp", None),
+        ("waiting_since", "timestamp", None),
+        ("waiting_hours", "number", "h"),
+        ("age_hours", "number", "h"),
+        ("age_business_days", "number", "d"),
+        ("phase", "string", None),
+        ("ball", "string", None),
+        ("waiting_for", "string", None),
+        ("waiting_on", "string[]", None),
+        ("holder_label", "string", None),
+        ("holder_role", "string", None),
+        ("stale", "boolean", None),
+        ("unobserved", "boolean", None),
+        ("blocked", "boolean", None),
+        ("ci", "boolean", None),
+        ("rebasing", "boolean", None),
+        ("reviewers_total", "integer", None),
+        ("reviewers_pending", "integer", None),
+        ("reviewers_approved", "integer", None),
+        ("dependents", "integer", None),
+        ("impact_hours", "number", "h"),
+        ("last_event", "timestamp", None),
+        ("last_event_activity", "string", None),
+        ("last_event_actor", "string", None),
+        ("commits", "integer", None),
+        ("never_reviewed", "boolean", None),
+        ("has_pr", "boolean", None),
+    ),
+    "story": (
+        ("key", "string", None),
+        ("state", "string", None),
+        ("assignee", "string", None),
+        ("reporter", "string", None),
+        ("owner_kind", "string", None),
+        ("issue_type", "string", None),
+        ("points", "integer", None),
+        ("epic", "string", None),
+        ("epic_state", "string", None),
+        ("sprint", "integer", None),
+        ("sprints", "integer[]", None),
+        ("created", "timestamp", None),
+        ("closed", "timestamp", None),
+        ("done_at", "timestamp", None),
+        ("age_hours", "number", "h"),
+        ("prs", "string[]", None),
+        ("has_pr", "boolean", None),
+        ("has_target", "boolean", None),
+        ("has_links", "boolean", None),
+        ("merged_open", "boolean", None),
+        ("boundary_missing", "boolean", None),
+        ("unobserved", "boolean", None),
+        ("abandoned", "boolean", None),
+    ),
+    "thread": (
+        ("id", "string", None),
+        ("repo", "string", None),
+        ("number", "integer", None),
+        ("pr", "string", None),
+        ("state", "string", None),
+        ("created", "timestamp", None),
+        ("closed", "timestamp", None),
+        ("age_hours", "number", "h"),
+        ("comment_kind", "string", None),
+        ("comment_type", "string", None),
+        ("thread_outcome", "string", None),
+        ("severity", "string", None),
+        ("anchor_class", "string", None),
+        ("classifier_version", "string", None),
+    ),
+    "worklog": (
+        ("ts", "timestamp", None),
+        ("actor", "string", None),
+        ("key", "string", None),
+        ("seconds", "integer", "s"),
+        ("hours", "number", "h"),
+        ("started", "timestamp", None),
+        ("log_delay_hours", "number", "h"),
+    ),
+    "sprint": (
+        ("sprint_id", "integer", None),
+        ("sprint_no", "integer", None),
+        ("state", "string", None),
+        ("start", "timestamp", None),
+        ("end", "timestamp", None),
+        ("planned_end", "string", None),
+        ("days", "number", "d"),
+        ("goal_class", "string", None),
+        ("stories", "integer", None),
+        ("committed", "integer", None),
+        ("adopted", "integer", None),
+        ("points", "integer", None),
+        ("committed_points", "integer", None),
+        ("adopted_points", "integer", None),
+        ("done", "integer", None),
+        ("done_points", "integer", None),
+        ("done_by_end", "integer", None),
+        ("done_late", "integer", None),
+        ("never_done", "integer", None),
+        ("unmerged", "integer", None),
+        ("open_stories", "integer", None),
+        ("carried_in", "integer", None),
+        ("carried_out", "integer", None),
+        ("late_hours", "number", "h"),
+    ),
+    "epic": (
+        ("epic", "string", None),
+        ("state", "string", None),
+        ("created", "timestamp", None),
+        ("closed", "timestamp", None),
+        ("stories", "integer", None),
+        ("open_stories", "integer", None),
+        ("done_stories", "integer", None),
+        ("points", "integer", None),
+        ("has_target", "boolean", None),
+        ("has_links", "boolean", None),
+    ),
+    "handover": (
+        ("from", "string", None),
+        ("to", "string", None),
+        ("hours", "number", "h"),
+        ("count", "integer", None),
+        ("mean_hours", "number", "h"),
+        ("per_day", "number", "h"),
+        ("prs", "integer", None),
+    ),
+}
+
+#: Per entity: the deterministic tie-break key, the field a row window anchors
+#: on, the default order and whether the entity has a timeline mode.
+ENTITY_META: dict[str, dict] = {
+    "pr": {"key": "pr", "anchor": "created", "order": ["waiting_hours"],
+           "timeline": False},
+    "story": {"key": "key", "anchor": "created", "order": ["age_hours"],
+              "timeline": True},
+    "thread": {"key": "id", "anchor": "created", "order": ["created"],
+               "timeline": False},
+    "worklog": {"key": "ts", "anchor": "ts", "order": ["ts"], "timeline": False},
+    "sprint": {"key": "sprint_id", "anchor": "start", "order": ["start"],
+               "timeline": False},
+    "epic": {"key": "epic", "anchor": "created", "order": ["stories"],
+             "timeline": False},
+    "handover": {"key": "from", "anchor": None, "order": ["hours"],
+                 "timeline": False},
+}
+
+#: The four event fields a story timeline may expose (§7.5). Never the event
+#: ``attributes`` blob.
+TIMELINE_FIELDS = ("ts", "activity", "actor", "state")
+
+#: The high-value dimensions ``describe.what=values`` may list.
+VALUE_SETS = ("person", "sprint", "annotation")
+
+
+def entity_meta(name: str) -> dict | None:
+    return ENTITY_META.get(name)
+
+
+def entity_fields(name: str) -> dict[str, dict]:
+    """The typed allowlist of one entity, field name -> ``{type, unit}``."""
+    return {
+        field: {"type": type_, **({"unit": unit} if unit else {})}
+        for field, type_, unit in ENTITY_FIELDS.get(name, ())
+    }
+
+
+def entity_projection(name: str) -> dict:
+    if name not in ENTITY_FIELDS:
+        raise KeyError(name)
+    fields = entity_fields(name)
+    meta = ENTITY_META[name]
+    return {
+        "section": "entity",
+        "entity": name,
+        "key": meta["key"],
+        "window_anchor": meta["anchor"],
+        "timeline": meta["timeline"],
+        "default_order": list(meta["order"]),
+        "fields": [
+            {"name": field, **spec} for field, spec in fields.items()
+        ],
+        "field_count": len(fields),
+        **({"timeline_fields": list(TIMELINE_FIELDS)} if meta["timeline"] else {}),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -210,7 +498,8 @@ METRICS: dict[str, dict] = {
         default_cohort="completed",
         default_filters={"required": True},
         min_n=5,
-        dims=["person", "person_kind", "role", "repo", "pr", "ticket", "required", "state"],
+        dims=["person", "person_kind", "role", "repo", "pr", "ticket", "required", "state",
+              "epic", "unobserved", "never_reviewed", "merged_open"],
         aggs=_REVIEW_AGGS,
         default_aggs=["count", "mean", "p50", "p85"],
         computes="rules.reviewer_responsiveness",
@@ -228,7 +517,8 @@ METRICS: dict[str, dict] = {
         censored_cohorts=["open"],
         default_cohort="completed",
         min_n=5,
-        dims=["person", "person_kind", "repo", "pr", "ticket", "state"],
+        dims=["person", "person_kind", "repo", "pr", "ticket", "state",
+              "epic", "unobserved", "never_reviewed", "merged_open"],
         aggs=_REVIEW_AGGS,
         default_aggs=["count", "mean", "p50", "p85"],
         computes="rules.reviewer_responsiveness (author side)",
@@ -268,7 +558,8 @@ METRICS: dict[str, dict] = {
         cohorts=["all"],
         default_cohort="all",
         min_n=5,
-        dims=["person", "person_kind", "role", "repo", "pr", "ticket"],
+        dims=["person", "person_kind", "role", "repo", "pr", "ticket",
+              "epic", "sprint", "unobserved", "never_reviewed", "merged_open"],
         aggs=["count", "count_distinct", "mean", "p50", "p75", "p85", "p90", "max", "last"],
         default_aggs=["count", "mean", "p50", "p85"],
         computes="aging.in_flight",
@@ -287,7 +578,8 @@ METRICS: dict[str, dict] = {
         default_cohort="completed",
         default_window_kind="created",
         min_n=5,
-        dims=["person", "person_kind", "repo", "pr", "ticket", "state"],
+        dims=["person", "person_kind", "repo", "pr", "ticket", "state",
+              "epic", "sprint", "unobserved", "never_reviewed", "merged_open"],
         aggs=["count", "count_distinct", "mean", "p50", "p75", "p85", "p90", "max"],
         default_aggs=["count", "mean", "p50", "p85"],
         computes="rules.cycle_time",
@@ -309,7 +601,9 @@ METRICS: dict[str, dict] = {
         default_cohort="completed",
         default_window_kind="created",
         min_n=5,
-        dims=["person", "person_kind", "ticket", "segment", "state", "epic"],
+        dims=["person", "person_kind", "ticket", "segment", "state", "epic", "sprint",
+              "has_pr", "has_target", "has_links", "merged_open",
+              "boundary_missing", "unobserved", "abandoned"],
         aggs=["count", "count_distinct", "mean", "p50", "p75", "p85", "p90", "max"],
         default_aggs=["count", "mean", "p50", "p85"],
         computes="jira.segment_hours / jira.segment_cohort",
@@ -329,7 +623,8 @@ METRICS: dict[str, dict] = {
         cohorts=["completed"],
         default_cohort="completed",
         min_n=0,
-        dims=["person", "person_kind", "repo", "pr", "ticket", "state", "kind", "epic"],
+        dims=["person", "person_kind", "repo", "pr", "ticket", "state", "kind", "epic",
+              "sprint", "has_pr", "has_target", "has_links", "merged_open"],
         aggs=["count", "count_distinct", "sum"],
         default_aggs=["count"],
         computes="aging.pr_cycle_cohort / aging.story_cycle_cohort",
@@ -348,7 +643,8 @@ METRICS: dict[str, dict] = {
         default_cohort="completed",
         default_window_kind="created",
         min_n=5,
-        dims=["person", "person_kind", "repo", "pr", "ticket", "state"],
+        dims=["person", "person_kind", "repo", "pr", "ticket", "state",
+              "epic", "never_reviewed", "merged_open"],
         aggs=["count", "count_distinct", "mean", "p50", "p75", "p85", "p90", "max"],
         default_aggs=["count", "mean", "p50", "p85"],
         computes="rules.time_to_first_review",
@@ -369,7 +665,8 @@ METRICS: dict[str, dict] = {
         default_cohort="completed",
         default_window_kind="created",
         min_n=5,
-        dims=["person", "person_kind", "repo", "pr", "ticket", "state"],
+        dims=["person", "person_kind", "repo", "pr", "ticket", "state",
+              "epic", "never_reviewed", "merged_open"],
         aggs=["count", "count_distinct", "mean", "sum", "p50", "p75", "p85", "p90", "max"],
         default_aggs=["count", "mean", "p50", "p85"],
         computes="rules.rework_loops",
@@ -390,7 +687,9 @@ METRICS: dict[str, dict] = {
         cohorts=["all", "completed", "open"],
         default_cohort="all",
         min_n=0,
-        dims=["person", "person_kind", "ticket", "state", "epic"],
+        dims=["person", "person_kind", "ticket", "state", "epic", "sprint",
+              "has_pr", "has_target", "has_links", "merged_open",
+              "boundary_missing", "unobserved", "abandoned"],
         aggs=["count", "count_distinct"],
         default_aggs=["count"],
         computes="jira.cohort",
@@ -435,6 +734,32 @@ def validate_registry() -> None:
             raise ValueError(f"{name}: negative min_n")
         if not record["sample_id"]:
             raise ValueError(f"{name}: sample_id is required for count_distinct")
+    for dim, meta in DIMENSIONS.items():
+        for kind in meta["multiplicity"]:
+            if kind not in SAMPLE_FAMILY:
+                raise ValueError(f"{dim}: multiplicity names unknown sample {kind!r}")
+    for entity, fields in ENTITY_FIELDS.items():
+        names = [field for field, _type, _unit in fields]
+        if len(names) != len(set(names)):
+            raise ValueError(f"{entity}: duplicate field name")
+        if entity not in ENTITY_META:
+            raise ValueError(f"{entity}: entity fields without metadata")
+        for field, type_, _unit in fields:
+            if type_ not in {
+                "string", "integer", "number", "boolean", "timestamp",
+                "string[]", "integer[]",
+            }:
+                raise ValueError(f"{entity}.{field}: unknown type {type_!r}")
+        if ENTITY_META[entity]["key"] not in names:
+            raise ValueError(f"{entity}: key field is not in the allowlist")
+    for entity, meta in ENTITY_META.items():
+        if entity not in ENTITY_FIELDS:
+            raise ValueError(f"{entity}: entity metadata without fields")
+        if meta["anchor"] is not None and meta["anchor"] not in entity_fields(entity):
+            raise ValueError(f"{entity}: window anchor is not an allowlisted field")
+        for field in meta["order"]:
+            if field not in entity_fields(entity):
+                raise ValueError(f"{entity}: default order field {field!r} is not listed")
 
 
 #: Metric name -> the emitter attribute in ``analysis.query_facts``. Tests
@@ -471,13 +796,18 @@ def metric_projection(record: dict, *, full: bool = False) -> dict:
         "n_basis": record["n_basis"],
     }
     if full:
+        dims = []
+        for dim_name in record["dims"]:
+            projection = dimension_projection(DIMENSIONS[dim_name])
+            # ``describe.metric`` is bounded at 4 KB; the long note belongs to
+            # ``describe.dimensions``, not to every metric that names the dim
+            projection.pop("note", None)
+            dims.append(projection)
         out.update({
             "description": record["description"],
             "default_filters": dict(record["default_filters"]),
             "default_aggs": list(record["default_aggs"]),
-            "dims": [
-                dimension_projection(DIMENSIONS[d]) for d in record["dims"]
-            ],
+            "dims": dims,
             "computes": record["computes"],
             "examples": _examples(record["name"]),
         })
@@ -589,14 +919,20 @@ def shapes_projection() -> dict:
              "example": {"shape": "series",
                          "metrics": [{"name": "review_wait", "aggs": ["p50", "p85"]}],
                          "window": {"days": 90}, "bucket": "week"}},
-            {"name": "rows", "status": "not_implemented", "phase": 2},
+            {"name": "rows", "status": "available",
+             "example": {"shape": "rows", "entity": "pr",
+                         "where": {"waiting_hours": {"range": {"gte": 40}}},
+                         "fields": ["pr", "tickets", "state", "waiting_hours",
+                                    "holder_label"],
+                         "order_by": ["waiting_hours"], "limit": 20}},
             {"name": "point", "status": "not_implemented", "phase": 3},
             {"name": "compare", "status": "not_implemented", "phase": 4},
         ],
         "capabilities": [
-            {"name": "joins", "status": "not_implemented", "phase": 3,
-             "example": {"group_by": [{"dim": "epic", "fanout": "primary"}]}},
-            {"name": "absence", "status": "not_implemented", "phase": 2,
+            {"name": "joins", "status": "available",
+             "example": {"group_by": [{"dim": "epic", "fanout": "primary"}]},
+             "note": "epic/sprint; explode needs count_distinct"},
+            {"name": "absence", "status": "available",
              "example": {"filters": {"has_pr": {"eq": False}}}},
             {"name": "cohorts", "status": "available",
              "example": {"metrics": [{"name": "cycle", "cohort": "open"}]}},
@@ -609,24 +945,33 @@ def shapes_projection() -> dict:
 def catalog(section: str = "index", name: str | None = None) -> dict:
     """The registry projection for ``GET /api/query/catalog``.
 
-    ``entity``, ``values`` and ``annotations`` are deliberately not guessed:
-    the row-entity allowlists arrive with phase 2, so their projection says so
-    instead of returning an empty surface a model would misread.
+    ``entity`` returns the typed field allowlist of one row entity.
+    ``values`` needs the tenant bundle and is projected by
+    :func:`analysis.query_facts.describe_values`; ``annotations`` stays
+    ``not_implemented`` (phase 4) rather than pretending the store has none.
     """
     if section not in {"index", "metric", "dimensions", "shapes", "entity",
                        "values", "annotations"}:
         raise KeyError(section)
-    if section in {"entity", "values", "annotations"}:
+    if section == "annotations":
         return {
             "section": section,
             "implemented": False,
             "code": "not_implemented",
-            "phase": 2 if section == "entity" else (3 if section == "values" else 4),
+            "phase": 4,
             "reason": (
-                "row-entity allowlists and value lists are not implemented "
-                "in phase 0/1; they arrive with the rows/point units"
+                "annotation windows arrive with compare (phase 4); this store "
+                "has none"
             ),
         }
+    if section == "values":
+        raise ValueError("values requires the tenant bundle")
+    if section == "entity":
+        if not name:
+            raise ValueError("entity requires name")
+        if name not in ENTITY_FIELDS:
+            raise KeyError(name)
+        return entity_projection(name)
     if section == "metric":
         if not name:
             raise ValueError("metric requires name")
@@ -645,13 +990,11 @@ def catalog(section: str = "index", name: str | None = None) -> dict:
     return {
         "section": "index",
         "metrics": [metric_index_projection(r) for r in METRICS.values()],
-        "metric_names": list(METRICS),
         "dimensions": sorted(DIMENSIONS),
+        "entities": list(ENTITY_FIELDS),
+        "values": list(VALUE_SETS),
         "shapes": list(SHAPES),
         "limits": limits(),
-        "aggregates": list(AGGREGATES),
-        "buckets": list(BUCKETS),
-        "cohorts": list(COHORTS),
         "window_kinds": list(WINDOW_KINDS),
         "document_version": DOCUMENT_VERSION,
         "catalog_version": CATALOG_VERSION,

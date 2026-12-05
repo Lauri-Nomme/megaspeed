@@ -3,6 +3,10 @@
 Same shape as ``tests/test_rules.py``'s fixture: explicit PRs, events, threads
 and stories, so every expected number can be recomputed by hand. PRD/96 tests
 use ``DEMO/widget`` and ``DEMO-…`` keys — never a production identifier.
+
+``join_fixture`` adds the phase-2/3 facts (epics, sprints with a carry, open
+stories with no PR, a two-ticket PR) and ``targeted_fixture`` is the small
+counter-case whose tickets really do carry targets and links.
 """
 
 from __future__ import annotations
@@ -123,7 +127,10 @@ class Fixture:
               actor: str = "AaAa", points: int = 3, epic: str | None = None,
               state: str | None = None,
               events: list[tuple[datetime, str, str]] | None = None,
-              sprint: str | None = None) -> "Fixture":
+              sprint: str | None = None,
+              target_start: str | None = None,
+              target_end: str | None = None,
+              links_out: list[dict] | None = None) -> "Fixture":
         self.objects.append({
             "object_type": "STORY",
             "object_id": f"STORY:{key}",
@@ -136,7 +143,11 @@ class Fixture:
             "closed_at": done,
             "head_commit": None,
             "message_class": None,
-            "attributes": {"points": points, "epic_key": epic},
+            "attributes": {
+                "points": points, "epic_key": epic,
+                "target_start": target_start, "target_end": target_end,
+                "links_out": list(links_out or ()),
+            },
         })
         rows = [(created, "created", None, actor)]
         if done:
@@ -181,6 +192,55 @@ class Fixture:
             "message_class": None,
             "attributes": {},
         })
+        return self
+
+    def sprint_event(self, key: str, sprint_id: int, ts: datetime,
+                     activity: str = "sprint_added",
+                     at_start: bool = False) -> "Fixture":
+        """A sprint membership event (the store's own ``sprint_keys`` source)."""
+        self._count += 1
+        event_key = f"STORY:{key}:{self._count}"
+        self.events.append({
+            "event_key": event_key,
+            "ts": ts,
+            "activity": activity,
+            "actor": "AaAa",
+            "repo": None,
+            "pr_id": None,
+            "attributes": {"sprint_id": sprint_id, "at_start": at_start},
+            "classifier_version": "deterministic-v1",
+            "content_hash": hashlib.blake2b(
+                event_key.encode(), digest_size=8,
+            ).hexdigest(),
+            "as_of": self.as_of,
+        })
+        self.relations.append((event_key, "STORY", f"STORY:{key}"))
+        self.relations.append((event_key, "SPRINT", f"SPRINT:DEMO#{sprint_id}"))
+        return self
+
+    def worklog(self, key: str, ts: datetime, actor: str, seconds: int,
+                delay_seconds: int = 0) -> "Fixture":
+        """A ``worklogged`` event: the worklog entity's own fact, no text."""
+        self._count += 1
+        event_key = f"STORY:{key}:{self._count}"
+        self.events.append({
+            "event_key": event_key,
+            "ts": ts,
+            "activity": "worklogged",
+            "actor": actor,
+            "repo": None,
+            "pr_id": None,
+            "attributes": {
+                "time_spent_seconds": seconds,
+                "log_delay_seconds": delay_seconds,
+            },
+            "classifier_version": "deterministic-v1",
+            "content_hash": hashlib.blake2b(
+                event_key.encode(), digest_size=8,
+            ).hexdigest(),
+            "as_of": self.as_of,
+        })
+        self.relations.append((event_key, "STORY", f"STORY:{key}"))
         return self
 
     def epic(self, key: str, state: str = "open") -> "Fixture":
@@ -239,3 +299,101 @@ def temp_store(fixture: Fixture):
     path = Path(tmp.name) / "demo.duckdb"
     fixture.write(path)
     return tmp, path
+
+
+def join_fixture() -> Fixture:
+    """prd/96 S5/S7/S8: epics, sprints (with a carry), absence and boundary spans.
+
+    Hand-written like ``demo_fixture``: the numbers are recomputable by hand and
+    every key is ``DEMO-…`` on ``DEMO/widget``.
+
+    * PRs 1–4: one ticket each, epic DEMO-100, committed to sprint 1;
+    * PR 5: epic DEMO-200, sprint 2;
+    * PR 90: **two** tickets (DEMO-90 → DEMO-100, DEMO-91 → DEMO-200), the
+      many-to-one case the fan-out is about; the store's canonical ticket is
+      DEMO-91, so ``primary`` is DEMO-200;
+    * PR 95: its story names epic DEMO-999, which has no EPIC object (unknown);
+    * PR 96: open and never reviewed;  PR 97: open while its ticket is Done;
+    * DEMO-93: carried across sprint 1 → sprint 2 (multi-valued for a story);
+    * DEMO-300: open, no PR, a recent human event (``unobserved``);
+    * DEMO-301: open, no PR, idle (``abandoned``).
+    """
+    fx = Fixture()
+    fx.sprint("SPRINT:DEMO#1", T0 - timedelta(days=21), T0 - timedelta(days=7))
+    fx.sprint("SPRINT:DEMO#2", T0 - timedelta(days=7), T0 + timedelta(days=7))
+    fx.epic("DEMO-100", state="open")
+    fx.epic("DEMO-200", state="closed")
+    for index, wait in enumerate((10, 20, 30, 40), start=1):
+        opened = T0 + timedelta(days=index - 1)
+        fx.pr(index, "AaAa", opened, state="merged",
+              closed=opened + timedelta(days=3), tickets=(f"DEMO-{index}",))
+        fx.review_comment(index, "RrRr", wait)
+        fx.event(index, "pr_pushed", "AaAa", wait + 6, push_class="content")
+        fx.story(f"DEMO-{index}", opened + timedelta(hours=1),
+                 done=opened + timedelta(days=3), epic="DEMO-100",
+                 events=[(opened + timedelta(hours=8), "status_changed",
+                          "in_review", "AaAa")])
+        fx.sprint_event(f"DEMO-{index}", 1, opened, at_start=True)
+    # PR 5 — a second epic and the second sprint
+    fx.pr(5, "AaAa", T0 + timedelta(days=4), state="merged",
+          closed=T0 + timedelta(days=7), tickets=("DEMO-5",))
+    fx.review_comment(5, "RrRr", 10)
+    fx.event(5, "pr_pushed", "AaAa", 16, push_class="content")
+    fx.story("DEMO-5", T0 + timedelta(days=4, hours=1),
+             done=T0 + timedelta(days=7), epic="DEMO-200",
+             events=[(T0 + timedelta(days=4, hours=8), "status_changed",
+                      "in_review", "AaAa")])
+    fx.sprint_event("DEMO-5", 2, T0 + timedelta(days=4), at_start=True)
+    # PR 90 — two tickets, both epics: the fan-out sample (open, reviewed)
+    fx.pr(90, "BbBb", T0 + timedelta(days=10), tickets=("DEMO-90", "DEMO-91"))
+    fx.review_comment(90, "RrRr", 3)
+    fx.event(90, "reviewer_changed", "BbBb", 2, people=("RrRr",), change="added")
+    fx.story("DEMO-90", T0 + timedelta(days=9), epic="DEMO-100")
+    fx.story("DEMO-91", T0 + timedelta(days=9), epic="DEMO-200")
+    # PR 95 — an epic key with no EPIC object (left join, epic_state missing)
+    fx.pr(95, "AaAa", T0 + timedelta(days=2), state="merged",
+          closed=T0 + timedelta(days=5), tickets=("DEMO-95",))
+    fx.review_comment(95, "RrRr", 6)
+    fx.event(95, "pr_pushed", "AaAa", 12, push_class="content")
+    fx.story("DEMO-95", T0 + timedelta(days=2, hours=1),
+             done=T0 + timedelta(days=5), epic="DEMO-999")
+    # PR 96 — open, never reviewed
+    fx.pr(96, "CcCc", T0 + timedelta(days=11), tickets=("DEMO-96",))
+    fx.story("DEMO-96", T0 + timedelta(days=11), epic="DEMO-100")
+    # PR 97 — open while its ticket is Done (`merged_open`)
+    fx.pr(97, "DdDd", T0 + timedelta(days=12), tickets=("DEMO-97",))
+    fx.story("DEMO-97", T0 + timedelta(days=12), done=T0 + timedelta(days=13),
+             epic="DEMO-100")
+    # PR 98 — an open PR whose story names an epic with no EPIC object
+    fx.pr(98, "EeEe", T0 + timedelta(days=13), tickets=("DEMO-98",))
+    fx.story("DEMO-98", T0 + timedelta(days=13), epic="DEMO-999")
+    # DEMO-93 — carried across two sprints
+    fx.pr(93, "AaAa", T0 + timedelta(days=3), state="merged",
+          closed=T0 + timedelta(days=6), tickets=("DEMO-93",))
+    fx.story("DEMO-93", T0 + timedelta(days=3, hours=1),
+             epic="DEMO-100",
+             events=[(AS_OF - timedelta(days=1), "status_changed",
+                      "in_review", "AaAa")])
+    fx.sprint_event("DEMO-93", 1, T0 + timedelta(days=3), at_start=True)
+    fx.sprint_event("DEMO-93", 2, T0 + timedelta(days=9))
+    # DEMO-300 — no PR, a human acted recently (`unobserved`)
+    fx.story("DEMO-300", T0 + timedelta(days=2), epic="DEMO-100",
+             events=[(AS_OF - timedelta(days=1), "status_changed",
+                      "in_review", "AaAa")])
+    # DEMO-301 — no PR, idle for months (`abandoned`)
+    fx.story("DEMO-301", T0 + timedelta(days=1), epic="DEMO-100")
+    # a worklog (its own entity, no text)
+    fx.worklog("DEMO-1", T0 + timedelta(days=1, hours=2), "AaAa", 7200, 1800)
+    return fx
+
+
+def targeted_fixture() -> Fixture:
+    """A small store that **does** carry targets and links (the pending counter-case)."""
+    fx = Fixture()
+    fx.pr(1, "AaAa", T0, state="merged", closed=T0 + timedelta(days=2),
+          tickets=("DEMO-1",))
+    fx.story("DEMO-1", T0, done=T0 + timedelta(days=2), epic="DEMO-1",
+             target_start="2026-01-05", target_end="2026-01-16",
+             links_out=[{"type": "relates", "key": "DEMO-2"}])
+    fx.epic("DEMO-1")
+    return fx

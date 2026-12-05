@@ -5,9 +5,10 @@ the registry, resolves the window at the snapshot, emits samples through
 ``analysis.query_facts``, filters before aggregation, groups, aggregates and
 builds the response blocks.
 
-Phase 0/1 executes **S1 aggregate**, **S2 quantiles** and **S3 series** only.
-``rows``/``point``/``compare``, joined dimensions (``epic`` on PR samples,
-``sprint``), absence predicates (phase 2), ``explode`` fan-out and ``clip`` are
+Phase 2/3 executes **S1 aggregate**, **S2 quantiles**, **S3 series**, **S5
+rows**, **S8 absence predicates** and **S7 joined dimensions** (``epic`` /
+``sprint`` with an explicit ``primary``/``explode`` fan-out), plus
+``clip: true`` for overlapped metrics. Point (S4), compare (S6) and S9 are
 refused with ``not_implemented`` and the phase that will add them — never
 silently substituted.
 
@@ -20,7 +21,7 @@ from __future__ import annotations
 import copy
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
 from ingest.timeutil import iso, to_naive_utc
@@ -32,6 +33,7 @@ from analysis import trend as trend_view
 MAX_METRICS = 3
 MAX_GROUPS = 2
 MAX_LIMIT = 25
+ROW_DEFAULT_LIMIT = 20
 MAX_POINTS = 60
 MAX_WINDOW_DAYS = 3650
 WIRE_BYTES = 3584
@@ -49,6 +51,9 @@ WINDOW_KEYS = {"days", "start", "end"}
 GROUP_KEYS = {"dim", "fanout"}
 FILTER_KEYS = ("eq", "in", "range", "exists")
 RANGE_KEYS = {"gte", "gt", "lte", "lt"}
+#: Under ``explode`` only a distinct count survives: every other aggregate
+#: would count the repeated sample more than once (§5.6, §11.1).
+EXPLODE_AGGREGATES = {"count_distinct"}
 NUMERIC_AGGREGATES = {
     "n", "count_distinct", "mean", "sum", "min", "max", "last",
     "p50", "p75", "p85", "p90", "p95",
@@ -86,7 +91,7 @@ class QueryError(Exception):
 def _not_implemented(what: str, phase: int, *, path: str, hint: str | None = None):
     raise QueryError(
         "not_implemented",
-        f"{what} is not implemented in phase 0/1",
+        f"{what} is not implemented in this unit",
         path=path,
         hint=hint or f"this unit arrives in phase {phase}",
         phase=phase,
@@ -102,6 +107,8 @@ class Window:
     end: datetime
     days: int | None
     label: str
+    #: rows only: the document sent no window, so the entity is not time-scoped
+    omitted: bool = False
 
     def as_dict(self) -> dict:
         out = {"start": iso(self.start), "end": iso(self.end), "label": self.label}
@@ -135,6 +142,15 @@ class Document:
     min_n: int | None
     raw: dict
     version: int
+    clip: bool = False
+    entity: str | None = None
+    fields: list[str] = field(default_factory=list)
+    where: dict = field(default_factory=dict)
+    timeline: bool = False
+
+    @property
+    def exploded(self) -> list[str]:
+        return [item["dim"] for item in self.fanout if item["policy"] == "explode"]
 
 
 def _is_int(value) -> bool:
@@ -176,14 +192,22 @@ def validate_document(document: dict, *, snapshot: datetime) -> Document:
             "invalid_document", "shape is required and must be a known shape",
             path="shape", valid=list(registry.SHAPES),
         )
-    if shape in {"rows", "point", "compare"}:
-        phase = {"rows": 2, "point": 3, "compare": 4}[shape]
+    if shape in {"point", "compare"}:
+        phase = {"point": 3, "compare": 4}[shape]
         _not_implemented(f"shape {shape!r}", phase, path="shape",
-                         hint=f"phase 0/1 executes aggregate and series; {shape} arrives in phase {phase}")
+                         hint=f"rows/aggregate/series execute here; {shape} arrives in phase {phase}")
     if "compare" in document:
         _not_implemented("compare", 4, path="compare")
     if "reference" in document:
-        _not_implemented("reference", 6, path="reference")
+        _not_implemented("reference (S9)", 6, path="reference",
+                         hint="correlation/histogram/share_over arrive in phase 6")
+
+    clip = document.get("clip", False)
+    if not isinstance(clip, bool):
+        raise QueryError("invalid_document", "clip must be a boolean", path="clip")
+
+    if shape == "rows":
+        return _validate_rows_document(document, snapshot, clip=clip)
 
     for forbidden in ("at", "entity", "where", "fields"):
         if forbidden in document:
@@ -192,16 +216,6 @@ def validate_document(document: dict, *, snapshot: datetime) -> Document:
                 f"{forbidden} is not valid for shape {shape}",
                 path=forbidden,
             )
-
-    clip = document.get("clip", False)
-    if not isinstance(clip, bool):
-        raise QueryError("invalid_document", "clip must be a boolean", path="clip")
-    if clip:
-        _not_implemented(
-            "clip:true", 3, path="clip",
-            hint="overlapped samples are whole-span in phase 0/1 (clip:false); "
-                 "clipped values arrive with the point/fan-out unit",
-        )
 
     bucket = document.get("bucket")
     if shape == "series":
@@ -226,6 +240,8 @@ def validate_document(document: dict, *, snapshot: datetime) -> Document:
 
     window = _validate_window(document.get("window"), snapshot)
     metrics = _validate_metrics(document.get("metrics"))
+    _validate_clip(clip, shape, metrics)
+
     group_by, fanout = _validate_group_by(document.get("group_by"), metrics)
     filters = _validate_filters(document.get("filters"), metrics)
     order_by = document.get("order_by", [])
@@ -264,10 +280,191 @@ def validate_document(document: dict, *, snapshot: datetime) -> Document:
         min_n=min_n,
         raw=document,
         version=version,
+        clip=clip,
     )
 
 
-def _validate_window(spec, snapshot: datetime) -> Window:
+def _validate_clip(clip: bool, shape: str, metrics: list[MetricRequest]) -> None:
+    if not clip:
+        return
+    if shape != "aggregate":
+        raise QueryError(
+            "invalid_document",
+            "clip applies to an aggregate of an overlapped metric",
+            path="clip",
+            hint="series buckets and entity rows select, they do not price a span",
+        )
+    for metric in metrics:
+        record = registry.METRICS[metric.name]
+        if "overlapped" not in record["window_kinds"]:
+            raise QueryError(
+                "invalid_document",
+                f"{metric.name} has no overlapped window to clip",
+                path="clip", valid=list(record["window_kinds"]),
+                hint="clip prices the hours inside the window for a span metric",
+            )
+        if metric.window_kind != "overlapped":
+            raise QueryError(
+                "invalid_document",
+                f"clip needs window_kind 'overlapped', not {metric.window_kind!r}",
+                path="clip", valid=["overlapped"],
+            )
+
+
+#: The fields a story timeline may expose: never the event ``attributes`` blob.
+TIMELINE_FIELDS = registry.TIMELINE_FIELDS
+
+
+def _validate_rows_document(document: dict, snapshot: datetime, *,
+                            clip: bool) -> Document:
+    """Validate an S5 rows document (§7.5) and apply its defaults."""
+    if clip:
+        raise QueryError("invalid_document",
+                         "clip is not valid for shape rows", path="clip")
+    for forbidden in ("metrics", "bucket", "at", "gap"):
+        if forbidden in document:
+            raise QueryError(
+                "invalid_document",
+                f"{forbidden} is not valid for shape rows", path=forbidden,
+            )
+    entity = document.get("entity")
+    if not isinstance(entity, str) or entity not in registry.ENTITY_FIELDS:
+        raise QueryError(
+            "invalid_document", "entity is required for shape rows",
+            path="entity", valid=list(registry.ENTITY_FIELDS),
+        )
+    meta = registry.ENTITY_META[entity]
+    allowed = registry.entity_fields(entity)
+    timeline = bool(meta["timeline"]) and any(
+        name in {"ts", "activity"} for name in (document.get("fields") or ())
+    )
+    field_space = TIMELINE_FIELDS if timeline else tuple(allowed)
+
+    raw_fields = document.get("fields")
+    if not isinstance(raw_fields, list) or not raw_fields:
+        raise QueryError("invalid_document", "fields is required for shape rows",
+                         path="fields", valid=list(field_space))
+    fields: list[str] = []
+    for index, name in enumerate(raw_fields):
+        if not isinstance(name, str) or name not in field_space:
+            raise QueryError(
+                "unknown_field",
+                f"unknown field {name!r} for entity {entity}"
+                + (" timeline" if timeline else ""),
+                path=f"fields[{index}]", valid=list(field_space),
+            )
+        if name not in fields:
+            fields.append(name)
+
+    where = document.get("where") or {}
+    if not isinstance(where, dict):
+        raise QueryError("bad_filter", "where must be an object", path="where")
+    clean_where: dict = {}
+    for name, spec in where.items():
+        path = f"where.{name}"
+        if name not in field_space:
+            raise QueryError(
+                "unknown_field", f"unknown field {name!r} for entity {entity}",
+                path=path, valid=list(field_space),
+            )
+        if not isinstance(spec, dict):
+            raise QueryError("bad_filter", "a where field must be an object", path=path)
+        keys = [key for key in spec if key in FILTER_KEYS and key != "exists"]
+        unknown = sorted(set(spec) - {"eq", "in", "range"})
+        if unknown:
+            raise QueryError(
+                "bad_filter", f"unknown where operator(s): {', '.join(unknown)}",
+                path=path, valid=["eq", "in", "range"],
+            )
+        if len(keys) != 1:
+            raise QueryError(
+                "bad_filter", "a where field needs exactly one of eq/in/range",
+                path=path, valid=["eq", "in", "range"],
+            )
+        operator = keys[0]
+        value = spec[operator]
+        _validate_where_operator(operator, value, path)
+        clean_where[name] = dict(spec)
+
+    order_by = document.get("order_by") or []
+    if not isinstance(order_by, list) or any(not isinstance(v, str) for v in order_by):
+        raise QueryError("invalid_document", "order_by must be a list of names",
+                         path="order_by")
+    for index, name in enumerate(order_by):
+        if name not in field_space:
+            raise QueryError(
+                "unknown_field", f"order_by names an unknown field {name!r}",
+                path=f"order_by[{index}]", valid=list(field_space),
+            )
+    if timeline and order_by and order_by != ["ts"]:
+        raise QueryError(
+            "invalid_document", "a story timeline is ordered by ts",
+            path="order_by", valid=["ts"],
+        )
+
+    limit = document.get("limit", ROW_DEFAULT_LIMIT)
+    if not _is_int(limit) or not 1 <= limit <= MAX_LIMIT:
+        raise QueryError(
+            "invalid_document",
+            f"limit must be an integer in 1..{MAX_LIMIT}",
+            path="limit", valid=[str(MAX_LIMIT)],
+        )
+
+    window = _validate_window(document.get("window"), snapshot, optional=True)
+    default_order = ["ts"] if timeline else list(meta["order"])
+
+    return Document(
+        shape="rows",
+        metrics=[],
+        window=window,
+        group_by=[],
+        fanout=[],
+        bucket=None,
+        gap="null",
+        filters={},
+        order_by=order_by or default_order,
+        limit=limit,
+        min_n=None,
+        raw=document,
+        version=document.get("v", registry.DOCUMENT_VERSION),
+        entity=entity,
+        fields=fields,
+        where=clean_where,
+        timeline=timeline,
+    )
+
+
+def _validate_where_operator(operator: str, value, path: str) -> None:
+    if operator == "eq":
+        if isinstance(value, (dict, list)):
+            raise QueryError("bad_filter", "eq takes a scalar", path=path)
+    elif operator == "in":
+        if not isinstance(value, list) or not value:
+            raise QueryError("bad_filter", "in must be a non-empty list", path=path)
+        if any(isinstance(item, (dict, list)) for item in value):
+            raise QueryError("bad_filter", "in takes scalars", path=path)
+    else:
+        if not isinstance(value, dict) or not value:
+            raise QueryError("bad_filter", "range must be a non-empty object", path=path)
+        _reject_unknown(value, RANGE_KEYS, f"{path}.range")
+        if any(not isinstance(bound, (int, float)) or isinstance(bound, bool)
+               for bound in value.values()):
+            raise QueryError("bad_filter", "range bounds must be numbers",
+                             path=f"{path}.range", valid=sorted(RANGE_KEYS))
+
+
+
+def _validate_window(spec, snapshot: datetime, *, optional: bool = False) -> Window:
+    if spec is None:
+        if optional:
+            # rows: no window is all time. The envelope still states the
+            # measured bounds; the label says the scope is not time-limited.
+            return Window(
+                start=snapshot - timedelta(days=MAX_WINDOW_DAYS), end=snapshot,
+                days=None, label="all time", omitted=True,
+            )
+        raise QueryError("bad_window", "window must be an object", path="window",
+                         valid=["days", "start", "end"])
     if not isinstance(spec, dict):
         raise QueryError("bad_window", "window must be an object", path="window",
                          valid=["days", "start", "end"])
@@ -394,48 +591,75 @@ def _validate_group_by(raw, metrics: list[MetricRequest]) -> tuple[list[str], li
                              path=f"{path}.dim", valid=sorted(registry.DIMENSIONS))
         if dim in dims:
             raise QueryError("invalid_document", f"duplicate dimension {dim!r}", path=path)
-        policy = item.get("fanout", "primary")
+        policy = item.get(
+            "fanout",
+            (registry.DIMENSIONS[dim]["join"] or {}).get("fanout") or "primary",
+        )
         if policy not in {"primary", "explode"}:
             raise QueryError("invalid_document", "fanout must be primary or explode",
                              path=f"{path}.fanout", valid=["primary", "explode"])
-        if policy == "explode":
-            _not_implemented("fan-out explode", 3, path=f"{path}.fanout",
-                             hint="primary fan-out is supported; explode arrives with joins")
         _check_dimension(dim, metrics, path)
+        # multiplicity is per dimension **and sample kind** (§5.3): the same
+        # dimension may be many for a PR sample and one for a story sample.
+        mults = {
+            metric.name: registry.multiplicity(
+                dim, registry.METRICS[metric.name]["sample"],
+            )
+            for metric in metrics
+        }
+        many = [name for name, value in mults.items() if value == "many"]
+        if "fanout" in item and not many:
+            raise QueryError(
+                "fanout_not_allowed",
+                f"{dim} is single-valued for "
+                + ("this metric" if len(metrics) == 1 else "every metric here"),
+                path=f"{path}.fanout", valid=["primary"],
+                hint="omit fanout; explode repeats samples and is only legal "
+                     "where the dimension is many",
+            )
+        if policy == "explode":
+            single = [name for name, value in mults.items() if value != "many"]
+            if single:
+                raise QueryError(
+                    "fanout_not_allowed",
+                    f"{dim} is single-valued for {', '.join(single)}",
+                    path=f"{path}.fanout", valid=["primary"],
+                )
+            for metric in metrics:
+                illegal = [agg for agg in metric.aggs if agg not in EXPLODE_AGGREGATES]
+                if illegal:
+                    raise QueryError(
+                        "fanout_not_allowed",
+                        f"explode repeats each sample, so {metric.name} cannot "
+                        f"report {', '.join(illegal)}",
+                        path=f"{path}.fanout", valid=["count_distinct"],
+                        hint="an exploded join only supports count_distinct "
+                             "(and the dimensions)",
+                    )
         dims.append(dim)
-        fanout.append({"dim": dim, "policy": policy})
+        fanout.append({
+            "dim": dim,
+            "policy": policy,
+            "multiplicity": "many" if many else "one",
+        })
     return dims, fanout
-
-
-def _metric_supports_dim(metric: MetricRequest, dim: str) -> bool:
-    if dim not in registry.METRICS[metric.name]["dims"]:
-        return False
-    if registry.DIMENSIONS[dim]["available"]:
-        return True
-    # ``epic`` is direct for story samples but a join for PR samples
-    return dim == "epic" and metric.name in {"story_count", "segment_hours"}
 
 
 def _check_dimension(dim: str, metrics: list[MetricRequest], path: str) -> None:
     meta = registry.DIMENSIONS[dim]
     if not meta["available"]:
-        if dim == "epic" and all(
-            m.name in {"story_count", "segment_hours"} for m in metrics
-        ):
-            return
         if dim in registry.ABSENCE_DIMENSIONS:
             _not_implemented(f"absence dimension {dim!r}", 2, path=path,
                              hint="boolean dimensions arrive with phase 2")
         _not_implemented(f"joined dimension {dim!r}", 3, path=path,
                          hint="join/fan-out arrives with phase 3")
     for metric in metrics:
-        if not _metric_supports_dim(metric, dim):
+        if dim not in registry.METRICS[metric.name]["dims"]:
             raise QueryError(
                 "unknown_dimension",
                 f"dimension {dim!r} is not available for metric {metric.name}",
                 path=path,
-                valid=[d for d in registry.METRICS[metric.name]["dims"]
-                       if registry.DIMENSIONS[d]["available"]],
+                valid=list(registry.METRICS[metric.name]["dims"]),
             )
 
 
@@ -450,24 +674,16 @@ def _validate_filters(raw, metrics: list[MetricRequest]) -> dict:
         if dim not in registry.DIMENSIONS:
             raise QueryError("unknown_dimension", f"unknown dimension {dim!r}",
                              path=path, valid=sorted(registry.DIMENSIONS))
-        if dim in registry.ABSENCE_DIMENSIONS:
-            _not_implemented(f"absence filter {dim!r}", 2, path=path,
-                             hint="boolean dimensions arrive with phase 2")
-        if not registry.DIMENSIONS[dim]["available"]:
-            direct_story = dim == "epic" and all(
-                metric.name in {"story_count", "segment_hours"} for metric in metrics
-            )
-            if not direct_story:
-                _not_implemented(f"joined filter {dim!r}", 3, path=path,
-                                 hint="join/fan-out arrives with phase 3")
+        meta = registry.DIMENSIONS[dim]
+        if not meta["available"]:
+            _not_implemented(f"dimension {dim!r}", meta["phase"], path=path)
         for metric in metrics:
-            if not _metric_supports_dim(metric, dim):
+            if dim not in registry.METRICS[metric.name]["dims"]:
                 raise QueryError(
                     "bad_filter",
                     f"dimension {dim!r} is not available for metric {metric.name}",
                     path=path,
-                    valid=[d for d in registry.METRICS[metric.name]["dims"]
-                           if registry.DIMENSIONS[d]["available"]],
+                    valid=list(registry.METRICS[metric.name]["dims"]),
                 )
         if not isinstance(spec, dict):
             raise QueryError("bad_filter", "a filter must be an object", path=path)
@@ -487,6 +703,12 @@ def _validate_filters(raw, metrics: list[MetricRequest]) -> dict:
         elif operator == "in":
             if not isinstance(value, list) or not value:
                 raise QueryError("bad_filter", "in must be a non-empty list", path=path)
+            if meta["type"] == "boolean" and any(
+                not isinstance(item, bool) for item in value
+            ):
+                raise QueryError("bad_filter",
+                                 f"{dim} is a boolean dimension; in takes booleans",
+                                 path=path)
         elif operator == "range":
             if not isinstance(value, dict) or not value:
                 raise QueryError("bad_filter", "range must be a non-empty object", path=path)
@@ -498,6 +720,12 @@ def _validate_filters(raw, metrics: list[MetricRequest]) -> dict:
         elif operator == "eq":
             if isinstance(value, (dict, list)):
                 raise QueryError("bad_filter", "eq takes a scalar", path=path)
+            if meta["type"] == "boolean" and not isinstance(value, bool):
+                raise QueryError(
+                    "bad_filter",
+                    f"{dim} is a boolean dimension; eq takes true or false",
+                    path=path,
+                )
         out[dim] = dict(spec)
     return out
 
@@ -728,47 +956,32 @@ def _budget_points(bucket: str, points: int) -> QueryError:
 # --------------------------------------------------------------------------- #
 def execute(document: dict, *, court, data, snapshot: datetime, tenant: str,
             tenant_source: str = "request", deadline: float | None = None,
-            catalog_version: str | None = None) -> dict:
-    """Validate and execute an aggregate or series query.
+            catalog_version: str | None = None,
+            threads: list[dict] | None = None) -> dict:
+    """Validate and execute one aggregate, series or rows query.
 
     ``deadline`` is a ``time.monotonic()`` instant; it is checked **between**
     stages, never inside a metric function (Python cannot cancel one).
+    ``threads`` is the review-thread list the skeleton rows read; it is
+    optional so a direct caller that never asks for ``entity: thread`` need not
+    pay for it.
     """
     _check_deadline(deadline, "validate")
     doc = validate_document(document, snapshot=snapshot)
     catalog_version = catalog_version or registry.CATALOG_VERSION
     _check_deadline(deadline, "window")
 
-    blocks: list[dict] = []
-    gaps: list[dict] = []
-    caveats: list[str] = []
-    for metric in doc.metrics:
-        _check_deadline(deadline, f"metric:{metric.name}")
-        result = query_facts.emit(metric.name, court, data, (doc.window.start, doc.window.end),
-                                  metric.window_kind)
-        if not result.available:
-            gaps.append({"metric": metric.name, "why": result.reason})
-            blocks.append({
-                "metric": metric.name,
-                "shape": doc.shape,
-                "available": False,
-                "reason": result.reason,
-            })
-            continue
-        samples = _filtered(result, metric)
-        record = registry.METRICS[metric.name]
-        actual_basis = _actual_basis(record, court)
-        if record["basis"] == "business" and actual_basis == "wall":
-            caveat = f"{metric.name}: no business-hours calendar; values are wall-clock hours"
-            if caveat not in caveats:
-                caveats.append(caveat)
-        if doc.shape == "aggregate":
-            blocks.append(_aggregate_block(doc, metric, record, samples, court,
-                                           actual_basis, doc.window))
-        else:
-            blocks.append(_series_block(doc, metric, record, samples, court, data,
-                                        actual_basis))
-        _check_deadline(deadline, f"aggregate:{metric.name}")
+    if doc.window.omitted:
+        # rows all time: name the measured bounds, never a fabricated 3650 days
+        doc.window = Window(
+            start=_store_floor(court, data, snapshot),
+            end=doc.window.end, days=None, label="all time", omitted=True,
+        )
+
+    if doc.shape == "rows":
+        blocks, gaps, caveats = _execute_rows(doc, court, data, threads)
+    else:
+        blocks, gaps, caveats = _execute_metrics(doc, court, data, deadline)
 
     envelope = {
         "ok": True,
@@ -794,14 +1007,293 @@ def execute(document: dict, *, court, data, snapshot: datetime, tenant: str,
     return envelope
 
 
+def _store_floor(court, data, snapshot: datetime) -> datetime:
+    """The earliest measured instant, for the 'all time' row window label."""
+    stamps = [state.pr.get("created_ts") for state in court.prs]
+    if data is not None:
+        stamps.extend(story.start for story in data.stories)
+    known = [stamp for stamp in stamps if stamp is not None]
+    if not known:
+        return snapshot - timedelta(days=MAX_WINDOW_DAYS)
+    return min(known)
+
+
+def _execute_metrics(doc: Document, court, data, deadline) -> tuple[list, list, list]:
+    blocks: list[dict] = []
+    gaps: list[dict] = []
+    caveats: list[str] = []
+    ctx = None
+    for metric in doc.metrics:
+        _check_deadline(deadline, f"metric:{metric.name}")
+        record = registry.METRICS[metric.name]
+        result = query_facts.emit(
+            metric.name, court, data, (doc.window.start, doc.window.end),
+            metric.window_kind, clip=doc.clip,
+        )
+        if not result.available:
+            gaps.append({"metric": metric.name, "why": result.reason})
+            blocks.append({
+                "metric": metric.name,
+                "shape": doc.shape,
+                "available": False,
+                "reason": result.reason,
+            })
+            continue
+        if ctx is None:
+            ctx = query_facts.context(court, data)
+        wanted = _used_dimensions(metric, doc)
+        if "epic" in wanted:
+            query_facts.enrich_epic(result.samples, record["sample"], ctx)
+        if "sprint" in wanted:
+            query_facts.enrich_sprint(result.samples, record["sample"], ctx)
+        if wanted & registry.ABSENCE_DIMENSIONS:
+            query_facts.attach_absence(result.samples, record["sample"], ctx)
+
+        samples = _filtered(result, metric)
+        straddling = _straddling(samples, doc.window, metric.window_kind)
+        for dim in doc.exploded:
+            samples = _explode(samples, dim, ctx)
+        actual_basis = _actual_basis(record, court)
+        if record["basis"] == "business" and actual_basis == "wall":
+            caveat = f"{metric.name}: no business-hours calendar; values are wall-clock hours"
+            if caveat not in caveats:
+                caveats.append(caveat)
+        if doc.shape == "aggregate":
+            block = _aggregate_block(doc, metric, record, samples, court,
+                                     actual_basis, doc.window,
+                                     straddling=straddling, explode=doc.exploded)
+        else:
+            block = _series_block(doc, metric, record, samples, court, data,
+                                  actual_basis, straddling=straddling,
+                                  explode=doc.exploded)
+        pending = query_facts.pending_dimensions(wanted, ctx)
+        if pending:
+            block["pending"] = True
+            for gap in pending:
+                if gap not in gaps:
+                    gaps.append(gap)
+        blocks.append(block)
+        _check_deadline(deadline, f"aggregate:{metric.name}")
+    _check_deadline(deadline, "blocks")
+    return blocks, gaps, caveats
+
+
+def _used_dimensions(metric: MetricRequest, doc: Document) -> set[str]:
+    return {
+        dim for dim in set(metric.filters) | set(doc.group_by)
+        if dim in registry.DIMENSIONS
+    }
+
+
+def _explode(samples: list, dim: str, ctx) -> list:
+    """Repeat a multi-valued sample once per value of ``dim`` (§11.1).
+
+    The ``sample_id`` is **not** changed: ``count_distinct`` under explode must
+    count the distinct samples behind the join, not the repeated rows (which is
+    why only it is legal here). A sample with no value keeps one row, so the
+    "no epic"/"no sprint" group is stated rather than silently dropped.
+    """
+    out: list = []
+    for sample in samples:
+        values = sample.dims.get(f"{dim}s") or ()
+        if not values:
+            out.append(sample)
+            continue
+        for value in values:
+            dims = dict(sample.dims)
+            dims[dim] = value
+            if dim == "epic":
+                dims["epic_state"] = (
+                    (ctx.epic_objects.get(value) or {}).get("state") or "missing"
+                )
+            out.append(replace(sample, dims=dims))
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# S5 rows
+# --------------------------------------------------------------------------- #
+def _execute_rows(doc: Document, court, data, threads,
+                  ) -> tuple[list, list, list]:
+    ctx = query_facts.context(court, data)
+    window = None if doc.window.omitted else (doc.window.start, doc.window.end)
+    if doc.timeline:
+        rows = _story_timeline(data, window)
+        anchor = "ts"
+    else:
+        rows = query_facts.entity_rows(
+            doc.entity, court, data, window=window, ctx=ctx, threads=threads,
+        )
+        anchor = registry.ENTITY_META[doc.entity]["anchor"]
+        if window is not None and anchor is not None:
+            rows = [
+                row for row in rows
+                if _in_time_window(row.get(anchor), window)
+            ]
+    rows = [row for row in rows if _row_matches(row, doc.where)]
+    rows_total = len(rows)
+    types = (
+        {name: spec["type"] for name, spec in registry.entity_fields(doc.entity).items()}
+        if not doc.timeline else {name: "string" for name in TIMELINE_FIELDS}
+    )
+    if doc.timeline:
+        types["ts"] = "timestamp"
+    _order_rows(rows, doc.order_by, registry.ENTITY_META[doc.entity]["key"],
+                timeline=doc.timeline, types=types)
+    kept = rows[:doc.limit]
+    projected = [
+        {name: row.get(name) for name in doc.fields} for row in kept
+    ]
+    block = {
+        "entity": doc.entity,
+        "shape": "rows",
+        "window": doc.window.as_dict(),
+        "fields": list(doc.fields),
+        "columns": list(doc.fields),
+        "rows_total": rows_total,
+        "rows_returned": len(projected),
+        "truncated": rows_total > len(projected),
+        "rows": projected,
+    }
+    if doc.timeline:
+        block["timeline"] = True
+        block["order"] = "ts ascending"
+    gaps: list[dict] = []
+    caveats: list[str] = []
+    used = set(doc.where) | set(doc.fields)
+    pending = query_facts.pending_dimensions(used, ctx)
+    if pending:
+        block["pending"] = True
+        gaps.extend(pending)
+    return [block], gaps, caveats
+
+
+def _story_timeline(data, window) -> list[dict]:
+    rows: list[dict] = []
+    for story in (data.stories if data is not None else ()):
+        for event in story.events:
+            stamp = event.get("_ts")
+            if window is not None and not _in_time_window(stamp, window):
+                continue
+            rows.append({
+                "ts": iso(stamp),
+                "activity": event.get("activity"),
+                "actor": event.get("actor"),
+                "state": (event.get("attributes") or {}).get("to_status"),
+            })
+    rows.sort(key=lambda row: (row["ts"] or "", row["activity"] or "",
+                               row["actor"] or "", row["state"] or ""))
+    return rows
+
+
+def _in_time_window(value, window: tuple[datetime, datetime]) -> bool:
+    stamp = _parse_timestamp(value)
+    return stamp is not None and window[0] <= stamp <= window[1]
+
+
+def _parse_timestamp(value) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value
+    try:
+        return to_naive_utc(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _row_matches(row: dict, where: dict) -> bool:
+    for field, spec in where.items():
+        value = row.get(field)
+        if "eq" in spec:
+            if value != spec["eq"]:
+                return False
+        elif "in" in spec:
+            if value not in spec["in"]:
+                return False
+        else:
+            bounds = spec.get("range") or {}
+            if value is None:
+                return False
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return False
+            if "gte" in bounds and number < bounds["gte"]:
+                return False
+            if "gt" in bounds and number <= bounds["gt"]:
+                return False
+            if "lte" in bounds and number > bounds["lte"]:
+                return False
+            if "lt" in bounds and number >= bounds["lt"]:
+                return False
+    return True
+
+
+def _order_rows(rows: list[dict], order_by: list[str], key: str, *,
+                timeline: bool = False, types: dict | None = None) -> None:
+    """Order then break ties on the entity key, so no row order is chance.
+
+    A timeline is chronological. Otherwise a timestamp or a number is
+    newest/largest first (top-N), a string ascending.
+    """
+    types = types or {}
+    for name in reversed(order_by):
+        kind = types.get(name)
+        if timeline:
+            rows.sort(key=lambda row: _sortable(row.get(name)))
+        elif kind == "timestamp":
+            rows.sort(key=lambda row: (
+                row.get(name) is None, _descending(_sortable(row.get(name))),
+            ))
+        elif kind in {"number", "integer"}:
+            rows.sort(key=lambda row: (row.get(name) is None, -_number(row.get(name))))
+        else:
+            numeric = any(
+                isinstance(row.get(name), (int, float))
+                and not isinstance(row.get(name), bool)
+                for row in rows
+            )
+            if numeric:
+                rows.sort(
+                    key=lambda row: (row.get(name) is None, -_number(row.get(name))),
+                )
+            else:
+                rows.sort(
+                    key=lambda row: (row.get(name) is None, _sortable(row.get(name))),
+                )
+    rows.sort(key=lambda row: _sortable(row.get(key)))
+
+
+def _descending(text: str) -> tuple:
+    """Sort ISO timestamps newest first without parsing them."""
+    return tuple(-ord(char) for char in text)
+
+
+def _number(value) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _sortable(value) -> str:
+    return "" if value is None else str(value)
+
+
+
 def _actual_basis(record: dict, court) -> str:
     if record["basis"] == "business":
         return "business" if getattr(court, "calendar", None) is not None else "wall"
     return record["basis"]
 
 
-def _base_block(metric: MetricRequest, record: dict, doc: Document, basis: str) -> dict:
-    return {
+def _base_block(metric: MetricRequest, record: dict, doc: Document, basis: str,
+                *, explode: list | tuple = ()) -> dict:
+    clipped = bool(doc.clip)
+    exploded = bool(explode)
+    page_equal = not (clipped or exploded)
+    block = {
         "metric": metric.name,
         "shape": doc.shape,
         "unit": record["unit"],
@@ -811,11 +1303,23 @@ def _base_block(metric: MetricRequest, record: dict, doc: Document, basis: str) 
         "censored": metric.censored,
         "window_kind": metric.window_kind,
         "window": {"start": iso(doc.window.start), "end": iso(doc.window.end)},
-        "clip": False,
+        "clip": clipped,
+        "page_equal": page_equal,
         "fanout": list(doc.fanout),
         "min_n": _effective_min_n(metric, record, doc),
-        "n_basis": record["n_basis"],
+        "n_basis": "joined_rows" if exploded else record["n_basis"],
     }
+    if clipped:
+        block["page_equal_note"] = (
+            "clipped to the window: only the hours inside it are priced, "
+            "the page prices whole episodes"
+        )
+    elif exploded:
+        block["page_equal_note"] = (
+            "exploded join: multi-valued samples are repeated, count_distinct "
+            "is the only exact aggregate"
+        )
+    return block
 
 
 def _effective_min_n(metric: MetricRequest, record: dict, doc: Document) -> int:
@@ -832,14 +1336,25 @@ def _straddling(samples: list, window: Window, kind: str) -> int | None:
     )
 
 
+def _epic_state(samples: list) -> str:
+    for sample in samples:
+        value = sample.dims.get("epic_state")
+        if value is not None:
+            return value
+    return "missing"
+
+
 def _aggregate_block(doc: Document, metric: MetricRequest, record: dict,
-                     samples: list, court, basis: str, window: Window) -> dict:
-    block = _base_block(metric, record, doc, basis)
-    straddling = _straddling(samples, window, metric.window_kind)
+                     samples: list, court, basis: str, window: Window,
+                     *, straddling: int | None = None,
+                     explode: list | tuple = ()) -> dict:
+    block = _base_block(metric, record, doc, basis, explode=explode)
     if straddling is not None:
         block["straddling_n"] = straddling
     min_n = block["min_n"]
     columns = _columns(doc.group_by, metric.aggs, doc.group_by)
+    if "epic" in doc.group_by:
+        columns.insert(columns.index("epic") + 1, "epic_state")
 
     groups: dict[tuple, list] = {}
     if doc.group_by:
@@ -857,6 +1372,8 @@ def _aggregate_block(doc: Document, metric: MetricRequest, record: dict,
         row: dict = {}
         for dim, value in zip(doc.group_by, key):
             row[dim] = value
+        if "epic" in doc.group_by:
+            row["epic_state"] = _epic_state(group)
         row.update({k: v for k, v in values.items() if k not in row})
         if suppressed:
             row["suppressed"] = True
@@ -892,11 +1409,12 @@ def _aggregate_block(doc: Document, metric: MetricRequest, record: dict,
 
 
 def _series_block(doc: Document, metric: MetricRequest, record: dict,
-                  samples: list, court, data, basis: str) -> dict:
-    block = _base_block(metric, record, doc, basis)
+                  samples: list, court, data, basis: str,
+                  *, straddling: int | None = None,
+                  explode: list | tuple = ()) -> dict:
+    block = _base_block(metric, record, doc, basis, explode=explode)
     block["bucket"] = doc.bucket
     block["gap"] = doc.gap
-    straddling = _straddling(samples, doc.window, metric.window_kind)
     if straddling is not None:
         block["straddling_n"] = straddling
     min_n = block["min_n"]
@@ -957,6 +1475,8 @@ def _series_block(doc: Document, metric: MetricRequest, record: dict,
                 point["partial"] = True
             points.append(point)
         group_row = {dim: value for dim, value in zip(doc.group_by, key)}
+        if "epic" in doc.group_by:
+            group_row["epic_state"] = _epic_state(group)
         series.append({
             "group": group_row,
             "points_total": len(points),

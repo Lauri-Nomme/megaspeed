@@ -15,10 +15,26 @@ Honesty rules:
 * an open sample is labelled ``cohort="open"``; the server reports
   ``censored: true`` for that cohort;
 * ``count`` on a count metric is exact even when there are no samples.
+
+Phases 2/3 add three families beside the samples, each read from the page
+function that defines it:
+
+* **absence** (:func:`attach_absence`) — ``has_pr``/``has_target``/... from
+  ``aging.liveness``, ``ballcourt.first_review``, ``jira._cycle`` and the ticket
+  attributes, so a predicate cannot drift from the hygiene digest;
+* **joins** (:func:`enrich_epic`, :func:`enrich_sprint`) — ``epic`` through the
+  PR's tickets and ``sprint`` through the story's own membership, with the
+  multiplicity declared in the registry;
+* **rows** (:func:`entity_rows`) — one page-equivalent row per entity, with the
+  registry's typed allowlist and no free text.
+
+Those facts are built lazily: a plain aggregate never pays for a story
+liveness pass, and a PR row never pays for a sprint membership.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -124,6 +140,10 @@ def _pr_dims(court, pr: dict, maps, *, person=None, role=None, kind=None) -> dic
         "repo": pr.get("repo"),
         "pr": f"{pr.get('repo')}#{pr.get('pr_id')}",
         "ticket": _pr_ticket(court, pr, maps),
+        # internal: the join/all-ticket facts. Never an addressable dimension;
+        # ``epic``/``sprint`` are derived from it at the join stage (§5.3).
+        "tickets": [str(key) for key in (pr.get("ticket_keys") or ())],
+        "object_id": pr.get("object_id"),
         "state": _pr_state(pr),
     }
     if kind is not None:
@@ -360,6 +380,8 @@ def emit_in_flight_age(court, data, window, window_kind="sampled") -> EmitResult
             "repo": row.get("repo"),
             "pr": f"{row.get('repo')}#{pr['pr_id']}" if row.get("repo") else None,
             "ticket": row.get("ticket"),
+            "tickets": [row["ticket"]] if row.get("ticket") else [],
+            "object_id": row.get("object_id"),
         }
         samples.append(Sample(
             sample_id=str(row.get("object_id")),
@@ -592,6 +614,605 @@ def emit_story_count(court, data, window, window_kind="created") -> EmitResult:
 
 
 # --------------------------------------------------------------------------- #
+# phase 2/3: absence facts, joined dimensions and clipping
+# --------------------------------------------------------------------------- #
+@dataclass(slots=True)
+class FactContext:
+    """Page-defined facts shared by every sample of one query (§5.5, §5.3).
+
+    Built once per request from the same ``BallCourt``/``JiraData`` the pages
+    read, so an absence predicate cannot drift from the hygiene/delivery/jira
+    definition. The expensive halves (a liveness+cycle pass per story, a first
+    review per PR, the sprint membership per story) are built **only when the
+    query names the dimension that needs them** — a plain aggregate pays none
+    of it.
+    """
+
+    court: Any
+    data: Any
+    stories_by_key: dict[str, Any] = field(default_factory=dict)
+    epic_objects: dict[str, dict] = field(default_factory=dict)
+    memberships: dict[str, dict] = field(default_factory=dict)
+    story_flags: dict[str, dict] = field(default_factory=dict)
+    pr_flags: dict[str, dict] = field(default_factory=dict)
+    pr_tickets: dict[str, list[str]] = field(default_factory=dict)
+    done_keys: frozenset = frozenset()
+    store_has_target: bool = False
+    store_has_links: bool = False
+    ready: set = field(default_factory=set)
+
+
+def context(court, data) -> FactContext:
+    """The cheap half: the story/epic maps, done keys and each PR's tickets."""
+    ctx = FactContext(court=court, data=data)
+    done = jira_analysis.done_keys(data) if data is not None else set()
+    ctx.done_keys = frozenset(done)
+    if data is not None:
+        ctx.epic_objects = dict(getattr(data, "epic_objects", {}) or {})
+        for story in data.stories:
+            ctx.stories_by_key[story.key] = story
+            if story.target_start or story.target_end:
+                ctx.store_has_target = True
+            if story.links_out or story.links_in:
+                ctx.store_has_links = True
+    for state in court.prs:
+        pr = state.pr
+        tickets = [str(key) for key in (pr.get("ticket_keys") or ())]
+        ctx.pr_tickets[pr["object_id"]] = tickets
+    return ctx
+
+
+def _ensure_memberships(ctx: FactContext) -> None:
+    if "memberships" in ctx.ready:
+        return
+    ctx.ready.add("memberships")
+    for story in (ctx.data.stories if ctx.data is not None else ()):
+        ctx.memberships[story.key] = jira_analysis._membership(story)
+
+
+def _ensure_story_flags(ctx: FactContext) -> None:
+    if "story_flags" in ctx.ready:
+        return
+    ctx.ready.add("story_flags")
+    for story in (ctx.data.stories if ctx.data is not None else ()):
+        done_at = jira_analysis.story_done_at(story)
+        liveness = aging_view.liveness(
+            ctx.court, story, done=done_at is not None,
+        )
+        cycle = jira_analysis._cycle(story)
+        created = cycle.boundaries.get("created") or story.start
+        # an age/abandonment fact is about **open** work: a done story is
+        # neither unobserved nor abandoned (aging only lists open items)
+        done_flag = done_at is not None
+        ctx.story_flags[story.key] = {
+            "has_pr": bool(story.prs),
+            "has_target": bool(story.target_start or story.target_end),
+            "has_links": bool(story.links_out or story.links_in),
+            "merged_open": liveness["state"] == "unmerged",
+            "boundary_missing": bool(cycle.missing),
+            "unobserved": liveness["state"] == "unobserved" and not done_flag,
+            "abandoned": liveness["state"] == "dead" and not done_flag,
+            # internal
+            "_done": done_flag,
+            "_created": created,
+            "_age_hours": (
+                round(ctx.court.business_hours(
+                    story.actor, created, done_at or ctx.court.snapshot,
+                ), 2)
+                if created is not None else None
+            ),
+        }
+
+
+def _ensure_pr_flags(ctx: FactContext) -> None:
+    if "pr_flags" in ctx.ready:
+        return
+    ctx.ready.add("pr_flags")
+    kind_by_key, state_by_key = _ticket_maps(ctx.court, ctx.data)
+    for state in ctx.court.prs:
+        pr = state.pr
+        tickets = ctx.pr_tickets.get(pr["object_id"]) or []
+        # the same canonical ticket the PR samples carry (``_pr_dims``), so the
+        # PR-side absence/join facts cannot disagree with the row's ticket
+        canonical = (
+            ballcourt.primary_ticket(
+                tickets, kind_by_key=kind_by_key, state_by_key=state_by_key,
+            )
+            if tickets else None
+        )
+        story = ctx.stories_by_key.get(canonical) if canonical else None
+        intervals = state.intervals
+        tail = max(intervals, key=lambda i: i.end) if intervals else None
+        ctx.pr_flags[pr["object_id"]] = {
+            "never_reviewed": ballcourt.first_review(state) is None,
+            "unobserved": bool(
+                tail is not None and tail.phase == ballcourt.SNAPSHOT_PHASE
+            ),
+            "merged_open": bool(
+                canonical in ctx.done_keys and pr.get("closed_ts") is None
+            ) if canonical else False,
+            "has_pr": True,
+            "has_target": bool(
+                story and (story.target_start or story.target_end)
+            ),
+            "has_links": bool(story and (story.links_out or story.links_in)),
+        }
+
+
+def _canonical_epic(ctx: FactContext, ticket: str | None) -> str | None:
+    story = ctx.stories_by_key.get(ticket) if ticket else None
+    return story.epic_key if story is not None else None
+
+
+def _ticket_epics(ctx: FactContext, tickets: list[str]) -> list[str]:
+    out: list[str] = []
+    for ticket in tickets:
+        epic = _canonical_epic(ctx, ticket)
+        if epic and epic not in out:
+            out.append(epic)
+    return out
+
+
+def _story_sprints(ctx: FactContext, ticket: str | None) -> list[int]:
+    _ensure_memberships(ctx)
+    membership = ctx.memberships.get(ticket) if ticket else None
+    if not membership:
+        return []
+    return list(membership.get("sprints") or ())
+
+
+def _local_kind(sample: Sample, family: str) -> str:
+    if family == "pr/story":
+        return "story" if sample.dims.get("kind") == "story" else "pr"
+    return family
+
+
+def enrich_epic(samples: list[Sample], sample_kind: str,
+                ctx: FactContext) -> None:
+    """Resolve ``epic`` (and its object state) on every sample (§5.3).
+
+    A PR-shaped sample reaches epics through its tickets (many); a story-shaped
+    sample names one (``story.epic_key``). ``primary`` is the canonical ticket's
+    epic, so a multi-ticket PR is counted once; ``explode`` repeats the sample
+    later from ``epics`` — never here.
+    """
+    family = registry.sample_family(sample_kind)
+    for sample in samples:
+        dims = sample.dims
+        local = _local_kind(sample, family)
+        ticket = dims.get("ticket")
+        if local == "story":
+            epics = [dims["epic"]] if dims.get("epic") else []
+            primary = dims.get("epic")
+        else:
+            tickets = [
+                str(key) for key in (
+                    ctx.pr_tickets.get(dims.get("object_id"))
+                    or dims.get("tickets") or ()
+                )
+            ]
+            epics = _ticket_epics(ctx, tickets)
+            primary = _canonical_epic(ctx, ticket) or (epics[0] if epics else None)
+        dims["epics"] = epics
+        dims["epic"] = primary
+        dims["epic_state"] = (
+            (ctx.epic_objects.get(primary) or {}).get("state") or "missing"
+            if primary else "missing"
+        )
+
+
+def enrich_sprint(samples: list[Sample], sample_kind: str,
+                  ctx: FactContext) -> None:
+    """Resolve ``sprint``: many across a story's carries, one for a PR."""
+    for sample in samples:
+        dims = sample.dims
+        sprints = _story_sprints(ctx, dims.get("ticket"))
+        dims["sprints"] = sprints
+        dims["sprint"] = sprints[0] if sprints else None
+
+
+def enrich_joins(samples: list[Sample], sample_kind: str,
+                 ctx: FactContext) -> None:
+    """Both joined dimensions (kept for callers that name no dimension set)."""
+    enrich_epic(samples, sample_kind, ctx)
+    enrich_sprint(samples, sample_kind, ctx)
+
+
+def attach_absence(samples: list[Sample], sample_kind: str, ctx: FactContext) -> None:
+    """Attach the boolean absence facts each sample kind can answer."""
+    family = registry.sample_family(sample_kind)
+    locals_ = {_local_kind(sample, family) for sample in samples}
+    if "story" in locals_:
+        _ensure_story_flags(ctx)
+    if "pr" in locals_:
+        _ensure_pr_flags(ctx)
+    for sample in samples:
+        dims = sample.dims
+        local = _local_kind(sample, family)
+        if local == "story":
+            flags = ctx.story_flags.get(dims.get("ticket")) or {}
+        elif local == "pr":
+            flags = ctx.pr_flags.get(dims.get("object_id")) or {}
+        else:
+            flags = {}
+        for name in registry.ABSENCE_DIMENSIONS:
+            if name in flags:
+                dims[name] = bool(flags[name])
+
+
+def pending_dimensions(dimensions, ctx: FactContext) -> list[dict]:
+    """The ``gaps`` a pending fact must add instead of a bare negative (§5.5)."""
+    gaps: list[dict] = []
+    for dim in dimensions:
+        if dim == "has_target" and not ctx.store_has_target:
+            gaps.append({
+                "dimension": dim, "field": "target_end",
+                "why": "not ingested yet on this store",
+            })
+        elif dim == "has_links" and not ctx.store_has_links:
+            gaps.append({
+                "dimension": dim, "field": "links",
+                "why": "not ingested yet on this store",
+            })
+    return gaps
+
+
+def clip_samples(samples: list[Sample], window: tuple[datetime, datetime],
+                 court, *, person_key: str = "person") -> None:
+    """Price only the hours inside the window (``clip: true``, §11.2).
+
+    Overlapped episodes are whole-span by default (page-equal). Clipping counts
+    the intersection on the holder's own business calendar, which is **not** the
+    page's whole-episode number — the block is labelled non-page-equal.
+    """
+    for sample in samples:
+        if sample.start is None or sample.end is None:
+            continue
+        start = max(sample.start, window[0])
+        end = min(sample.end, window[1])
+        if end < start:
+            end = start
+        person = sample.dims.get(person_key)
+        sample.value = float(round(court.business_hours(person, start, end), 2))
+
+
+# --------------------------------------------------------------------------- #
+# S5 — row entities (§7.5). One entity per call; the allowlist lives in the
+# registry, the values come from the page function that renders the same fact.
+# --------------------------------------------------------------------------- #
+def _iso(value) -> str | None:
+    return iso(value) if value is not None else None
+
+
+def _hours(court, person, start, end) -> float | None:
+    if start is None or end is None or end < start:
+        return None
+    return round(court.business_hours(person, start, end), 2)
+
+
+def _rows_pr(court, data, ctx: FactContext) -> list[dict]:
+    _ensure_pr_flags(ctx)
+    done = ctx.done_keys
+    delivery = ballcourt.delivery_list(
+        court, window=(court.snapshot - timedelta(days=90), court.snapshot),
+        done_tickets=set(done),
+    )
+    states = {state.pr["object_id"]: state for state in court.prs}
+    rows: list[dict] = []
+    for row in delivery.get("rows") or ():
+        state = states.get(row["object_id"])
+        if state is None:
+            continue
+        pr = state.pr
+        flags = ctx.pr_flags.get(pr["object_id"]) or {}
+        rows.append({
+            "pr": f"{pr['repo']}#{pr['pr_id']}",
+            "repo": pr["repo"],
+            "number": pr["pr_id"],
+            "tickets": list(pr.get("ticket_keys") or ()),
+            "author": pr.get("actor"),
+            "state": pr.get("state"),
+            "created": _iso(pr.get("created_ts")),
+            "waiting_since": row.get("waiting_since"),
+            "waiting_hours": row.get("waiting_hours"),
+            "age_hours": row.get("age_hours"),
+            "age_business_days": row.get("age_business_days"),
+            "phase": row.get("phase"),
+            "ball": row.get("ball"),
+            "waiting_for": row.get("waiting_for"),
+            "waiting_on": list(row.get("waiting_on") or ()),
+            "holder_label": row.get("holder_label"),
+            "holder_role": row.get("holder_role"),
+            "stale": bool(row.get("stale")),
+            "unobserved": bool(row.get("unobserved")),
+            "blocked": bool(row.get("blocked")),
+            "ci": bool(row.get("ci")),
+            "rebasing": bool(row.get("rebasing")),
+            "reviewers_total": row.get("reviewers_total"),
+            "reviewers_pending": row.get("reviewers_pending"),
+            "reviewers_approved": row.get("reviewers_approved"),
+            "dependents": row.get("dependents"),
+            "impact_hours": row.get("impact_hours"),
+            "last_event": row.get("last_event"),
+            "last_event_activity": row.get("last_event_activity"),
+            "last_event_actor": row.get("last_event_actor"),
+            "commits": row.get("commits"),
+            "never_reviewed": bool(flags.get("never_reviewed")),
+            "has_pr": True,
+        })
+    return rows
+
+
+def _rows_story(court, data, ctx: FactContext) -> list[dict]:
+    _ensure_story_flags(ctx)
+    _ensure_memberships(ctx)
+    rows: list[dict] = []
+    for story in (data.stories if data is not None else ()):
+        flags = ctx.story_flags.get(story.key) or {}
+        membership = ctx.memberships.get(story.key) or {}
+        epic = story.epic_key
+        rows.append({
+            "key": story.key,
+            "state": story.state,
+            "assignee": story.assignee,
+            "reporter": story.reporter,
+            "owner_kind": story.owner_kind,
+            "issue_type": story.issue_type,
+            "points": story.points,
+            "epic": epic,
+            "epic_state": (
+                (ctx.epic_objects.get(epic) or {}).get("state") or "missing"
+                if epic else "missing"
+            ),
+            "sprint": membership.get("first_sprint"),
+            "sprints": list(membership.get("sprints") or ()),
+            "created": _iso(story.start),
+            "closed": _iso(story.closed),
+            "done_at": _iso(jira_analysis.story_done_at(story)),
+            "age_hours": flags.get("_age_hours"),
+            "prs": [
+                f"{state.pr['repo']}#{state.pr['pr_id']}" for state in story.prs
+            ],
+            "has_pr": bool(flags.get("has_pr")),
+            "has_target": bool(flags.get("has_target")),
+            "has_links": bool(flags.get("has_links")),
+            "merged_open": bool(flags.get("merged_open")),
+            "boundary_missing": bool(flags.get("boundary_missing")),
+            "unobserved": bool(flags.get("unobserved")),
+            "abandoned": bool(flags.get("abandoned")),
+        })
+    return rows
+
+
+def _rows_thread(court, data, threads) -> list[dict]:
+    rows: list[dict] = []
+    for thread in threads or ():
+        created = thread.get("created_at")
+        closed = thread.get("closed_at")
+        repo = thread.get("repo")
+        number = thread.get("pr_id")
+        rows.append({
+            "id": thread.get("object_id"),
+            "repo": repo,
+            "number": number,
+            "pr": f"{repo}#{number}" if repo and number is not None else None,
+            "state": thread.get("state"),
+            "created": _iso(created),
+            "closed": _iso(closed),
+            "age_hours": _hours(court, None, created, closed or court.snapshot),
+            "comment_kind": thread.get("comment_kind"),
+            "comment_type": thread.get("comment_type"),
+            "thread_outcome": thread.get("thread_outcome"),
+            "severity": thread.get("severity"),
+            "anchor_class": thread.get("anchor_class"),
+            "classifier_version": thread.get("classifier_version"),
+        })
+    return rows
+
+
+def _rows_worklog(court, data) -> list[dict]:
+    rows: list[dict] = []
+    for story in (data.stories if data is not None else ()):
+        for event in story.of("worklogged"):
+            attributes = event.get("attributes") or {}
+            seconds = int(attributes.get("time_spent_seconds") or 0)
+            delay = int(attributes.get("log_delay_seconds") or 0)
+            stamp = event["_ts"]
+            rows.append({
+                "ts": _iso(stamp),
+                "actor": event.get("actor"),
+                "key": story.key,
+                "seconds": seconds,
+                "hours": round(seconds / 3600.0, 2),
+                "started": _iso(stamp - timedelta(seconds=delay)),
+                "log_delay_hours": round(delay / 3600.0, 2) if delay else 0.0,
+            })
+    return rows
+
+
+def _rows_sprint(court, data, window) -> list[dict]:
+    if data is None or not data.sprints:
+        return []
+    payload = jira_analysis.sprints(court, data, window)
+    rows: list[dict] = []
+    for band in payload.get("sprints") or ():
+        rows.append({
+            "sprint_id": band.get("sprint_id"),
+            "sprint_no": band.get("sprint_no"),
+            "state": band.get("state"),
+            "start": band.get("start"),
+            "end": band.get("end"),
+            "planned_end": band.get("planned_end"),
+            "days": band.get("days"),
+            "goal_class": band.get("goal_class"),
+            "stories": len(band.get("stories") or ()),
+            "committed": len(band.get("committed_stories") or ()),
+            "adopted": len(band.get("adopted_stories") or ()),
+            "points": band.get("points"),
+            "committed_points": band.get("committed_points"),
+            "adopted_points": band.get("adopted_points"),
+            "done": band.get("done"),
+            "done_points": band.get("done_points"),
+            "done_by_end": band.get("done_by_end"),
+            "done_late": band.get("done_late"),
+            "never_done": band.get("never_done"),
+            "unmerged": band.get("unmerged"),
+            "open_stories": band.get("open_stories"),
+            "carried_in": len(band.get("carried_in") or ()),
+            "carried_out": len(band.get("carried_out") or ()),
+            "late_hours": band.get("late_hours"),
+        })
+    return rows
+
+
+def _rows_epic(court, data, ctx: FactContext) -> list[dict]:
+    _ensure_story_flags(ctx)
+    keys = set(ctx.epic_objects)
+    keys.update(
+        story.epic_key for story in (data.stories if data is not None else ())
+        if story.epic_key
+    )
+    rows: list[dict] = []
+    for key in sorted(keys):
+        obj = ctx.epic_objects.get(key)
+        stories = [
+            story for story in (data.stories if data is not None else ())
+            if story.epic_key == key
+        ]
+        rows.append({
+            "epic": key,
+            "state": (obj or {}).get("state") or "missing",
+            "created": _iso((obj or {}).get("created")),
+            "closed": _iso((obj or {}).get("closed")),
+            "stories": len(stories),
+            "open_stories": sum(1 for story in stories if not ctx.story_flags
+                                .get(story.key, {}).get("_done")),
+            "done_stories": sum(1 for story in stories if ctx.story_flags
+                                .get(story.key, {}).get("_done")),
+            "points": sum(int(story.points or 0) for story in stories),
+            "has_target": bool(
+                (obj or {}).get("target_start") or (obj or {}).get("target_end")
+            ),
+            "has_links": bool(
+                (obj or {}).get("links_out") or (obj or {}).get("links_in")
+            ),
+        })
+    return rows
+
+
+def _rows_handover(court, window) -> list[dict]:
+    payload = ballcourt.blocking_graph(court, level="person", window=window)
+    return [
+        {
+            "from": edge.get("from"),
+            "to": edge.get("to"),
+            "hours": edge.get("hours"),
+            "count": edge.get("count"),
+            "mean_hours": edge.get("mean_hours"),
+            "per_day": edge.get("per_day"),
+            "prs": edge.get("prs"),
+        }
+        for edge in payload.get("edges") or ()
+    ]
+
+
+def entity_rows(entity: str, court, data, *, window, ctx: FactContext | None = None,
+                threads: list[dict] | None = None) -> list[dict]:
+    """Every row of one entity, before ``where``/order/limit (§7.5).
+
+    ``window`` is the row window (``None`` means all time): an entity with a
+    creation anchor is filtered on it later, the page-equivalent rows are built
+    from the same window the page would use (90 days for handovers).
+    """
+    ctx = ctx or context(court, data)
+    if entity == "pr":
+        return _rows_pr(court, data, ctx)
+    if entity == "story":
+        return _rows_story(court, data, ctx)
+    if entity == "thread":
+        return _rows_thread(court, data, threads)
+    if entity == "worklog":
+        return _rows_worklog(court, data)
+    if entity == "sprint":
+        return _rows_sprint(court, data, window or (
+            court.snapshot - timedelta(days=registry.limits()["window_days"]),
+            court.snapshot,
+        ))
+    if entity == "epic":
+        return _rows_epic(court, data, ctx)
+    if entity == "handover":
+        return _rows_handover(court, window or (
+            court.snapshot - timedelta(days=90), court.snapshot,
+        ))
+    raise KeyError(entity)
+
+
+# --------------------------------------------------------------------------- #
+# describe.what=values — the high-value ids, capped at 4 KB (§6.1)
+# --------------------------------------------------------------------------- #
+def _value_bytes(payload: dict) -> int:
+    return len(json.dumps(payload, separators=(",", ":"), default=str).encode())
+
+
+def describe_values(name: str, court, data) -> dict:
+    """The ids a model may filter on: people and sprints (sprint with bands)."""
+    if name not in registry.VALUE_SETS:
+        raise KeyError(name)
+    if name == "annotation":
+        raise KeyError(name)
+    if name == "person":
+        people: set[str] = set()
+        for state in court.prs:
+            if state.pr.get("actor"):
+                people.add(state.pr["actor"])
+        for interval in court.intervals:
+            people.update(interval.holders)
+            if interval.author:
+                people.add(interval.author)
+        for story in (data.stories if data is not None else ()):
+            if story.actor:
+                people.add(story.actor)
+        values = sorted(
+            person for person in people
+            if person not in court.bots
+            and person not in court.sentinels
+            and person not in ballcourt.SYNTHETIC
+        )
+    else:
+        values = [
+            {
+                "id": sprint.get("id"),
+                "label": jira_analysis.sprint_label(sprint),
+                "start": _iso(sprint.get("start")),
+                "end": _iso(sprint.get("end")),
+            }
+            for _object_id, sprint in sorted(
+                (data.sprints if data is not None else {}).items(),
+                key=lambda item: (item[1].get("id") is None, item[1].get("id")),
+            )
+        ]
+    total = len(values)
+    kept: list = []
+    payload = {"section": "values", "name": name, "values": kept}
+    for value in values[:50]:
+        kept.append(value)
+        if _value_bytes(payload) > 3600:
+            kept.pop()
+            break
+    return {
+        "section": "values",
+        "name": name,
+        "values": kept,
+        "total": total,
+        "truncated": len(kept) < total,
+        "hint": (
+            "pass the ids in filters; a truncated list names the total, never "
+            "a silently short one"
+        ) if len(kept) < total else None,
+    }
+
+
+# --------------------------------------------------------------------------- #
 # dispatch
 # --------------------------------------------------------------------------- #
 EMITTERS = {
@@ -608,15 +1229,26 @@ EMITTERS = {
 }
 
 
-def emit(metric: str, court, data, window, window_kind: str | None = None) -> EmitResult:
-    """Emit one metric's samples for ``window`` and one declared window kind."""
+def emit(metric: str, court, data, window, window_kind: str | None = None,
+         *, clip: bool = False) -> EmitResult:
+    """Emit one metric's samples for ``window`` and one declared window kind.
+
+    ``clip`` prices only the intersection with the window on an ``overlapped``
+    metric (``clip: true`` is refused for every other kind by the validator);
+    the default keeps whole episodes, page-equal.
+    """
     if metric not in EMITTERS:
         raise KeyError(metric)
     record = registry.METRICS[metric]
     kind = window_kind or record["default_window_kind"]
     if kind not in record["window_kinds"]:
         raise ValueError(f"{metric} does not declare window kind {kind!r}")
-    return EMITTERS[metric](court, data, window, kind)
+    result = EMITTERS[metric](court, data, window, kind)
+    if clip:
+        if kind != "overlapped":  # pragma: no cover - validation rejects first
+            raise ValueError(f"{metric} cannot be clipped on window kind {kind!r}")
+        clip_samples(result.samples, window, court)
+    return result
 
 
 def _parse(value) -> datetime | None:

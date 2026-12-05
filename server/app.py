@@ -188,6 +188,7 @@ from analysis import before_after as before_after_view  # noqa: E402  (prd/61)
 from analysis import calendar as workcal  # noqa: E402  (prd/19 business hours)
 from analysis import forecast as forecast_view  # noqa: E402  (prd/60 forecast)
 from analysis import jira as jira_analysis  # noqa: E402  (prd/21 sprints)
+from analysis import query_facts as query_facts  # noqa: E402  (prd/96 entity rows/values)
 from analysis import rules as insights_rules  # noqa: E402  (prd/17 suggestions)
 from analysis import simulation as policy_lab  # noqa: E402  (prd/23 policy lab)
 from analysis import stability as stability_view  # noqa: E402  (prd/61)
@@ -3837,9 +3838,35 @@ def query_catalog(request: Request):
             "error": f"unknown metric {name!r}",
             "path": "name", "valid": list(query_layer.registry.METRICS),
         })
+    if section == "values" and name not in query_layer.registry.VALUE_SETS:
+        return JSONResponse(status_code=400, content={
+            "ok": False, "code": "invalid_document",
+            "error": f"unknown value set {name!r}",
+            "path": "name", "valid": list(query_layer.registry.VALUE_SETS),
+        })
+    if section == "values" and name == "annotation":
+        return JSONResponse(status_code=400, content={
+            "ok": False, "code": "not_implemented",
+            "error": "annotation windows arrive with compare (phase 4)",
+            "section": section, "name": name, "phase": 4,
+        })
     try:
-        projection = query_layer.registry.catalog(section, name)
+        with store_conn(path) as con:
+            snapshot = _catalog_snapshot(con)
+            if section == "values":
+                bundle = _query_bundle(con, tenant, path)
+                projection = query_facts.describe_values(
+                    name, bundle.court, bundle.jira(con),
+                )
+            else:
+                projection = query_layer.registry.catalog(section, name)
     except KeyError:
+        if section == "entity":
+            return _bad_request(
+                f"unknown entity {name!r}",
+                code="invalid_document",
+                valid=list(query_layer.registry.ENTITY_FIELDS),
+            )
         return _bad_request(
             f"unknown catalog section {section!r}",
             code="invalid_document",
@@ -3848,6 +3875,8 @@ def query_catalog(request: Request):
         )
     except ValueError as exc:
         return _bad_request(str(exc), code="invalid_document")
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
     if projection.get("implemented") is False:
         return JSONResponse(status_code=400, content={
             "ok": False, "code": "not_implemented",
@@ -3855,11 +3884,6 @@ def query_catalog(request: Request):
             "section": section, "phase": projection["phase"],
             "hint": "the catalog still lists the dimension names",
         })
-    try:
-        with store_conn(path) as con:
-            snapshot = _catalog_snapshot(con)
-    except Exception as exc:  # noqa: BLE001
-        return _store_error(exc)
     payload = {
         "ok": True,
         **projection,
@@ -3941,10 +3965,16 @@ async def query_run(request: Request):
                     envelope = cached
                 else:
                     data = bundle.jira(con)
+                    threads = (
+                        bundle.threads(con)
+                        if document.get("shape") == "rows"
+                        and document.get("entity") == "thread" else None
+                    )
                     envelope = query_layer.execute(
                         document, court=bundle.court, data=data,
                         snapshot=bundle.court.snapshot, tenant=tenant,
                         tenant_source=source, deadline=deadline,
+                        threads=threads,
                     )
                     query_layer.trim_to_budget(
                         envelope,

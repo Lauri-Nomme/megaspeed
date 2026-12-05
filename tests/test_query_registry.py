@@ -1,8 +1,9 @@
-"""prd/96 phase 0 — the unified registry and its catalog projection.
+"""prd/96 phases 0–3 — the unified registry and its catalog projection.
 
 Pinned here: the ten v1 metric records exist and carry every field the server
 validates against; every record has an emitter and every emitter has a record;
-the dimension catalogue declares joins, multiplicity and pending facts; and the
+the dimension catalogue declares joins, per-sample-kind multiplicity and
+pending facts; every row entity declares a typed field allowlist; and the
 catalog projections fit the 4 KB ``describe`` budget.
 """
 
@@ -65,23 +66,86 @@ class RegistryTests(unittest.TestCase):
 
     def test_dimension_catalogue_declares_join_and_multiplicity(self):
         epic = query_registry.DIMENSIONS["epic"]
-        self.assertEqual(epic["multiplicity"], {"pr": "many", "story": "one"})
+        # per sample kind, not one flat map (§5.3): many for a PR sample, one
+        # for a story sample
+        self.assertEqual(epic["multiplicity"]["pr"], "many")
+        self.assertEqual(epic["multiplicity"]["story"], "one")
+        self.assertEqual(epic["multiplicity"]["episode"], "many")
         self.assertTrue(epic["title_bearing"])
         self.assertEqual(epic["join"]["via"], "ticket_keys")
         self.assertEqual(epic["join"]["to"], "story.epic_key")
         self.assertEqual(epic["join"]["fanout"], "primary")
-        self.assertFalse(epic["available"], "joined epic arrives in phase 3")
+        self.assertTrue(epic["available"], "joined epic is executable")
         sprint = query_registry.DIMENSIONS["sprint"]
-        self.assertEqual(sprint["multiplicity"], {"story": "many", "pr": "one"})
+        self.assertEqual(sprint["multiplicity"]["story"], "many")
+        self.assertEqual(sprint["multiplicity"]["pr"], "one")
+        self.assertEqual(sprint["multiplicity"]["story_segment"], "many")
         self.assertTrue(query_registry.DIMENSIONS["has_target"]["field_pending"])
         self.assertTrue(query_registry.DIMENSIONS["has_links"]["field_pending"])
         for absent in query_registry.ABSENCE_DIMENSIONS:
-            self.assertFalse(query_registry.DIMENSIONS[absent]["available"])
+            self.assertTrue(
+                query_registry.DIMENSIONS[absent]["available"], absent,
+            )
+            self.assertEqual(query_registry.DIMENSIONS[absent]["type"], "boolean")
+
+    def test_multiplicity_is_per_sample_kind(self):
+        self.assertEqual(
+            query_registry.multiplicity("epic", "episode"), "many",
+        )
+        self.assertEqual(
+            query_registry.multiplicity("epic", "story_segment"), "one",
+        )
+        self.assertEqual(
+            query_registry.multiplicity("sprint", "story"), "many",
+        )
+        self.assertEqual(
+            query_registry.multiplicity("sprint", "snapshot"), "one",
+        )
+        self.assertEqual(query_registry.multiplicity("repo", "pr"), "one")
+
+    def test_every_entity_declares_typed_allowlisted_fields(self):
+        self.assertEqual(
+            set(query_registry.ENTITY_FIELDS),
+            {"pr", "story", "thread", "worklog", "sprint", "epic", "handover"},
+        )
+        for entity, fields in query_registry.ENTITY_FIELDS.items():
+            names = [field for field, _type, _unit in fields]
+            self.assertEqual(len(names), len(set(names)), entity)
+            projection = query_registry.entity_projection(entity)
+            self.assertEqual(projection["field_count"], len(fields))
+            self.assertIn(projection["key"], names)
+            self.assertLessEqual(
+                len(json.dumps(projection).encode()), 4096, entity,
+            )
+            for field in projection["fields"]:
+                self.assertIn(field["type"], {
+                    "string", "integer", "number", "boolean", "timestamp",
+                    "string[]", "integer[]",
+                })
+                # no free text, no event attributes blob, no title
+                self.assertNotIn(field["name"], {
+                    "attributes", "title", "summary", "body", "text",
+                    "comment", "comments", "description",
+                })
+        pr_fields = {field["name"] for field in query_registry.entity_projection("pr")["fields"]}
+        self.assertIn("waiting_hours", pr_fields)
+        self.assertNotIn("owner", pr_fields)
+        self.assertIn("holder_label", pr_fields)
+        story_fields = {field["name"] for field in query_registry.entity_projection("story")["fields"]}
+        self.assertIn("has_pr", story_fields)
+        sprints = {field["name"] for field in query_registry.entity_projection("sprint")["fields"]}
+        self.assertIn("start", sprints)
+        self.assertIn("end", sprints)
+        self.assertEqual(
+            query_registry.entity_projection("story")["timeline_fields"],
+            ["ts", "activity", "actor", "state"],
+        )
 
     def test_catalog_sections_fit_and_are_closed(self):
         index = query_registry.catalog("index")
         self.assertEqual(index["section"], "index")
         self.assertEqual(len(index["metrics"]), 10)
+        self.assertIn("pr", index["entities"])
         self.assertLessEqual(len(json.dumps(index).encode()), 4096)
 
         metric = query_registry.catalog("metric", "review_wait")["metric"]
@@ -99,12 +163,25 @@ class RegistryTests(unittest.TestCase):
             ["aggregate", "series", "rows", "point", "compare"],
         )
         self.assertEqual(len(shapes["capabilities"]), 4)
+        status = {shape["name"]: shape["status"] for shape in shapes["shapes"]}
+        self.assertEqual(status["rows"], "available")
+        self.assertEqual(status["point"], "not_implemented")
+        self.assertEqual(status["compare"], "not_implemented")
+        capabilities = {
+            cap["name"]: cap["status"] for cap in shapes["capabilities"]
+        }
+        self.assertEqual(capabilities["joins"], "available")
+        self.assertEqual(capabilities["absence"], "available")
+        self.assertEqual(capabilities["S9"], "not_implemented")
 
-    def test_unimplemented_catalog_sections_say_so(self):
-        for section in ("entity", "values", "annotations"):
-            projection = query_registry.catalog(section)
-            self.assertFalse(projection["implemented"])
-            self.assertEqual(projection["code"], "not_implemented")
+    def test_only_annotations_remain_not_implemented(self):
+        annotations = query_registry.catalog("annotations")
+        self.assertFalse(annotations["implemented"])
+        self.assertEqual(annotations["code"], "not_implemented")
+        with self.assertRaises(ValueError):
+            query_registry.catalog("entity")
+        with self.assertRaises(KeyError):
+            query_registry.catalog("entity", "not_an_entity")
 
     def test_unknown_metric_and_section_are_rejected(self):
         with self.assertRaises(KeyError):
