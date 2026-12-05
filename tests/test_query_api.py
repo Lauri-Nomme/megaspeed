@@ -1,4 +1,4 @@
-"""prd/96 phase 1 — ``GET /api/query/catalog`` and ``POST /api/query``.
+"""prd/96 phases 1–3 — ``GET /api/query/catalog`` and ``POST /api/query``.
 
 Run against the real ASGI app with temp tenants (no running server, no
 ``data/``). Pinned:
@@ -7,14 +7,16 @@ Run against the real ASGI app with temp tenants (no running server, no
   defaults echoed;
 * completed vs open cohorts (``censored`` labelled);
 * window kinds (created/overlapped/closed_in/sampled) anchored at the snapshot;
-* filters (eq/in/range/exists), boolean ``required``, absence refusal;
+* filters (eq/in/range/exists), boolean ``required`` and the S8 absence
+  predicates (their definitions live in ``tests/test_query_absence.py``);
 * ``min_n`` suppression (first 3 kept, the rest counted), ordering/tie-break,
   ``limit``;
 * series buckets, gaps, partial flags, the 60-point cap and whole-or-refused
   budgets;
 * byte trimming by tail rows only;
 * determinism, error codes and ``valid``;
-* tenant boundary, same-origin, busy, cache version and observability.
+* tenant boundary, same-origin, busy, cache version and observability;
+* point/compare/S9 still ``not_implemented`` with their phase.
 """
 
 from __future__ import annotations
@@ -240,11 +242,38 @@ class CatalogTests(ApiCase):
         self.assertEqual(len(shapes["shapes"]), 5)
         self.assertEqual(len(shapes["capabilities"]), 4)
 
-    def test_entity_and_values_are_honest_not_implemented(self):
-        for section in ("entity", "values", "annotations"):
-            reply = self.get(section)
+    def test_entity_values_and_annotations(self):
+        for entity in ("pr", "story", "thread", "worklog", "sprint", "epic",
+                       "handover"):
+            reply = self.get("entity", entity)
+            self.assertEqual(reply.status, 200, entity)
+            body = reply.json()
+            self.assertEqual(body["section"], "entity")
+            self.assertEqual(body["entity"], entity)
+            self.assertTrue(body["fields"])
+            self.assertLessEqual(len(reply.body), 4096, entity)
+        unknown = self.get("entity", "no_such_entity")
+        self.assertEqual(unknown.status, 400)
+        self.assertEqual(unknown.json()["code"], "invalid_document")
+        self.assertIn("pr", unknown.json()["valid"])
+
+        people = self.get("values", "person")
+        self.assertEqual(people.status, 200)
+        self.assertIsInstance(people.json()["values"], list)
+        self.assertLessEqual(len(people.body), 4096)
+        sprints = self.get("values", "sprint")
+        self.assertEqual(sprints.status, 200)
+        for sprint in sprints.json()["values"]:
+            self.assertIn("start", sprint)
+            self.assertIn("end", sprint)
+        self.assertLessEqual(len(sprints.body), 4096)
+
+        # annotations stay not implemented (phase 4), never an empty fake
+        for section, name in (("annotations", None), ("values", "annotation")):
+            reply = self.get(section, name)
             self.assertEqual(reply.status, 400)
             self.assertEqual(reply.json()["code"], "not_implemented")
+            self.assertEqual(reply.json()["phase"], 4)
 
     def test_unknown_metric_and_section(self):
         reply = self.get("metric", "nope")
@@ -487,14 +516,24 @@ class FilterTests(ApiCase):
         ).json()
         self.assertEqual(bad["code"], "bad_filter")
 
-    def test_absence_predicates_are_refused_not_empty(self):
-        reply = self.agg(
-            [{"name": "story_count", "cohort": "open", "aggs": ["count"]}],
+    def test_absence_predicates_filter_on_page_facts(self):
+        # every demo story is named by a PR (`has_pr` true); false is an exact
+        # zero on a store that has PRs, not a refused predicate
+        present = self.agg(
+            [{"name": "story_count", "cohort": "all", "aggs": ["count"]}],
+            filters={"has_pr": {"eq": True}},
+        ).json()["blocks"][0]["rows"][0]
+        self.assertEqual(present["n"], 4)
+        absent = self.agg(
+            [{"name": "story_count", "cohort": "all", "aggs": ["count"]}],
             filters={"has_pr": {"eq": False}},
-        )
-        self.assertEqual(reply.status, 400)
-        self.assertEqual(reply.json()["code"], "not_implemented")
-        self.assertEqual(reply.json()["phase"], 2)
+        ).json()["blocks"][0]["rows"][0]
+        self.assertEqual(absent["n"], 0)
+        not_boolean = self.agg(
+            [{"name": "story_count", "cohort": "all"}],
+            filters={"has_pr": {"eq": "yes"}},
+        ).json()
+        self.assertEqual(not_boolean["code"], "bad_filter")
 
     def test_filter_on_a_dimension_the_metric_lacks(self):
         reply = self.agg(
@@ -743,32 +782,33 @@ class BudgetTests(ApiCase):
 # protocol, concurrency, tenancy, observability
 # --------------------------------------------------------------------------- #
 class ProtocolTests(ApiCase):
-    def test_not_implemented_shapes_and_joins(self):
-        rows = self.post({"shape": "rows", "entity": "pr", "fields": ["pr"]})
-        self.assertEqual(rows.status, 400)
-        self.assertEqual(rows.json()["code"], "not_implemented")
-        self.assertEqual(rows.json()["phase"], 2)
+    def test_point_compare_and_s9_stay_not_implemented(self):
         point = self.post({"shape": "point", "entity": "holder"})
+        self.assertEqual(point.status, 400)
+        self.assertEqual(point.json()["code"], "not_implemented")
         self.assertEqual(point.json()["phase"], 3)
         compare = self.post({"shape": "compare",
                              "metrics": [{"name": "review_wait"}],
                              "compare": {"mode": "previous"}})
         self.assertEqual(compare.status, 400)
         self.assertEqual(compare.json()["code"], "not_implemented")
-        joined = self.agg([{"name": "review_wait"}],
-                          group_by=[{"dim": "epic"}])
-        self.assertEqual(joined.json()["code"], "not_implemented")
-        self.assertEqual(joined.json()["phase"], 3)
-        explode = self.agg([{"name": "review_wait"}],
-                           group_by=[{"dim": "repo", "fanout": "explode"}])
-        self.assertEqual(explode.json()["code"], "not_implemented")
-        clip = self.agg([{"name": "review_wait"}], clip=True)
-        self.assertEqual(clip.json()["code"], "not_implemented")
+        self.assertEqual(compare.json()["phase"], 4)
         reference = self.agg(
             [{"name": "review_wait"}],
             reference={"metric": "review_wait", "quantile": 0.85},
         )
+        self.assertEqual(reference.status, 400)
+        self.assertEqual(reference.json()["code"], "not_implemented")
         self.assertEqual(reference.json()["phase"], 6)
+
+    def test_a_fanout_on_a_single_valued_dimension_is_refused(self):
+        explode = self.agg([{"name": "review_wait"}],
+                           group_by=[{"dim": "repo", "fanout": "explode"}])
+        self.assertEqual(explode.status, 400)
+        self.assertEqual(explode.json()["code"], "fanout_not_allowed")
+        primary = self.agg([{"name": "review_wait"}],
+                           group_by=[{"dim": "repo", "fanout": "primary"}])
+        self.assertEqual(primary.json()["code"], "fanout_not_allowed")
 
     def test_story_count_open_is_a_current_state_count_in_the_window(self):
         body = self.agg(
