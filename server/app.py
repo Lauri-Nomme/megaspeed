@@ -3983,11 +3983,16 @@ async def query_run(request: Request):
                         and (document.get("compare") or {}).get("mode") == "annotation"
                         else None
                     )
+                    sizes = (
+                        bundle.sizes(con)
+                        if query_layer.needs_pr_sizes(document) else None
+                    )
                     envelope = query_layer.execute(
                         document, court=bundle.court, data=data,
                         snapshot=bundle.court.snapshot, tenant=tenant,
                         tenant_source=source, deadline=deadline,
                         threads=threads, annotations=annotations,
+                        sizes=sizes,
                     )
                     query_layer.trim_to_budget(
                         envelope,

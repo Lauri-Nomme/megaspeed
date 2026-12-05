@@ -11,8 +11,10 @@ rows**, **S8 absence predicates**, **S7 joined dimensions** (``epic`` /
 (``holder``/``wip`` at an instant, defaulting to the snapshot), plus
 ``clip: true`` for overlapped metrics. Phase 4 adds **S6 compare**
 (``previous``/``window``/``annotation`` over aggregate metrics, older side on
-the left). S9 is refused with ``not_implemented`` and the phase that will add
-it — never silently substituted.
+the left). Phase 6 adds **S9**: ``corr``/``slope`` only for the registry's
+pinned pairs, ``histogram`` only for the page's versioned PR-size bins, and
+``share_over`` with a top-level ``reference`` drawn from a named population.
+Series comparison stays out of scope.
 
 The module is pure with respect to transport: :mod:`server.app` owns the store,
 the cached bundle, the semaphore, the deadline and the log line.
@@ -58,7 +60,8 @@ RANGE_KEYS = {"gte", "gt", "lte", "lt"}
 EXPLODE_AGGREGATES = {"count_distinct"}
 NUMERIC_AGGREGATES = {
     "n", "count_distinct", "mean", "sum", "min", "max", "last",
-    "p50", "p75", "p85", "p90", "p95",
+    "p50", "p75", "p85", "p90", "p95", "over", "share", "r",
+    "slope_h_per_round", "slope_h_per_100_lines", "coverage",
 }
 EXACT_AGGREGATES = {"n", "count_distinct", "last"}
 
@@ -159,6 +162,8 @@ class Document:
     requested_at: str | None = None
     #: compare only: ``{"mode", "left", "right", "id"}`` after resolution
     compare: dict | None = None
+    #: S9: ``{metric, quantile, quantile_name, population}`` after validation
+    reference: dict | None = None
 
     @property
     def exploded(self) -> list[str]:
@@ -204,9 +209,12 @@ def validate_document(document: dict, *, snapshot: datetime) -> Document:
             "invalid_document", "shape is required and must be a known shape",
             path="shape", valid=list(registry.SHAPES),
         )
-    if "reference" in document:
-        _not_implemented("reference (S9)", 6, path="reference",
-                         hint="correlation/histogram/share_over arrive in phase 6")
+    if "reference" in document and shape != "aggregate":
+        raise QueryError(
+            "invalid_document",
+            "reference is only valid for shape aggregate",
+            path="reference", valid=["aggregate"],
+        )
     if shape == "point":
         return _validate_point_document(document, snapshot)
     if shape == "compare":
@@ -256,9 +264,56 @@ def validate_document(document: dict, *, snapshot: datetime) -> Document:
     window = _validate_window(document.get("window"), snapshot)
     metrics = _validate_metrics(document.get("metrics"))
     _validate_clip(clip, shape, metrics)
+    if shape != "aggregate" and any(_stat_name(metric) for metric in metrics):
+        raise QueryError(
+            "invalid_document",
+            "corr/slope/histogram are whole-block statistics of shape aggregate",
+            path="metrics", valid=["aggregate"],
+        )
+    if shape != "aggregate" and any(
+        "share_over" in metric.aggs for metric in metrics
+    ):
+        raise QueryError(
+            "invalid_document",
+            "share_over counts one filtered aggregate block; use shape aggregate",
+            path="metrics", valid=["aggregate"],
+        )
+    if clip and any(_stat_name(metric) for metric in metrics):
+        raise QueryError(
+            "invalid_document", "clip is not valid for a statistic block",
+            path="clip",
+        )
+
+    reference = None
+    if document.get("reference") is not None:
+        reference = _validate_reference(
+            document["reference"], metrics, window,
+        )
+    if any("share_over" in metric.aggs for metric in metrics) and reference is None:
+        raise QueryError(
+            "invalid_document",
+            "share_over needs a top-level reference to count at or above",
+            path="reference", valid=["reference"],
+        )
 
     group_by, fanout = _validate_group_by(document.get("group_by"), metrics)
     filters = _validate_filters(document.get("filters"), metrics)
+    histograms = [metric for metric in metrics if _stat_name(metric) == "histogram"]
+    if histograms:
+        # The page draws one whole-window distribution; extra selections are
+        # refused rather than quietly ignored (§7.9).
+        if group_by or filters:
+            raise QueryError(
+                "invalid_document",
+                "histogram is the page's whole-window PR-size distribution; "
+                "it takes no group_by or filters",
+                path="group_by" if group_by else "filters",
+            )
+        if document.get("order_by"):
+            raise QueryError(
+                "invalid_document", "histogram has no rows to order",
+                path="order_by",
+            )
     order_by = document.get("order_by", [])
     if not isinstance(order_by, list) or any(not isinstance(v, str) for v in order_by):
         raise QueryError("invalid_document", "order_by must be a list of names",
@@ -296,6 +351,7 @@ def validate_document(document: dict, *, snapshot: datetime) -> Document:
         raw=document,
         version=version,
         clip=clip,
+        reference=reference,
     )
 
 
@@ -801,6 +857,58 @@ def _validate_window(spec, snapshot: datetime, *, optional: bool = False) -> Win
     return Window(start=start, end=end, days=None, label=label)
 
 
+def _stat_name(metric: MetricRequest) -> str | None:
+    """The S9 statistic an entry asks for, if its only aggregate is one."""
+    if len(metric.aggs) != 1:
+        return None
+    base = metric.aggs[0].partition(":")[0]
+    return base if base in registry.STAT_AGGREGATES else None
+
+
+def _validate_stat(name: str, record: dict, agg: str, path: str) -> None:
+    """Validate one ``corr``/``slope``/``histogram`` request and its registry name."""
+    base, _, argument = agg.partition(":")
+    if base in {"corr", "slope"}:
+        pairs = list(record["pairs"])
+        if not pairs:
+            raise QueryError(
+                "unknown_aggregate",
+                f"{base} is not declared for {name}: it has no pinned pair",
+                path=path, valid=list(record["aggs"]),
+                hint="corr/slope run only on a registry-pinned pair",
+                pairs=sorted(registry.CORR_PAIRS),
+            )
+        chosen = argument or pairs[0]
+        if chosen not in pairs:
+            raise QueryError(
+                "unknown_aggregate",
+                f"pair {chosen!r} is not declared for {name}",
+                path=path, valid=[f"{base}:{pair}" for pair in pairs],
+                pairs=pairs,
+            )
+        return
+    bins = list(record["histograms"])
+    if not bins:
+        raise QueryError(
+            "unknown_aggregate",
+            f"histogram is not declared for {name}: it has no page bins",
+            path=path, valid=list(record["aggs"]),
+            hint="histogram draws the page's PR-size bins; request it on "
+                 + ", ".join(
+                     metric for metric, item in registry.METRICS.items()
+                     if item["histograms"]
+                 ),
+            bins=sorted(registry.HISTOGRAMS),
+        )
+    chosen = argument or bins[0]
+    if chosen not in bins:
+        raise QueryError(
+            "unknown_aggregate",
+            f"histogram bin set {chosen!r} is not declared for {name}",
+            path=path, valid=[f"histogram:{b}" for b in bins], bins=bins,
+        )
+
+
 def _validate_metrics(raw, *, compare: bool = False) -> list[MetricRequest]:
     if not isinstance(raw, list) or not raw:
         raise QueryError("invalid_document", "metrics is required (1..3)",
@@ -828,7 +936,16 @@ def _validate_metrics(raw, *, compare: bool = False) -> list[MetricRequest]:
                              path=f"{path}.aggs", valid=list(record["aggs"]))
         clean: list[str] = []
         for agg_index, agg in enumerate(aggs):
-            if agg not in record["aggs"]:
+            if not isinstance(agg, str) or not agg:
+                raise QueryError(
+                    "invalid_document", "aggregate names must be strings",
+                    path=f"{path}.aggs[{agg_index}]", valid=list(record["aggs"]),
+                )
+            base, _sep, _argument = agg.partition(":")
+            if base in registry.STAT_AGGREGATES:
+                clean.append(agg)
+                continue
+            if ":" in agg or agg not in record["aggs"]:
                 raise QueryError(
                     "unknown_aggregate",
                     f"unknown aggregate {agg!r} for {name}",
@@ -837,6 +954,29 @@ def _validate_metrics(raw, *, compare: bool = False) -> list[MetricRequest]:
                 )
             if agg not in clean:
                 clean.append(agg)
+        specials = [
+            agg for agg in clean
+            if agg.partition(":")[0] in registry.STAT_AGGREGATES
+        ]
+        if specials and len(clean) > 1:
+            raise QueryError(
+                "invalid_document",
+                f"{specials[0]} is a whole-block statistic; ask for it in its "
+                "own metric entry",
+                path=f"{path}.aggs", valid=list(record["aggs"]),
+            )
+        if specials:
+            _validate_stat(name, record, specials[0], f"{path}.aggs[0]")
+            if specials[0].partition(":")[0] == "histogram" and (
+                "cohort" in item or "window_kind" in item
+            ):
+                raise QueryError(
+                    "invalid_document",
+                    "histogram draws the page's all-state PR cohort created in "
+                    "the window; it takes no cohort or window_kind",
+                    path=f"{path}.cohort" if "cohort" in item
+                    else f"{path}.window_kind",
+                )
         cohort = item.get("cohort", record["default_cohort"])
         if cohort not in record["cohorts"]:
             raise QueryError(
@@ -868,6 +1008,80 @@ def _validate_metrics(raw, *, compare: bool = False) -> list[MetricRequest]:
             window_kind_explicit=window_kind_explicit,
         ))
     return out
+
+
+def _validate_reference(raw, metrics: list[MetricRequest],
+                        window: Window) -> dict:
+    """Validate ``reference: {metric, quantile, population}`` (§7.9).
+
+    The threshold is drawn from the reference metric's **own** declared cohort
+    and default filters over a named population; the counted samples are the
+    query's filtered cohort. Both populations are named in the response, so
+    "≈15 % by construction" cannot be read as a finding.
+    """
+    if not isinstance(raw, dict):
+        raise QueryError("invalid_document", "reference must be an object",
+                         path="reference",
+                         valid=["metric", "quantile", "population"])
+    _reject_unknown(raw, {"metric", "quantile", "population"}, "reference")
+    name = raw.get("metric")
+    if not isinstance(name, str) or name not in registry.METRICS:
+        raise QueryError(
+            "unknown_metric", f"unknown reference metric {name!r}",
+            path="reference.metric", valid=list(registry.METRICS),
+        )
+    record = registry.METRICS[name]
+    quantile = raw.get("quantile")
+    if (
+        not isinstance(quantile, (int, float))
+        or isinstance(quantile, bool)
+    ):
+        raise QueryError(
+            "invalid_document", "reference.quantile must be a number in (0, 1)",
+            path="reference.quantile",
+            valid=[str(value) for value in registry.QUANTILES.values()],
+        )
+    quantile_name = registry.quantile_name(quantile)
+    declared = [agg for agg in record["aggs"] if agg in registry.QUANTILES]
+    if quantile_name is None or quantile_name not in record["aggs"]:
+        raise QueryError(
+            "unknown_aggregate",
+            f"{name} declares no percentile at {quantile}",
+            path="reference.quantile", valid=declared,
+            hint="a reference threshold needs a metric that declares the "
+                 "percentile aggregate",
+        )
+    population = raw.get("population", "previous")
+    if population not in registry.REFERENCE_POPULATIONS:
+        raise QueryError(
+            "invalid_document",
+            f"unknown reference population {population!r}",
+            path="reference.population",
+            valid=list(registry.REFERENCE_POPULATIONS),
+        )
+    for metric in metrics:
+        if "share_over" not in metric.aggs:
+            continue
+        counted = registry.METRICS[metric.name]
+        if counted["unit"] != record["unit"]:
+            raise QueryError(
+                "invalid_document",
+                f"reference unit {record['unit']!r} does not match "
+                f"{metric.name}'s unit {counted['unit']!r}",
+                path="reference.metric",
+            )
+    if population == "previous" and window.omitted:
+        raise QueryError(
+            "invalid_document",
+            "reference population 'previous' needs a time window",
+            path="reference.population", valid=["window", "all"],
+        )
+    return {
+        "metric": name,
+        "quantile": float(quantile),
+        "quantile_name": quantile_name,
+        "population": population,
+    }
 
 
 def _validate_group_by(raw, metrics: list[MetricRequest]) -> tuple[list[str], list[dict]]:
@@ -1063,14 +1277,18 @@ def _matches(sample: query_facts.Sample, dim: str, spec: dict) -> bool:
     return True
 
 
-def _filtered(result: query_facts.EmitResult, metric: MetricRequest) -> list:
-    samples = [
-        sample for sample in result.samples
+def _filtered_samples(samples: list, metric: MetricRequest) -> list:
+    kept = [
+        sample for sample in samples
         if metric.cohort == "all" or sample.cohort == metric.cohort
     ]
     for dim, spec in metric.filters.items():
-        samples = [s for s in samples if _matches(s, dim, spec)]
-    return samples
+        kept = [s for s in kept if _matches(s, dim, spec)]
+    return kept
+
+
+def _filtered(result: query_facts.EmitResult, metric: MetricRequest) -> list:
+    return _filtered_samples(result.samples, metric)
 
 
 def _quantile(values: list[float], q: float) -> float | None:
@@ -1083,7 +1301,9 @@ def _quantile(values: list[float], q: float) -> float | None:
 
 
 def _aggregate(samples: list, aggs: list[str], min_n: int,
-               window_kind: str) -> tuple[dict, bool, bool]:
+               window_kind: str,
+               reference_value: float | None = None,
+               ) -> tuple[dict, bool, bool]:
     """``(values, suppressed, has_numbers)`` for one group or bucket."""
     n = len(samples)
     values = [sample.value for sample in samples if sample.value is not None]
@@ -1098,6 +1318,19 @@ def _aggregate(samples: list, aggs: list[str], min_n: int,
             continue
         if agg == "count_distinct":
             out["count_distinct"] = len({sample.sample_id for sample in samples})
+            continue
+        if agg == "share_over":
+            # exact counts, like count/count_distinct: the share says how much
+            # of the filtered cohort sits at or above the reference threshold
+            over = (
+                0 if reference_value is None else
+                sum(1 for value in values if value >= reference_value)
+            )
+            out["over"] = over
+            out["share"] = (
+                round(over / len(values), 3) if values and reference_value is not None
+                else None
+            )
             continue
         if agg == "last":
             chosen = None
@@ -1137,6 +1370,11 @@ def _columns(group_by: list[str], aggs: list[str], dims_present: list[str]) -> l
     columns.append("n")
     for agg in aggs:
         if agg == "count":
+            continue
+        if agg == "share_over":
+            for name in ("over", "share"):
+                if name not in columns:
+                    columns.append(name)
             continue
         if agg not in columns:
             columns.append(agg)
@@ -1259,7 +1497,8 @@ def execute(document: dict, *, court, data, snapshot: datetime, tenant: str,
             tenant_source: str = "request", deadline: float | None = None,
             catalog_version: str | None = None,
             threads: list[dict] | None = None,
-            annotations: list[dict] | None = None) -> dict:
+            annotations: list[dict] | None = None,
+            sizes: dict[str, dict] | None = None) -> dict:
     """Validate and execute one point, aggregate, series, rows or compare query.
 
     ``deadline`` is a ``time.monotonic()`` instant; it is checked **between**
@@ -1267,7 +1506,9 @@ def execute(document: dict, *, court, data, snapshot: datetime, tenant: str,
     ``threads`` is the review-thread list the skeleton rows read; it is
     optional so a direct caller that never asks for ``entity: thread`` need not
     pay for it. ``annotations`` is the tenant's dated annotation list; only
-    ``compare.mode=annotation`` reads it.
+    ``compare.mode=annotation`` reads it. ``sizes`` is the optional
+    ``load_pr_sizes`` map the S9 ``size_wait`` pair and PR-size histogram read;
+    a caller that never asks for one need not pay for it.
     """
     _check_deadline(deadline, "validate")
     doc = validate_document(document, snapshot=snapshot)
@@ -1281,6 +1522,7 @@ def execute(document: dict, *, court, data, snapshot: datetime, tenant: str,
             end=doc.window.end, days=None, label="all time", omitted=True,
         )
 
+    reference = None
     if doc.shape == "point":
         blocks, gaps, caveats = _execute_point(doc, court, data)
     elif doc.shape == "compare":
@@ -1290,7 +1532,18 @@ def execute(document: dict, *, court, data, snapshot: datetime, tenant: str,
     elif doc.shape == "rows":
         blocks, gaps, caveats = _execute_rows(doc, court, data, threads)
     else:
-        blocks, gaps, caveats = _execute_metrics(doc, court, data, deadline)
+        reference, ref_gaps, ref_caveats = _resolve_reference(
+            doc, court, data, deadline,
+        )
+        blocks, gaps, caveats = _execute_metrics(
+            doc, court, data, deadline, sizes=sizes, reference=reference,
+        )
+        for gap in ref_gaps:
+            if gap not in gaps:
+                gaps.append(gap)
+        for caveat in ref_caveats:
+            if caveat not in caveats:
+                caveats.append(caveat)
 
     if doc.shape == "point":
         envelope = {
@@ -1349,6 +1602,8 @@ def execute(document: dict, *, court, data, snapshot: datetime, tenant: str,
             "tenant": tenant,
             "tenant_source": tenant_source,
         }
+        if reference is not None:
+            envelope["reference"] = reference
     if tenant_source == "default":
         envelope["caveats"].append(
             f"tenant defaulted to {tenant!r}; pass ?tenant= to be explicit"
@@ -1676,7 +1931,295 @@ def _row_key(row: dict, group_by: list[str]) -> tuple:
     return tuple(row.get(dim) for dim in group_by)
 
 
-def _execute_metrics(doc: Document, court, data, deadline) -> tuple[list, list, list]:
+def _population_window(reference: dict, doc: Document, court, data,
+                       ) -> Window:
+    """Resolve ``all``/``previous``/``window`` to explicit bounds (§7.9)."""
+    population = reference["population"]
+    if population == "window":
+        return doc.window
+    if population == "previous":
+        length = doc.window.end - doc.window.start
+        start = doc.window.start - length
+        return Window(start=start, end=doc.window.start, days=None,
+                      label=f"{iso(start)} to {iso(doc.window.start)}")
+    start = _store_floor(court, data, court.snapshot)
+    return Window(start=start, end=court.snapshot, days=None,
+                  label=f"{iso(start)} to {iso(court.snapshot)}")
+
+
+def _resolve_reference(doc: Document, court, data, deadline
+                       ) -> tuple[dict | None, list, list]:
+    """Compute the threshold from the named population with its own ``n``.
+
+    The reference metric's **declared** cohort and default filters define the
+    threshold population; the query's dimension filters deliberately do not
+    (otherwise a filtered sample could set its own bar). ``reference_n`` is the
+    population the threshold was drawn from, ``n`` on each share row is the
+    filtered cohort it was counted over.
+    """
+    if doc.reference is None:
+        return None, [], []
+    _check_deadline(deadline, "reference")
+    reference = doc.reference
+    record = registry.METRICS[reference["metric"]]
+    window = _population_window(reference, doc, court, data)
+    result = query_facts.emit(
+        reference["metric"], court, data, (window.start, window.end),
+        record["default_window_kind"],
+    )
+    gaps: list[dict] = []
+    caveats: list[str] = []
+    if not result.available:
+        gaps.append({"metric": reference["metric"], "why": result.reason})
+        samples: list = []
+    else:
+        # the metric's own default filters + cohort, never the query's
+        holder = MetricRequest(
+            name=reference["metric"],
+            aggs=[],
+            cohort=record["default_cohort"],
+            window_kind=record["default_window_kind"],
+            censored=record["default_cohort"] in record["censored_cohorts"],
+            filters={
+                dim: (dict(spec) if isinstance(spec, dict) else {"eq": spec})
+                for dim, spec in record["default_filters"].items()
+            },
+        )
+        samples = _filtered_samples(result.samples, holder)
+    values = [sample.value for sample in samples if sample.value is not None]
+    value = _quantile(values, reference["quantile"])
+    unit = record["unit"]
+    out = {
+        "metric": reference["metric"],
+        "quantile": reference["quantile"],
+        "quantile_name": reference["quantile_name"],
+        "population": reference["population"],
+        "value": value,
+        "n": len(samples),
+        "unit": unit,
+        "basis": _actual_basis(record, court),
+        "n_basis": record["n_basis"],
+        "window": {"start": iso(window.start), "end": iso(window.end)},
+        "cohort": record["default_cohort"],
+        "threshold_population": (
+            f"{reference['metric']} {record['default_cohort']} "
+            f"{reference['population']}, n={len(samples)}"
+        ),
+        "counted_population": "the block's filtered query cohort",
+    }
+    if reference["population"] == "window":
+        out["circular"] = True
+        caveats.append(
+            "reference population 'window' is circular: the threshold is drawn "
+            "from the same filtered window it is used to count, so a share "
+            "near the quantile (≈15% at p85) is arithmetic, not a finding"
+        )
+    if value is None:
+        caveats.append(
+            f"reference population '{reference['population']}' has no samples; "
+            "share_over is null, never 0"
+        )
+    return out, gaps, caveats
+
+
+def _stat_block_base(doc: Document, metric: MetricRequest, record: dict,
+                     basis: str, window: Window) -> dict:
+    """The shared identity fields of a corr/histogram block."""
+    return {
+        "metric": metric.name,
+        "shape": doc.shape,
+        "unit": record["unit"],
+        "basis": basis,
+        "sample": record["sample"],
+        "window_kind": metric.window_kind,
+        "window": {"start": iso(window.start), "end": iso(window.end)},
+    }
+
+
+def _corr_block(doc: Document, metric: MetricRequest, record: dict,
+                definition: dict, samples: list, eligible: list, court,
+                basis: str, window: Window, excluded: dict) -> dict:
+    """One pinned pair's r / slope / n (and coverage), grouped or whole."""
+    block = _stat_block_base(doc, metric, record, basis, window)
+    block.update({
+        "pair": definition["id"],
+        # the pair's units, not a second copy of the pair catalogue: describe
+        # shapes carries the labels and the full population
+        "units": {"x": definition["x"]["unit"], "y": definition["y"]["unit"]},
+        "slope_key": definition["slope_key"],
+        "slope_unit": definition["slope_unit"],
+        "definition": definition["definition"],
+        "exclusions": list(definition["exclusions"]),
+        "cohort": metric.cohort,
+        "min_n": _effective_min_n(metric, record, doc),
+        "n_basis": record["n_basis"],
+        "page_equal": (
+            metric.window_kind == "created"
+            and not doc.group_by
+            and set(metric.filters) <= set(record["default_filters"])
+        ),
+        "coverage_reported": bool(definition["coverage"]),
+        "fanout": list(doc.fanout),
+    })
+    if excluded:
+        block["excluded"] = dict(excluded)
+    if not block["page_equal"]:
+        block["page_equal_note"] = (
+            "the page's r is the created-window, ungrouped, unfiltered cohort; "
+            "this block is a slice of it"
+        )
+
+    min_n = block["min_n"]
+    slope_key = definition["slope_key"]
+    scale = definition["slope_scale"]
+    columns = list(doc.group_by) + ["n", "r", slope_key]
+    if definition["coverage"]:
+        columns.append("coverage")
+
+    groups: dict[tuple, list] = {}
+    for sample in samples:
+        groups.setdefault(_group_key(sample, doc.group_by), []).append(sample)
+    if not doc.group_by:
+        groups.setdefault((), [])
+    eligible_groups: dict[tuple, list] = {}
+    for sample in eligible:
+        eligible_groups.setdefault(_group_key(sample, doc.group_by), []).append(sample)
+
+    # every group that has an eligible sample but no sized one is still a group
+    # (n=0, coverage 0) — the missing subset is shown, never dropped
+    for key in eligible_groups:
+        groups.setdefault(key, [])
+
+    rows: list[dict] = []
+    suppressed_rows: list[dict] = []
+    for key, group in groups.items():
+        xs = [sample.value for sample in group if sample.value is not None]
+        ys = [sample.dims.get(query_facts.PAIR_Y) for sample in group]
+        pairs = [
+            (float(x), float(y)) for x, y in zip(xs, ys) if y is not None
+        ]
+        count = len(pairs)
+        r = _pearson_pairs(pairs)
+        slope = _slope_pairs(pairs, scale)
+        coverage = (
+            round(count / len(eligible_groups.get(key) or ()), 3)
+            if eligible_groups.get(key) else None
+        )
+        row: dict = {dim: value for dim, value in zip(doc.group_by, key)}
+        row["n"] = count
+        row["r"] = r
+        row[slope_key] = slope
+        if definition["coverage"]:
+            row["coverage"] = coverage
+        if count < min_n:
+            row["suppressed"] = True
+            row["reason"] = f"n={count} below min_n={min_n}"
+            suppressed_rows.append(row)
+        else:
+            if r is None:
+                row["degenerate"] = True
+                row["reason"] = "no variance to correlate"
+            rows.append(row)
+
+    _validate_order_by(doc.order_by, columns, "order_by")
+    _sort_rows(rows, doc.order_by, doc.group_by)
+    _sort_rows(suppressed_rows, doc.order_by, doc.group_by)
+    rows_total = len(rows) + len(suppressed_rows)
+    kept_real = rows[:doc.limit]
+    capacity = max(0, doc.limit - len(kept_real))
+    kept_suppressed = suppressed_rows[:min(3, capacity)]
+    kept = kept_real + kept_suppressed
+    block.update({
+        "rows_total": rows_total,
+        "rows_returned": len(kept),
+        "suppressed_omitted": len(suppressed_rows) - len(kept_suppressed),
+        "columns": [name for name in columns if name in (kept[0] if kept else {})]
+        or columns,
+        "rows": kept,
+    })
+    block["truncated"] = bool(len(rows) > doc.limit
+                              or block["suppressed_omitted"] > 0)
+    if not doc.group_by and kept:
+        # the ungrouped answer, mirrored for the common single-row read; the
+        # trim guard nulls these if a byte squeeze empties the row list
+        for name in ("n", "r", slope_key, "coverage"):
+            if name in kept[0]:
+                block[name] = kept[0][name]
+    return block
+
+
+def _pearson_pairs(pairs: list[tuple[float, float]]) -> float | None:
+    """Pearson r — ``rules._pearson``'s arithmetic, on the pinned pair."""
+    if len(pairs) < 3:
+        return None
+    xs = [x for x, _ in pairs]
+    ys = [y for _, y in pairs]
+    mean_x = sum(xs) / len(xs)
+    mean_y = sum(ys) / len(ys)
+    cov = sum((x - mean_x) * (y - mean_y) for x, y in pairs)
+    var_x = sum((x - mean_x) ** 2 for x in xs)
+    var_y = sum((y - mean_y) ** 2 for y in ys)
+    if var_x <= 0 or var_y <= 0:
+        return None
+    return round(cov / math.sqrt(var_x * var_y), 3)
+
+
+def _slope_pairs(pairs: list[tuple[float, float]], scale: int) -> float | None:
+    """The marginal hours per x, scaled to the pair's named unit."""
+    if len(pairs) < 3:
+        return None
+    xs = [x for x, _ in pairs]
+    ys = [y for _, y in pairs]
+    mean_x = sum(xs) / len(xs)
+    mean_y = sum(ys) / len(ys)
+    variance = sum((x - mean_x) ** 2 for x in xs)
+    if variance <= 0:
+        return None
+    slope = sum((x - mean_x) * (y - mean_y) for x, y in pairs) / variance
+    return round(slope * scale, 2)
+
+
+def _histogram_block(doc: Document, metric: MetricRequest, record: dict,
+                     bins: str, court, data, sizes) -> dict:
+    """The page's versioned PR-size histogram block (§7.9)."""
+    definition = registry.HISTOGRAMS[bins]
+    result = query_facts.pr_size_histogram(
+        court, (doc.window.start, doc.window.end), sizes, bins,
+    )
+    block = {
+        "metric": metric.name,
+        "shape": doc.shape,
+        "histogram": bins,
+        "label": definition["label"],
+        "unit": definition["unit"],
+        "basis": "count",
+        "sample": "pr",
+        "cohort": "all",
+        "window_kind": "created",
+        "window": {"start": iso(doc.window.start), "end": iso(doc.window.end)},
+        "population": definition["population"],
+        "definition": definition["definition"],
+        "source": definition["source"],
+        "page": "rules.pr_size_distribution",
+        "page_equal": True,
+        "n": result["n"],
+        "eligible": result["eligible"],
+        "coverage": result["coverage"],
+        "edges": result["edges"],
+        "counts": result["counts"],
+        "under": result["under"],
+        "over": result["over"],
+        "max": result["max"],
+        "available": result["available"],
+    }
+    if not result["available"]:
+        block["reason"] = result["reason"]
+    return block
+
+
+def _execute_metrics(doc: Document, court, data, deadline, *,
+                     sizes: dict[str, dict] | None = None,
+                     reference: dict | None = None) -> tuple[list, list, list]:
     blocks: list[dict] = []
     gaps: list[dict] = []
     caveats: list[str] = []
@@ -1684,6 +2227,79 @@ def _execute_metrics(doc: Document, court, data, deadline) -> tuple[list, list, 
     for metric in doc.metrics:
         _check_deadline(deadline, f"metric:{metric.name}")
         record = registry.METRICS[metric.name]
+        statistic = _stat_name(metric)
+        if statistic is not None:
+            _check_deadline(deadline, f"stat:{metric.name}")
+            if statistic == "histogram":
+                bins = metric.aggs[0].partition(":")[2] or record["histograms"][0]
+                block = _histogram_block(doc, metric, record, bins, court, data,
+                                         sizes)
+                if not block["available"]:
+                    gaps.append({"metric": metric.name, "why": block["reason"]})
+                blocks.append(block)
+                _check_deadline(deadline, f"histogram:{metric.name}")
+                continue
+            pair_id = (
+                metric.aggs[0].partition(":")[2] or record["pairs"][0]
+            )
+            definition = registry.CORR_PAIRS[pair_id]
+            result = query_facts.emit_pair(
+                pair_id, court, data, (doc.window.start, doc.window.end),
+                metric.window_kind, sizes=sizes,
+            )
+            if not result.available:
+                gaps.append({"metric": metric.name, "why": result.reason})
+                blocks.append({
+                    "metric": metric.name,
+                    "shape": doc.shape,
+                    "pair": pair_id,
+                    "available": False,
+                    "reason": result.reason,
+                })
+                continue
+            if ctx is None:
+                ctx = query_facts.context(court, data)
+            wanted = _used_dimensions(metric, doc)
+            for collection in (result.samples, result.eligible):
+                if "epic" in wanted:
+                    query_facts.enrich_epic(collection, record["sample"], ctx)
+                if "sprint" in wanted:
+                    query_facts.enrich_sprint(collection, record["sample"], ctx)
+                if wanted & registry.ABSENCE_DIMENSIONS:
+                    query_facts.attach_absence(
+                        collection, record["sample"], ctx,
+                    )
+            samples = _filtered_samples(result.samples, metric)
+            eligible = _filtered_samples(result.eligible, metric)
+            actual_basis = _actual_basis(record, court)
+            if record["basis"] == "business" and actual_basis == "wall":
+                caveat = (
+                    f"{metric.name}: no business-hours calendar; values are "
+                    "wall-clock hours"
+                )
+                if caveat not in caveats:
+                    caveats.append(caveat)
+            block = _corr_block(
+                doc, metric, record, definition, samples, eligible, court,
+                actual_basis, doc.window, result.excluded,
+            )
+            if definition["coverage"]:
+                coverage = block.get("coverage")
+                if coverage is not None and coverage < 1:
+                    caveats.append(
+                        f"{pair_id}: changed lines were captured for "
+                        f"{block.get('n')} of {len(eligible)} eligible PRs "
+                        f"(coverage {coverage}); r is over the sized subset, "
+                        "not the whole population"
+                    )
+                if block.get("n") == 0:
+                    gaps.append({
+                        "metric": metric.name,
+                        "why": "no eligible PR carries a captured diff size",
+                    })
+            blocks.append(block)
+            _check_deadline(deadline, f"corr:{metric.name}")
+            continue
         result = query_facts.emit(
             metric.name, court, data, (doc.window.start, doc.window.end),
             metric.window_kind, clip=doc.clip,
@@ -1719,7 +2335,8 @@ def _execute_metrics(doc: Document, court, data, deadline) -> tuple[list, list, 
         if doc.shape == "aggregate":
             block = _aggregate_block(doc, metric, record, samples, court,
                                      actual_basis, doc.window,
-                                     straddling=straddling, explode=doc.exploded)
+                                     straddling=straddling, explode=doc.exploded,
+                                     reference=reference)
         else:
             block = _series_block(doc, metric, record, samples, court, data,
                                   actual_basis, straddling=straddling,
@@ -2011,9 +2628,27 @@ def _epic_state(samples: list) -> str:
 def _aggregate_block(doc: Document, metric: MetricRequest, record: dict,
                      samples: list, court, basis: str, window: Window,
                      *, straddling: int | None = None,
-                     explode: list | tuple = ()) -> dict:
+                     explode: list | tuple = (),
+                     reference: dict | None = None) -> dict:
     block = _base_block(metric, record, doc, basis, explode=explode,
                         window=window)
+    reference_value = reference["value"] if reference is not None else None
+    if "share_over" in metric.aggs:
+        if reference is None:  # pragma: no cover - validation rejects first
+            raise ValueError("share_over without a reference")
+        block.update({
+            "reference_value": reference["value"],
+            "reference_n": reference["n"],
+            "reference_metric": reference["metric"],
+            "reference_quantile": reference["quantile_name"],
+            "reference_population": reference["population"],
+            "threshold_population": reference["threshold_population"],
+            "counted_population": (
+                f"{metric.name} {metric.cohort} in {doc.window.label}"
+                + (", filtered" if metric.filters else "")
+            ),
+            "threshold_circular": bool(reference.get("circular")),
+        })
     if straddling is not None:
         block["straddling_n"] = straddling
     min_n = block["min_n"]
@@ -2033,6 +2668,7 @@ def _aggregate_block(doc: Document, metric: MetricRequest, record: dict,
     for key, group in groups.items():
         values, suppressed, _has_numbers = _aggregate(
             group, metric.aggs, min_n, metric.window_kind,
+            reference_value=reference_value,
         )
         row: dict = {}
         for dim, value in zip(doc.group_by, key):
@@ -2215,6 +2851,38 @@ def _check_deadline(deadline: float | None, stage: str) -> None:
 # --------------------------------------------------------------------------- #
 # canonical form, byte accounting and the aggregate trim
 # --------------------------------------------------------------------------- #
+def needs_pr_sizes(document: dict) -> bool:
+    """True when the document reads ``load_pr_sizes`` (S9 size statistics).
+
+    The app uses this to load the optional diff-size map lazily: a plain
+    aggregate never pays for it, and a size query cannot silently see an empty
+    map. Defensive because it runs before validation, on a model-shaped body.
+    """
+    metrics = document.get("metrics") if isinstance(document, dict) else None
+    if not isinstance(metrics, list):
+        return False
+    for item in metrics:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        aggs = item.get("aggs")
+        if not isinstance(aggs, list):
+            continue
+        record = registry.METRICS.get(name) if isinstance(name, str) else None
+        for agg in aggs:
+            if not isinstance(agg, str):
+                continue
+            base, _sep, argument = agg.partition(":")
+            if base == "histogram":
+                return True
+            if base in {"corr", "slope"} and record is not None:
+                chosen = argument or (record["pairs"][0]
+                                      if record["pairs"] else None)
+                if chosen == "size_wait":
+                    return True
+    return False
+
+
 def canonical(document: dict) -> str:
     """A stable serialisation for the result cache key (§9.6)."""
     return json.dumps(document, sort_keys=True, separators=(",", ":"), default=str)
@@ -2264,6 +2932,12 @@ def trim_to_budget(envelope: dict, max_bytes: int = WIRE_BYTES) -> dict:
         envelope["truncated"] = True
         if not block["rows"]:
             block["rows"] = []
+            # a corr block mirrors its single-row answer at block level; once
+            # the row is gone the mirror would outlive its population
+            for name in ("n", "r", "coverage", "slope_h_per_round",
+                         "slope_h_per_100_lines"):
+                if name in block:
+                    block[name] = None
     if json_bytes(envelope) > max_bytes:
         raise QueryError("budget", "the envelope cannot fit the wire budget")
     return envelope

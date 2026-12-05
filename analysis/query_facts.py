@@ -583,6 +583,224 @@ def emit_rounds(court, data, window, window_kind="created") -> EmitResult:
 
 
 # --------------------------------------------------------------------------- #
+# S9 — the pinned pairs and the page's PR-size histogram (§7.9)
+# --------------------------------------------------------------------------- #
+#: The internal dimension key a pair sample carries its y value under. Never a
+#: declared dimension, never returned: the corr block reads it and drops it.
+PAIR_Y = "_pair_y"
+
+
+@dataclass(slots=True)
+class PairResult:
+    """One pinned pair's samples (both variables) and its eligible set."""
+
+    pair: str
+    samples: list[Sample] = field(default_factory=list)
+    #: the population the pair could be measured on, before the x variable had
+    #: to be present — ``coverage`` is ``len(samples) / len(eligible)``
+    eligible: list[Sample] = field(default_factory=list)
+    available: bool = True
+    reason: str | None = None
+    #: the page's own exclusion counts, for the pairs that report them
+    excluded: dict[str, int] = field(default_factory=dict)
+
+
+def _rounds_exclusions(states) -> dict[str, int]:
+    """The three exclusions ``rules.rework_loops`` counts, over a PR cohort."""
+    pre_first_review = 0
+    pure_rebase = 0
+    push_unapprovals = 0
+    for state in states:
+        first = ballcourt.first_review(state)
+        for event in state.events:
+            activity = event["activity"]
+            if activity not in ("pr_pushed", "pr_unapproved"):
+                continue
+            if first is None or event["_ts"] < first["_ts"]:
+                pre_first_review += 1
+                continue
+            attrs = event.get("attributes") or {}
+            if activity == "pr_pushed":
+                if (
+                    attrs.get("push_class") == "pure_rebase"
+                    and not attrs.get("approvals_lost")
+                ):
+                    pure_rebase += 1
+            elif attrs.get("cause") == "push":
+                push_unapprovals += 1
+    return {
+        "pre_first_review": pre_first_review,
+        "pure_rebase": pure_rebase,
+        "push_unapproval": push_unapprovals,
+    }
+
+
+def _emit_rounds_cycle(court, data, window, window_kind, sizes) -> PairResult:
+    if not court.prs:
+        return PairResult("rounds_cycle", available=False,
+                          reason="no PR objects in this store")
+    maps = _ticket_maps(court, data)
+    samples: list[Sample] = []
+    selected_states = []
+    for state in court.prs:
+        pr = state.pr
+        created = pr.get("created_ts")
+        if created is None:
+            continue
+        if window_kind == "created" and _in_window(created, window):
+            selected_states.append(state)
+        closed = pr.get("closed_ts")
+        # the page pairs only MERGED PRs: a declined PR is closed but was not
+        # delivered work, and its long idle cycle flips the correlation's sign
+        if closed is None or pr.get("state") != "merged":
+            continue
+        pushes, unapprovals = ballcourt.review_round_events(state)
+        # the page's own span helper: created → merged business hours for the
+        # PR (no person), the same value rules.rework_loops pairs with rounds
+        hours = round(court.business_hours(None, created, closed), 2)
+        sample = Sample(
+            sample_id=pr["object_id"],
+            value=float(len(pushes) + len(unapprovals)),
+            start=created,
+            end=closed,
+            sample_time=closed,
+            cohort="completed",
+            dims=_pr_dims(court, pr, maps, person=pr.get("actor")),
+        )
+        sample.dims[PAIR_Y] = hours
+        samples.append(sample)
+    result = PairResult(
+        "rounds_cycle",
+        samples=_select(samples, window, window_kind),
+        # every merged sample is measurable on both variables
+        eligible=_select(samples, window, window_kind),
+        # the page counts excluded events over its **created** cohort (all
+        # states), not only the merged samples r is measured on
+        excluded=(
+            _rounds_exclusions(selected_states) if window_kind == "created" else {}
+        ),
+    )
+    return result
+
+
+def _emit_size_wait(court, data, window, window_kind, sizes) -> PairResult:
+    if not court.prs:
+        return PairResult("size_wait", available=False,
+                          reason="no PR objects in this store")
+    maps = _ticket_maps(court, data)
+    samples: list[Sample] = []
+    eligible: list[Sample] = []
+    for state in court.prs:
+        pr = state.pr
+        created = pr.get("created_ts")
+        if created is None:
+            continue
+        first = ballcourt.first_review(state)
+        if first is None:
+            continue
+        hours = round(
+            court.business_hours(first["actor"], created, first["_ts"]), 2,
+        )
+        cohort = "completed" if pr.get("closed_ts") is not None else "open"
+        dims = _pr_dims(court, pr, maps, person=first["actor"], role="reviewer")
+        eligible.append(Sample(
+            sample_id=pr["object_id"],
+            value=None,
+            start=created,
+            end=first["_ts"],
+            sample_time=first["_ts"],
+            cohort=cohort,
+            dims=dict(dims),
+        ))
+        info = (sizes or {}).get(pr["object_id"]) or {}
+        lines = info.get("diff_size")
+        if lines is None:
+            continue  # partial capture: the x variable is missing, not zero
+        sample = Sample(
+            sample_id=pr["object_id"],
+            value=float(lines),
+            start=created,
+            end=first["_ts"],
+            sample_time=first["_ts"],
+            cohort=cohort,
+            dims=dict(dims),
+        )
+        sample.dims[PAIR_Y] = hours
+        samples.append(sample)
+    selected = _select(samples, window, window_kind)
+    selected_eligible = _select(eligible, window, window_kind)
+    if selected:
+        return PairResult("size_wait", samples=selected,
+                          eligible=selected_eligible)
+    reason = (
+        "no PR in the window has a human first review"
+        if not selected_eligible else
+        "no PR in the window captured a diff size "
+        "(load_pr_sizes found no lines_added/lines_removed or diff_size)"
+    )
+    return PairResult("size_wait", samples=[], eligible=selected_eligible,
+                      available=False, reason=reason)
+
+
+def emit_pair(pair_id: str, court, data, window, window_kind: str = "created",
+              sizes: dict[str, dict] | None = None) -> PairResult:
+    """Emit one registry-pinned pair: both variables, never an ad-hoc x/y."""
+    if pair_id == "rounds_cycle":
+        return _emit_rounds_cycle(court, data, window, window_kind, sizes)
+    if pair_id == "size_wait":
+        return _emit_size_wait(court, data, window, window_kind, sizes)
+    raise KeyError(pair_id)
+
+
+def pr_size_histogram(court, window, sizes: dict[str, dict] | None,
+                      bins: str) -> dict:
+    """The page's own PR-size histogram: same edges, same counts.
+
+    ``rules.pr_size_distribution`` is the equality source, so the server never
+    re-derives a bin edge and never accepts one from the model. ``eligible`` is
+    the page's PR cohort (created in the window, all states); ``coverage`` is
+    the sized subset over it.
+    """
+    if bins not in registry.HISTOGRAMS:
+        raise KeyError(bins)
+    if not court.prs:
+        return {"available": False, "reason": "no PR objects in this store",
+                "edges": [0, 1], "counts": [0], "n": 0, "eligible": 0,
+                "coverage": 0.0, "max": 0}
+    distribution = rules.pr_size_distribution(court, window, sizes or {})
+    key = "lines" if bins == "pr_size_lines" else "commits"
+    series = distribution[key]
+    eligible = int(distribution["n"])
+    available = True
+    reason = None
+    if key == "lines" and not series["available"]:
+        available = False
+        reason = (
+            "no PR captured a diff size on this store; the page's lines "
+            "histogram is unavailable (commits are still measured)"
+        )
+    values = list(series["values"])
+    edges = list(series["edges"])
+    n = len(values) if key == "commits" else int(series.get("n") or len(values))
+    coverage = round(n / eligible, 3) if eligible else 0.0
+    return {
+        "available": available,
+        "reason": reason,
+        # the page's final bar is closed at the top; a value outside the edges
+        # is impossible by construction and the counters stay 0 rather than
+        # silently folding into a bar
+        "under": sum(1 for value in values if value < edges[0]),
+        "over": sum(1 for value in values if value >= edges[-1]),
+        "edges": edges,
+        "counts": list(series["counts"]),
+        "n": n,
+        "eligible": eligible,
+        "coverage": coverage,
+        "max": int(series.get("max") or 0),
+    }
+
+
+# --------------------------------------------------------------------------- #
 # story_count — jira.cohort
 # --------------------------------------------------------------------------- #
 def emit_story_count(court, data, window, window_kind="created") -> EmitResult:

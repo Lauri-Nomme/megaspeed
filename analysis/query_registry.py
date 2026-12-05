@@ -21,9 +21,12 @@ types), **S8 absence** (boolean dimensions computed by the page's own
 functions) and **S7 joins** (``epic``/``sprint`` with a per-sample-kind
 multiplicity and an explicit ``primary``/``explode`` policy), plus
 ``clip: true`` for overlapped metrics. Phase 3 adds **S4 point** (``holder`` /
-``wip`` at an instant; ``at`` defaults to the snapshot) and phase 4 adds **S6
-compare** (``previous``/``window``/``annotation`` over aggregate metrics). S9
-stays ``not_implemented`` with its phase, never silently substituted.
+``wip`` at an instant; ``at`` defaults to the snapshot), phase 4 adds **S6
+compare** (``previous``/``window``/``annotation`` over aggregate metrics) and
+phase 6 adds **S9** — ``corr``/``slope`` only for the pinned pairs in
+:data:`CORR_PAIRS`, ``histogram`` only for the page's versioned PR-size bins in
+:data:`HISTOGRAMS`, and ``share_over`` with a top-level ``reference``. Series
+comparison stays out of scope.
 
 Row entities are listed in :data:`ENTITY_FIELDS`: each field is typed and
 unit-labelled and comes from the page function that renders it, so
@@ -35,18 +38,30 @@ from __future__ import annotations
 
 #: A grammar/definition change bumps this. The result cache keys on it, so a
 #: stale answer can never be served across a definition change (§9.6).
-CATALOG_VERSION = "2026-12-05.4"
+CATALOG_VERSION = "2026-12-05.5"
 
 #: The wire/document grammar version the server accepts. It is sent as ``v``
 #: in a query body and echoed as ``document_version`` in every response.
+#:
+#: v0.47.0 (S9) **keeps version 1**: the five shapes and every required key are
+#: unchanged. ``corr``/``slope``/``histogram``/``share_over`` are additional
+#: aggregate *names* and ``reference`` was already a reserved top-level key
+#: (§6.2), so a v1 document never becomes invalid and no plugin upgrade is
+#: forced. A new shape or a changed key would bump this.
 DOCUMENT_VERSION = 1
 
-#: The aggregates the executor understands (phase 0/1). Phase-4 additions
-#: (``corr``/``slope``/``histogram``/``share_over``) are deliberately absent.
+#: The aggregates the executor understands. The S9 statistics are aggregate
+#: names, not shapes, so adding them is additive (§5.6).
 AGGREGATES = (
     "count", "count_distinct", "mean", "sum", "min", "max", "last",
     "p50", "p75", "p85", "p90", "p95",
+    "corr", "slope", "histogram", "share_over",
 )
+#: Aggregates that may be qualified with a registry name (``corr:size_wait``,
+#: ``histogram:pr_size_lines``). They are only legal on a metric whose record
+#: declares the pinned pair / bin set, and never mix with ordinary aggregates
+#: in one entry: one entry, one block.
+STAT_AGGREGATES = ("corr", "slope", "histogram")
 QUANTILES = {
     "p50": 0.50, "p75": 0.75, "p85": 0.85, "p90": 0.90, "p95": 0.95,
 }
@@ -544,12 +559,152 @@ def entity_projection(name: str) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# S9 — pinned correlation pairs and versioned histograms (§7.9)
+# --------------------------------------------------------------------------- #
+#: The only correlations the service will compute. A pair is **pinned**: the
+#: two variables, the population, the exclusions and the slope unit are registry
+#: definitions, never model-provided x/y. ``metric`` is the record that declares
+#: the pair (and therefore the anchor a query asks ``corr`` on); ``slope_key`` is
+#: the wire name of the slope; ``slope_scale`` multiplies the raw marginal
+#: hours-per-x by a readable unit; ``coverage`` says the pair reports the
+#: fraction of the eligible population that carries the x variable.
+CORR_PAIRS: dict[str, dict] = {
+    "rounds_cycle": {
+        "id": "rounds_cycle",
+        "metric": "rounds",
+        "label": "Review rounds vs cycle time",
+        "x": {"name": "rounds", "metric": "rounds", "label": "review rounds",
+              "unit": "rounds"},
+        "y": {"name": "cycle", "metric": "cycle", "label": "cycle",
+              "unit": "h"},
+        "slope_key": "slope_h_per_round",
+        "slope_scale": 1,
+        "slope_unit": "h/round",
+        "coverage": False,
+        "page": "rules.rework_loops (rounds_cycle_correlation / _slope)",
+        "definition": (
+            "Pearson r between a PR's review rounds (pushes after the first "
+            "human review plus unapprovals not caused by a push) and its "
+            "created → merged business hours; slope = marginal hours per "
+            "extra round."
+        ),
+        "population": (
+            "merged PRs created in the window with a measured created → "
+            "merged cycle"
+        ),
+        "exclusions": [
+            "pre-first-review pushes",
+            "a pure rebase that lost no approval",
+            "push-induced unapprovals",
+            "open cycles and declined PRs",
+        ],
+    },
+    "size_wait": {
+        "id": "size_wait",
+        "metric": "first_review",
+        "label": "PR size vs first-review wait",
+        "x": {"name": "lines", "metric": None, "label": "changed lines",
+              "unit": "lines"},
+        "y": {"name": "first_review", "metric": "first_review",
+              "label": "first human review wait", "unit": "h"},
+        "slope_key": "slope_h_per_100_lines",
+        "slope_scale": 100,
+        "slope_unit": "h/100 lines",
+        "coverage": True,
+        "page": "rules.pr_size rows + rules.time_to_first_review rows",
+        "definition": (
+            "Pearson r between a PR's captured changed lines (lines_added + "
+            "lines_removed, or diff_size) and its created → first human "
+            "review business hours; slope = marginal hours per 100 extra "
+            "lines."
+        ),
+        "population": (
+            "closed PRs created in the window with a first human review (the "
+            "wait is observed at that review; a declined PR's wait is just as "
+            "real); coverage = the subset with a captured diff size ÷ that "
+            "eligible set"
+        ),
+        "exclusions": [
+            "PRs without a captured diff size (coverage is reported)",
+            "PRs with no human first review (bots and CI are not reviews)",
+            "open PRs, whose wait is not yet complete",
+        ],
+    },
+}
+
+#: The page's versioned histogram bins (§7.9). Only these may be drawn; the
+#: model never supplies edges. Both come from ``rules.pr_size_distribution``
+#: verbatim, including the tenant's size cap on an edge, so the server's bars
+#: are the page's bars.
+HISTOGRAMS: dict[str, dict] = {
+    "pr_size_lines": {
+        "id": "pr_size_lines",
+        "label": "Changed lines per PR",
+        "unit": "lines",
+        "source": "rules.pr_size_distribution(...)['lines']",
+        "value": "diff_size",
+        "population": (
+            "PRs created in the window, all states; changed lines wherever "
+            "the store captured them (coverage names the sized subset)"
+        ),
+        "definition": (
+            "rules.pr_size_distribution's own edges (nice widths, the "
+            "tenant's line cap forced onto an edge) and per-bar counts; the "
+            "final bar is closed at the top"
+        ),
+    },
+    "pr_size_commits": {
+        "id": "pr_size_commits",
+        "label": "Commits per PR",
+        "unit": "commits",
+        "source": "rules.pr_size_distribution(...)['commits']",
+        "value": "commits",
+        "population": "PRs created in the window, all states",
+        "definition": (
+            "rules.pr_size_distribution's commit-count edges and counts; the "
+            "commit count is always measured, so there is no coverage caveat"
+        ),
+    },
+}
+
+#: The only populations a ``reference`` may be drawn from (§7.9): the whole
+#: store history, the same-length window immediately before the query window
+#: (default), or the query window itself (legal but circular).
+REFERENCE_POPULATIONS = ("all", "previous", "window")
+
+
+def pair(name: str) -> dict | None:
+    return CORR_PAIRS.get(name)
+
+
+def pairs_for(metric_name: str) -> list[str]:
+    return list(METRICS[metric_name]["pairs"])
+
+
+def histograms_for(metric_name: str) -> list[str]:
+    return list(METRICS[metric_name]["histograms"])
+
+
+def quantile_name(value) -> str | None:
+    """The declared percentile name for a numeric quantile (0.85 → ``p85``)."""
+    try:
+        target = float(value)
+    except (TypeError, ValueError):
+        return None
+    for name, q in QUANTILES.items():
+        if abs(q - target) < 1e-9:
+            return name
+    return None
+
+
+# --------------------------------------------------------------------------- #
 # metric records (§5.1, §5.2)
 # --------------------------------------------------------------------------- #
 def _metric(name, *, label, description, unit, basis, sample, sample_id,
             window_kinds, cohorts, censored_cohorts=(), default_cohort,
             default_window_kind=None, default_filters=None, min_n, dims, aggs,
-            default_aggs, computes, n_basis="samples"):
+            default_aggs, computes, n_basis="samples",
+            pairs=(), histograms=()):
     return {
         "name": name,
         "label": label,
@@ -570,10 +725,18 @@ def _metric(name, *, label, description, unit, basis, sample, sample_id,
         "default_aggs": list(default_aggs),
         "n_basis": n_basis,
         "computes": computes,
+        # S9: pinned pair ids and versioned histogram bins this metric anchors.
+        "pairs": list(pairs),
+        "histograms": list(histograms),
     }
 
 
-_REVIEW_AGGS = ["count", "count_distinct", "mean", "p50", "p75", "p85", "p90", "max"]
+#: ``share_over`` is legal only beside a top-level ``reference`` (§7.9); it
+#: counts the filtered samples at or above the reference threshold.
+_REVIEW_AGGS = [
+    "count", "count_distinct", "mean", "p50", "p75", "p85", "p90", "max",
+    "share_over",
+]
 
 METRICS: dict[str, dict] = {
     "review_wait": _metric(
@@ -631,7 +794,8 @@ METRICS: dict[str, dict] = {
         default_cohort="gauge_day",
         min_n=5,
         dims=["person", "person_kind"],
-        aggs=["count", "count_distinct", "mean", "p50", "p75", "p85", "last"],
+        aggs=["count", "count_distinct", "mean", "p50", "p75", "p85", "last",
+              "share_over"],
         default_aggs=["count", "mean", "p50", "p85"],
         computes="ballcourt.queue_series (mean WIP)",
     ),
@@ -652,7 +816,8 @@ METRICS: dict[str, dict] = {
         min_n=5,
         dims=["person", "person_kind", "role", "repo", "pr", "ticket",
               "epic", "sprint", "unobserved", "never_reviewed", "merged_open"],
-        aggs=["count", "count_distinct", "mean", "p50", "p75", "p85", "p90", "max", "last"],
+        aggs=["count", "count_distinct", "mean", "p50", "p75", "p85", "p90",
+              "max", "last", "share_over"],
         default_aggs=["count", "mean", "p50", "p85"],
         computes="aging.in_flight",
     ),
@@ -672,7 +837,8 @@ METRICS: dict[str, dict] = {
         min_n=5,
         dims=["person", "person_kind", "repo", "pr", "ticket", "state",
               "epic", "sprint", "unobserved", "never_reviewed", "merged_open"],
-        aggs=["count", "count_distinct", "mean", "p50", "p75", "p85", "p90", "max"],
+        aggs=["count", "count_distinct", "mean", "p50", "p75", "p85", "p90",
+              "max", "share_over"],
         default_aggs=["count", "mean", "p50", "p85"],
         computes="rules.cycle_time",
     ),
@@ -696,7 +862,8 @@ METRICS: dict[str, dict] = {
         dims=["person", "person_kind", "ticket", "segment", "state", "epic", "sprint",
               "has_pr", "has_target", "has_links", "merged_open",
               "boundary_missing", "unobserved", "abandoned"],
-        aggs=["count", "count_distinct", "mean", "p50", "p75", "p85", "p90", "max"],
+        aggs=["count", "count_distinct", "mean", "p50", "p75", "p85", "p90",
+              "max", "share_over"],
         default_aggs=["count", "mean", "p50", "p85"],
         computes="jira.segment_hours / jira.segment_cohort",
     ),
@@ -737,9 +904,12 @@ METRICS: dict[str, dict] = {
         min_n=5,
         dims=["person", "person_kind", "repo", "pr", "ticket", "state",
               "epic", "never_reviewed", "merged_open"],
-        aggs=["count", "count_distinct", "mean", "p50", "p75", "p85", "p90", "max"],
+        aggs=["count", "count_distinct", "mean", "p50", "p75", "p85", "p90",
+              "max", "share_over", "corr", "slope", "histogram"],
         default_aggs=["count", "mean", "p50", "p85"],
         computes="rules.time_to_first_review",
+        pairs=["size_wait"],
+        histograms=["pr_size_lines", "pr_size_commits"],
     ),
     "rounds": _metric(
         "rounds",
@@ -759,9 +929,11 @@ METRICS: dict[str, dict] = {
         min_n=5,
         dims=["person", "person_kind", "repo", "pr", "ticket", "state",
               "epic", "never_reviewed", "merged_open"],
-        aggs=["count", "count_distinct", "mean", "sum", "p50", "p75", "p85", "p90", "max"],
+        aggs=["count", "count_distinct", "mean", "sum", "p50", "p75", "p85",
+              "p90", "max", "share_over", "corr", "slope"],
         default_aggs=["count", "mean", "p50", "p85"],
         computes="rules.rework_loops",
+        pairs=["rounds_cycle"],
     ),
     "story_count": _metric(
         "story_count",
@@ -826,6 +998,39 @@ def validate_registry() -> None:
             raise ValueError(f"{name}: negative min_n")
         if not record["sample_id"]:
             raise ValueError(f"{name}: sample_id is required for count_distinct")
+        # S9: a statistic aggregate is only declared beside the registry name
+        # that defines it; a pair anchors exactly one metric record.
+        for pair_id in record["pairs"]:
+            if pair_id not in CORR_PAIRS:
+                raise ValueError(f"{name}: unknown correlation pair {pair_id!r}")
+            if CORR_PAIRS[pair_id]["metric"] != name:
+                raise ValueError(
+                    f"{name}: pair {pair_id!r} is anchored on "
+                    f"{CORR_PAIRS[pair_id]['metric']!r}"
+                )
+        for bins in record["histograms"]:
+            if bins not in HISTOGRAMS:
+                raise ValueError(f"{name}: unknown histogram {bins!r}")
+        special = set(record["aggs"]) & set(STAT_AGGREGATES)
+        if ("corr" in special or "slope" in special) and not record["pairs"]:
+            raise ValueError(f"{name}: corr/slope without a pinned pair")
+        if "histogram" in special and not record["histograms"]:
+            raise ValueError(f"{name}: histogram without a versioned bin set")
+        if "share_over" in record["aggs"] and not (
+            set(QUANTILES) & set(record["aggs"])
+        ):
+            raise ValueError(f"{name}: share_over without a declared percentile")
+    for pair_id, definition in CORR_PAIRS.items():
+        if definition["id"] != pair_id:
+            raise ValueError(f"pair {pair_id}: id mismatch")
+        if definition["metric"] not in METRICS:
+            raise ValueError(f"pair {pair_id}: unknown anchor metric")
+        if definition["metric"] not in METRICS or pair_id not in METRICS[
+            definition["metric"]
+        ]["pairs"]:
+            raise ValueError(f"pair {pair_id}: anchor record does not declare it")
+        if definition["slope_scale"] not in (1, 100):
+            raise ValueError(f"pair {pair_id}: unsupported slope scale")
     for dim, meta in DIMENSIONS.items():
         for kind in meta["multiplicity"]:
             if kind not in SAMPLE_FAMILY:
@@ -907,6 +1112,27 @@ def metric_projection(record: dict, *, full: bool = False) -> dict:
         "aggs": list(record["aggs"]),
         "n_basis": record["n_basis"],
     }
+    if record["pairs"]:
+        out["pairs"] = [
+            {
+                "id": pair_id,
+                "label": CORR_PAIRS[pair_id]["label"],
+                "x": CORR_PAIRS[pair_id]["x"]["label"],
+                "y": CORR_PAIRS[pair_id]["y"]["label"],
+                "slope_key": CORR_PAIRS[pair_id]["slope_key"],
+                "coverage": CORR_PAIRS[pair_id]["coverage"],
+            }
+            for pair_id in record["pairs"]
+        ]
+    if record["histograms"]:
+        out["histograms"] = [
+            {
+                "id": bins,
+                "label": HISTOGRAMS[bins]["label"],
+                "unit": HISTOGRAMS[bins]["unit"],
+            }
+            for bins in record["histograms"]
+        ]
     if full:
         dims = []
         for dim_name in record["dims"]:
@@ -966,6 +1192,24 @@ def dimension_projection(dim: dict) -> dict:
 
 def _examples(name: str) -> list[dict]:
     """Two mechanical examples: the percentile question and a grouped slice."""
+    if name == "rounds":
+        return [
+            {"shape": "aggregate",
+             "metrics": [{"name": "rounds", "aggs": ["corr"]}],
+             "window": {"days": 90}},
+            {"shape": "aggregate",
+             "metrics": [{"name": "rounds", "aggs": ["count", "mean", "p85"]}],
+             "window": {"days": 28}, "group_by": [{"dim": "repo"}]},
+        ]
+    if name == "first_review":
+        return [
+            {"shape": "aggregate",
+             "metrics": [{"name": "first_review", "aggs": ["corr"]}],
+             "window": {"days": 90}},
+            {"shape": "aggregate",
+             "metrics": [{"name": "first_review", "aggs": ["histogram"]}],
+             "window": {"days": 90}},
+        ]
     if name == "wip":
         return [
             {"shape": "aggregate",
@@ -1058,9 +1302,39 @@ def shapes_projection() -> dict:
              "example": {"filters": {"has_pr": {"eq": False}}}},
             {"name": "cohorts", "status": "available",
              "example": {"metrics": [{"name": "cycle", "cohort": "open"}]}},
-            {"name": "S9", "status": "not_implemented", "phase": 6,
-             "example": {"reference": {"metric": "review_wait", "quantile": 0.85}}},
+            {"name": "S9", "status": "available",
+             "pairs": [
+                 {
+                     "id": definition["id"],
+                     "metric": definition["metric"],
+                     "x": definition["x"],
+                     "y": definition["y"],
+                     "slope_key": definition["slope_key"],
+                     "coverage": definition["coverage"],
+                     "definition": definition["definition"],
+                     "exclusions": definition["exclusions"],
+                 }
+                 for definition in CORR_PAIRS.values()
+             ],
+             "histogram_bins": [
+                 {
+                     "id": bins["id"],
+                     "label": bins["label"],
+                     "unit": bins["unit"],
+                     "value": bins["value"],
+                     "population": bins["population"],
+                 }
+                 for bins in HISTOGRAMS.values()
+             ],
+             "reference_populations": list(REFERENCE_POPULATIONS),
+             "note": (
+                 "corr/slope run only on a metric that declares the pair; "
+                 "histogram only on the page's PR-size bins (first_review "
+                 "anchors them); share_over needs a top-level reference. "
+                 "Series comparison stays out of scope."
+             )},
         ],
+        "aggregates": [name for name in AGGREGATES],
     }
 
 
