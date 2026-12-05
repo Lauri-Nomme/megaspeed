@@ -200,7 +200,10 @@ class ClipTests(JoinCase):
         }
         whole = self.post(document).json()["blocks"][0]
         self.assertFalse(whole["clip"])
-        self.assertTrue(whole["page_equal"])
+        # a pr filter is a slice of the page's population, so page_equal is
+        # false even unclipped (M1); clip is a second reason
+        self.assertFalse(whole["page_equal"])
+        self.assertIn("filtered", whole["page_equal_note"])
         self.assertEqual(whole["rows"][0]["mean"], round(sample["hours"], 2))
         clipped = self.post({**document, "clip": True}).json()["blocks"][0]
         self.assertTrue(clipped["clip"])

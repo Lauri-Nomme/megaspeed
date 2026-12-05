@@ -64,6 +64,17 @@ NUMERIC_AGGREGATES = {
     "slope_h_per_round", "slope_h_per_100_lines", "coverage",
 }
 EXACT_AGGREGATES = {"n", "count_distinct", "last"}
+#: Aggregates that are a **page number** for one metric. Absent means every
+#: plain aggregate in the record has a page counterpart. ``wip``'s gauge has
+#: only the per-person mean on the page (``mean_wip``): its percentiles are a
+#: slice the page never renders.
+PAGE_EQUAL_AGGS = {"wip": frozenset({"mean"})}
+#: Aggregates that are an **estimate from the sample**; only these are hidden
+#: by ``min_n``. ``n``/``count``, ``count_distinct``, ``last`` and
+#: ``share_over``'s exact counters are always returned (a zero included).
+SUPPRESSIBLE_AGGS = frozenset({"mean", "sum", "min", "max"}) | frozenset(
+    registry.QUANTILES
+)
 
 
 class QueryError(Exception):
@@ -1308,11 +1319,12 @@ def _aggregate(samples: list, aggs: list[str], min_n: int,
     n = len(samples)
     values = [sample.value for sample in samples if sample.value is not None]
     out: dict = {"n": n}
-    suppressed: bool = False
-    if n and n < min_n:
-        suppressed = True
-    elif n == 0:
-        suppressed = bool(min_n)
+    # ``min_n`` protects an estimate from a tiny sample. An exact aggregate
+    # (a count, a distinct count, the last value, the share's own counters) is
+    # not an estimate: hiding it would make "who did 0 reviews" unanswerable
+    # and drop a real group, so only the estimated aggregates are suppressed.
+    estimated = any(agg in SUPPRESSIBLE_AGGS for agg in aggs)
+    suppressed: bool = bool(estimated and min_n and n < min_n)
     for agg in aggs:
         if agg == "count":
             continue
@@ -1857,6 +1869,13 @@ def _check_maturity(index: int, metric: MetricRequest, record: dict, result,
     """
     if metric.cohort != "completed":
         return
+    # A completion-bias guard is about **durations**: a recent window may not
+    # have had time to observe a full cycle. A count metric (story_count, wip,
+    # throughput, rounds) is not priced in hours; its own window kind already
+    # selects a complete population, so comparing it on p85 hours would be a
+    # category error (M8).
+    if record["unit"] != "h":
+        return
     if "closed_in" in record["window_kinds"] and metric.window_kind != "created":
         return
     values = [
@@ -2041,6 +2060,16 @@ def _corr_block(doc: Document, metric: MetricRequest, record: dict,
                 basis: str, window: Window, excluded: dict) -> dict:
     """One pinned pair's r / slope / n (and coverage), grouped or whole."""
     block = _stat_block_base(doc, metric, record, basis, window)
+    page_equal, page_note = _page_equal(
+        metric, record, doc, explode=doc.exploded,
+    )
+    if definition["id"] == "size_wait":
+        page_equal = False
+        page_note = (
+            "size_wait is a registry-defined pair; the page's own size "
+            "correlation is size vs cycle (rules.pr_size), not size vs the "
+            "first-review wait, so there is no page-equal counterpart"
+        )
     block.update({
         "pair": definition["id"],
         # the pair's units, not a second copy of the pair catalogue: describe
@@ -2053,21 +2082,14 @@ def _corr_block(doc: Document, metric: MetricRequest, record: dict,
         "cohort": metric.cohort,
         "min_n": _effective_min_n(metric, record, doc),
         "n_basis": record["n_basis"],
-        "page_equal": (
-            metric.window_kind == "created"
-            and not doc.group_by
-            and set(metric.filters) <= set(record["default_filters"])
-        ),
+        "page_equal": page_equal,
         "coverage_reported": bool(definition["coverage"]),
         "fanout": list(doc.fanout),
     })
     if excluded:
         block["excluded"] = dict(excluded)
-    if not block["page_equal"]:
-        block["page_equal_note"] = (
-            "the page's r is the created-window, ungrouped, unfiltered cohort; "
-            "this block is a slice of it"
-        )
+    if page_note:
+        block["page_equal_note"] = page_note
 
     min_n = block["min_n"]
     slope_key = definition["slope_key"]
@@ -2567,13 +2589,77 @@ def _actual_basis(record: dict, court) -> str:
     return record["basis"]
 
 
+def _normalized_filters(values: dict) -> dict:
+    return {
+        dim: (dict(spec) if isinstance(spec, dict) else {"eq": spec})
+        for dim, spec in (values or {}).items()
+    }
+
+
+def _page_equal(metric: MetricRequest, record: dict, doc: Document,
+                *, explode: list | tuple = ()) -> tuple[bool, str | None]:
+    """Is this block literally the page's number, or a slice of it? (M1)
+
+    One definition for every block. True only when the metric has a page
+    counterpart **and** the block keeps the page's population: the default
+    cohort, the default window kind, the default filters (never a user slice),
+    no grouping, no explosion, no clipping, and only aggregates the page
+    renders. A censored cohort is not a page number. ``size_wait`` is handled
+    by the correlation block itself (the page's size correlation is vs cycle).
+    """
+    if doc.clip:
+        return False, (
+            "clipped to the window: only the hours inside it are priced, "
+            "the page prices whole episodes"
+        )
+    if explode:
+        return False, (
+            "exploded join: multi-valued samples are repeated, count_distinct "
+            "is the only exact aggregate"
+        )
+    if doc.group_by:
+        return False, (
+            "grouped slice: the page's number is the whole population, not "
+            f"the {', '.join(doc.group_by)} groups"
+        )
+    if metric.cohort != record["default_cohort"]:
+        return False, (
+            f"cohort {metric.cohort!r} is not the page's default "
+            f"{record['default_cohort']!r} population"
+        )
+    if metric.censored:
+        return False, "censored cohort: the page's number is not a censored sample"
+    if metric.window_kind != record["default_window_kind"]:
+        return False, (
+            f"window kind {metric.window_kind!r} selects a different "
+            f"population from the page's created cohort "
+            f"({record['default_window_kind']!r})"
+        )
+    if metric.filters != _normalized_filters(record["default_filters"]):
+        return False, (
+            "filtered slice: the page's number is the unfiltered cohort"
+        )
+    allowed = PAGE_EQUAL_AGGS.get(metric.name)
+    if allowed is not None:
+        extra = [
+            agg for agg in metric.aggs
+            if agg not in ("corr", "slope", "histogram") and agg not in allowed
+        ]
+        if extra:
+            return False, (
+                f"{metric.name} {', '.join(extra)} has no page equivalent: "
+                "the page renders the gauge mean only"
+            )
+    return True, None
+
+
 def _base_block(metric: MetricRequest, record: dict, doc: Document, basis: str,
                 *, explode: list | tuple = (),
                 window: Window | None = None) -> dict:
     shown = window or doc.window
     clipped = bool(doc.clip)
     exploded = bool(explode)
-    page_equal = not (clipped or exploded)
+    page_equal, page_note = _page_equal(metric, record, doc, explode=explode)
     block = {
         "metric": metric.name,
         "shape": doc.shape,
@@ -2590,16 +2676,8 @@ def _base_block(metric: MetricRequest, record: dict, doc: Document, basis: str,
         "min_n": _effective_min_n(metric, record, doc),
         "n_basis": "joined_rows" if exploded else record["n_basis"],
     }
-    if clipped:
-        block["page_equal_note"] = (
-            "clipped to the window: only the hours inside it are priced, "
-            "the page prices whole episodes"
-        )
-    elif exploded:
-        block["page_equal_note"] = (
-            "exploded join: multi-valued samples are repeated, count_distinct "
-            "is the only exact aggregate"
-        )
+    if page_note:
+        block["page_equal_note"] = page_note
     return block
 
 
@@ -2894,12 +2972,34 @@ def json_bytes(payload: dict) -> int:
     ).encode("utf-8"))
 
 
+def _is_statistic_block(block: dict) -> bool:
+    if block.get("pair") or block.get("histogram"):
+        return True
+    columns = block.get("columns") or ()
+    return "share" in columns or "over" in columns
+
+
+def _budget_hint(envelope: dict) -> str:
+    """Name what actually has to give (M9), not just 'fewer metrics'."""
+    blocks = envelope.get("blocks") or []
+    statistics = sum(1 for block in blocks if _is_statistic_block(block))
+    if statistics:
+        return (
+            f"this answer asks for {statistics} statistics; two S9 statistics "
+            f"fit the {WIRE_BYTES:,}-byte wire budget — send corr+histogram and "
+            "share_over as two queries (a block is never silently dropped)"
+        )
+    return "ask for fewer metrics or a narrower window"
+
+
 def trim_to_budget(envelope: dict, max_bytes: int = WIRE_BYTES) -> dict:
     """Enforce the wire cap by dropping **tail rows**, never a kept number.
 
     A series is returned whole or refused (§7.3); it is never trimmed. An
     aggregate drops its last row (of the block with most rows first) and
-    updates ``rows_returned``/``truncated`` until it fits.
+    updates ``rows_returned``/``truncated`` until it fits. An S9 statistic
+    block is never trimmed: its single row *is* the answer, so an over-budget
+    multi-statistic envelope is refused with a hint that says how many fit.
     """
     if envelope.get("shape") == "series":
         if json_bytes(envelope) > max_bytes:
@@ -2918,12 +3018,16 @@ def trim_to_budget(envelope: dict, max_bytes: int = WIRE_BYTES) -> dict:
         candidates = [
             block for block in envelope.get("blocks", [])
             if block.get("rows")
+            and not (
+                (block.get("pair") or block.get("histogram"))
+                and len(block["rows"]) <= 1
+            )
         ]
         if not candidates:
             raise QueryError(
                 "budget",
                 "the envelope cannot fit the wire budget",
-                hint="ask for fewer metrics or a narrower window",
+                hint=_budget_hint(envelope),
             )
         block = max(candidates, key=lambda b: len(b.get("rows") or []))
         block["rows"].pop()
@@ -2932,14 +3036,11 @@ def trim_to_budget(envelope: dict, max_bytes: int = WIRE_BYTES) -> dict:
         envelope["truncated"] = True
         if not block["rows"]:
             block["rows"] = []
-            # a corr block mirrors its single-row answer at block level; once
-            # the row is gone the mirror would outlive its population
-            for name in ("n", "r", "coverage", "slope_h_per_round",
-                         "slope_h_per_100_lines"):
-                if name in block:
-                    block[name] = None
     if json_bytes(envelope) > max_bytes:
-        raise QueryError("budget", "the envelope cannot fit the wire budget")
+        raise QueryError(
+            "budget", "the envelope cannot fit the wire budget",
+            hint=_budget_hint(envelope),
+        )
     return envelope
 
 
