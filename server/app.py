@@ -39,6 +39,10 @@ one failure this whole feature exists to prevent.
                      people,reviews,worklog,hygiene}?days&tenant=
                                               the tool-facing digests (prd/95):
                                               one ≤ 4 KB envelope per question
+    GET  /api/query/catalog?section=&name=&tenant=
+                                        the prd/96 registry projection (describe)
+    POST /api/query?tenant=              one closed aggregate/series document
+                                        over the cached bundle (prd/96 phase 1)
     GET  /api/blocking?level=&days=&repo=&tenant=   wait-hours handover graph (prd/05)
     GET  /api/queues?level=&days=&repo=&tenant=     per-person WIP / throughput series
     GET  /api/delivery?days=&repo=&tenant=          triage list: blocked / oldest waiting
@@ -84,6 +88,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import collections
 import contextlib
 import hashlib
 import json
@@ -193,6 +198,7 @@ from ingest import store as pstore  # noqa: E402  (read helpers + schema guard o
 from ingest import taxonomy  # noqa: E402  (closed vocabularies, read-only)
 from server import digest as digest_view  # noqa: E402  (prd/95 tool digests)
 from server import query as query  # noqa: E402  (filters, paging, aggregation)
+from server import query_layer as query_layer  # noqa: E402  (prd/96 query protocol)
 from server import tenants as tenantreg  # noqa: E402  (tenant = data/<name>.duckdb)
 from server import version as build  # noqa: E402  (prd/32: tag + short SHA)
 from server.harness import BrowserBridge  # noqa: E402
@@ -3672,6 +3678,298 @@ async def _json_body(request: Request):
         return json.loads(raw or b"{}")
     except (json.JSONDecodeError, UnicodeDecodeError):
         return None
+
+
+# --------------------------------------------------------------------------- #
+# the flexible query layer (prd/96, phase 0/1)
+# --------------------------------------------------------------------------- #
+QUERY_BUDGET_SECONDS = max(0.1, float(os.environ.get("MEGASPEED_QUERY_BUDGET", "2.0")))
+QUERY_CACHE_SIZE = 64
+QUERY_BUNDLE_LRU = 2
+
+#: Two concurrent queries; excess is a retryable 429 (§9.6). A Python metric
+#: function cannot be cancelled, so the deadline is cooperative between stages.
+_query_semaphore = threading.BoundedSemaphore(2)
+_query_result_lock = threading.Lock()
+_query_result_cache: "OrderedDict[tuple, dict]" = collections.OrderedDict()
+_query_bundle_lock = threading.Lock()
+_query_bundle_cache: "OrderedDict[tuple, object]" = collections.OrderedDict()
+_query_bundle_flight: dict[tuple, threading.Lock] = {}
+
+
+def _host_name(value: str | None) -> str:
+    text = str(value or "").strip().lower()
+    if text.startswith("["):  # [::1]:8766
+        return text[1:].split("]", 1)[0]
+    return text.rsplit(":", 1)[0] if ":" in text else text
+
+
+def _query_origin_ok(request: Request) -> bool:
+    """Same-origin only: loopback Host and a matching Origin when present."""
+    hostname = _host_name(request.headers.get("host"))
+    if hostname not in LOOPBACK_HOSTS:
+        return False
+    origin = request.headers.get("origin")
+    if origin:
+        from urllib.parse import urlparse
+
+        origin_host = (urlparse(origin).hostname or "").lower()
+        if origin_host != hostname:
+            return False
+    return True
+
+
+def _query_json_type(request: Request) -> bool:
+    content_type = request.headers.get("content-type", "")
+    return content_type.split(";", 1)[0].strip().lower() == "application/json"
+
+
+def _query_tenant(request: Request):
+    """(tenant, path, tenant_source) or an error response."""
+    try:
+        tenant, path = _tenant_of(request)
+    except UnknownTenant as exc:
+        return None, None, None, _tenant_error(exc.args[0])
+    source = "request" if request.query_params.get(TENANT_PARAM) else "default"
+    return tenant, path, source, None
+
+
+def _catalog_snapshot(con):
+    row = con.execute("SELECT max(as_of) FROM ingest_runs").fetchone()
+    if row and row[0]:
+        return pstore.to_naive_utc(row[0])
+    row = con.execute("SELECT max(ts) FROM events").fetchone()
+    return pstore.to_naive_utc(row[0]) if row and row[0] else None
+
+
+def _query_bundle_key(tenant: str, path: Path) -> tuple:
+    return (tenant, _file_stamp(path), _calendar_key(tenant))
+
+
+def _query_bundle(con, tenant: str, path: Path):
+    """Per-tenant LRU 2 with a per-key single-flight build (§9.6).
+
+    The digest layer's ``_analysis_bundle`` keeps its own one-entry cache and
+    its semantics are untouched; this wrapper adds the per-tenant retention and
+    the single-flight guard the query protocol promises. A second cold query
+    for the same key waits for the first build instead of paying it twice.
+    """
+    key = _query_bundle_key(tenant, path)
+    with _query_bundle_lock:
+        hit = _query_bundle_cache.get(key)
+        if hit is not None:
+            _query_bundle_cache.move_to_end(key)
+            return hit
+        flight = _query_bundle_flight.setdefault(key, threading.Lock())
+    with flight:
+        with _query_bundle_lock:
+            hit = _query_bundle_cache.get(key)
+            if hit is not None:
+                _query_bundle_cache.move_to_end(key)
+                return hit
+        bundle = _analysis_bundle(con, tenant, path)
+        with _query_bundle_lock:
+            _query_bundle_cache[key] = bundle
+            _query_bundle_cache.move_to_end(key)
+            while len(_query_bundle_cache) > QUERY_BUNDLE_LRU:
+                _query_bundle_cache.popitem(last=False)
+            _query_bundle_flight.pop(key, None)
+        return bundle
+
+
+def _query_cache_key(tenant: str, bundle_key: tuple, document: dict,
+                     tenant_source: str = "request") -> tuple:
+    return (
+        tenant, bundle_key, tenant_source, query_layer.registry.CATALOG_VERSION,
+        query_layer.canonical(document),
+    )
+
+
+def _query_result_get(key: tuple) -> dict | None:
+    with _query_result_lock:
+        hit = _query_result_cache.get(key)
+        if hit is not None:
+            _query_result_cache.move_to_end(key)
+        return hit
+
+
+def _query_result_put(key: tuple, envelope: dict) -> None:
+    with _query_result_lock:
+        _query_result_cache[key] = envelope
+        _query_result_cache.move_to_end(key)
+        while len(_query_result_cache) > QUERY_CACHE_SIZE:
+            _query_result_cache.popitem(last=False)
+
+
+def _query_log(*, shape, metrics, code, ms, size, tenant: str) -> None:
+    """One structured line per query; never a filter value (§9.6)."""
+    if not LOG:
+        return
+    print(
+        "megaspeed: query "
+        + json.dumps({
+            "shape": shape,
+            "metrics": list(metrics or ()),
+            "code": code,
+            "ms": int(ms),
+            "bytes": int(size),
+            "tenant": tenant,
+        }, separators=(",", ":")),
+        file=sys.stderr,
+    )
+
+
+@app.get("/api/query/catalog")
+def query_catalog(request: Request):
+    """The registry projection the plugin forwards as ``describe`` (§9.1)."""
+    valid = ("section", "name", TENANT_PARAM)
+    unknown = _unknown_params(request, valid)
+    if unknown is not None:
+        return unknown
+    section = request.query_params.get("section", "index")
+    name = request.query_params.get("name")
+    tenant, path, source, error = _query_tenant(request)
+    if error is not None:
+        return error
+    if section == "metric" and name and name not in query_layer.registry.METRICS:
+        return JSONResponse(status_code=400, content={
+            "ok": False, "code": "unknown_metric",
+            "error": f"unknown metric {name!r}",
+            "path": "name", "valid": list(query_layer.registry.METRICS),
+        })
+    try:
+        projection = query_layer.registry.catalog(section, name)
+    except KeyError:
+        return _bad_request(
+            f"unknown catalog section {section!r}",
+            code="invalid_document",
+            valid=["index", "metric", "dimensions", "shapes", "entity",
+                   "values", "annotations"],
+        )
+    except ValueError as exc:
+        return _bad_request(str(exc), code="invalid_document")
+    if projection.get("implemented") is False:
+        return JSONResponse(status_code=400, content={
+            "ok": False, "code": "not_implemented",
+            "error": projection["reason"],
+            "section": section, "phase": projection["phase"],
+            "hint": "the catalog still lists the dimension names",
+        })
+    try:
+        with store_conn(path) as con:
+            snapshot = _catalog_snapshot(con)
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    payload = {
+        "ok": True,
+        **projection,
+        "catalog_version": query_layer.registry.CATALOG_VERSION,
+        "document_version": query_layer.registry.DOCUMENT_VERSION,
+        "limits": query_layer.registry.limits(),
+        "as_of": pstore.iso(snapshot),
+        "tenant": tenant,
+        "tenant_source": source,
+    }
+    if source == "default":
+        payload["caveats"] = [
+            f"tenant defaulted to {tenant!r}; pass ?tenant= to be explicit"
+        ]
+    return JSONResponse(payload, headers={"X-Tenant": tenant})
+
+
+@app.post("/api/query")
+async def query_run(request: Request):
+    """Execute one aggregate/series document over the cached bundle (§9.2)."""
+    started = time.monotonic()
+    shape = None
+    metric_names: list[str] = []
+    tenant = ""
+    if not _query_origin_ok(request):
+        _query_log(shape=shape, metrics=metric_names, code="bad_origin",
+                   ms=0, size=0, tenant=tenant)
+        return JSONResponse(status_code=403, content={
+            "ok": False, "code": "bad_origin",
+            "error": "cross-origin query refused; Host must be loopback and "
+                     "Origin must match",
+        })
+    if not _query_json_type(request):
+        return JSONResponse(status_code=400, content={
+            "ok": False, "code": "invalid_document",
+            "error": "Content-Type must be application/json",
+            "path": "document",
+        })
+    if not _query_semaphore.acquire(blocking=False):
+        _query_log(shape=shape, metrics=metric_names, code="busy",
+                   ms=0, size=0, tenant=tenant)
+        return JSONResponse(
+            status_code=429,
+            content={"ok": False, "code": "busy",
+                     "error": "two queries are already running",
+                     "retry_after_ms": 250},
+            headers={"Retry-After": "1"},
+        )
+    try:
+        tenant, path, source, error = _query_tenant(request)
+        if error is not None:
+            return error
+        try:
+            document = await request.json()
+        except Exception:  # noqa: BLE001 - malformed JSON is a 400, not a 500
+            document = None
+        if not isinstance(document, dict):
+            return JSONResponse(status_code=400, content={
+                "ok": False, "code": "invalid_document",
+                "error": "the body must be a JSON object", "path": "document",
+            })
+        shape = document.get("shape")
+        raw_metrics = document.get("metrics")
+        if isinstance(raw_metrics, list):
+            metric_names = [
+                item.get("name") for item in raw_metrics
+                if isinstance(item, dict) and item.get("name")
+            ]
+        deadline = started + QUERY_BUDGET_SECONDS
+        try:
+            with store_conn(path) as con:
+                bundle = _query_bundle(con, tenant, path)
+                bundle_key = _query_bundle_key(tenant, path)
+                cache_key = _query_cache_key(
+                    tenant, bundle_key, document, tenant_source=source,
+                )
+                cached = _query_result_get(cache_key)
+                if cached is not None:
+                    envelope = cached
+                else:
+                    data = bundle.jira(con)
+                    envelope = query_layer.execute(
+                        document, court=bundle.court, data=data,
+                        snapshot=bundle.court.snapshot, tenant=tenant,
+                        tenant_source=source, deadline=deadline,
+                    )
+                    query_layer.trim_to_budget(
+                        envelope,
+                        query_layer.WIRE_BYTES - query_layer.ENVELOPE_RESERVE,
+                    )
+                    _query_result_put(cache_key, envelope)
+        except query_layer.QueryError as exc:
+            ms = int((time.monotonic() - started) * 1000)
+            _query_log(shape=shape, metrics=metric_names, code=exc.code,
+                       ms=ms, size=0, tenant=tenant)
+            return JSONResponse(status_code=exc.status, content=exc.body())
+        except Exception as exc:  # noqa: BLE001
+            ms = int((time.monotonic() - started) * 1000)
+            _query_log(shape=shape, metrics=metric_names, code="store_error",
+                       ms=ms, size=0, tenant=tenant)
+            return _store_error(exc)
+        ms = int((time.monotonic() - started) * 1000)
+        payload = query_layer.finalize(
+            envelope, query_id=secrets.token_hex(8), server_ms=ms,
+        )
+        _query_log(shape=shape, metrics=metric_names, code="ok", ms=ms,
+                   size=payload.get("bytes") or 0, tenant=tenant)
+        return JSONResponse(payload, headers={"X-Tenant": tenant})
+    finally:
+        _query_semaphore.release()
 
 
 # --------------------------------------------------------------------------- #
