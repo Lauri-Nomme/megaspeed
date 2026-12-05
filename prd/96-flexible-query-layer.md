@@ -2,7 +2,7 @@
 
 Status: **design revision 4, delta-confirmed. Phases 0/1/2 and joins/clip are
 implemented in full (v0.44.0 core + tools, v0.45.0 rows/absence/joins/clip,
-v0.46.0 point/compare, v0.47.0 S9, v0.47.1 the query QA pass).** `docs/review-96.md` found five critical gaps; every finding in
+v0.46.0 point/compare, v0.47.0 S9, v0.47.1–v0.47.2 the query QA passes).** `docs/review-96.md` found five critical gaps; every finding in
 that review is resolved below (§17 maps them). No implementation.
 
 Two protocols, deliberately separate:

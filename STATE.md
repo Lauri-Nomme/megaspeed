@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2020** (1,994 passed, 26 skipped, 478 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **69** (`deploy/opencode-plugin`) green.
+Tests: **2024** (1,998 passed, 26 skipped, 478 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **71** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,26 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.47.2 — the query QA verification's residuals
+
+- **Unknown keys can no longer become silent unfiltered queries.** The plugin's
+  tool schema is deep-opened so the OpenCode loader passes unknown keys through,
+  while the plugin's own validator stays closed and rejects them with a precise
+  `path` before any request. Proven against the real 2.4.3 loader: `filterss`
+  now returns `invalid_document, path "filterss"` and **zero POSTs**; the old
+  closed schema reproduced the 200 / 2,574-row bug. `row_limit` is still
+  declared (so it is not stripped) and rejected.
+- **`page_equal` is aggregate-aware.** It is true only when every requested
+  aggregate is in the metric's page set: `review_wait` count/p50/p90 (p85 false),
+  `cycle` count/p50/p85/p90, `wip` mean only, `first_review` count/p50/p85/p90,
+  etc. A mixed block is false and names the offending aggregate.
+- **`describe.values` gains `offset`** (schema + wire + cache key); the active
+  sprint's band end resolves to the snapshot (`S353` → 2026-11-22T05:00:44Z),
+  not null, and remains first.
+- 1,998 pytest / 478 subtests, 957 node, 99 scrape, 71 plugin. QA verification:
+  17/18 findings fixed, 0 blockers; the residual major and both minors are now
+  closed.
 
 ## v0.47.1 — the query QA's correctness pass
 

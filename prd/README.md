@@ -149,4 +149,4 @@ Draft. Iterating in committed slices. **No implementation yet.**
 | `92-collapsible-filters.md` | Filters never push the data off-screen (queued) |
 | `93-timeline-canvas.md` | The timeline canvas shows the window, and only the window (queued) |
 | `95-megaspeed-agent-tool.md` | megaspeed as an agent tool (MCP vs plugin vs skill) — analysis, no impl |
-| `96-flexible-query-layer.md` | The flexible query layer: two protocols, S1–S10, plugin-side titles — S1–S10 live v0.47.1 |
+| `96-flexible-query-layer.md` | The flexible query layer: two protocols, S1–S10, plugin-side titles — S1–S10 live v0.47.2 |
