@@ -191,7 +191,7 @@ function collectNumbers(value, out = new Set()) {
 
 /* ------------------------------------------------------------------ schema */
 
-test('every object in the query schema is closed (additionalProperties declared)', () => {
+test('every object in the loader schema declares additionalProperties (open surface, closed validator)', () => {
   const visited = new Set();
   function walk(schema, path) {
     if (!schema || typeof schema !== 'object' || visited.has(schema)) return;
@@ -210,6 +210,17 @@ test('every object in the query schema is closed (additionalProperties declared)
   }
   walk(QUERY_SCHEMA, 'query');
   walk(DESCRIBE_SCHEMA, 'describe');
+
+  // The surface must be open so the OpenCode loader does not strip a key before
+  // the plugin can reject it (QA M11); the validator remains closed below.
+  assert.equal(QUERY_SCHEMA.additionalProperties, true);
+  assert.equal(QUERY_SCHEMA.properties.metrics.items.additionalProperties, true);
+  assert.equal(QUERY_SCHEMA.properties.compare.additionalProperties, true);
+  assert.equal(QUERY_SCHEMA.properties.filters.additionalProperties.additionalProperties, true,
+    'dimension filter bodies stay open so unknown operators reach the validator');
+  assert.equal(QUERY_SCHEMA.properties.filters.additionalProperties.properties.range.additionalProperties,
+    true);
+  assert.equal(DESCRIBE_SCHEMA.additionalProperties, true);
 });
 
 test('the query schema is closed at every level and rejects before any request', async (t) => {
@@ -724,7 +735,39 @@ test('row_limit is declared so it reaches the plugin, then rejected with a hint 
   assert.equal(served.requests[0].body.row_limit, undefined);
 });
 
-/* ----------------------------------------------------------------- budgets */
+test('unknown top-level and nested keys reach the validator and reject before the network (M11)', async (t) => {
+  // The loader-facing schema must be open; otherwise the loader strips the key
+  // and a misspelled filter becomes an unfiltered 200.
+  assert.equal(QUERY_SCHEMA.additionalProperties, true);
+  assert.equal(QUERY_SCHEMA.properties.metrics.items.additionalProperties, true);
+  assert.equal(QUERY_SCHEMA.properties.filters.additionalProperties.additionalProperties, true);
+
+  const served = await stub(() => ({ body: queryResponse() }));
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, tenant: 'demo', titles: null });
+
+  const cases = [
+    [{ shape: 'rows', entity: 'pr', fields: ['pr'], filterss: { state: { eq: 'merged' } } }, 'filterss'],
+    [{ shape: 'rows', entity: 'pr', fields: ['pr'], wheree: { state: { eq: 'merged' } } }, 'wheree'],
+    [{ shape: 'aggregate', metrics: [{ name: 'review_wait', bogus: true }] }, 'metrics[0].bogus'],
+    [{ shape: 'aggregate', filters: { repo: { exist: true } } }, 'filters.repo.exist'],
+    [{ shape: 'aggregate', compare: { mode: 'previous', bogus: 1 } }, 'compare.bogus'],
+    [{ shape: 'rows', entity: 'pr', where: { waiting_hours: { exists: true } } }, 'where.waiting_hours.exists'],
+  ];
+  for (const [input, expectedPath] of cases) {
+    const body = parse(await call(tools, 'query', input));
+    assert.equal(body.ok, false, `${JSON.stringify(input)} is rejected`);
+    assert.equal(body.code, 'invalid_document');
+    assert.equal(body.path, expectedPath);
+    assert.match(body.error, /unknown key/);
+    assert.match(body.hint, /rejected, not ignored/i, 'the hint says an unknown key is never ignored');
+    assert.match(body.hint, /misspelled filter/i, 'the hint names the silent-unfiltered risk');
+    assert.ok(body.hint.includes('Allowed in'), 'the hint names the allowed keys');
+  }
+  assert.equal(served.calls, 0, 'no unknown-key document reaches the network');
+});
+
+
 
 test('the whole query response, titles included, stays under 4,096 bytes', async (t) => {
   const rows = Array.from({ length: 60 }, (_, index) => ({
@@ -1021,6 +1064,45 @@ test('describe rejects a missing or forbidden name before the network', async (t
   assert.equal(unknown.ok, false);
   assert.deepEqual(unknown.valid, ['index', 'metric', 'dimensions', 'shapes', 'entity', 'values', 'annotations']);
   assert.equal(served.calls, 0, 'nothing invalid reaches the network');
+});
+
+test('describe.values forwards offset and caches each page separately (M11 offset)', async (t) => {
+  const page = (offset) => ({
+    ...CATALOG,
+    what: 'values',
+    name: 'sprint',
+    offset,
+    has_more: offset === 0,
+    values: offset === 40 ? [{ id: 'S318' }, { id: 'S317' }] : [{ id: 'S353' }, { id: 'S352' }],
+  });
+  const served = await stub((request) => (
+    request.pathname === '/api/query/catalog'
+      ? { body: page(Number(request.query.offset || 0)) }
+      : { body: queryResponse() }
+  ));
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, tenant: 'demo', titles: null });
+
+  const first = parse(await call(tools, 'describe', { what: 'values', name: 'sprint' }));
+  assert.equal(first.ok, true);
+  assert.equal(first.offset, 0);
+  assert.equal(first.values[0].id, 'S353');
+  assert.equal(served.requests[0].query.offset, undefined, 'the first page sends no offset');
+
+  const second = parse(await call(tools, 'describe', { what: 'values', name: 'sprint', offset: 40 }));
+  assert.equal(second.ok, true);
+  assert.equal(served.requests[1].query.offset, '40', 'offset reaches the catalog');
+  assert.equal(second.offset, 40);
+  assert.equal(second.values[0].id, 'S318');
+
+  await call(tools, 'describe', { what: 'values', name: 'sprint', offset: 40 });
+  assert.equal(served.calls, 2, 'a page is cached by (what, name, offset)');
+
+  const rejected = parse(await call(tools, 'describe', { what: 'index', offset: 40 }));
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.code, 'invalid_describe');
+  assert.equal(rejected.path, 'offset');
+  assert.equal(served.calls, 2, 'an offset outside values never reaches the network');
 });
 
 test('describe index reports the plugin titles state', async (t) => {

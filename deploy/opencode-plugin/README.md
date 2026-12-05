@@ -57,8 +57,14 @@ defaults** — the server applies and echoes them — and only:
 Shapes: `aggregate`, `series`, `rows`, `point`, `compare`. Filters are
 dimensions (`filters`); entity rows use `where`; `window` is `{days}` or
 `{start,end}`; `at` defaults to the snapshot on `point`. The plugin rejects
-unknown top-level **and nested** keys before the network (the tool surface does
-not enforce nested schemas, QA m-10), and surfaces the server's
+unknown top-level **and nested** keys before the network. The tool schema is
+deliberately open at the loader (`additionalProperties: true`) because the
+loader strips properties it does not know; that lets a typo reach the plugin's
+**own closed validator** instead of silently answering an unfiltered query
+(QA M11). The validator opens only the two maps whose keys are data
+(`filters`, `where`), not their operators. `describe.values` pages with
+`offset`, and every `describe` answer is served from a
+`(what, name, offset)` cache. The plugin surfaces the server's
 `{code, error, path, valid, hint}` verbatim. Call `describe` when a name, field
 or value is rejected; two calls answer the corpus.
 
