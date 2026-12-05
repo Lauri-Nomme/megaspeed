@@ -273,6 +273,32 @@ class LiveEmitterTests(unittest.TestCase):
         ]
         self.assertEqual(len(required), page["review_n"])
 
+    def test_cycle_completed_is_the_merged_page_cohort(self):
+        page = rules.cycle_time(self.court, self.window)
+        result = query_facts.emit("cycle", self.court, self.data, self.window)
+        completed = [s for s in result.samples if s.cohort == "completed"]
+        self.assertEqual(len(completed), page["n"])
+        self.assertEqual(
+            statistics.median([s.value for s in completed]),
+            page["median_hours"],
+        )
+        # a declined PR is closed but never a completed cycle
+        self.assertFalse(any(
+            s.dims.get("state") == "declined" for s in completed
+        ))
+
+    def test_first_review_completed_matches_the_page_cohort(self):
+        page = rules.time_to_first_review(self.court, self.window)
+        result = query_facts.emit(
+            "first_review", self.court, self.data, self.window,
+        )
+        completed = [s for s in result.samples if s.cohort == "completed"]
+        self.assertEqual(len(completed), page["n"])
+        # an open PR whose review already happened is completed for this metric
+        self.assertTrue(any(
+            s.dims.get("state") == "open" for s in completed
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

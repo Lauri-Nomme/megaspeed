@@ -326,8 +326,10 @@ class AggregateTests(ApiCase):
             [{"name": "review_wait", "aggs": ["count"]}],
             group_by=[{"dim": "person"}],
         ).json()["blocks"][0]
-        self.assertEqual(person["rows"][0]["person"], "RrRr")
-        self.assertEqual(person["rows"][0]["n"], 5)
+        # exact counts are never suppressed, so every person is a real row
+        by_person = {row["person"]: row["n"] for row in person["rows"]}
+        self.assertEqual(by_person["RrRr"], 5)
+        self.assertEqual(by_person["EeEe"], 1)
         state = self.agg(
             [{"name": "first_review", "aggs": ["count"]}],
             group_by=[{"dim": "state"}],

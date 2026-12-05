@@ -411,7 +411,13 @@ def emit_cycle(court, data, window, window_kind="created") -> EmitResult:
         if created is None:
             continue
         closed = pr.get("closed_ts")
-        end = closed if closed is not None else court.snapshot
+        # rules.cycle_time's completed sample is a **merged** PR: a declined PR
+        # is closed but never delivered, so it is not a completed cycle and
+        # must not enter the median (the page excludes it by definition).
+        if closed is not None and pr.get("state") != "merged":
+            continue
+        merged = closed is not None
+        end = closed if merged else court.snapshot
         hours = round(court.business_hours(None, created, end), 2)
         samples.append(Sample(
             sample_id=pr["object_id"],
@@ -419,7 +425,7 @@ def emit_cycle(court, data, window, window_kind="created") -> EmitResult:
             start=created,
             end=end,
             sample_time=end,
-            cohort="completed" if closed is not None else "open",
+            cohort="completed" if merged else "open",
             dims=_pr_dims(court, pr, maps, person=pr.get("actor")),
         ))
     return EmitResult("cycle", "pr", _select(samples, window, window_kind))
@@ -534,22 +540,35 @@ def emit_first_review(court, data, window, window_kind="created") -> EmitResult:
     for state in court.prs:
         pr = state.pr
         first = ballcourt.first_review(state)
-        if first is None:
-            continue
         created = pr.get("created_ts")
         if created is None:
             continue
-        hours = round(
-            court.business_hours(first["actor"], created, first["_ts"]), 2,
-        )
+        if first is not None:
+            # the wait ends at the first human review: an open PR whose review
+            # already happened is a **completed** measurement for this metric
+            # (rules.time_to_first_review counts it too). Censoring only applies
+            # to a PR with no review yet.
+            hours = round(
+                court.business_hours(first["actor"], created, first["_ts"]), 2,
+            )
+            end = first["_ts"]
+            cohort = "completed"
+            dims = _pr_dims(court, pr, maps, person=first["actor"],
+                            role="reviewer")
+        else:
+            # no human review yet: right-censored at close (or the snapshot)
+            end = pr.get("closed_ts") or court.snapshot
+            hours = round(court.business_hours(None, created, end), 2)
+            cohort = "open"
+            dims = _pr_dims(court, pr, maps, person=pr.get("actor"))
         samples.append(Sample(
             sample_id=pr["object_id"],
             value=hours,
             start=created,
-            end=first["_ts"],
-            sample_time=first["_ts"],
-            cohort="completed" if pr.get("closed_ts") is not None else "open",
-            dims=_pr_dims(court, pr, maps, person=first["actor"], role="reviewer"),
+            end=end,
+            sample_time=end,
+            cohort=cohort,
+            dims=dims,
         ))
     return EmitResult("first_review", "pr", _select(samples, window, window_kind))
 
@@ -892,6 +911,22 @@ def _ensure_story_flags(ctx: FactContext) -> None:
     if "story_flags" in ctx.ready:
         return
     ctx.ready.add("story_flags")
+    # "Done in Jira, PR open" is the **canonical-ticket** fact hygiene prints
+    # (tickets.done_but_open + ballcourt.primary_ticket): a PR that merely names
+    # an old done story next to the story it is actually working is not that
+    # story's open PR. Build the set once, then flag the owning story only.
+    kind_by_key, state_by_key = _ticket_maps(ctx.court, ctx.data)
+    open_done_tickets: set[str] = set()
+    for state in ctx.court.prs:
+        pr = state.pr
+        if pr.get("closed_ts") is not None:
+            continue
+        canonical = ballcourt.primary_ticket(
+            ctx.pr_tickets.get(pr["object_id"]) or [],
+            kind_by_key=kind_by_key, state_by_key=state_by_key,
+        )
+        if canonical and canonical in ctx.done_keys:
+            open_done_tickets.add(canonical)
     for story in (ctx.data.stories if ctx.data is not None else ()):
         done_at = jira_analysis.story_done_at(story)
         liveness = aging_view.liveness(
@@ -906,7 +941,7 @@ def _ensure_story_flags(ctx: FactContext) -> None:
             "has_pr": bool(story.prs),
             "has_target": bool(story.target_start or story.target_end),
             "has_links": bool(story.links_out or story.links_in),
-            "merged_open": liveness["state"] == "unmerged",
+            "merged_open": story.key in open_done_tickets,
             "boundary_missing": bool(cycle.missing),
             "unobserved": liveness["state"] == "unobserved" and not done_flag,
             "abandoned": liveness["state"] == "dead" and not done_flag,

@@ -323,8 +323,6 @@ class ReferenceTests(StatsCase):
         values = []
         for state in court.prs:
             pr = state.pr
-            if pr.get("closed_ts") is None:
-                continue
             if not (start <= pr["created_ts"] <= end):
                 continue
             first = ballcourt.first_review(state)
@@ -358,11 +356,12 @@ class ReferenceTests(StatsCase):
         self.assertEqual(block["counted_population"],
                          "first_review completed in 28 days")
         row = block["rows"][0]
-        self.assertEqual(row["n"], 8)  # this window's completed PRs
-        self.assertEqual(row["over"], sum(
-            1 for wait in [4, 9, 14, 22, 35, 8, 16, 27] if wait >= value
-        ))
-        self.assertAlmostEqual(row["share"], round(row["over"] / 8, 3))
+        # the current window's completed PRs: the eight merged ones plus the
+        # open PR 30 whose first review is already a completed sample (B2)
+        self.assertEqual(row["n"], 9)
+        values = [4, 9, 14, 22, 35, 8, 16, 27, 4]
+        self.assertEqual(row["over"], sum(1 for wait in values if wait >= value))
+        self.assertAlmostEqual(row["share"], round(row["over"] / 9, 3))
 
     def test_all_uses_the_whole_store_history(self):
         reply = self.post(self.document("all"))
@@ -383,7 +382,7 @@ class ReferenceTests(StatsCase):
         self.assertTrue(any("circular" in caveat
                             for caveat in body["caveats"]))
         # with no filter the threshold cohort and counted cohort are the same,
-        # so the share is the arithmetic tail of p85 (2 of 8), not a finding
+        # so the share is the arithmetic tail of p85 (2 of 9), not a finding
         self.assertEqual(body["blocks"][0]["rows"][0]["over"], 2)
 
     def test_share_counts_the_filtered_cohort_against_the_named_population(self):

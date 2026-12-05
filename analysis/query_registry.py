@@ -611,12 +611,17 @@ CORR_PAIRS: dict[str, dict] = {
         "slope_scale": 100,
         "slope_unit": "h/100 lines",
         "coverage": True,
-        "page": "rules.pr_size rows + rules.time_to_first_review rows",
+        "page": (
+            "no page-equal counterpart: /api/pr-size correlates size with "
+            "cycle time (rules.pr_size), not with first-review wait"
+        ),
         "definition": (
             "Pearson r between a PR's captured changed lines (lines_added + "
             "lines_removed, or diff_size) and its created → first human "
             "review business hours; slope = marginal hours per 100 extra "
-            "lines."
+            "lines. This pair is registry-defined: the page's own size "
+            "correlation is size vs **cycle** (rules.pr_size), so the block "
+            "is never page-equal."
         ),
         "population": (
             "closed PRs created in the window with a first human review (the "
@@ -891,7 +896,11 @@ METRICS: dict[str, dict] = {
     "first_review": _metric(
         "first_review",
         label="Time to first review",
-        description="PR opened → the first human review remark (prd/81).",
+        description=(
+            "PR opened → the first human review remark (prd/81). The sample "
+            "completes at that review, so an open PR already reviewed is in "
+            "the completed cohort; open means no human review yet."
+        ),
         unit="h",
         basis="business",
         sample="pr",
