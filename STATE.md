@@ -91,7 +91,10 @@ are ignored, an unavailable report is not written.
   not null, and remains first.
 - 1,998 pytest / 478 subtests, 957 node, 99 scrape, 71 plugin. QA verification:
   17/18 findings fixed, 0 blockers; the residual major and both minors are now
-  closed.
+  closed, and the final delta check is **confirmed with two label nits**:
+  `first_review p85` still claims `page_equal:true` although the page exposes
+  median/p90 (no p85), and `describe.index.entities` omits `holder`/`wip`. No
+  wrong numbers; fix these in the next change.
 
 ## v0.47.1 — the query QA's correctness pass
 
