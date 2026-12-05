@@ -13,6 +13,24 @@
 /** A Jira-shaped key, after the exporter's `STORY:` / `TICKET:` prefix strip. */
 const TITLE_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
 
+/** prd/96 §8.3: every attached title is capped, and a cut sets `title_truncated`. */
+export const TITLE_CAP = 120;
+
+/** `megaspeed-titles-<tenant>-<YYYYMMDD>.csv`, the exporter's pinned filename. */
+const TITLE_FILENAME = /^megaspeed-titles-(.+)-(\d{8})\.csv$/i;
+
+/**
+ * The tenant a titles file names, or `null` when the filename is not the
+ * exporter's shape. Tenant names may carry hyphens (`demo-tlla`), hence the
+ * greedy group; the date is the anchor.
+ */
+export function parseTitlesFilename(filePath) {
+  const name = String(filePath === undefined || filePath === null ? '' : filePath)
+    .split(/[\\/]/).pop();
+  const match = TITLE_FILENAME.exec(name);
+  return match ? { tenant: match[1], date: match[2] } : null;
+}
+
 /** `STORY:demo-1` → `DEMO-1`; anything unshaped → `''`. */
 export function normalizeTitleKey(value) {
   const key = String(value === undefined || value === null ? '' : value)
@@ -166,6 +184,7 @@ export function createTitleSource({ path, fs, now = () => Date.now() } = {}) {
 
   return {
     configured,
+    path: configured ? path : null,
     /** The title for one key, or `undefined`. */
     get(key) {
       return load().map.get(normalizeTitleKey(key));
@@ -175,13 +194,16 @@ export function createTitleSource({ path, fs, now = () => Date.now() } = {}) {
       cache = null;
     },
     /**
-     * `{configured, rows, skipped, duplicates, error, mtime, ageMs}` — the
-     * metadata a tool reports beside the titles it attached, never a guess.
+     * `{configured, available, path, rows, skipped, duplicates, error, mtime,
+     * ageMs}` — the metadata a tool reports beside the titles it attached,
+     * never a guess. `ageMs` is the **file's** mtime age, not the data's.
      */
     stats() {
       const loaded = load();
       return {
         configured,
+        available: configured && !loaded.error,
+        path: configured ? path : null,
         rows: loaded.rows,
         skipped: loaded.skipped,
         duplicates: loaded.duplicates,

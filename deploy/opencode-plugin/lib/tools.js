@@ -1,8 +1,10 @@
-/* The megaspeed tool catalogue (prd/95).
+/* The megaspeed tool catalogue (prd/95, prd/96).
  *
- * Eleven tools, one envelope. The names and arguments were chosen from the
- * 24-question benchmark in the PRD, not from the endpoint list: a model should
- * ask "what's the constraint", not "which of thirty routes holds cycle time".
+ * Thirteen tools, one envelope: eleven digests (prd/95) and the two closed
+ * query-protocol tools (`describe`, `query`, prd/96). The names and arguments
+ * were chosen from the 24-question benchmark in the PRD, not from the endpoint
+ * list: a model should ask "what's the constraint", not "which of thirty
+ * routes holds cycle time".
  *
  * `catalog()` is pure apart from the title source it closes over, so the tests
  * exercise the real definitions against a stub HTTP server.
@@ -14,14 +16,16 @@ import {
   DEFAULT_TIMEOUT_MS, DIGEST_CAP, RAW_CAP, byteLength, digestPath, failure, fitRows, getJson,
   serverFailure, validateBase,
 } from './client.js';
+import { createProtocolTools } from './query.js';
 import { createTitleSource } from './titles.js';
 
 export const NAMESPACE = {
   name: 'megaspeed',
   description:
     'Read-only project flow and delivery digests from the local megaspeed server: constraint, '
-    + 'cycle time, epics, sprints, tickets, review queues, worklog and data hygiene. Every answer '
-    + 'carries as_of, window and n; `gaps` names what the store cannot answer. Never write.',
+    + 'cycle time, epics, sprints, tickets, review queues, worklog and data hygiene, plus a closed '
+    + 'ad-hoc query layer (`describe`, `query`). Every answer carries as_of, window and n; `gaps` '
+    + 'names what the store cannot answer. Never write.',
 };
 
 /** A digest row key can look like a ticket; ticket-digest rows carry segment ids. */
@@ -400,6 +404,16 @@ export function catalog(options = {}) {
       }
     },
   });
+
+  const protocol = createProtocolTools({
+    base,
+    tenant,
+    timeoutMs,
+    fetchImpl,
+    titles,
+    documentVersion: options.document_version,
+  });
+  tools.push(...protocol.tools);
 
   return { namespace: NAMESPACE, tools };
 }

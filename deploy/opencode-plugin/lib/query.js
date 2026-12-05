@@ -1,0 +1,1120 @@
+/* Protocol 1 of prd/96: the `describe` and `query` tools.
+ *
+ * The plugin is a **projection**, not an analyst. It forwards the closed query
+ * document to `POST /api/query` (adding only the wire version `v` and the
+ * configured tenant), forwards the catalog to `describe`, and adds exactly the
+ * things only the plugin can know:
+ *
+ *   - a one-sentence summary of a **single-block** response (numbers quoted
+ *     only when the block carries them; never for compare or multi-block);
+ *   - the operator's titles, from the same `titles_csv` the digest tools use;
+ *   - the byte budgets (3,584 B wire + 512 B titles, 4 KB tool response);
+ *   - a catalog cache keyed by `catalog_version`.
+ *
+ * The server applies and echoes every default. This module never computes one,
+ * never interprets a metric, and never throws: a bad document, a stopped
+ * server, a 429 or a 503 is a JSON answer the model can read.
+ */
+
+import {
+  DEFAULT_TIMEOUT_MS, byteLength, getJson, postJson,
+} from './client.js';
+import { TITLE_CAP, normalizeTitleKey, parseTitlesFilename } from './titles.js';
+
+/** prd/96 §6.5/§8.3: the wire cap, the title allowance and the tool cap. */
+export const QUERY_WIRE_CAP = 3584;
+export const TITLE_ALLOWANCE = 512;
+export const QUERY_CAP = QUERY_WIRE_CAP + TITLE_ALLOWANCE;
+export const DESCRIBE_CAP = 4096;
+
+/** `describe`'s pagination: one projection per `what`. */
+export const DESCRIBE_WHATS = [
+  'index', 'metric', 'dimensions', 'shapes', 'entity', 'values', 'annotations',
+];
+
+const NAME_REQUIRED = new Set(['metric', 'entity', 'values']);
+const NAME_FORBIDDEN = new Set(['index', 'dimensions', 'shapes', 'annotations']);
+
+/* ------------------------------------------------------------------ schema */
+
+const ANY = {};
+
+const querySchema = {
+  type: 'object',
+  required: ['shape'],
+  additionalProperties: false,
+  properties: {
+    shape: {
+      enum: ['aggregate', 'series', 'rows', 'point', 'compare'],
+      description: 'aggregate = aggregate by dimension (S1/S2); series = bucketed (S3); '
+        + 'rows = entity rows (S5); point = point-in-time (S4); compare = same-cohort (S6).',
+    },
+    metrics: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 3,
+      description: 'One to three metrics. `describe.what=index` lists the metric names.',
+      items: {
+        type: 'object',
+        required: ['name'],
+        additionalProperties: false,
+        properties: {
+          name: { type: 'string', description: 'A registry metric, e.g. review_wait.' },
+          aggs: { type: 'array', items: { type: 'string' }, description: 'Aggregates; the metric default applies when omitted.' },
+          cohort: { type: 'string', description: 'A cohort the metric declares; see `describe.what=metric`.' },
+          window_kind: { enum: ['created', 'overlapped', 'closed_in', 'sampled'] },
+        },
+      },
+    },
+    entity: {
+      enum: ['pr', 'story', 'thread', 'worklog', 'sprint', 'epic', 'handover', 'holder', 'wip'],
+      description: 'Rows/point entity; `describe.what=entity` lists the fields.',
+    },
+    window: {
+      oneOf: [
+        {
+          type: 'object',
+          required: ['days'],
+          additionalProperties: false,
+          properties: { days: { type: 'integer', minimum: 1, maximum: 3650 } },
+        },
+        {
+          type: 'object',
+          required: ['start', 'end'],
+          additionalProperties: false,
+          properties: { start: { type: 'string' }, end: { type: 'string' } },
+        },
+      ],
+      description: 'Either {"days": N} (1..3650, anchored at the snapshot) or {"start","end"}.',
+    },
+    at: { type: 'string', description: 'ISO instant or "snapshot" (point shape).' },
+    bucket: { enum: ['day', 'week', 'sprint', 'month'] },
+    group_by: {
+      type: 'array',
+      maxItems: 2,
+      items: {
+        type: 'object',
+        required: ['dim'],
+        additionalProperties: false,
+        properties: {
+          dim: { type: 'string' },
+          fanout: { enum: ['primary', 'explode'], description: 'explode is legal only with count_distinct.' },
+        },
+      },
+    },
+    clip: { type: 'boolean', description: 'Overlapped metrics only; default comes from the metric.' },
+    filters: {
+      type: 'object',
+      description: 'Dimension filters only (aggregate/series/point). Unknown dimensions are rejected by the server.',
+      additionalProperties: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          eq: ANY,
+          in: { type: 'array', items: ANY },
+          range: {
+            type: 'object',
+            additionalProperties: false,
+            properties: { gte: ANY, gt: ANY, lte: ANY, lt: ANY },
+          },
+          exists: { type: 'boolean' },
+        },
+      },
+    },
+    where: {
+      type: 'object',
+      description: 'Rows shape only: filters on allowlisted entity fields.',
+      additionalProperties: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          eq: ANY,
+          in: { type: 'array', items: ANY },
+          range: {
+            type: 'object',
+            additionalProperties: false,
+            properties: { gte: ANY, gt: ANY, lte: ANY, lt: ANY },
+          },
+        },
+      },
+    },
+    compare: {
+      type: 'object',
+      required: ['mode'],
+      additionalProperties: false,
+      properties: {
+        mode: { enum: ['previous', 'window', 'annotation'] },
+        window: {
+          type: 'object',
+          required: ['start', 'end'],
+          additionalProperties: false,
+          properties: { start: { type: 'string' }, end: { type: 'string' } },
+        },
+        id: { type: 'integer' },
+      },
+    },
+    reference: {
+      type: 'object',
+      required: ['metric', 'quantile'],
+      additionalProperties: false,
+      properties: {
+        metric: { type: 'string' },
+        quantile: { type: 'number' },
+        population: { type: 'string' },
+      },
+    },
+    order_by: { type: 'array', items: { type: 'string' } },
+    limit: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 25,
+      description: 'Groups (aggregate) or rows (rows shape); at most 25.',
+    },
+    fields: { type: 'array', items: { type: 'string' }, description: 'Row fields from `describe.what=entity`.' },
+    min_n: { type: 'integer', minimum: 1 },
+  },
+};
+
+const describeSchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    what: {
+      enum: DESCRIBE_WHATS,
+      description: 'index (default): families, dimensions, shapes, limits, versions and the titles state. '
+        + 'metric/entity/values need a name; dimensions, shapes and annotations take none.',
+    },
+    name: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      description: 'The metric, entity or dimension named by `what`.',
+    },
+  },
+};
+
+export const QUERY_SCHEMA = querySchema;
+export const DESCRIBE_SCHEMA = describeSchema;
+
+/* --------------------------------------------------------------- validation */
+
+class SchemaError extends Error {
+  constructor(message, path, valid) {
+    super(message);
+    this.name = 'SchemaError';
+    this.path = path;
+    this.valid = valid;
+  }
+}
+
+const ARTICLE = {
+  object: 'an object', array: 'an array', string: 'a string', number: 'a number',
+  integer: 'an integer', boolean: 'a boolean', null: 'null',
+};
+
+function label(path) {
+  return path || 'document';
+}
+
+function typeMatches(value, type) {
+  switch (type) {
+    case 'object': return value !== null && typeof value === 'object' && !Array.isArray(value);
+    case 'array': return Array.isArray(value);
+    case 'integer': return typeof value === 'number' && Number.isInteger(value);
+    case 'number': return typeof value === 'number' && Number.isFinite(value);
+    case 'string': return typeof value === 'string';
+    case 'boolean': return typeof value === 'boolean';
+    case 'null': return value === null;
+    default: return true;
+  }
+}
+
+function branchLabel(branch) {
+  const fields = branch && branch.properties ? Object.keys(branch.properties) : [];
+  return `{${fields.join(', ')}}`;
+}
+
+function validateValue(value, schema, path) {
+  if (!schema || typeof schema !== 'object') return;
+
+  if (Array.isArray(schema.oneOf)) {
+    let matches = 0;
+    for (const branch of schema.oneOf) {
+      try {
+        validateValue(value, branch, path);
+        matches += 1;
+      } catch (error) {
+        if (!(error instanceof SchemaError)) throw error;
+      }
+    }
+    if (matches !== 1) {
+      // If exactly one branch is shaped like the value (all its required keys
+      // are present), its nested error is the useful one — e.g. `window.extra`
+      // rather than just `window`.
+      const shaped = schema.oneOf.filter((branch) => {
+        const required = (branch && branch.required) || [];
+        return typeMatches(value, 'object')
+          && required.every((key) => Object.prototype.hasOwnProperty.call(value, key));
+      });
+      if (shaped.length === 1) {
+        validateValue(value, shaped[0], path);
+      }
+      const alternatives = schema.oneOf.map(branchLabel).join(' or ');
+      throw new SchemaError(`${label(path)} must be ${alternatives}`, path);
+    }
+    return;
+  }
+
+  if (schema.type && !typeMatches(value, schema.type)) {
+    throw new SchemaError(
+      `${label(path)} must be ${ARTICLE[schema.type] || schema.type}, got ${value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value}`,
+      path,
+    );
+  }
+
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
+    const valid = schema.enum.slice(0, 20);
+    throw new SchemaError(
+      `${label(path)} must be one of: ${valid.join(', ')}`,
+      path,
+      valid,
+    );
+  }
+
+  if (typeof value === 'number') {
+    if (schema.minimum !== undefined && value < schema.minimum) {
+      throw new SchemaError(`${label(path)} must be >= ${schema.minimum}`, path);
+    }
+    if (schema.maximum !== undefined && value > schema.maximum) {
+      throw new SchemaError(`${label(path)} must be <= ${schema.maximum}`, path);
+    }
+  }
+
+  if (typeof value === 'string') {
+    if (schema.minLength !== undefined && value.length < schema.minLength) {
+      throw new SchemaError(`${label(path)} must not be empty`, path);
+    }
+    if (schema.maxLength !== undefined && value.length > schema.maxLength) {
+      throw new SchemaError(`${label(path)} must be at most ${schema.maxLength} characters`, path);
+    }
+  }
+
+  if (Array.isArray(value)) {
+    if (schema.minItems !== undefined && value.length < schema.minItems) {
+      throw new SchemaError(`${label(path)} needs at least ${schema.minItems} item(s)`, path);
+    }
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) {
+      throw new SchemaError(`${label(path)} allows at most ${schema.maxItems} item(s)`, path);
+    }
+    if (schema.items) {
+      for (let index = 0; index < value.length; index += 1) {
+        validateValue(value[index], schema.items, `${path}[${index}]`);
+      }
+    }
+  }
+
+  if (typeMatches(value, 'object')) {
+    const properties = schema.properties || {};
+    for (const required of schema.required || []) {
+      if (!(required in value)) {
+        throw new SchemaError(`${label(path)} requires ${JSON.stringify(required)}`, path ? `${path}.${required}` : required);
+      }
+    }
+    for (const [key, nested] of Object.entries(value)) {
+      if (Object.prototype.hasOwnProperty.call(properties, key)) {
+        validateValue(nested, properties[key], path ? `${path}.${key}` : key);
+      } else if (schema.additionalProperties === false) {
+        throw new SchemaError(`${label(path)} has unknown key ${JSON.stringify(key)}`, path ? `${path}.${key}` : key);
+      } else if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
+        validateValue(nested, schema.additionalProperties, path ? `${path}.${key}` : key);
+      }
+    }
+  }
+}
+
+/**
+ * Validate a document against the closed schema. Returns `{ok:true}` or
+ * `{ok:false, code, error, path, valid?}` — never throws.
+ *
+ * This runs in plugin code, not only at the tool surface: QA m-10 showed the
+ * loader does not enforce nested `additionalProperties`, so a typo inside
+ * `filters`/`compare` must be caught here, before a request.
+ */
+export function validateDocument(input, schema = querySchema) {
+  try {
+    validateValue(input, schema, '');
+    return { ok: true };
+  } catch (error) {
+    if (!(error instanceof SchemaError)) throw error;
+    return {
+      ok: false,
+      code: 'invalid_document',
+      error: error.message,
+      path: error.path || '',
+      ...(error.valid ? { valid: error.valid } : {}),
+    };
+  }
+}
+
+/** `describe` has two conditional rules the schema cannot express. */
+export function validateDescribe(input) {
+  const checked = validateDocument(input, describeSchema);
+  if (!checked.ok) return { ...checked, code: 'invalid_describe' };
+  const what = input && input.what ? input.what : 'index';
+  const name = input && input.name;
+  if (NAME_REQUIRED.has(what) && !name) {
+    return {
+      ok: false,
+      code: 'invalid_describe',
+      error: `describe ${what} needs a name`,
+      path: 'name',
+      hint: 'Examples: {"what":"metric","name":"review_wait"}, {"what":"entity","name":"pr"}, '
+        + '{"what":"values","name":"person"}.',
+    };
+  }
+  if (NAME_FORBIDDEN.has(what) && name) {
+    return {
+      ok: false,
+      code: 'invalid_describe',
+      error: `describe ${what} takes no name (got ${JSON.stringify(name)})`,
+      path: 'name',
+      hint: `Use {"what":${JSON.stringify(what)}} alone; names belong to metric, entity and values.`,
+    };
+  }
+  return { ok: true, what, name };
+}
+
+/* ------------------------------------------------------------------ summary */
+
+/** Numbers a summary quotes, ignoring digits inside identifiers such as `p85`. */
+export function summaryNumbers(text) {
+  return String(text).match(/(?<![A-Za-z0-9_])-?\d+(?:\.\d+)?/g) || [];
+}
+
+const SUMMARY_KEY_ORDER = [
+  'n', 'count', 'count_distinct', 'mean', 'p50', 'p75', 'p85', 'p90', 'p95',
+  'last', 'sum', 'min', 'max',
+];
+
+function isTitleKey(key) {
+  return key === 'title' || key === 'ticket_title' || key === 'epic_title'
+    || key === 'issuetype' || key === 'title_source' || key === 'title_truncated'
+    || key.endsWith('_titles');
+}
+
+function collectNumbers(value, out = new Set()) {
+  if (typeof value === 'number' && Number.isFinite(value)) out.add(value);
+  else if (Array.isArray(value)) for (const item of value) collectNumbers(item, out);
+  else if (value && typeof value === 'object') for (const item of Object.values(value)) collectNumbers(item, out);
+  return out;
+}
+
+function num(value) {
+  return String(value);
+}
+
+/**
+ * One sentence for a single-block response, or `null`.
+ *
+ * The rule is mechanical: every number the sentence quotes is a number the
+ * block carries (verified against the block's own numeric values), the summary
+ * is omitted for `compare` and for more than one block, and it never quotes a
+ * title. A second-block summary would not be a summary; a title in it would be
+ * a second source.
+ */
+export function buildSummary(envelope) {
+  if (!envelope || typeof envelope !== 'object') return null;
+  if (envelope.shape === 'compare') return null;
+  const blocks = Array.isArray(envelope.blocks) ? envelope.blocks : [];
+  if (blocks.length !== 1) return null;
+  const block = blocks[0];
+  if (!block || typeof block !== 'object') return null;
+  if (block.shape === 'compare' || block.left || block.right) return null;
+
+  const numbers = collectNumbers(block);
+  const name = String(block.metric || block.entity || block.shape || envelope.shape || 'query');
+  const unit = typeof block.unit === 'string' && block.unit ? ` ${block.unit}` : '';
+  const rows = Array.isArray(block.rows) ? block.rows : null;
+  let sentence = null;
+
+  if (rows && rows.length) {
+    const row = rows[0] && typeof rows[0] === 'object' ? rows[0] : {};
+    const keys = [];
+    for (const key of SUMMARY_KEY_ORDER) {
+      if (typeof row[key] === 'number' && !keys.includes(key)) keys.push(key);
+    }
+    for (const key of Object.keys(row)) {
+      if (typeof row[key] === 'number' && !keys.includes(key) && !isTitleKey(key)) keys.push(key);
+    }
+    const quoted = keys.slice(0, 4).map((key) => (
+      key === 'n' ? `n=${num(row[key])}` : `${key} ${num(row[key])}${unit}`
+    ));
+    // A label with digits (a ticket key) could look like a quoted number; the
+    // numeric check below would then rightly refuse it, so leave it out.
+    const labelKey = Object.keys(row).find((key) => (
+      typeof row[key] === 'string' && !isTitleKey(key) && !/\d/.test(row[key])
+      && key !== 'unit' && key !== 'basis'
+    ));
+    const of = labelKey ? ` for ${row[labelKey]}` : '';
+    const shown = typeof block.rows_returned === 'number' ? block.rows_returned : null;
+    const total = typeof block.rows_total === 'number' ? block.rows_total : null;
+    const counts = shown !== null && total !== null && (total !== 1 || shown !== 1)
+      ? ` (${num(shown)} of ${num(total)} rows)` : '';
+    if (quoted.length) sentence = `${name}${of}: ${quoted.join(', ')}${counts}.`;
+    else if (total !== null) sentence = `${name}: ${num(total)} rows.`;
+  } else if (Array.isArray(block.series) && block.series.length) {
+    const first = block.series[0] && typeof block.series[0] === 'object' ? block.series[0] : {};
+    const shown = typeof block.points_returned === 'number' ? block.points_returned
+      : (typeof first.points_returned === 'number' ? first.points_returned : null);
+    const total = typeof block.points_total === 'number' ? block.points_total
+      : (typeof first.points_total === 'number' ? first.points_total : null);
+    if (shown !== null && total !== null) {
+      const bucket = typeof block.bucket === 'string' ? ` ${block.bucket}` : '';
+      sentence = `${name}${bucket} series: ${num(shown)} of ${num(total)} points.`;
+    }
+  } else if (typeof block.rows_total === 'number') {
+    sentence = `${name}: ${num(block.rows_total)} rows.`;
+  }
+
+  if (!sentence) return null;
+  const quoted = summaryNumbers(sentence);
+  if (!quoted.every((token) => numbers.has(Number(token)))) return null;
+  return sentence;
+}
+
+/* ------------------------------------------------------------------- titles */
+
+const TITLE_KEY_FIELDS = [
+  ['key', 'title'],
+  ['ticket', 'ticket_title'],
+  ['epic', 'epic_title'],
+  ['epic_key', 'epic_title'],
+];
+const TITLE_ARRAY_FIELDS = ['tickets', 'ticket_keys'];
+const TITLE_MAP_CAP = 5;
+const TITLE_SOURCE = 'user-file';
+
+function lookupTitle(source, value) {
+  if (!source || typeof source.get !== 'function') return null;
+  const key = normalizeTitleKey(value);
+  if (!key) return null;
+  const found = source.get(key);
+  if (!found || typeof found.summary !== 'string' || !found.summary.trim()) return null;
+  return found;
+}
+
+function capTitle(summary, cap = TITLE_CAP) {
+  const value = String(summary);
+  return value.length > cap
+    ? { value: value.slice(0, cap), truncated: true }
+    : { value, truncated: false };
+}
+
+/** The titles state, with the filename's tenant checked (prd/96 §8.4). */
+function titleState(source, tenant) {
+  if (!source || typeof source.stats !== 'function') {
+    return { available: false, reason: 'titles_csv not configured' };
+  }
+  const stats = source.stats();
+  if (!stats.configured) return { available: false, reason: stats.error || 'titles_csv not configured' };
+  if (stats.error) return { available: false, reason: stats.error };
+  const state = {
+    available: true,
+    rows: stats.rows,
+    skipped: stats.skipped,
+    duplicates: stats.duplicates,
+    file_age_h: typeof stats.ageMs === 'number' ? Math.round(stats.ageMs / 36e5) : null,
+    mtime: stats.mtime || null,
+  };
+  if (typeof stats.path === 'string' && stats.path) {
+    const filename = stats.path.split(/[\\/]/).pop();
+    const parsed = parseTitlesFilename(stats.path);
+    if (!parsed) {
+      state.warning = `titles filename ${JSON.stringify(filename)} is not `
+        + 'megaspeed-titles-<tenant>-<YYYYMMDD>.csv; tenant not checked';
+    } else if (tenant && String(parsed.tenant) !== String(tenant)) {
+      state.warning = `file tenant ${parsed.tenant} ≠ configured ${tenant}`;
+      state.blocked = true;
+    }
+  }
+  return state;
+}
+
+/**
+ * Attach titles to one row/group object. Returns the bookkeeping the trim
+ * needs — which fields were added, how many titles survive, how many keys were
+ * dropped by the five-key cap — or `null` when the object carries no title.
+ */
+function annotateObject(object, source) {
+  const added = [];
+  let count = 0;
+  let omitted = 0;
+  let truncated = false;
+  const put = (field, value) => {
+    if (object[field] === undefined) added.push(field);
+    object[field] = value;
+  };
+
+  for (const [field, out] of TITLE_KEY_FIELDS) {
+    const found = lookupTitle(source, object[field]);
+    if (!found) continue;
+    const capped = capTitle(found.summary);
+    truncated = truncated || capped.truncated;
+    put(out, capped.value);
+    count += 1;
+    if (found.issuetype && !object.issuetype) put('issuetype', String(found.issuetype));
+  }
+
+  for (const field of TITLE_ARRAY_FIELDS) {
+    const list = object[field];
+    if (!Array.isArray(list)) continue;
+    const map = {};
+    let taken = 0;
+    for (const item of list) {
+      const key = normalizeTitleKey(item);
+      if (!key) continue;
+      const found = lookupTitle(source, key);
+      if (!found) continue;
+      if (taken >= TITLE_MAP_CAP) {
+        omitted += 1;
+        continue;
+      }
+      const capped = capTitle(found.summary);
+      truncated = truncated || capped.truncated;
+      map[key] = capped.value;
+      taken += 1;
+      count += 1;
+    }
+    if (taken) put(`${field}_titles`, map);
+  }
+
+  if (!count && !omitted) return null;
+  if (count) put('title_source', TITLE_SOURCE);
+  if (truncated) put('title_truncated', true);
+  return { holder: object, fields: added, count, omitted };
+}
+
+/** Every row (or series group object) the plugin may annotate. */
+function* queryObjects(payload) {
+  const seen = new Set();
+  function* fromBlock(block, depth = 0) {
+    if (!block || typeof block !== 'object' || depth > 4) return;
+    for (const row of Array.isArray(block.rows) ? block.rows : []) {
+      if (row && typeof row === 'object' && !Array.isArray(row) && !seen.has(row)) {
+        seen.add(row);
+        yield row;
+      }
+    }
+    for (const series of Array.isArray(block.series) ? block.series : []) {
+      const group = series && series.group;
+      if (group && typeof group === 'object' && !Array.isArray(group) && !seen.has(group)) {
+        seen.add(group);
+        yield group;
+      }
+    }
+    if (block.left) yield* fromBlock(block.left, depth + 1);
+    if (block.right) yield* fromBlock(block.right, depth + 1);
+  }
+  for (const block of Array.isArray(payload.blocks) ? payload.blocks : []) yield* fromBlock(block);
+  if (payload.left) yield* fromBlock(payload.left);
+  if (payload.right) yield* fromBlock(payload.right);
+}
+
+function titlesBlock(state, entries, omitted) {
+  const out = state.available
+    ? {
+      available: true,
+      rows: state.rows,
+      skipped: state.skipped,
+      duplicates: state.duplicates,
+      file_age_h: state.file_age_h,
+      mtime: state.mtime,
+    }
+    : { available: false, reason: state.reason };
+  out.attached = entries.reduce((sum, entry) => sum + entry.count, 0);
+  if (omitted) out.titles_omitted = omitted;
+  if (state.warning) out.warning = state.warning;
+  return out;
+}
+
+/**
+ * Attach titles to a query response without touching the caller's object.
+ * Public for the tests; the tool uses the same walk inside the budget loop.
+ */
+export function attachQueryTitles(envelope, source, { tenant } = {}) {
+  const payload = JSON.parse(JSON.stringify(envelope));
+  const state = titleState(source, tenant);
+  const entries = [];
+  if (state.available && !state.blocked) {
+    for (const object of queryObjects(payload)) {
+      const entry = annotateObject(object, source);
+      if (entry) entries.push(entry);
+    }
+  }
+  const omitted = entries.reduce((sum, entry) => sum + entry.omitted, 0);
+  payload.titles = titlesBlock(state, entries, omitted);
+  return { payload, entries, titles: payload.titles };
+}
+
+/* ------------------------------------------------------------------ budgets */
+
+function clone(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+/** Every block in a response, including a compare block's two sides. */
+function allBlocks(payload) {
+  const out = [];
+  const add = (block, depth) => {
+    if (!block || typeof block !== 'object' || depth > 4) return;
+    out.push(block);
+    if (block.left) add(block.left, depth + 1);
+    if (block.right) add(block.right, depth + 1);
+  };
+  for (const block of Array.isArray(payload.blocks) ? payload.blocks : []) add(block, 0);
+  if (payload.left) add(payload.left, 0);
+  if (payload.right) add(payload.right, 0);
+  return out;
+}
+
+function dropTailRow(payload) {
+  const withRows = allBlocks(payload).filter((block) => Array.isArray(block.rows) && block.rows.length);
+  if (!withRows.length) return false;
+  const block = withRows[withRows.length - 1];
+  block.rows.pop();
+  block.rows_returned = block.rows.length;
+  block.rows_dropped = (block.rows_dropped || 0) + 1;
+  block.truncated = true;
+  payload.truncated = true;
+  return true;
+}
+
+/**
+ * The server is supposed to hold the wire payload to 3,584 B. If it does not,
+ * drop **tail rows only** here (never a number, never a series) and say so.
+ */
+export function trimServerPayload(payload, cap = QUERY_WIRE_CAP) {
+  let dropped = 0;
+  while (byteLength(JSON.stringify(payload)) > cap) {
+    if (!dropTailRow(payload)) break;
+    dropped += 1;
+  }
+  return dropped;
+}
+
+/**
+ * Assemble the model-facing response: server fields verbatim, then the summary,
+ * then titles, then the 4,096 B budget. Titles go before rows (largest rows
+ * first); a row is dropped only when the payload alone is still over.
+ *
+ * Returns `{payload, bytes, over}`; `over` means even an empty annotation set
+ * and no tail rows could fit, which the caller reports as a `budget` failure.
+ */
+export function assembleQueryResponse(serverPayload, { source, tenant, documentVersion } = {}) {
+  const payload = clone(serverPayload && typeof serverPayload === 'object' ? serverPayload : {});
+  trimServerPayload(payload, QUERY_WIRE_CAP);
+
+  const state = titleState(source, tenant);
+  const entries = [];
+  if (state.available && !state.blocked) {
+    for (const object of queryObjects(payload)) {
+      const entry = annotateObject(object, source);
+      if (entry) entries.push(entry);
+    }
+  }
+  // Largest rows first: the trim gives up the most bytes for the least value.
+  entries.sort((left, right) => (
+    byteLength(JSON.stringify(right.holder)) - byteLength(JSON.stringify(left.holder))
+  ));
+
+  let omitted = entries.reduce((sum, entry) => sum + entry.omitted, 0);
+  if (payload.ok === undefined) payload.ok = true;
+  if (documentVersion !== undefined && payload.document_version === undefined) {
+    payload.document_version = documentVersion;
+  }
+  payload.titles = titlesBlock(state, entries, omitted);
+  payload.bytes = 0;
+
+  const refreshSummary = () => {
+    const summary = buildSummary(payload);
+    if (summary) payload.summary = summary;
+    else delete payload.summary;
+  };
+  refreshSummary();
+
+  const dropOneTitle = () => {
+    if (!entries.length) return false;
+    const entry = entries.shift();
+    for (const field of entry.fields) delete entry.holder[field];
+    omitted += entry.count;
+    payload.titles = titlesBlock(state, entries, omitted);
+    return true;
+  };
+
+  let guard = 0;
+  while (guard < 512) {
+    guard += 1;
+    const size = byteLength(JSON.stringify(payload));
+    if (size <= QUERY_CAP) {
+      if (payload.bytes === size) break;
+      payload.bytes = size;
+      continue;
+    }
+    if (dropOneTitle()) continue;
+    if (!dropTailRow(payload)) break;
+    refreshSummary();
+  }
+
+  const bytes = byteLength(JSON.stringify(payload));
+  return { payload, bytes, over: bytes > QUERY_CAP };
+}
+
+/* ------------------------------------------------------------------ catalog */
+
+function catalogPath(what, name) {
+  const params = new URLSearchParams({ section: what });
+  if (name) params.set('name', name);
+  return `/api/query/catalog?${params.toString()}`;
+}
+
+/** Every array in a response, with the key that holds it (titles excluded). */
+function responseArrays(value, key = '', out = []) {
+  if (Array.isArray(value)) {
+    if (key !== 'titles') out.push(value);
+    for (const item of value) responseArrays(item, key, out);
+  } else if (value && typeof value === 'object') {
+    for (const [nestedKey, nested] of Object.entries(value)) responseArrays(nested, nestedKey, out);
+  }
+  return out;
+}
+
+/** Drop tail entries from the largest array until `describe` fits (4 KB). */
+function fitDescribe(payload, cap = DESCRIBE_CAP) {
+  let omitted = 0;
+  let guard = 0;
+  while (guard < 4096 && byteLength(JSON.stringify(payload)) > cap) {
+    guard += 1;
+    const arrays = responseArrays(payload).filter((array) => array.length);
+    if (!arrays.length) break;
+    const largest = arrays.reduce((left, right) => (
+      byteLength(JSON.stringify(left)) >= byteLength(JSON.stringify(right)) ? left : right
+    ));
+    largest.pop();
+    omitted += 1;
+  }
+  if (omitted) {
+    payload.truncated = true;
+    payload.omitted = omitted;
+  }
+  const bytes = byteLength(JSON.stringify(payload));
+  return { payload, bytes, over: bytes > cap };
+}
+
+/** The titles state `describe.index` reports (prd/96 §8.5). */
+function describeTitles(source, tenant) {
+  const state = titleState(source, tenant);
+  if (!state.available) return { available: false, reason: state.reason };
+  return {
+    available: true,
+    rows: state.rows,
+    skipped: state.skipped,
+    duplicates: state.duplicates,
+    file_age_h: state.file_age_h,
+    ...(state.warning ? { warning: state.warning } : {}),
+  };
+}
+
+/* ------------------------------------------------------------------- errors */
+
+function defaultHint(code, status) {
+  if (code === 'timeout') return 'The transport budget expired; retry the same call, or ask for a narrower window.';
+  if (code === 'unreachable') return 'Is the megaspeed server running on the configured url?';
+  if (code === 'budget') return 'Ask for fewer groups, a coarser bucket, fewer fields or a smaller limit.';
+  if (code === 'busy') return 'The server allows two concurrent queries; retry shortly.';
+  switch (status) {
+    case 400: return 'The server rejected the document at `path`; call `describe` for the valid names, fields or values.';
+    case 403: return 'The request failed the server’s same-origin check; call through this plugin, not by hand.';
+    case 404: return 'The configured tenant is not a store the server holds.';
+    case 429: return 'The server is busy; retry shortly.';
+    case 503: return 'The store is unreadable or the query hit the server deadline; retry, or ask the operator.';
+    case 0: return 'Is the megaspeed server running on the configured url?';
+    default: return 'The fields above are the server’s own reason.';
+  }
+}
+
+/**
+ * The server's `{code,error,path,valid}` surfaced verbatim when it sent one;
+ * a transport failure becomes `timeout`/`unreachable` instead of a throw.
+ */
+export function failurePayload(tool, result) {
+  const body = result && result.json && typeof result.json === 'object' ? result.json : {};
+  const status = result && typeof result.status === 'number' ? result.status : 0;
+  const code = typeof body.code === 'string' && body.code
+    ? body.code
+    : result && result.timedOut
+      ? 'timeout'
+      : status === 0
+        ? 'unreachable'
+        : status
+          ? `http_${status}`
+          : 'error';
+  const out = { ok: false, tool, code };
+  const message = [body.error, body.detail].find((value) => typeof value === 'string' && value.trim());
+  out.error = message ? message.trim() : String(
+    (result && result.error) || 'the server did not explain the failure',
+  );
+  if (body.path !== undefined) out.path = body.path;
+  if (Array.isArray(body.valid)) out.valid = body.valid.slice(0, 20);
+  out.hint = typeof body.hint === 'string' && body.hint.trim()
+    ? body.hint.trim()
+    : defaultHint(code, status);
+  if (status) out.status = status;
+  return out;
+}
+
+/* -------------------------------------------------------------------- tools */
+
+function localFailure(tool, checked) {
+  const out = {
+    ok: false,
+    tool,
+    code: checked.code || 'invalid_document',
+    error: checked.error,
+    path: checked.path || '',
+  };
+  if (checked.valid) out.valid = checked.valid;
+  out.hint = checked.hint
+    || 'The document is closed: only the fields in this tool’s schema are accepted. '
+    + 'Call `describe` for metric names, row fields and dimension values.';
+  return { content: JSON.stringify(out), metadata: { tool, ok: false } };
+}
+
+/**
+ * Build the two prd/96 tools around one connection and one catalog cache.
+ *
+ * `options`: `base`, `tenant`, `timeoutMs`, `fetchImpl`, `titles` (a title
+ * source), `documentVersion`. The cache is keyed by `(what, name)` and cleared
+ * whenever an observed `catalog_version` changes; query results are never
+ * cached, so a title file edit or a definition change shows immediately.
+ */
+export function createProtocolTools({
+  base, tenant, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = fetch, titles = null, documentVersion,
+} = {}) {
+  const version = {
+    document: Number.isFinite(Number(documentVersion)) && Number(documentVersion) >= 1
+      ? Number(documentVersion)
+      : 1,
+    catalog: null,
+  };
+  const catalogCache = new Map();
+
+  /** Record a response's versions; an observed catalog bump invalidates the cache. */
+  function observe(body) {
+    if (!body || typeof body !== 'object') return;
+    const seen = Number(body.document_version);
+    if (Number.isFinite(seen) && seen >= 1) version.document = seen;
+    if (body.catalog_version !== undefined && body.catalog_version !== null) {
+      const catalog = String(body.catalog_version);
+      if (version.catalog !== null && version.catalog !== catalog) catalogCache.clear();
+      version.catalog = catalog;
+    }
+  }
+
+  const describeTool = {
+    name: 'describe',
+    description:
+      'Look up the query registry before asking `query`. `what` is one of index (default: metric '
+      + 'families, dimension names, shapes, limits, document/catalog versions and the operator’s '
+      + 'titles state), metric (with name: one record with its dimensions, aggs, cohorts, window '
+      + 'kinds, defaults and examples), dimensions, shapes (the five shapes and four capabilities), '
+      + 'entity (with name: the allowlisted row fields), values (with name: person/sprint/annotation '
+      + 'ids, paginated), or annotations. Every answer is ≤ 4 KB. Call this when `query` rejects a '
+      + 'name, field or value; two calls answer the whole corpus.',
+    input: describeSchema,
+    options: { namespace: 'megaspeed', codemode: true },
+    async execute(input, context) {
+      try {
+        const args = input && typeof input === 'object' ? input : {};
+        const checked = validateDescribe(args);
+        if (!checked.ok) return localFailure('describe', checked);
+        const { what, name } = checked;
+        const cacheKey = `${what}\u0000${name || ''}`;
+        let body = catalogCache.get(cacheKey);
+        let status = 200;
+        let cached = true;
+        if (!body) {
+          cached = false;
+          const result = await getJson({
+            base,
+            path: catalogPath(what, name),
+            tenant,
+            timeoutMs,
+            signal: context && context.signal,
+            fetchImpl,
+          });
+          if (!result.ok) {
+            const out = failurePayload('describe', result);
+            return {
+              content: JSON.stringify(out),
+              metadata: { tool: 'describe', ok: false, status: result.status },
+            };
+          }
+          if (!result.json || typeof result.json !== 'object' || Array.isArray(result.json)) {
+            const out = {
+              ok: false,
+              tool: 'describe',
+              code: 'bad_catalog',
+              error: 'the catalog response is not a JSON object',
+              hint: 'The server may be an older build without /api/query/catalog; check its version.',
+            };
+            return { content: JSON.stringify(out), metadata: { tool: 'describe', ok: false } };
+          }
+          observe(result.json);
+          body = result.json;
+          catalogCache.set(cacheKey, body);
+          status = result.status;
+        }
+
+        const payload = clone(body);
+        if (payload.ok === undefined) payload.ok = true;
+        if (payload.what === undefined) payload.what = what;
+        if (what === 'index') payload.titles = describeTitles(titles, tenant);
+        const fitted = fitDescribe(payload);
+        if (fitted.over) {
+          const out = {
+            ok: false,
+            tool: 'describe',
+            code: 'budget',
+            error: `describe ${what} is ${fitted.bytes} bytes after trimming, over the ${DESCRIBE_CAP}-byte cap`,
+            hint: 'Ask for one `what` at a time, or a narrower `name`.',
+          };
+          return { content: JSON.stringify(out), metadata: { tool: 'describe', ok: false, bytes: fitted.bytes } };
+        }
+        return {
+          content: JSON.stringify(fitted.payload),
+          metadata: {
+            tool: 'describe',
+            ok: true,
+            status,
+            bytes: fitted.bytes,
+            cached,
+            ...(fitted.payload.catalog_version !== undefined
+              ? { catalog_version: fitted.payload.catalog_version } : {}),
+          },
+        };
+      } catch (error) {
+        const out = {
+          ok: false,
+          tool: 'describe',
+          code: 'internal',
+          error: String(error && error.message ? error.message : error),
+          hint: 'The plugin failed before the server answered; check the plugin’s `url` option.',
+        };
+        return { content: JSON.stringify(out), metadata: { tool: 'describe', ok: false } };
+      }
+    },
+  };
+
+  const queryTool = {
+    name: 'query',
+    description:
+      'Run one read-only project-flow query over the megaspeed bundle. Shapes: aggregate (grouped '
+      + 'aggregate/quantiles), series (bucketed), rows (entity rows), point (point-in-time) and '
+      + 'compare (same cohort, two windows). Metrics and fields are registry names; at most three '
+      + 'metrics, two group dimensions and 25 groups/rows. The server applies and echoes every '
+      + 'default; this tool adds only the configured tenant and the document version. '
+      + 'Examples: {"shape":"aggregate","metrics":[{"name":"review_wait","aggs":["count","mean","p50","p85"]}],'
+      + '"window":{"days":28},"group_by":[{"dim":"repo"}]} answers "median wait by repo, 28 d"; '
+      + '{"shape":"rows","entity":"pr","window":{"days":28},"where":{"waiting_hours":{"range":{"gte":40}}},'
+      + '"fields":["pr","tickets","state","waiting_hours"],"order_by":["waiting_hours"],"limit":20} '
+      + 'answers "PRs waiting > 40 h". Call `describe` when a name, field or value is rejected; never '
+      + 'fetch a page payload to post-process it. Titles are optional and come from the operator’s file.',
+    input: querySchema,
+    options: { namespace: 'megaspeed', codemode: true },
+    async execute(input, context) {
+      try {
+        const args = input && typeof input === 'object' ? input : {};
+        const checked = validateDocument(args);
+        if (!checked.ok) return localFailure('query', checked);
+        const document = { ...args, v: version.document };
+        const result = await postJson({
+          base,
+          path: '/api/query',
+          tenant,
+          body: document,
+          timeoutMs,
+          signal: context && context.signal,
+          fetchImpl,
+        });
+        if (!result.ok) {
+          const out = failurePayload('query', result);
+          return {
+            content: JSON.stringify(out),
+            metadata: { tool: 'query', ok: false, status: result.status },
+          };
+        }
+        if (!result.json || typeof result.json !== 'object' || Array.isArray(result.json)) {
+          const out = {
+            ok: false,
+            tool: 'query',
+            code: 'bad_response',
+            error: 'the query response is not a JSON object',
+            hint: 'The server may be an older build; check its version.',
+          };
+          return { content: JSON.stringify(out), metadata: { tool: 'query', ok: false } };
+        }
+        observe(result.json);
+        if (result.json.ok === false) {
+          return {
+            content: JSON.stringify(failurePayload('query', result)),
+            metadata: { tool: 'query', ok: false, status: result.status },
+          };
+        }
+        const assembled = assembleQueryResponse(result.json, {
+          source: titles,
+          tenant,
+          documentVersion: version.document,
+        });
+        if (assembled.over) {
+          const out = {
+            ok: false,
+            tool: 'query',
+            code: 'budget',
+            error: `the response is ${assembled.bytes} bytes after trimming, over the ${QUERY_CAP}-byte tool budget`,
+            hint: 'Ask for fewer groups, a coarser bucket, fewer fields or a smaller limit.',
+          };
+          return {
+            content: JSON.stringify(out),
+            metadata: { tool: 'query', ok: false, bytes: assembled.bytes },
+          };
+        }
+        return {
+          content: JSON.stringify(assembled.payload),
+          metadata: {
+            tool: 'query',
+            ok: true,
+            status: result.status,
+            bytes: assembled.bytes,
+            ...(assembled.payload.catalog_version !== undefined
+              ? { catalog_version: assembled.payload.catalog_version } : {}),
+          },
+        };
+      } catch (error) {
+        const out = {
+          ok: false,
+          tool: 'query',
+          code: 'internal',
+          error: String(error && error.message ? error.message : error),
+          hint: 'The plugin failed before the server answered; check the plugin’s `url` option.',
+        };
+        return { content: JSON.stringify(out), metadata: { tool: 'query', ok: false } };
+      }
+    },
+  };
+
+  return {
+    tools: [describeTool, queryTool],
+    /** For tests and diagnostics. */
+    state: version,
+  };
+}
