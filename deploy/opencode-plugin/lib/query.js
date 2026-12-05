@@ -172,6 +172,18 @@ const querySchema = {
     },
     fields: { type: 'array', items: { type: 'string' }, description: 'Row fields from `describe.what=entity`.' },
     min_n: { type: 'integer', minimum: 1 },
+    gap: {
+      enum: ['null', 'zero', 'drop'],
+      description: 'Series only: how an empty bucket is written — "null" (the default), "zero", '
+        + 'or "drop" (the bucket is omitted).',
+    },
+    row_limit: {
+      // Declared on purpose: the loader strips keys it does not know, which
+      // would hide this one before `validateDocument` could reject it (QA M11).
+      // It is removed in protocol 1 and is never accepted as an alias.
+      description: 'Removed in protocol 1 (prd/96 §6.2): use `limit` for both groups and rows. '
+        + 'A document carrying it is rejected, never silently repaired.',
+    },
   },
 };
 
@@ -333,6 +345,18 @@ function validateValue(value, schema, path) {
 }
 
 /**
+ * Top-level keys protocol 1 removed. `validateDocument` must see them to reject
+ * them, so they are declared in the schema — otherwise the tool loader drops an
+ * unknown key before the plugin runs and a removed key answers 200 (QA M11).
+ */
+const REMOVED_KEYS = {
+  row_limit: {
+    error: 'row_limit was removed in protocol 1; one `limit` covers groups and rows',
+    hint: 'Replace `row_limit` with `limit` (1..25). `row_limit` is not accepted as an alias.',
+  },
+};
+
+/**
  * Validate a document against the closed schema. Returns `{ok:true}` or
  * `{ok:false, code, error, path, valid?}` — never throws.
  *
@@ -343,7 +367,6 @@ function validateValue(value, schema, path) {
 export function validateDocument(input, schema = querySchema) {
   try {
     validateValue(input, schema, '');
-    return { ok: true };
   } catch (error) {
     if (!(error instanceof SchemaError)) throw error;
     return {
@@ -354,6 +377,19 @@ export function validateDocument(input, schema = querySchema) {
       ...(error.valid ? { valid: error.valid } : {}),
     };
   }
+  if (schema === querySchema && input && typeof input === 'object' && !Array.isArray(input)) {
+    for (const [key, note] of Object.entries(REMOVED_KEYS)) {
+      if (!Object.prototype.hasOwnProperty.call(input, key)) continue;
+      return {
+        ok: false,
+        code: 'invalid_document',
+        error: note.error,
+        path: key,
+        hint: note.hint,
+      };
+    }
+  }
+  return { ok: true };
 }
 
 /** `describe` has two conditional rules the schema cannot express. */
@@ -393,8 +429,22 @@ export function summaryNumbers(text) {
 
 const SUMMARY_KEY_ORDER = [
   'n', 'count', 'count_distinct', 'mean', 'p50', 'p75', 'p85', 'p90', 'p95',
-  'last', 'sum', 'min', 'max',
+  'last', 'sum', 'min', 'max', 'over', 'share', 'r', 'coverage',
 ];
+
+/* Each aggregate has its own unit, not the metric's (QA B5). `n`/`count` are
+ * bare counts; `count_distinct`/`over` count items; `share` is a proportion of
+ * the counted cohort; `coverage` is a 0..1 ratio; `r` is unitless. Only the
+ * value aggregates (mean, quantiles, sum, min, max, last) carry the metric's
+ * unit, and a correlation slope carries the pair's slope unit. */
+const COUNT_KEYS = new Set(['n', 'count']);
+const ITEM_KEYS = new Set(['count_distinct', 'over']);
+const SHARE_KEYS = new Set(['share']);
+const RATIO_KEYS = new Set(['coverage']);
+const UNITLESS_KEYS = new Set(['r']);
+const VALUE_KEYS = new Set([
+  'mean', 'p50', 'p75', 'p85', 'p90', 'p95', 'min', 'max', 'sum', 'last',
+]);
 
 function isTitleKey(key) {
   return key === 'title' || key === 'ticket_title' || key === 'epic_title'
@@ -413,14 +463,114 @@ function num(value) {
   return String(value);
 }
 
+function unitSuffix(unit) {
+  return typeof unit === 'string' && unit ? ` ${unit}` : '';
+}
+
+/**
+ * One aggregate as `{text, sources}`: the sentence fragment and the block
+ * numbers it is allowed to quote. A formatting step (a percentage, a 2-dp
+ * ratio) may change the digits, so the check is on the source value, not on the
+ * rendered text. An aggregate whose unit this builder cannot know returns
+ * `null` — the summary omits it rather than attaching the wrong unit.
+ */
+function aggregateClaim(key, row, block) {
+  const value = row[key];
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  if (COUNT_KEYS.has(key)) {
+    return { text: key === 'n' ? `n=${value}` : `${key}=${value}`, sources: [value] };
+  }
+  if (ITEM_KEYS.has(key)) return { text: `${key} ${value} items`, sources: [value] };
+  if (SHARE_KEYS.has(key)) {
+    return { text: `share ${Math.round(value * 1000) / 10}%`, sources: [value] };
+  }
+  if (RATIO_KEYS.has(key)) return { text: `${key} ${value.toFixed(2)}`, sources: [value] };
+  if (UNITLESS_KEYS.has(key)) return { text: `${key}=${value}`, sources: [value] };
+  if (block.slope_key === key) {
+    return { text: `slope ${value}${unitSuffix(block.slope_unit)}`, sources: [value] };
+  }
+  if (VALUE_KEYS.has(key)) {
+    return { text: `${key} ${value}${unitSuffix(block.unit)}`, sources: [value] };
+  }
+  return null;
+}
+
+/** `74 of 286 over 6.09 h (p85)`: the exact counts `share_over` is made of. */
+function shareClaim(row, block) {
+  const { over, n } = row;
+  const threshold = block.reference_value;
+  if (typeof over !== 'number' || typeof n !== 'number') return null;
+  if (typeof threshold !== 'number' || !Number.isFinite(threshold)) return null;
+  const quantile = typeof block.reference_quantile === 'string'
+    ? ` (${block.reference_quantile})` : '';
+  return {
+    text: `${over} of ${n} over ${threshold}${unitSuffix(block.unit)}${quantile}`,
+    sources: [over, n, threshold],
+  };
+}
+
+/** The dimensions the envelope grouped by (strings or `{dim}` objects). */
+function groupDims(envelope, block) {
+  const raw = Array.isArray(block.group_by) ? block.group_by
+    : (Array.isArray(envelope.group_by) ? envelope.group_by : []);
+  return raw
+    .map((entry) => (typeof entry === 'string' ? entry : entry && entry.dim))
+    .filter((entry) => typeof entry === 'string' && entry);
+}
+
+/**
+ * The subject of an aggregate row: the group key the envelope grouped by, and
+ * only then a slice label carried on the row. A state field (`epic_state`) is
+ * never the subject; a null key is named as missing, not invented.
+ */
+function rowLabel(envelope, block, row) {
+  for (const dim of groupDims(envelope, block)) {
+    if (!(dim in row)) continue;
+    const value = row[dim];
+    if (value === null || value === undefined) return `${dim} (missing)`;
+    if (typeof value === 'number' && Number.isFinite(value)) return `${dim} ${value}`;
+    if (typeof value === 'string' && value && value.length <= 60 && !/\s/.test(value)) {
+      return `${dim} ${value}`;
+    }
+  }
+  for (const [key, value] of Object.entries(row)) {
+    if (isTitleKey(key) || key === 'unit' || key === 'basis') continue;
+    if (typeof value === 'string' && value && value.length <= 48
+      && !/\s/.test(value) && !/\d/.test(value)) {
+      return value;
+    }
+  }
+  return null;
+}
+
+/** The aggregates an aggregate row quotes, in reading order. */
+function aggregateKeys(row, block) {
+  if (block.pair) {
+    return ['r', 'n', block.slope_key, 'coverage']
+      .filter((key) => key && typeof row[key] === 'number');
+  }
+  const keys = [];
+  for (const key of SUMMARY_KEY_ORDER) {
+    if (typeof row[key] === 'number' && !keys.includes(key)) keys.push(key);
+  }
+  for (const [key, value] of Object.entries(row)) {
+    if (typeof value === 'number' && !keys.includes(key) && !isTitleKey(key)) keys.push(key);
+  }
+  return keys;
+}
+
 /**
  * One sentence for a single-block response, or `null`.
  *
- * The rule is mechanical: every number the sentence quotes is a number the
- * block carries (verified against the block's own numeric values), the summary
- * is omitted for `compare` and for more than one block, and it never quotes a
- * title. A second-block summary would not be a summary; a title in it would be
- * a second source.
+ * The rule is mechanical: every aggregate keeps its **own** unit (`n=92`,
+ * `count_distinct 95 items`, `mean 1.24 h`, `r=0.119`, `coverage 1.00`,
+ * `74 of 286 over 6.09 h`), a grouped row is labelled by its group key, and a
+ * rows/point answer counts its entity (`pr rows: 1 of 1`) instead of quoting a
+ * column value. Every quoted number is verified against the block's own value;
+ * a censored, pending, suppressed or compare block gets no sentence, because
+ * the summariser cannot describe it without misstating the population. The
+ * summary is also omitted for more than one block: an S9 answer (corr +
+ * histogram + share) is composite and is not summarised.
  */
 export function buildSummary(envelope) {
   if (!envelope || typeof envelope !== 'object') return null;
@@ -430,39 +580,70 @@ export function buildSummary(envelope) {
   const block = blocks[0];
   if (!block || typeof block !== 'object') return null;
   if (block.shape === 'compare' || block.left || block.right) return null;
+  // A censored cohort is an unfinished measurement and a pending fact is not a
+  // measurement; a sentence over either would overstate the block.
+  if (block.censored === true || block.pending === true) return null;
 
   const numbers = collectNumbers(block);
-  const name = String(block.metric || block.entity || block.shape || envelope.shape || 'query');
-  const unit = typeof block.unit === 'string' && block.unit ? ` ${block.unit}` : '';
+  let name = String(block.metric || block.entity || block.shape || envelope.shape || 'query');
+  if (block.shape === 'aggregate' && typeof block.pair === 'string' && block.pair) {
+    name = `${name} (${block.pair})`;
+  }
+  if (block.histogram) name = `${name} histogram`;
   const rows = Array.isArray(block.rows) ? block.rows : null;
-  let sentence = null;
+
+  // Rows and points state their entity and population, never a column value as
+  // the subject of the sentence (QA B5: `pr rows: 1 of 1`).
+  if (block.entity && (block.shape === 'rows' || block.shape === 'point')) {
+    const shown = typeof block.rows_returned === 'number' ? block.rows_returned
+      : (rows ? rows.length : 0);
+    const total = typeof block.rows_total === 'number' ? block.rows_total : shown;
+    const word = block.shape === 'point' ? 'point' : 'rows';
+    return `${block.entity} ${word}: ${num(shown)} of ${num(total)}.`;
+  }
 
   if (rows && rows.length) {
     const row = rows[0] && typeof rows[0] === 'object' ? rows[0] : {};
-    const keys = [];
-    for (const key of SUMMARY_KEY_ORDER) {
-      if (typeof row[key] === 'number' && !keys.includes(key)) keys.push(key);
+    if (row.suppressed === true) return null;
+    const label = rowLabel(envelope, block, row);
+    const of = label ? ` for ${label}` : '';
+
+    const claims = [];
+    if (typeof row.over === 'number' && typeof row.n === 'number'
+      && typeof block.reference_value === 'number') {
+      const share = shareClaim(row, block);
+      if (share) claims.push(share);
+    } else {
+      for (const key of aggregateKeys(row, block)) {
+        const claim = aggregateClaim(key, row, block);
+        if (claim) claims.push(claim);
+        if (claims.length >= 4) break;
+      }
     }
-    for (const key of Object.keys(row)) {
-      if (typeof row[key] === 'number' && !keys.includes(key) && !isTitleKey(key)) keys.push(key);
+    if (!claims.length) return null;
+    if (!claims.every((claim) => claim.sources.every((value) => numbers.has(value)))) {
+      return null;
     }
-    const quoted = keys.slice(0, 4).map((key) => (
-      key === 'n' ? `n=${num(row[key])}` : `${key} ${num(row[key])}${unit}`
-    ));
-    // A label with digits (a ticket key) could look like a quoted number; the
-    // numeric check below would then rightly refuse it, so leave it out.
-    const labelKey = Object.keys(row).find((key) => (
-      typeof row[key] === 'string' && !isTitleKey(key) && !/\d/.test(row[key])
-      && key !== 'unit' && key !== 'basis'
-    ));
-    const of = labelKey ? ` for ${row[labelKey]}` : '';
-    const shown = typeof block.rows_returned === 'number' ? block.rows_returned : null;
-    const total = typeof block.rows_total === 'number' ? block.rows_total : null;
-    const counts = shown !== null && total !== null && (total !== 1 || shown !== 1)
-      ? ` (${num(shown)} of ${num(total)} rows)` : '';
-    if (quoted.length) sentence = `${name}${of}: ${quoted.join(', ')}${counts}.`;
-    else if (total !== null) sentence = `${name}: ${num(total)} rows.`;
-  } else if (Array.isArray(block.series) && block.series.length) {
+
+    let counts = '';
+    if (groupDims(envelope, block).length) {
+      const shown = typeof block.rows_returned === 'number' ? block.rows_returned : 1;
+      const total = typeof block.rows_total === 'number' ? block.rows_total : shown;
+      if (total > 1) counts = ` (${num(shown)} of ${num(total)} groups)`;
+    }
+    return `${name}${of}: ${claims.map((claim) => claim.text).join(', ')}${counts}.`;
+  }
+
+  // A histogram has no rows: its coverage is a ratio and its n is a count.
+  if (block.histogram && typeof block.n === 'number') {
+    const claims = [`n=${num(block.n)}`];
+    if (typeof block.coverage === 'number') {
+      claims.push(`coverage ${block.coverage.toFixed(2)}`);
+    }
+    return `${name}: ${claims.join(', ')}.`;
+  }
+
+  if (Array.isArray(block.series) && block.series.length) {
     const first = block.series[0] && typeof block.series[0] === 'object' ? block.series[0] : {};
     const shown = typeof block.points_returned === 'number' ? block.points_returned
       : (typeof first.points_returned === 'number' ? first.points_returned : null);
@@ -470,16 +651,15 @@ export function buildSummary(envelope) {
       : (typeof first.points_total === 'number' ? first.points_total : null);
     if (shown !== null && total !== null) {
       const bucket = typeof block.bucket === 'string' ? ` ${block.bucket}` : '';
-      sentence = `${name}${bucket} series: ${num(shown)} of ${num(total)} points.`;
+      return `${name}${bucket} series: ${num(shown)} of ${num(total)} points.`;
     }
-  } else if (typeof block.rows_total === 'number') {
-    sentence = `${name}: ${num(block.rows_total)} rows.`;
+    return null;
   }
 
-  if (!sentence) return null;
-  const quoted = summaryNumbers(sentence);
-  if (!quoted.every((token) => numbers.has(Number(token)))) return null;
-  return sentence;
+  if (typeof block.rows_total === 'number') {
+    return `${name}: ${num(block.rows_total)} rows.`;
+  }
+  return null;
 }
 
 /* ------------------------------------------------------------------- titles */
