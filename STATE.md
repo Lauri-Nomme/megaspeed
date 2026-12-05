@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1882** (1,858 passed, 24 skipped, 478 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **63** (`deploy/opencode-plugin`) green.
+Tests: **1931** (1,907 passed, 24 skipped, 478 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **63** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,36 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.45.0 — the query layer's second half: rows, absence, joins, clipping
+
+- **S5 rows** for `pr`, `story`, `thread`, `worklog`, `sprint`, `epic` and
+  `handover` with typed allowlists, `where` (eq/in/range), ordering that actually
+  ranks (a row-key tie-break bug had made the key the primary sort), `limit` ≤ 25,
+  `rows_returned`/`rows_total`, and a story timeline (`ts/activity/actor/state`).
+  The PRD's own example now runs verbatim: open PRs waiting ≥ 40 h with tickets
+  and holders, **1,034 B** through the plugin.
+- **S8 absence** as boolean dimensions computed by the page definitions
+  (`has_pr`, `merged_open`, `boundary_missing`, `unobserved`, `abandoned`,
+  `never_reviewed`, `required`, plus target/link facts). Target and link facts were
+  never ingested on this store, so `has_target`/`has_links` return the count with
+  `pending: true` and a `gaps` entry — never a bare negative.
+- **S7 joins.** `epic` on PR samples (many via tickets, default `primary`,
+  `explode` only with `count_distinct`) and on story samples (one); `sprint` on
+  stories (many across carries). Unknown epic keys join as
+  `epic_state: "missing"` (98 of the 151 keys on this store). Blocks echo the
+  policy and `n_basis`; a fan-out on a single-valued dimension is
+  `fanout_not_allowed`.
+- **`clip: true`** for overlapped metrics prices only the hours inside the window
+  (holder business hours), reports `straddling_n`, and labels the block
+  `page_equal: false`; the default remains whole episodes and page-equal.
+- **Catalog** gains `describe entity` (seven entities, field types/units) and
+  `describe values person|sprint` (sprint bands, ≤ 4 KB). Point key `phase`/`ball`
+  fields wait for the point shape; `thread` rows carry no ticket key, so titles do
+  not apply there.
+- Measured: joins by epic primary/explode 15–30 ms warm; absence 14.7 ms; clipped
+  vs unclipped mean 4.50 vs 4.96 h. Still `not_implemented`: point, compare, S9.
+- 1,907 pytest / 478 subtests (119 query tests), 957 node, 99 scrape, 63 plugin.
 
 ## v0.44.0 — the query layer, first half: registry, emitters, tools
 
