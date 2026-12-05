@@ -6,11 +6,13 @@ the registry, resolves the window at the snapshot, emits samples through
 builds the response blocks.
 
 Phase 2/3 executes **S1 aggregate**, **S2 quantiles**, **S3 series**, **S5
-rows**, **S8 absence predicates** and **S7 joined dimensions** (``epic`` /
-``sprint`` with an explicit ``primary``/``explode`` fan-out), plus
-``clip: true`` for overlapped metrics. Point (S4), compare (S6) and S9 are
-refused with ``not_implemented`` and the phase that will add them — never
-silently substituted.
+rows**, **S8 absence predicates**, **S7 joined dimensions** (``epic`` /
+``sprint`` with an explicit ``primary``/``explode`` fan-out) and **S4 point**
+(``holder``/``wip`` at an instant, defaulting to the snapshot), plus
+``clip: true`` for overlapped metrics. Phase 4 adds **S6 compare**
+(``previous``/``window``/``annotation`` over aggregate metrics, older side on
+the left). S9 is refused with ``not_implemented`` and the phase that will add
+it — never silently substituted.
 
 The module is pure with respect to transport: :mod:`server.app` owns the store,
 the cached bundle, the semaphore, the deadline and the log line.
@@ -125,6 +127,10 @@ class MetricRequest:
     window_kind: str
     censored: bool
     filters: dict = field(default_factory=dict)
+    #: True when the document named ``window_kind``. Compare defaults to
+    #: ``closed_in`` when the metric declares it; an explicit choice (notably
+    #: ``created`` with a completed cohort) is what ``immature_compare`` checks.
+    window_kind_explicit: bool = False
 
 
 @dataclass(slots=True)
@@ -147,6 +153,12 @@ class Document:
     fields: list[str] = field(default_factory=list)
     where: dict = field(default_factory=dict)
     timeline: bool = False
+    #: point only: the resolved instant, the literal the request sent, and
+    #: whether the document omitted ``at`` (``at: "snapshot"`` is the default)
+    at: datetime | None = None
+    requested_at: str | None = None
+    #: compare only: ``{"mode", "left", "right", "id"}`` after resolution
+    compare: dict | None = None
 
     @property
     def exploded(self) -> list[str]:
@@ -192,15 +204,18 @@ def validate_document(document: dict, *, snapshot: datetime) -> Document:
             "invalid_document", "shape is required and must be a known shape",
             path="shape", valid=list(registry.SHAPES),
         )
-    if shape in {"point", "compare"}:
-        phase = {"point": 3, "compare": 4}[shape]
-        _not_implemented(f"shape {shape!r}", phase, path="shape",
-                         hint=f"rows/aggregate/series execute here; {shape} arrives in phase {phase}")
-    if "compare" in document:
-        _not_implemented("compare", 4, path="compare")
     if "reference" in document:
         _not_implemented("reference (S9)", 6, path="reference",
                          hint="correlation/histogram/share_over arrive in phase 6")
+    if shape == "point":
+        return _validate_point_document(document, snapshot)
+    if shape == "compare":
+        return _validate_compare_document(document, snapshot)
+    if "compare" in document:
+        raise QueryError(
+            "invalid_document", "compare is only valid for shape compare",
+            path="compare", valid=list(registry.SHAPES),
+        )
 
     clip = document.get("clip", False)
     if not isinstance(clip, bool):
@@ -287,10 +302,10 @@ def validate_document(document: dict, *, snapshot: datetime) -> Document:
 def _validate_clip(clip: bool, shape: str, metrics: list[MetricRequest]) -> None:
     if not clip:
         return
-    if shape != "aggregate":
+    if shape not in {"aggregate", "compare"}:
         raise QueryError(
             "invalid_document",
-            "clip applies to an aggregate of an overlapped metric",
+            "clip applies to an aggregate or compare of an overlapped metric",
             path="clip",
             hint="series buckets and entity rows select, they do not price a span",
         )
@@ -434,6 +449,283 @@ def _validate_rows_document(document: dict, snapshot: datetime, *,
     )
 
 
+def _validate_point_document(document: dict, snapshot: datetime) -> Document:
+    """Validate an S4 point document (§7.4) and resolve its instant.
+
+    ``at`` is optional and defaults to the **snapshot**; a future explicit
+    instant is ``point_after_snapshot`` with the snapshot named. A point has no
+    window, no metric and no bucket — those belong to aggregate/series.
+    """
+    for forbidden in ("metrics", "window", "bucket", "where", "compare",
+                      "reference", "gap", "clip", "order_by", "min_n"):
+        if forbidden in document:
+            raise QueryError(
+                "invalid_document",
+                f"{forbidden} is not valid for shape point", path=forbidden,
+            )
+    entity = document.get("entity")
+    if not isinstance(entity, str) or entity not in registry.POINT_ENTITIES:
+        raise QueryError(
+            "invalid_document", "entity is required for shape point",
+            path="entity", valid=list(registry.POINT_ENTITIES),
+        )
+
+    raw_at = document.get("at", "snapshot")
+    if not isinstance(raw_at, str) or not raw_at.strip():
+        raise QueryError("bad_point", "at must be an ISO instant or \"snapshot\"",
+                         path="at")
+    requested_at = raw_at.strip()
+    if requested_at == "snapshot":
+        at = snapshot
+    else:
+        try:
+            at = to_naive_utc(requested_at)
+        except (TypeError, ValueError):
+            raise QueryError(
+                "bad_point", "at must be an ISO instant or \"snapshot\"",
+                path="at",
+            ) from None
+        if at > snapshot:
+            raise QueryError(
+                "point_after_snapshot",
+                f"at {iso(at)} is after the snapshot {iso(snapshot)}",
+                path="at", snapshot=iso(snapshot),
+                hint="a point is measured at or before the snapshot",
+            )
+
+    allowed = registry.point_fields(entity)
+    raw_fields = document.get("fields")
+    fields: list[str]
+    if raw_fields is None:
+        fields = list(allowed)
+    elif not isinstance(raw_fields, list) or not raw_fields:
+        raise QueryError("invalid_document", "fields must be a non-empty list",
+                         path="fields", valid=list(allowed))
+    else:
+        fields = []
+        for index, name in enumerate(raw_fields):
+            if not isinstance(name, str) or name not in allowed:
+                raise QueryError(
+                    "unknown_field",
+                    f"unknown field {name!r} for point entity {entity}",
+                    path=f"fields[{index}]", valid=list(allowed),
+                )
+            if name not in fields:
+                fields.append(name)
+
+    filters = _validate_point_filters(document.get("filters"), entity)
+    limit = document.get("limit", MAX_LIMIT)
+    if not _is_int(limit) or not 1 <= limit <= MAX_LIMIT:
+        raise QueryError(
+            "invalid_document",
+            f"limit must be an integer in 1..{MAX_LIMIT}",
+            path="limit", valid=[str(MAX_LIMIT)],
+        )
+    return Document(
+        shape="point",
+        metrics=[],
+        window=Window(start=at, end=at, days=None, label=iso(at), omitted=True),
+        group_by=[],
+        fanout=[],
+        bucket=None,
+        gap="null",
+        filters=filters,
+        order_by=[],
+        limit=limit,
+        min_n=None,
+        raw=document,
+        version=document.get("v", registry.DOCUMENT_VERSION),
+        entity=entity,
+        fields=fields,
+        at=at,
+        requested_at=requested_at,
+    )
+
+
+def _validate_point_filters(raw, entity: str) -> dict:
+    """A point filter names the PR/person identifiers, never a measure."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise QueryError("bad_filter", "filters must be an object", path="filters")
+    allowed = set(registry.POINT_FILTER_DIMS[entity])
+    out: dict = {}
+    for dim, spec in raw.items():
+        path = f"filters.{dim}"
+        if dim not in allowed:
+            raise QueryError(
+                "unknown_dimension",
+                f"dimension {dim!r} is not available for point entity {entity}",
+                path=path, valid=sorted(allowed),
+            )
+        if not isinstance(spec, dict):
+            raise QueryError("bad_filter", "a filter must be an object", path=path)
+        unknown = sorted(set(spec) - {"eq", "in", "exists"})
+        if unknown:
+            raise QueryError(
+                "bad_filter", f"unknown filter operator(s): {', '.join(unknown)}",
+                path=path, valid=["eq", "in", "exists"],
+            )
+        keys = [key for key in spec if key in {"eq", "in", "exists"}]
+        if len(keys) != 1:
+            raise QueryError(
+                "bad_filter", "a filter needs exactly one of eq/in/exists",
+                path=path, valid=["eq", "in", "exists"],
+            )
+        operator, value = keys[0], spec[keys[0]]
+        if operator == "exists":
+            if not isinstance(value, bool):
+                raise QueryError("bad_filter", "exists must be a boolean", path=path)
+        elif operator == "in":
+            if not isinstance(value, list) or not value:
+                raise QueryError("bad_filter", "in must be a non-empty list",
+                                 path=path)
+            if any(isinstance(item, (dict, list)) for item in value):
+                raise QueryError("bad_filter", "in takes scalars", path=path)
+        else:
+            if isinstance(value, (dict, list)):
+                raise QueryError("bad_filter", "eq takes a scalar", path=path)
+        out[dim] = dict(spec)
+    return out
+
+
+def _validate_compare_document(document: dict, snapshot: datetime) -> Document:
+    """Validate an S6 compare document (§7.6) and resolve both windows.
+
+    ``previous`` derives the older window from the request's window; ``window``
+    names the paired cohort explicitly; ``annotation`` forbids a window and
+    splits on the annotation's date. The older side is always ``left``.
+    """
+    for forbidden in ("at", "entity", "bucket", "where", "fields", "gap"):
+        if forbidden in document:
+            raise QueryError(
+                "invalid_document",
+                f"{forbidden} is not valid for shape compare", path=forbidden,
+            )
+    clip = document.get("clip", False)
+    if not isinstance(clip, bool):
+        raise QueryError("invalid_document", "clip must be a boolean", path="clip")
+
+    metrics = _validate_metrics(document.get("metrics"), compare=True)
+    _validate_clip(clip, "compare", metrics)
+    group_by, fanout = _validate_group_by(document.get("group_by"), metrics)
+    filters = _validate_filters(document.get("filters"), metrics)
+    order_by = document.get("order_by", [])
+    if not isinstance(order_by, list) or any(not isinstance(v, str) for v in order_by):
+        raise QueryError("invalid_document", "order_by must be a list of names",
+                         path="order_by")
+    limit = document.get("limit", MAX_LIMIT)
+    if not _is_int(limit) or not 1 <= limit <= MAX_LIMIT:
+        raise QueryError(
+            "invalid_document",
+            f"limit must be an integer in 1..{MAX_LIMIT}",
+            path="limit", valid=[str(MAX_LIMIT)],
+        )
+    min_n = document.get("min_n")
+    if min_n is not None and (not _is_int(min_n) or min_n < 1):
+        raise QueryError("invalid_document", "min_n must be an integer >= 1",
+                         path="min_n")
+
+    raw_compare = document.get("compare")
+    if not isinstance(raw_compare, dict):
+        raise QueryError("invalid_document", "compare is required for shape compare",
+                         path="compare", valid=["previous", "window", "annotation"])
+    _reject_unknown(raw_compare, {"mode", "window", "id"}, "compare")
+    mode = raw_compare.get("mode")
+    if mode not in {"previous", "window", "annotation"}:
+        raise QueryError(
+            "invalid_document", "compare.mode must be previous, window or annotation",
+            path="compare.mode", valid=["previous", "window", "annotation"],
+        )
+
+    window_spec = document.get("window")
+    if mode == "annotation":
+        if window_spec is not None:
+            raise QueryError(
+                "invalid_document",
+                "window is forbidden with compare.mode=annotation; the split "
+                "is the annotation's date",
+                path="window",
+            )
+        if raw_compare.get("window") is not None:
+            raise QueryError(
+                "invalid_document",
+                "compare.window is forbidden with compare.mode=annotation",
+                path="compare.window",
+            )
+        annotation_id = raw_compare.get("id")
+        if annotation_id is None or isinstance(annotation_id, (dict, list)):
+            raise QueryError(
+                "invalid_document",
+                "compare.id is required with compare.mode=annotation",
+                path="compare.id",
+                hint="list ids with describe.what=annotations",
+            )
+        window = Window(start=snapshot, end=snapshot, days=None,
+                        label="annotation", omitted=True)
+        compare = {"mode": mode, "id": annotation_id}
+    else:
+        window = _validate_window(window_spec, snapshot)
+        if mode == "previous":
+            if raw_compare.get("window") is not None:
+                raise QueryError(
+                    "invalid_document",
+                    "compare.window is only valid with compare.mode=window",
+                    path="compare.window",
+                )
+            length = window.end - window.start
+            left = Window(
+                start=window.start - length, end=window.start, days=None,
+                label=f"{iso(window.start - length)} to {iso(window.start)}",
+            )
+            compare = {"mode": mode, "left": left, "right": window}
+        else:
+            raw_pair = raw_compare.get("window")
+            if raw_pair is None:
+                raise QueryError(
+                    "invalid_document",
+                    "compare.window is required with compare.mode=window",
+                    path="compare.window",
+                )
+            pair = _validate_window(raw_pair, snapshot)
+            older, newer = (
+                (pair, window) if pair.start <= window.start else (window, pair)
+            )
+            if older.start == newer.start and older.end == newer.end:
+                raise QueryError(
+                    "invalid_document",
+                    "compare.window must name a different window",
+                    path="compare.window",
+                )
+            compare = {"mode": mode, "left": older, "right": newer}
+
+    for metric in metrics:
+        metric.filters = {
+            dim: (dict(spec) if isinstance(spec, dict) else {"eq": spec})
+            for dim, spec in registry.METRICS[metric.name]["default_filters"].items()
+        }
+        for dim, spec in filters.items():
+            metric.filters[dim] = spec
+
+    return Document(
+        shape="compare",
+        metrics=metrics,
+        window=window,
+        group_by=group_by,
+        fanout=fanout,
+        bucket=None,
+        gap="null",
+        filters=filters,
+        order_by=order_by,
+        limit=limit,
+        min_n=min_n,
+        raw=document,
+        version=document.get("v", registry.DOCUMENT_VERSION),
+        clip=clip,
+        compare=compare,
+    )
+
+
 def _validate_where_operator(operator: str, value, path: str) -> None:
     if operator == "eq":
         if isinstance(value, (dict, list)):
@@ -509,7 +801,7 @@ def _validate_window(spec, snapshot: datetime, *, optional: bool = False) -> Win
     return Window(start=start, end=end, days=None, label=label)
 
 
-def _validate_metrics(raw) -> list[MetricRequest]:
+def _validate_metrics(raw, *, compare: bool = False) -> list[MetricRequest]:
     if not isinstance(raw, list) or not raw:
         raise QueryError("invalid_document", "metrics is required (1..3)",
                          path="metrics")
@@ -552,7 +844,15 @@ def _validate_metrics(raw) -> list[MetricRequest]:
                 f"cohort {cohort!r} is not allowed for {name}",
                 path=f"{path}.cohort", valid=list(record["cohorts"]),
             )
-        window_kind = item.get("window_kind", record["default_window_kind"])
+        window_kind_explicit = "window_kind" in item
+        if window_kind_explicit:
+            window_kind = item["window_kind"]
+        elif compare and "closed_in" in record["window_kinds"]:
+            # §7.6: a compare defaults to the completed-in-window cohort, so a
+            # recent window is not biased by items that have not completed.
+            window_kind = "closed_in"
+        else:
+            window_kind = record["default_window_kind"]
         if window_kind not in record["window_kinds"]:
             raise QueryError(
                 "invalid_document",
@@ -565,6 +865,7 @@ def _validate_metrics(raw) -> list[MetricRequest]:
             cohort=cohort,
             window_kind=window_kind,
             censored=cohort in record["censored_cohorts"],
+            window_kind_explicit=window_kind_explicit,
         ))
     return out
 
@@ -957,48 +1258,97 @@ def _budget_points(bucket: str, points: int) -> QueryError:
 def execute(document: dict, *, court, data, snapshot: datetime, tenant: str,
             tenant_source: str = "request", deadline: float | None = None,
             catalog_version: str | None = None,
-            threads: list[dict] | None = None) -> dict:
-    """Validate and execute one aggregate, series or rows query.
+            threads: list[dict] | None = None,
+            annotations: list[dict] | None = None) -> dict:
+    """Validate and execute one point, aggregate, series, rows or compare query.
 
     ``deadline`` is a ``time.monotonic()`` instant; it is checked **between**
     stages, never inside a metric function (Python cannot cancel one).
     ``threads`` is the review-thread list the skeleton rows read; it is
     optional so a direct caller that never asks for ``entity: thread`` need not
-    pay for it.
+    pay for it. ``annotations`` is the tenant's dated annotation list; only
+    ``compare.mode=annotation`` reads it.
     """
     _check_deadline(deadline, "validate")
     doc = validate_document(document, snapshot=snapshot)
     catalog_version = catalog_version or registry.CATALOG_VERSION
     _check_deadline(deadline, "window")
 
-    if doc.window.omitted:
+    if doc.window.omitted and doc.shape == "rows":
         # rows all time: name the measured bounds, never a fabricated 3650 days
         doc.window = Window(
             start=_store_floor(court, data, snapshot),
             end=doc.window.end, days=None, label="all time", omitted=True,
         )
 
-    if doc.shape == "rows":
+    if doc.shape == "point":
+        blocks, gaps, caveats = _execute_point(doc, court, data)
+    elif doc.shape == "compare":
+        blocks, gaps, caveats = _execute_compare(
+            doc, court, data, deadline, annotations or [],
+        )
+    elif doc.shape == "rows":
         blocks, gaps, caveats = _execute_rows(doc, court, data, threads)
     else:
         blocks, gaps, caveats = _execute_metrics(doc, court, data, deadline)
 
-    envelope = {
-        "ok": True,
-        "shape": doc.shape,
-        "catalog_version": catalog_version,
-        "document_version": registry.DOCUMENT_VERSION,
-        "as_of": iso(snapshot),
-        "window": doc.window.as_dict(),
-        "group_by": list(doc.group_by),
-        "fanout": doc.fanout,
-        "blocks": blocks,
-        "caveats": caveats,
-        "gaps": gaps,
-        "truncated": any(block.get("truncated") for block in blocks),
-        "tenant": tenant,
-        "tenant_source": tenant_source,
-    }
+    if doc.shape == "point":
+        envelope = {
+            "ok": True,
+            "shape": "point",
+            "catalog_version": catalog_version,
+            "document_version": registry.DOCUMENT_VERSION,
+            "at": iso(doc.at),
+            "requested_at": doc.requested_at,
+            "as_of": iso(snapshot),
+            "blocks": blocks,
+            "caveats": caveats,
+            "gaps": gaps,
+            "truncated": any(block.get("truncated") for block in blocks),
+            "tenant": tenant,
+            "tenant_source": tenant_source,
+        }
+    elif doc.shape == "compare":
+        right = doc.compare["right"]
+        left = doc.compare["left"]
+        envelope = {
+            "ok": True,
+            "shape": "compare",
+            "catalog_version": catalog_version,
+            "document_version": registry.DOCUMENT_VERSION,
+            "as_of": iso(snapshot),
+            "window": {"start": iso(right.start), "end": iso(right.end)},
+            "compare": {
+                "mode": doc.compare["mode"],
+                "left": {"start": iso(left.start), "end": iso(left.end)},
+                "right": {"start": iso(right.start), "end": iso(right.end)},
+            },
+            "group_by": list(doc.group_by),
+            "fanout": doc.fanout,
+            "blocks": blocks,
+            "caveats": caveats,
+            "gaps": gaps,
+            "truncated": any(block.get("truncated") for block in blocks),
+            "tenant": tenant,
+            "tenant_source": tenant_source,
+        }
+    else:
+        envelope = {
+            "ok": True,
+            "shape": doc.shape,
+            "catalog_version": catalog_version,
+            "document_version": registry.DOCUMENT_VERSION,
+            "as_of": iso(snapshot),
+            "window": doc.window.as_dict(),
+            "group_by": list(doc.group_by),
+            "fanout": doc.fanout,
+            "blocks": blocks,
+            "caveats": caveats,
+            "gaps": gaps,
+            "truncated": any(block.get("truncated") for block in blocks),
+            "tenant": tenant,
+            "tenant_source": tenant_source,
+        }
     if tenant_source == "default":
         envelope["caveats"].append(
             f"tenant defaulted to {tenant!r}; pass ?tenant= to be explicit"
@@ -1016,6 +1366,314 @@ def _store_floor(court, data, snapshot: datetime) -> datetime:
     if not known:
         return snapshot - timedelta(days=MAX_WINDOW_DAYS)
     return min(known)
+
+
+# --------------------------------------------------------------------------- #
+# S4 point
+# --------------------------------------------------------------------------- #
+def _execute_point(doc: Document, court, data) -> tuple[list, list, list]:
+    gaps: list[dict] = []
+    caveats: list[str] = []
+    if doc.entity == "holder":
+        rows, skipped, reason = query_facts.point_holder(
+            court, data, doc.at, filters=doc.filters,
+        )
+    else:
+        rows, reason = query_facts.point_wip(
+            court, data, doc.at, filters=doc.filters,
+        )
+        skipped = 0
+    rows_total = len(rows)
+    kept = rows[:doc.limit]
+    projected = [
+        {name: row.get(name) for name in doc.fields} for row in kept
+    ]
+    block = {
+        "entity": doc.entity,
+        "shape": "point",
+        "at": iso(doc.at),
+        "requested_at": doc.requested_at,
+        "snapshot": iso(court.snapshot),
+        "fields": list(doc.fields),
+        "columns": list(doc.fields),
+        "rows_total": rows_total,
+        "rows_returned": len(projected),
+        "truncated": rows_total > len(projected),
+        "rows": projected,
+    }
+    if skipped:
+        block["skipped"] = skipped
+    if reason:
+        block["reason"] = reason
+    if doc.entity == "wip":
+        block["basis"] = "interval_overlap"
+        block["page_equal"] = False
+        block["page_equal_note"] = (
+            "exact interval overlap at the instant; the page's mean_wip is a "
+            "daily bucket average and has no value for one instant"
+        )
+        caveats.append(
+            "wip point: counts are exact interval overlap at the instant, not "
+            "the daily gauge's average"
+        )
+    return [block], gaps, caveats
+
+
+# --------------------------------------------------------------------------- #
+# S6 compare
+# --------------------------------------------------------------------------- #
+#: The annotation mode forbids a request window, so the protocol derives
+#: same-length sides around the annotation's date. 28 days is the QA window
+#: convention; a side clipped by the snapshot is clipped symmetrically.
+ANNOTATION_COMPARE_DAYS = 28
+
+
+def _execute_compare(doc: Document, court, data, deadline,
+                     annotations: list[dict]) -> tuple[list, list, list]:
+    caveats: list[str] = []
+    gaps: list[dict] = []
+    if doc.compare["mode"] == "annotation":
+        entry = next(
+            (row for row in annotations
+             if str(row.get("id")) == str(doc.compare.get("id"))),
+            None,
+        )
+        if entry is None:
+            raise QueryError(
+                "invalid_document",
+                f"unknown annotation id {doc.compare.get('id')!r}",
+                path="compare.id",
+                hint="list ids with describe.what=annotations; this store may "
+                     "have none",
+            )
+        try:
+            split = to_naive_utc(f"{entry['date']}T00:00:00Z")
+        except (KeyError, TypeError, ValueError):
+            raise QueryError(
+                "invalid_document",
+                "the annotation has no usable date", path="compare.id",
+            ) from None
+        if split > court.snapshot:
+            raise QueryError(
+                "bad_window",
+                f"annotation date {entry['date']} is after the snapshot "
+                f"{iso(court.snapshot)}",
+                path="compare.id",
+            )
+        nominal = timedelta(days=ANNOTATION_COMPARE_DAYS)
+        after = min(nominal, court.snapshot - split)
+        if after <= timedelta(0):
+            raise QueryError(
+                "bad_window",
+                "the annotation is at the snapshot, so there is no after side",
+                path="compare.id",
+            )
+        left_window = Window(start=split - after, end=split, days=None,
+                             label=f"{iso(split - after)} to {iso(split)}")
+        right_window = Window(start=split, end=split + after, days=None,
+                              label=f"{iso(split)} to {iso(split + after)}")
+        if after < nominal:
+            caveats.append(
+                "annotation compare clipped at the snapshot: both sides are "
+                f"{after.total_seconds() / 86400:.1f} days (the nominal "
+                f"{ANNOTATION_COMPARE_DAYS} days would extend past the snapshot)"
+            )
+        doc.compare = {
+            "mode": "annotation", "id": doc.compare.get("id"),
+            "left": left_window, "right": right_window,
+        }
+        doc.window = right_window
+    else:
+        left_window = doc.compare["left"]
+        right_window = doc.compare["right"]
+
+    blocks: list[dict] = []
+    ctx = query_facts.context(court, data)
+    for index, metric in enumerate(doc.metrics):
+        _check_deadline(deadline, f"compare:{metric.name}")
+        record = registry.METRICS[metric.name]
+        right = query_facts.emit(
+            metric.name, court, data, (right_window.start, right_window.end),
+            metric.window_kind, clip=doc.clip,
+        )
+        if not right.available:
+            gaps.append({"metric": metric.name, "why": right.reason})
+            blocks.append({
+                "metric": metric.name, "shape": "compare",
+                "available": False, "reason": right.reason,
+            })
+            continue
+        _check_maturity(index, metric, record, right, right_window, court.snapshot)
+        left = query_facts.emit(
+            metric.name, court, data, (left_window.start, left_window.end),
+            metric.window_kind, clip=doc.clip,
+        )
+        basis = _actual_basis(record, court)
+        if record["basis"] == "business" and basis == "wall":
+            caveat = (f"{metric.name}: no business-hours calendar; values are "
+                      "wall-clock hours")
+            if caveat not in caveats:
+                caveats.append(caveat)
+        left_block, pending = _compare_side(
+            doc, metric, record, left, left_window, court, basis, ctx,
+        )
+        right_block, pending_right = _compare_side(
+            doc, metric, record, right, right_window, court, basis, ctx,
+        )
+        for gap in pending + pending_right:
+            if gap not in gaps:
+                gaps.append(gap)
+        if pending or pending_right:
+            left_block["pending"] = True
+            right_block["pending"] = True
+        if metric.window_kind == "closed_in":
+            note = (
+                "completed-in-window cohort: each side counts items that "
+                "finished inside it, not the page's created cohort"
+            )
+            for side in (left_block, right_block):
+                side["page_equal"] = False
+                side["page_equal_note"] = note
+        block = {
+            "metric": metric.name,
+            "shape": "compare",
+            "unit": record["unit"],
+            "basis": basis,
+            "sample": record["sample"],
+            "cohort": metric.cohort,
+            "censored": metric.censored,
+            "window_kind": metric.window_kind,
+            "clip": bool(doc.clip),
+            "page_equal": bool(
+                left_block.get("page_equal") and right_block.get("page_equal")
+            ),
+            "fanout": list(doc.fanout),
+            "min_n": _effective_min_n(metric, record, doc),
+            "n_basis": record["n_basis"],
+            "left": left_block,
+            "right": right_block,
+            "delta": _delta(metric, left_block, right_block, doc.group_by),
+            "truncated": bool(
+                left_block.get("truncated") or right_block.get("truncated")
+            ),
+        }
+        blocks.append(block)
+        _check_deadline(deadline, f"compare-block:{metric.name}")
+    return blocks, gaps, caveats
+
+
+def _compare_side(doc: Document, metric: MetricRequest, record: dict,
+                  result, window: Window, court, basis: str, ctx,
+                  ) -> tuple[dict, list[dict]]:
+    """One full aggregate block for one side of a compare, at its own window."""
+    wanted = _used_dimensions(metric, doc)
+    samples = result.samples
+    if "epic" in wanted:
+        query_facts.enrich_epic(samples, record["sample"], ctx)
+    if "sprint" in wanted:
+        query_facts.enrich_sprint(samples, record["sample"], ctx)
+    if wanted & registry.ABSENCE_DIMENSIONS:
+        query_facts.attach_absence(samples, record["sample"], ctx)
+    samples = _filtered(result, metric)
+    straddling = _straddling(samples, window, metric.window_kind)
+    total = len(samples)
+    for dim in doc.exploded:
+        samples = _explode(samples, dim, ctx)
+    block = _aggregate_block(
+        doc, metric, record, samples, court, basis, window,
+        straddling=straddling, explode=doc.exploded,
+    )
+    if "straddling_n" not in block:
+        # a compare side states the key even when the kind cannot straddle, so
+        # the two sides always have the same shape
+        block["straddling_n"] = None
+    block["n"] = total
+    return block, query_facts.pending_dimensions(wanted, ctx)
+
+
+def _check_maturity(index: int, metric: MetricRequest, record: dict, result,
+                    window: Window, snapshot: datetime) -> None:
+    """Refuse a completion compare whose window is younger than one p85 (§7.6).
+
+    A metric with a ``completed`` cohort and no ``closed_in`` kind, or an
+    explicit ``created`` choice with that cohort, would compare two unfinished
+    populations. It is allowed only when the right window ends at least one p85
+    of the metric's own durations before the snapshot.
+    """
+    if metric.cohort != "completed":
+        return
+    if "closed_in" in record["window_kinds"] and metric.window_kind != "created":
+        return
+    values = [
+        sample.value for sample in result.samples
+        if sample.value is not None
+        and (metric.cohort == "all" or sample.cohort == metric.cohort)
+    ]
+    p85 = _quantile(values, registry.QUANTILES["p85"])
+    mature = (
+        p85 is not None
+        and window.end + timedelta(hours=float(p85)) <= snapshot
+    )
+    if mature:
+        return
+    raise QueryError(
+        "immature_compare",
+        f"{metric.name} compares a completed cohort on "
+        f"{metric.window_kind!r}, and the window ends at {iso(window.end)}, "
+        f"less than one p85 ({p85 if p85 is not None else 'unmeasured'} h) "
+        f"before the snapshot {iso(snapshot)}",
+        path=f"metrics[{index}].window_kind",
+        hint="compare a completion metric on closed_in, or end the window at "
+             "least one p85 before the snapshot",
+        snapshot=iso(snapshot), window_end=iso(window.end),
+        p85_hours=p85,
+    )
+
+
+def _delta(metric: MetricRequest, left: dict, right: dict,
+           group_by: list[str]) -> dict:
+    """Align both sides by group key; a missing side is null, never zero."""
+    min_n = min(left.get("min_n", 0), right.get("min_n", 0))
+    left_rows = {_row_key(row, group_by): row for row in left.get("rows") or []}
+    right_rows = {_row_key(row, group_by): row for row in right.get("rows") or []}
+    keys = sorted(set(left_rows) | set(right_rows), key=_key_sort)
+    aggs = [agg for agg in metric.aggs if agg != "count"]
+    columns = list(group_by) + ["n_left", "n_right"]
+    for side in ("left", "right"):
+        columns.extend(f"{side}_{agg}" for agg in aggs)
+    columns.extend(f"delta_{agg}" for agg in aggs)
+    rows: list[dict] = []
+    for key in keys:
+        lrow = left_rows.get(key)
+        rrow = right_rows.get(key)
+        row: dict = {dim: value for dim, value in zip(group_by, key)}
+        row["n_left"] = lrow.get("n") if lrow is not None else None
+        row["n_right"] = rrow.get("n") if rrow is not None else None
+        for agg in aggs:
+            lvalue = lrow.get(agg) if lrow is not None else None
+            rvalue = rrow.get(agg) if rrow is not None else None
+            row[f"left_{agg}"] = lvalue
+            row[f"right_{agg}"] = rvalue
+            mature = (
+                lrow is not None and rrow is not None
+                and (lrow.get("n") or 0) >= min_n
+                and (rrow.get("n") or 0) >= min_n
+                and lvalue is not None and rvalue is not None
+            )
+            row[f"delta_{agg}"] = (
+                round(float(rvalue) - float(lvalue), 2) if mature else None
+            )
+        rows.append(row)
+    return {
+        "n_left": left.get("n") or 0,
+        "n_right": right.get("n") or 0,
+        "columns": columns,
+        "rows": rows,
+    }
+
+
+def _row_key(row: dict, group_by: list[str]) -> tuple:
+    return tuple(row.get(dim) for dim in group_by)
 
 
 def _execute_metrics(doc: Document, court, data, deadline) -> tuple[list, list, list]:
@@ -1293,7 +1951,9 @@ def _actual_basis(record: dict, court) -> str:
 
 
 def _base_block(metric: MetricRequest, record: dict, doc: Document, basis: str,
-                *, explode: list | tuple = ()) -> dict:
+                *, explode: list | tuple = (),
+                window: Window | None = None) -> dict:
+    shown = window or doc.window
     clipped = bool(doc.clip)
     exploded = bool(explode)
     page_equal = not (clipped or exploded)
@@ -1306,7 +1966,7 @@ def _base_block(metric: MetricRequest, record: dict, doc: Document, basis: str,
         "cohort": metric.cohort,
         "censored": metric.censored,
         "window_kind": metric.window_kind,
-        "window": {"start": iso(doc.window.start), "end": iso(doc.window.end)},
+        "window": {"start": iso(shown.start), "end": iso(shown.end)},
         "clip": clipped,
         "page_equal": page_equal,
         "fanout": list(doc.fanout),
@@ -1352,7 +2012,8 @@ def _aggregate_block(doc: Document, metric: MetricRequest, record: dict,
                      samples: list, court, basis: str, window: Window,
                      *, straddling: int | None = None,
                      explode: list | tuple = ()) -> dict:
-    block = _base_block(metric, record, doc, basis, explode=explode)
+    block = _base_block(metric, record, doc, basis, explode=explode,
+                        window=window)
     if straddling is not None:
         block["straddling_n"] = straddling
     min_n = block["min_n"]
@@ -1581,6 +2242,8 @@ def trim_to_budget(envelope: dict, max_bytes: int = WIRE_BYTES) -> dict:
                 hint="ask for fewer groups or a coarser bucket",
             )
         return envelope
+    if envelope.get("shape") == "compare":
+        return _trim_compare(envelope, max_bytes)
     guard = 0
     while json_bytes(envelope) > max_bytes and guard < 10000:
         guard += 1
@@ -1601,6 +2264,59 @@ def trim_to_budget(envelope: dict, max_bytes: int = WIRE_BYTES) -> dict:
         envelope["truncated"] = True
         if not block["rows"]:
             block["rows"] = []
+    if json_bytes(envelope) > max_bytes:
+        raise QueryError("budget", "the envelope cannot fit the wire budget")
+    return envelope
+
+
+def _trim_compare(envelope: dict, max_bytes: int) -> dict:
+    """Trim compare groups in lockstep so a delta row never outlives a side.
+
+    A compare is two windows over the same groups; dropping only one side's row
+    would make the delta lie. The last group is dropped from both sides and the
+    delta until the envelope fits.
+    """
+    group_by = list(envelope.get("group_by") or ())
+    guard = 0
+    while json_bytes(envelope) > max_bytes and guard < 10000:
+        guard += 1
+        blocks = [block for block in envelope.get("blocks", ())
+                  if block.get("delta", {}).get("rows")]
+        if not blocks:
+            blocks = [block for block in envelope.get("blocks", ())
+                      if block.get("left", {}).get("rows")
+                      or block.get("right", {}).get("rows")]
+            if not blocks:
+                raise QueryError(
+                    "budget", "the envelope cannot fit the wire budget",
+                    hint="ask for fewer metrics or a narrower window",
+                )
+            block = max(blocks, key=lambda b: (
+                len(b.get("left", {}).get("rows") or ())
+                + len(b.get("right", {}).get("rows") or ())
+            ))
+            for side in ("left", "right"):
+                rows = block.get(side, {}).get("rows") or []
+                if rows:
+                    rows.pop()
+                    block[side]["rows_returned"] = len(rows)
+                    block[side]["truncated"] = True
+            envelope["truncated"] = True
+            continue
+        block = max(blocks, key=lambda b: len(b["delta"]["rows"]))
+        row = block["delta"]["rows"].pop()
+        key = _row_key(row, group_by)
+        for side in ("left", "right"):
+            side_block = block.get(side) or {}
+            rows = side_block.get("rows") or []
+            kept = [item for item in rows if _row_key(item, group_by) != key]
+            if len(kept) != len(rows):
+                side_block["rows"] = kept
+                side_block["rows_returned"] = len(kept)
+                side_block["truncated"] = True
+        block["delta"]["rows_returned"] = len(block["delta"]["rows"])
+        block["delta"]["truncated"] = True
+        envelope["truncated"] = True
     if json_bytes(envelope) > max_bytes:
         raise QueryError("budget", "the envelope cannot fit the wire budget")
     return envelope

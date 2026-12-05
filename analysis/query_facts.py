@@ -1153,6 +1153,264 @@ def entity_rows(entity: str, court, data, *, window, ctx: FactContext | None = N
 
 
 # --------------------------------------------------------------------------- #
+# S4 point (§7.4): the interval row at an instant, and the exact-overlap WIP
+# --------------------------------------------------------------------------- #
+def _point_value_matches(value, spec: dict) -> bool:
+    """The subset of dimension filters a point accepts (eq/in/exists)."""
+    if "exists" in spec:
+        if isinstance(value, (list, tuple)):
+            return bool(value) == bool(spec["exists"])
+        return (value is not None) == bool(spec["exists"])
+    if "eq" in spec:
+        return value == spec["eq"]
+    if "in" in spec:
+        return value in spec["in"]
+    return True
+
+
+def _holder_filters_match(interval, row: dict, filters: dict) -> bool:
+    for dim, spec in filters.items():
+        if dim in {"pr", "repo", "ticket"}:
+            value = row.get(dim)
+            if dim == "ticket":
+                if "eq" in spec and spec["eq"] not in (row.get("tickets") or ()):
+                    return False
+                if "in" in spec and not set(spec["in"]) & set(row.get("tickets") or ()):
+                    return False
+                if "exists" in spec and bool(row.get("tickets")) != bool(spec["exists"]):
+                    return False
+                continue
+            if not _point_value_matches(value, spec):
+                return False
+        elif dim == "person":
+            people = row.get("holders") or []
+            if "eq" in spec and spec["eq"] not in people:
+                return False
+            if "in" in spec and not set(spec["in"]) & set(people):
+                return False
+            if "exists" in spec and bool(people) != bool(spec["exists"]):
+                return False
+    return True
+
+
+def _point_contains(interval, at: datetime, snapshot: datetime) -> bool:
+    """Half-open interval containment, so a handover instant counts once.
+
+    Intervals meet end-to-start; at a boundary the *new* interval holds. The
+    snapshot instant is inclusive on both ends (the observed tail ends there).
+    """
+    if at >= snapshot:
+        return interval.start <= at <= interval.end
+    return interval.start <= at < interval.end
+
+
+def _holder_pr_matches(pr: dict, filters: dict) -> bool:
+    """The PR-level filters, applied before the interval lookup."""
+    for dim, spec in filters.items():
+        if dim == "pr":
+            value = f"{pr['repo']}#{pr['pr_id']}"
+        elif dim == "repo":
+            value = pr.get("repo")
+        elif dim == "ticket":
+            value = [str(key) for key in (pr.get("ticket_keys") or ())]
+        else:
+            continue
+        if dim == "ticket":
+            if "eq" in spec and spec["eq"] not in value:
+                return False
+            if "in" in spec and not set(spec["in"]) & set(value):
+                return False
+            if "exists" in spec and bool(value) != bool(spec["exists"]):
+                return False
+        elif not _point_value_matches(value, spec):
+            return False
+    return True
+
+
+def _point_phase(interval) -> str:
+    """The row's phase: the measured phase, or the page's current one at the tail.
+
+    The interval ending at the snapshot is ``unobserved`` by construction (no
+    event since); the pages label its phase from the ball that is still held
+    (``delivery_list``'s ``phase_now``), so a point at the snapshot must not
+    answer "unobserved" for a PR two reviewers are sitting on.
+    """
+    if interval.phase != ballcourt.SNAPSHOT_PHASE:
+        return interval.phase
+    if interval.pending_all:
+        return "review"
+    if interval.ci and not interval.author_open:
+        return "ci"
+    if interval.author_open or interval.ball == "author":
+        return interval.phase if interval.phase in ("active", "rebasing") else "active"
+    if interval.ball == ballcourt.READY:
+        return "review"
+    return interval.phase
+
+
+def point_holder(court, data, at: datetime, *, filters: dict,
+                 ) -> tuple[list[dict], int, str | None]:
+    """The interval row containing ``at`` for every filtered PR (§7.4).
+
+    A point inside a gap returns the **preceding** interval with
+    ``stale_interval: true`` and ``gap_since`` — "who had it last" stays
+    answerable. A PR with no interval at or before ``at`` (a point before its
+    first stored event) contributes no row; when nothing is left the block is
+    empty with a reason, never a fabricated holder.
+
+    Returns ``(rows, skipped, reason)``.
+    """
+    by_pr: dict[str, list] = {}
+    for interval in court.intervals:
+        by_pr.setdefault(interval.object_id, []).append(interval)
+    for intervals in by_pr.values():
+        intervals.sort(key=lambda row: (row.start, row.end))
+
+    rows: list[dict] = []
+    skipped = 0
+    for state in court.prs:
+        pr = state.pr
+        if not _holder_pr_matches(pr, filters):
+            continue
+        intervals = by_pr.get(pr["object_id"]) or []
+        if not intervals:
+            skipped += 1
+            continue
+        containing = [
+            interval for interval in intervals
+            if _point_contains(interval, at, court.snapshot)
+        ]
+        stale = False
+        if containing:
+            interval = max(containing, key=lambda row: row.start)
+            gap_since = None
+        else:
+            preceding = [
+                interval for interval in intervals if interval.end <= at
+            ]
+            if not preceding:
+                skipped += 1
+                continue
+            interval = max(preceding, key=lambda row: (row.end, row.start))
+            stale = True
+            gap_since = interval.end
+        row = {
+            "pr": f"{pr['repo']}#{pr['pr_id']}",
+            "tickets": [str(key) for key in (interval.tickets or ())],
+            "holders": list(interval.person_holders),
+            "pending": list(interval.pending_all),
+            "approved": list(interval.approved),
+            "phase": _point_phase(interval),
+            "ball": interval.ball,
+            "waiting_since": _iso(interval.start),
+            "age_hours": _hours(
+                court, None, interval.start,
+                at if at <= interval.end else interval.end,
+            ),
+            "stale_interval": stale,
+        }
+        if stale:
+            row["gap_since"] = _iso(gap_since)
+        if _holder_filters_match(interval, row, filters):
+            rows.append(row)
+    rows.sort(key=lambda item: item["pr"])
+    reason = None
+    if not rows:
+        if skipped:
+            reason = (
+                f"no interval at or before {iso(at)} for the filtered PRs "
+                "(the point is before their first stored event)"
+            )
+        else:
+            reason = "no PR matched the point filters"
+    return rows, skipped, reason
+
+
+def point_wip(court, data, at: datetime, *, filters: dict,
+              ) -> tuple[list[dict], str | None]:
+    """Per-person holder counts at ``at`` by **exact interval overlap** (§7.4).
+
+    This is not the page's ``mean_wip`` (a bucketed daily average): a person's
+    count is the number of intervals whose span contains the instant. Bots and
+    the synthetic queue labels are never a person (§11.6); a sentinel keeps its
+    ``person_kind``.
+    """
+    counts: dict[str, int] = {}
+    for interval in court.intervals:
+        if interval.abandoned:
+            continue
+        if not _point_contains(interval, at, court.snapshot):
+            continue
+        for person in interval.holders:
+            if person in ballcourt.SYNTHETIC or person in court.bots:
+                continue
+            counts[person] = counts.get(person, 0) + 1
+    rows = [
+        {
+            "person": person,
+            "person_kind": _person_kind(court, person),
+            "wip": count,
+        }
+        for person, count in counts.items()
+    ]
+    for dim, spec in filters.items():
+        rows = [
+            row for row in rows
+            if _point_value_matches(row.get(dim), spec)
+        ]
+    rows.sort(key=lambda item: (-item["wip"], item["person"]))
+    reason = None if rows or not counts else "no person held an item at this instant"
+    if not rows and counts:
+        reason = None  # a filter selected nobody; an empty slice is a real zero
+    return rows, reason
+
+
+# --------------------------------------------------------------------------- #
+# describe.annotations — ids, kinds and windows (never the note text)
+# --------------------------------------------------------------------------- #
+def annotation_rows(entries: list[dict]) -> list[dict]:
+    """One discoverable row per annotation; the free-text note never travels."""
+    return [
+        {
+            "id": entry.get("id"),
+            "kind": entry.get("kind"),
+            "label": entry.get("label"),
+            "window": {"start": entry.get("date"), "end": entry.get("date")},
+            "policy": bool(entry.get("policy")),
+        }
+        for entry in entries
+    ]
+
+
+def describe_annotations(entries: list[dict]) -> dict:
+    """``describe.annotations`` / ``describe.values annotation`` (§6.1).
+
+    The store's annotations are dated policy changes; the window is the one
+    dated instant the team recorded. A store with none says so explicitly —
+    zero annotations is a fact, not an empty page pretending to be a list.
+    """
+    rows = annotation_rows(entries)
+    kept: list = []
+    payload = {"section": "annotations", "annotations": kept}
+    for row in rows[:50]:
+        kept.append(row)
+        if _value_bytes(payload) > 3600:
+            kept.pop()
+            break
+    out = {
+        "section": "annotations",
+        "annotations": kept,
+        "total": len(rows),
+        "truncated": len(kept) < len(rows),
+    }
+    if not rows:
+        out["reason"] = "this store has no annotations"
+    if len(kept) < len(rows):
+        out["hint"] = "ask by id; the list names the total, never a silent short one"
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # describe.what=values — the high-value ids, capped at 4 KB (§6.1)
 # --------------------------------------------------------------------------- #
 def _value_bytes(payload: dict) -> int:

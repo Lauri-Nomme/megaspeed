@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import tempfile
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -30,6 +31,7 @@ class Fixture:
         self.events: list[dict] = []
         self.objects: list[dict] = []
         self.relations: list[tuple[str, str, str]] = []
+        self.annotations: list[dict] = []
         self.opened: dict[int, datetime] = {}
         self.repo_for: dict[int, str] = {}
         self._count = 0
@@ -260,6 +262,20 @@ class Fixture:
         })
         return self
 
+    def annotation(self, kind: str, date: str, value: float | None = None,
+                   scope: str | None = None) -> "Fixture":
+        """One first-party annotation row (prd/61) for the compare tests."""
+        self.annotations.append({
+            "annotation_id": uuid.uuid4().hex,
+            "created_at": self.as_of,
+            "date": date,
+            "kind": kind,
+            "value": value,
+            "note": None,
+            "scope": scope,
+        })
+        return self
+
     # -- materialise / load ------------------------------------------------- #
     def write(self, path: Path) -> Path:
         con = connect(path)
@@ -267,6 +283,14 @@ class Fixture:
             ensure_schema(con)
             write_events(con, self.events, self.relations)
             write_objects(con, self.objects)
+            for entry in self.annotations:
+                con.execute(
+                    "INSERT INTO annotations"
+                    " (annotation_id, created_at, date, kind, value, note, scope)"
+                    " VALUES (?, ?, CAST(? AS DATE), ?, ?, ?, ?)",
+                    [entry["annotation_id"], entry["created_at"], entry["date"],
+                     entry["kind"], entry["value"], entry["note"], entry["scope"]],
+                )
             write_run(con, {
                 "run_id": "fixture-query",
                 "source": "fixture",
@@ -421,4 +445,79 @@ def s5_fixture() -> Fixture:
              events=[(AS_OF - timedelta(days=2), "status_changed",
                       "in_review", "AaAa")])
     fx.epic("DEMO-100")
+    return fx
+
+
+def point_fixture() -> Fixture:
+    """prd/96 S4: two holder instants, a closed PR's gap and a bot reviewer.
+
+    * PR 1: opened by AaAa; RrRr added at +2 h (holds until +6 h); a
+      needs-work at +6 h puts the author's debt on AaAa (+6 h to +10 h); a
+      content push at +10 h returns the ball to RrRr.
+    * PR 2: BbBb opens; RrRr added at +1 h and holds to the snapshot. So at
+      +3 h RrRr holds two items and AaAa none; at +8 h each holds one.
+    * PR 3: the only reviewer is ZzBot (a bot): it never counts as a person.
+    * PR 4: merged at +5 h; a point at +6 h is inside the gap **after** its
+      last interval, so the point returns the preceding interval, stale.
+    * PR 5: opened ten days after T0, so a point at +1 h is before its first
+      stored event and has no preceding interval at all.
+    """
+    fx = Fixture()
+    T = T0
+    fx.pr(1, "AaAa", T, tickets=("DEMO-1",))
+    fx.event(1, "reviewer_changed", "AaAa", 2, people=("RrRr",), change="added")
+    fx.event(1, "pr_needs_work", "RrRr", 6)
+    fx.event(1, "pr_pushed", "AaAa", 10, push_class="content")
+    fx.pr(2, "BbBb", T, tickets=("DEMO-2",))
+    fx.event(2, "reviewer_changed", "BbBb", 1, people=("RrRr",), change="added")
+    fx.pr(3, "CcCc", T, tickets=("DEMO-3",))
+    fx.person("ZzBot", kind="bot")
+    fx.event(3, "reviewer_changed", "CcCc", 1, people=("ZzBot",), change="added")
+    fx.pr(4, "DdDd", T, state="merged", closed=T + timedelta(hours=5),
+          tickets=("DEMO-4",))
+    fx.event(4, "reviewer_changed", "DdDd", 1, people=("RrRr",), change="added")
+    fx.review_comment(4, "RrRr", 3)
+    fx.pr(5, "EeEe", T + timedelta(days=10), tickets=("DEMO-5",))
+    return fx
+
+
+def compare_fixture() -> Fixture:
+    """prd/96 S6: two closed_in cohorts, one per repo, plus an annotation.
+
+    ``cycle`` (a PR created → merged) is the compare metric; the server's
+    compare default is the ``closed_in`` window kind. The left window
+    (2026-01-14 → 2026-01-25) merges two DEMO/old PRs; the right window
+    (2026-01-25 → 2026-02-05) merges three DEMO/widget PRs, so a grouped
+    delta has a missing side on each row (null, never zero). The annotation
+    sits nine days before the snapshot, so both annotation sides clip to nine
+    days and carry the caveat.
+    """
+    fx = Fixture()
+    # left window: 48 h and 72 h cycles in DEMO/old
+    fx.pr(1, "AaAa", datetime(2026, 1, 16, 9, 0), state="merged",
+          closed=datetime(2026, 1, 18, 9, 0), tickets=("DEMO-1",),
+          repo="DEMO/old")
+    fx.pr(2, "AaAa", datetime(2026, 1, 18, 9, 0), state="merged",
+          closed=datetime(2026, 1, 21, 9, 0), tickets=("DEMO-2",),
+          repo="DEMO/old")
+    # right window: 24 h cycles in DEMO/widget
+    for number, created in ((3, datetime(2026, 1, 29, 9, 0)),
+                            (4, datetime(2026, 1, 31, 9, 0)),
+                            (5, datetime(2026, 2, 1, 9, 0))):
+        fx.pr(number, "BbBb", created, state="merged",
+              closed=created + timedelta(hours=24),
+              tickets=(f"DEMO-{number}",), repo="DEMO/widget")
+    # annotation sides (split 2026-02-20, snapshot 2026-03-01 → nine days)
+    fx.pr(6, "CcCc", datetime(2026, 2, 12, 9, 0), state="merged",
+          closed=datetime(2026, 2, 14, 9, 0), tickets=("DEMO-6",))
+    fx.pr(7, "CcCc", datetime(2026, 2, 24, 9, 0), state="merged",
+          closed=datetime(2026, 2, 26, 9, 0), tickets=("DEMO-7",))
+    # two old cycles, for an explicit created+completed window that is mature
+    # (the window ends more than one p85 before the snapshot)
+    for number, created in ((8, datetime(2025, 11, 2, 9, 0)),
+                            (9, datetime(2025, 11, 4, 9, 0))):
+        fx.pr(number, "DdDd", created, state="merged",
+              closed=created + timedelta(hours=48),
+              tickets=(f"DEMO-{number}",))
+    fx.annotation("review_sla", "2026-02-20", value=4)
     return fx

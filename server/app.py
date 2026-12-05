@@ -3845,15 +3845,22 @@ def query_catalog(request: Request):
             "path": "name", "valid": list(query_layer.registry.VALUE_SETS),
         })
     if section == "values" and name == "annotation":
-        return JSONResponse(status_code=400, content={
-            "ok": False, "code": "not_implemented",
-            "error": "annotation windows arrive with compare (phase 4)",
-            "section": section, "name": name, "phase": 4,
-        })
+        pass  # implemented in phase 4: read the store's own annotations below
     try:
         with store_conn(path) as con:
             snapshot = _catalog_snapshot(con)
-            if section == "values":
+            if section == "values" and name == "annotation":
+                entries = annotation_view.load(con)
+                projection = query_facts.describe_annotations(entries)
+                projection.update({
+                    "section": "values", "name": "annotation",
+                    "values": projection.pop("annotations"),
+                })
+            elif section == "annotations":
+                projection = query_facts.describe_annotations(
+                    annotation_view.load(con),
+                )
+            elif section == "values":
                 bundle = _query_bundle(con, tenant, path)
                 projection = query_facts.describe_values(
                     name, bundle.court, bundle.jira(con),
@@ -3970,11 +3977,17 @@ async def query_run(request: Request):
                         if document.get("shape") == "rows"
                         and document.get("entity") == "thread" else None
                     )
+                    annotations = (
+                        annotation_view.load(con)
+                        if document.get("shape") == "compare"
+                        and (document.get("compare") or {}).get("mode") == "annotation"
+                        else None
+                    )
                     envelope = query_layer.execute(
                         document, court=bundle.court, data=data,
                         snapshot=bundle.court.snapshot, tenant=tenant,
                         tenant_source=source, deadline=deadline,
-                        threads=threads,
+                        threads=threads, annotations=annotations,
                     )
                     query_layer.trim_to_budget(
                         envelope,
