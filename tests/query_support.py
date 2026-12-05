@@ -467,10 +467,10 @@ def point_fixture() -> Fixture:
     * PR 2: BbBb opens; RrRr added at +1 h and holds to the snapshot. So at
       +3 h RrRr holds two items and AaAa none; at +8 h each holds one.
     * PR 3: the only reviewer is ZzBot (a bot): it never counts as a person.
-    * PR 4: merged at +5 h; a point at +6 h is inside the gap **after** its
-      last interval, so the point returns the preceding interval, stale.
-    * PR 5: opened ten days after T0, so a point at +1 h is before its first
-      stored event and has no preceding interval at all.
+    * PR 4: merged at +5 h; a point at +6 h is **after** its close, so the PR
+      is not in flight and contributes no holder (B3).
+    * PR 5: opened ten days after T0, so a point at +1 h is before the PR
+      existed (no row).
     """
     fx = Fixture()
     T = T0
@@ -488,6 +488,111 @@ def point_fixture() -> Fixture:
     fx.event(4, "reviewer_changed", "DdDd", 1, people=("RrRr",), change="added")
     fx.review_comment(4, "RrRr", 3)
     fx.pr(5, "EeEe", T + timedelta(days=10), tickets=("DEMO-5",))
+    return fx
+
+
+def point_scope_fixture() -> Fixture:
+    """prd/96 S4 scope (B3/M5): who is in flight, and what phase they are in.
+
+    * PR 10 (#11021 equivalent): a human reviewer approved, a **bot** reviewer
+      is still ``none``. The tail's human ``pending_all`` is empty and the ball
+      is ``review``; the page labels it ``review`` (the last measured phase),
+      never ``unobserved``.
+    * PR 11 (#11030 equivalent): no reviewer roster; a pure-rebase push is the
+      last measured interval. The tail's ball is ``review`` and the page labels
+      it ``rebasing`` — the fallback is the last measured phase.
+    * PR 20: open, one pending human reviewer (a live holder at the snapshot).
+    * PR 21: merged at +5 h, so a point at +2 h is inside its lifespan and a
+      point at +6 h (or at the snapshot) is not.
+    * PR 22: the PR object says open but its stored timeline ends at a
+      ``pr_merged`` event (+2 h): a real gap **while still open**, so the point
+      falls back to the preceding interval with ``stale_interval``.
+    * PR 23: declined at +3 h (closed at the snapshot).
+    """
+    fx = Fixture()
+    T = T0
+    fx.person("ZzBot", kind="bot")
+    # PR 10 — the review ball with a bot still pending (the #11021 shape)
+    fx.pr(10, "AaAa", T, tickets=("DEMO-10",))
+    fx.event(10, "reviewer_changed", "AaAa", 1, people=("RrRr",), change="added")
+    fx.event(10, "reviewer_changed", "AaAa", 1.5, people=("ZzBot",),
+             change="added")
+    fx.event(10, "pr_approved", "RrRr", 2)
+    # PR 11 — the rebasing tail with no roster (the #11030 shape)
+    fx.pr(11, "BbBb", T, tickets=("DEMO-11",))
+    fx.event(11, "pr_pushed", "BbBb", 1, push_class="pure_rebase")
+    # PR 20 — a live holder at the snapshot
+    fx.pr(20, "CcCc", T, tickets=("DEMO-20",))
+    fx.event(20, "reviewer_changed", "CcCc", 1, people=("RrRr",),
+             change="added")
+    # PR 21 — merged, in flight only before +5 h
+    fx.pr(21, "DdDd", T, state="merged", closed=T + timedelta(hours=5),
+          tickets=("DEMO-21",))
+    fx.event(21, "reviewer_changed", "DdDd", 1, people=("RrRr",),
+             change="added")
+    # PR 22 — open in the store, but the timeline stops at a merge event
+    fx.pr(22, "EeEe", T, tickets=("DEMO-22",))
+    fx.event(22, "reviewer_changed", "EeEe", 1, people=("RrRr",),
+             change="added")
+    fx.event(22, "pr_merged", "EeEe", 2)
+    # PR 23 — declined
+    fx.pr(23, "FfFf", T, state="declined", closed=T + timedelta(hours=3),
+          tickets=("DEMO-23",))
+    return fx
+
+
+def pr_table_fixture() -> Fixture:
+    """prd/96 S5 PR rows (M4): closed PRs are rows, windowed on creation.
+
+    Snapshot 2026-03-01 12:00, so the 28-day window starts 2026-02-01 12:00.
+    PR 104 closed inside the window but was created 40 days ago: the anchor is
+    creation, so it stays outside. PR 102 is the same shape (created 60 d ago).
+    """
+    fx = Fixture()
+    # inside the 28-day creation window
+    fx.pr(100, "AaAa", AS_OF - timedelta(days=10), state="merged",
+          closed=AS_OF - timedelta(days=8), tickets=("DEMO-100",))
+    fx.event(100, "reviewer_changed", "AaAa", 1, people=("RrRr",),
+             change="added")
+    fx.pr(101, "BbBb", AS_OF - timedelta(days=5), state="declined",
+          closed=AS_OF - timedelta(days=4), tickets=("DEMO-101",))
+    fx.pr(103, "CcCc", AS_OF - timedelta(days=3), tickets=("DEMO-103",))
+    fx.event(103, "reviewer_changed", "CcCc", 2, people=("RrRr",),
+             change="added")
+    fx.pr(105, "DdDd", AS_OF - timedelta(days=2), state="declined",
+          closed=AS_OF - timedelta(days=1), tickets=("DEMO-105",))
+    # outside it: created long ago, even when the close is recent
+    fx.pr(102, "EeEe", AS_OF - timedelta(days=60), state="merged",
+          closed=AS_OF - timedelta(days=58), tickets=("DEMO-102",))
+    fx.pr(104, "FfFf", AS_OF - timedelta(days=40), state="merged",
+          closed=AS_OF - timedelta(days=2), tickets=("DEMO-104",))
+    for number in (100, 101, 102, 104, 105):
+        fx.event(number, "pr_merged" if number in (100, 102, 104)
+                 else "pr_declined", "AaAa", 1)
+    return fx
+
+
+def values_fixture() -> Fixture:
+    """prd/96 describe.values (M7): 60 people and 61 sprints.
+
+    The people all fit one page (~1 KB), so all 60 must travel — the old cap
+    hid ten of them. The sprint list does not fit 3.6 KB, so it pages newest
+    first; the **active** sprint is deliberately older than every closed one,
+    proving "active first" is not just "newest start".
+    """
+    fx = Fixture()
+    for index in range(60):
+        number = 200 + index
+        opened = T0 + timedelta(days=index)
+        fx.pr(number, f"Pp{index:02d}", opened, state="merged",
+              closed=opened + timedelta(hours=2),
+              tickets=(f"DEMO-{number}",))
+    for index in range(60):
+        start = T0 + timedelta(days=index)
+        fx.sprint(f"SPRINT:DEMO#{300 + index}", start,
+                  start + timedelta(days=14))
+    fx.sprint("SPRINT:DEMO#400", T0 - timedelta(days=30),
+              T0 + timedelta(days=7), state="active")
     return fx
 
 

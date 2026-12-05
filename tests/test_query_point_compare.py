@@ -3,9 +3,11 @@
 Point (S4):
 
 * ``at`` defaults to the **snapshot** and is echoed as ``at`` + ``requested_at``;
+* only PRs in flight at ``at`` are in scope: a closed PR has no holder, and a
+  past instant uses the PR's lifespan;
 * a past instant reads the interval row that held the PR then;
-* a point in an interval **gap** returns the preceding interval with
-  ``stale_interval`` and ``gap_since``; before the first event it is empty with
+* a gap **while the PR is open** returns the preceding interval with
+  ``stale_interval`` and ``gap_since``; before the PR existed it is empty with
   a reason;
 * a future instant is ``400 point_after_snapshot`` naming the snapshot;
 * ``entity: wip`` counts holders by exact interval overlap at two instants (not
@@ -38,6 +40,7 @@ from tests.query_support import (
     REPO,
     compare_fixture,
     point_fixture,
+    point_scope_fixture,
 )
 from tests.test_query_api import ApiCase
 
@@ -47,6 +50,7 @@ class PointCompareCase(ApiCase):
         stores = super().build()
         stores["point"] = point_fixture()
         stores["compare"] = compare_fixture()
+        stores["scope"] = point_scope_fixture()
         return stores
 
     def point(self, *, tenant="point", **document):
@@ -95,16 +99,15 @@ class PointHolderTests(PointCompareCase):
         self.assertEqual(later["holders"], ["AaAa"])
         self.assertEqual(later["ball"], "author")
 
-    def test_a_gap_returns_the_preceding_interval_with_gap_since(self):
+    def test_a_closed_pr_has_no_holder_after_its_close(self):
+        """A merged PR is finished: its last interval is not a gap (B3)."""
         body = self.point(
             entity="holder", at="2026-01-05T15:00:00Z",
             filters={"pr": {"eq": f"{REPO}#4"}},
         ).json()["blocks"][0]
-        row = body["rows"][0]
-        self.assertTrue(row["stale_interval"])
-        self.assertEqual(row["gap_since"], "2026-01-05T14:00:00Z")
-        self.assertEqual(row["holders"], ["RrRr"])
-        self.assertEqual(row["phase"], "closed")
+        self.assertEqual(body["rows"], [])
+        self.assertEqual(body["rows_total"], 0)
+        self.assertIn("in flight", body["reason"])
 
     def test_before_the_first_event_is_empty_with_a_reason(self):
         body = self.point(
@@ -113,7 +116,7 @@ class PointHolderTests(PointCompareCase):
         ).json()["blocks"][0]
         self.assertEqual(body["rows"], [])
         self.assertEqual(body["rows_total"], 0)
-        self.assertIn("before their first stored event", body["reason"])
+        self.assertIn("in flight", body["reason"])
 
     def test_a_future_instant_is_point_after_snapshot(self):
         reply = self.point(entity="holder", at="2026-04-01T00:00:00Z")
@@ -147,6 +150,79 @@ class PointHolderTests(PointCompareCase):
             filters={"pr": {"eq": f"{REPO}#3"}},
         ).json()["blocks"][0]["rows"][0]
         self.assertEqual(row["holders"], [])
+
+
+class PointScopeTests(PointCompareCase):
+    """B3/M5 — a point covers PRs in flight at the instant, not every PR."""
+
+    def scope(self, **document):
+        return self.point(tenant="scope", **document)
+
+    def test_the_snapshot_lists_only_prs_open_right_now(self):
+        block = self.scope(
+            entity="holder",
+            fields=["pr", "holders", "phase", "stale_interval"],
+        ).json()["blocks"][0]
+        self.assertEqual(block["rows_total"], 4)
+        self.assertEqual(
+            {row["pr"] for row in block["rows"]},
+            {f"{REPO}#10", f"{REPO}#11", f"{REPO}#20", f"{REPO}#22"},
+        )
+        self.assertNotIn(f"{REPO}#21", {row["pr"] for row in block["rows"]})
+        self.assertNotIn(f"{REPO}#23", {row["pr"] for row in block["rows"]})
+
+    def test_a_past_instant_uses_the_lifespan_of_that_moment(self):
+        row = self.scope(
+            entity="holder", at="2026-01-05T11:00:00Z",
+            filters={"pr": {"eq": f"{REPO}#21"}},
+        ).json()["blocks"][0]["rows"][0]
+        self.assertEqual(row["holders"], ["RrRr"])
+        self.assertFalse(row["stale_interval"])
+
+    def test_a_closed_pr_has_no_holder_at_or_after_its_close(self):
+        for at in ("2026-01-05T15:00:00Z", None):
+            document = {"entity": "holder",
+                        "filters": {"pr": {"eq": f"{REPO}#21"}}}
+            if at is not None:
+                document["at"] = at
+            block = self.scope(**document).json()["blocks"][0]
+            self.assertEqual(block["rows"], [], at)
+            self.assertEqual(block["rows_total"], 0, at)
+            self.assertIn("in flight", block["reason"])
+
+    def test_a_gap_while_still_open_falls_back_to_the_preceding_interval(self):
+        row = self.scope(
+            entity="holder", at="2026-01-05T12:00:00Z",  # +3 h, after the merge
+            filters={"pr": {"eq": f"{REPO}#22"}},
+        ).json()["blocks"][0]["rows"][0]
+        self.assertTrue(row["stale_interval"])
+        self.assertEqual(row["gap_since"], "2026-01-05T11:00:00Z")  # +2 h
+        self.assertEqual(row["holders"], ["RrRr"])
+
+    def test_the_phase_matches_the_delivery_page(self):
+        review = self.scope(
+            entity="holder", filters={"pr": {"eq": f"{REPO}#10"}},
+        ).json()["blocks"][0]["rows"][0]
+        self.assertEqual(review["ball"], "review")
+        self.assertEqual(review["phase"], "review")  # not "unobserved"
+        rebasing = self.scope(
+            entity="holder", filters={"pr": {"eq": f"{REPO}#11"}},
+        ).json()["blocks"][0]["rows"][0]
+        self.assertEqual(rebasing["ball"], "review")
+        self.assertEqual(rebasing["phase"], "rebasing")  # last measured phase
+        live = self.scope(
+            entity="holder", filters={"pr": {"eq": f"{REPO}#20"}},
+        ).json()["blocks"][0]["rows"][0]
+        self.assertEqual(live["holders"], ["RrRr"])
+        self.assertEqual(live["phase"], "review")
+
+    def test_group_by_on_a_point_is_rejected_by_name(self):
+        reply = self.point(entity="holder", group_by=["person"])
+        self.assertEqual(reply.status, 400)
+        body = reply.json()
+        self.assertEqual(body["code"], "invalid_document")
+        self.assertEqual(body["path"], "group_by")
+        self.assertIn("shape point", body["error"])
 
 
 class PointWipTests(PointCompareCase):

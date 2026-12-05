@@ -183,12 +183,13 @@ class ApiCase(unittest.TestCase):
         self.tmp.cleanup()
 
     # -- helpers ------------------------------------------------------------ #
-    def get(self, section="index", name=None, tenant="demo") -> Reply:
+    def get(self, section="index", name=None, tenant="demo", **extra) -> Reply:
         params = {"section": section}
         if name:
             params["name"] = name
         if tenant:
             params["tenant"] = tenant
+        params.update(extra)
         return call("/api/query/catalog", query=urlencode(params))
 
     def post(self, document, tenant="demo", headers=None) -> Reply:

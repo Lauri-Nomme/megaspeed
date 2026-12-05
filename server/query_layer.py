@@ -403,7 +403,7 @@ def _validate_rows_document(document: dict, snapshot: datetime, *,
     if clip:
         raise QueryError("invalid_document",
                          "clip is not valid for shape rows", path="clip")
-    for forbidden in ("metrics", "bucket", "at", "gap"):
+    for forbidden in ("metrics", "bucket", "at", "gap", "group_by", "min_n"):
         if forbidden in document:
             raise QueryError(
                 "invalid_document",
@@ -441,6 +441,12 @@ def _validate_rows_document(document: dict, snapshot: datetime, *,
     where = document.get("where") or {}
     if not isinstance(where, dict):
         raise QueryError("bad_filter", "where must be an object", path="where")
+    types = (
+        {name: "string" for name in TIMELINE_FIELDS} if timeline
+        else {name: spec["type"] for name, spec in registry.entity_fields(entity).items()}
+    )
+    if timeline:
+        types["ts"] = "timestamp"
     clean_where: dict = {}
     for name, spec in where.items():
         path = f"where.{name}"
@@ -465,8 +471,12 @@ def _validate_rows_document(document: dict, snapshot: datetime, *,
             )
         operator = keys[0]
         value = spec[operator]
-        _validate_where_operator(operator, value, path)
+        _validate_where_operator(operator, value, path, type_=types.get(name))
         clean_where[name] = dict(spec)
+
+    clean_filters = _validate_row_filters(
+        document.get("filters"), field_space, entity,
+    )
 
     order_by = document.get("order_by") or []
     if not isinstance(order_by, list) or any(not isinstance(v, str) for v in order_by):
@@ -503,7 +513,7 @@ def _validate_rows_document(document: dict, snapshot: datetime, *,
         fanout=[],
         bucket=None,
         gap="null",
-        filters={},
+        filters=clean_filters,
         order_by=order_by or default_order,
         limit=limit,
         min_n=None,
@@ -516,6 +526,71 @@ def _validate_rows_document(document: dict, snapshot: datetime, *,
     )
 
 
+def _validate_row_filters(raw, field_space, entity: str) -> dict:
+    """A row ``filters`` block: an eq/in slice over the row's own fields.
+
+    Rows already have ``where`` for one row's fields; ``filters`` is the
+    *dimensional* slice a model reaches for (``filters: {state: {eq: merged}}``)
+    and must never be accepted and dropped. It names a field of the same
+    entity, takes exactly one eq/in operator, and is applied before
+    ``rows_total``.
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise QueryError("bad_filter", "filters must be an object", path="filters")
+    out: dict = {}
+    for dim, spec in raw.items():
+        path = f"filters.{dim}"
+        if dim not in field_space:
+            raise QueryError(
+                "unknown_field",
+                f"filters names an unknown field {dim!r} for entity {entity}",
+                path=path, valid=list(field_space),
+            )
+        if not isinstance(spec, dict):
+            raise QueryError("bad_filter", "a filter must be an object", path=path)
+        unknown = sorted(set(spec) - {"eq", "in"})
+        if unknown:
+            raise QueryError(
+                "bad_filter",
+                f"unknown filter operator(s): {', '.join(unknown)}",
+                path=path, valid=["eq", "in"],
+            )
+        keys = [key for key in spec if key in {"eq", "in"}]
+        if len(keys) != 1:
+            raise QueryError(
+                "bad_filter", "a filter needs exactly one of eq/in",
+                path=path, valid=["eq", "in"],
+            )
+        operator, value = keys[0], spec[keys[0]]
+        if operator == "in" and (not isinstance(value, list) or not value):
+            raise QueryError("bad_filter", "in must be a non-empty list", path=path)
+        out[dim] = dict(spec)
+    return out
+
+
+def _row_filter_matches(row: dict, filters: dict) -> bool:
+    """eq/in over one row's field; a list field matches by membership."""
+    for dim, spec in filters.items():
+        value = row.get(dim)
+        if "eq" in spec:
+            wanted = spec["eq"]
+            if isinstance(value, (list, tuple)):
+                if wanted not in value:
+                    return False
+            elif value != wanted:
+                return False
+        else:
+            wanted = set(spec["in"])
+            if isinstance(value, (list, tuple)):
+                if not wanted & set(value):
+                    return False
+            elif value not in wanted:
+                return False
+    return True
+
+
 def _validate_point_document(document: dict, snapshot: datetime) -> Document:
     """Validate an S4 point document (§7.4) and resolve its instant.
 
@@ -524,7 +599,8 @@ def _validate_point_document(document: dict, snapshot: datetime) -> Document:
     window, no metric and no bucket — those belong to aggregate/series.
     """
     for forbidden in ("metrics", "window", "bucket", "where", "compare",
-                      "reference", "gap", "clip", "order_by", "min_n"):
+                      "reference", "gap", "clip", "order_by", "min_n",
+                      "group_by"):
         if forbidden in document:
             raise QueryError(
                 "invalid_document",
@@ -793,21 +869,52 @@ def _validate_compare_document(document: dict, snapshot: datetime) -> Document:
     )
 
 
-def _validate_where_operator(operator: str, value, path: str) -> None:
+def _validate_where_operator(operator: str, value, path: str, *,
+                             type_: str | None = None) -> None:
     if operator == "eq":
         if isinstance(value, (dict, list)):
             raise QueryError("bad_filter", "eq takes a scalar", path=path)
+        if type_ == "timestamp" and (
+            not isinstance(value, str) or _parse_timestamp(value) is None
+        ):
+            raise QueryError(
+                "bad_filter",
+                "a timestamp equality takes an ISO-8601 string",
+                path=path,
+            )
     elif operator == "in":
         if not isinstance(value, list) or not value:
             raise QueryError("bad_filter", "in must be a non-empty list", path=path)
         if any(isinstance(item, (dict, list)) for item in value):
             raise QueryError("bad_filter", "in takes scalars", path=path)
+        if type_ == "timestamp" and any(
+            not isinstance(item, str) or _parse_timestamp(item) is None
+            for item in value
+        ):
+            raise QueryError(
+                "bad_filter",
+                "a timestamp in-list takes ISO-8601 strings",
+                path=path,
+            )
     else:
         if not isinstance(value, dict) or not value:
             raise QueryError("bad_filter", "range must be a non-empty object", path=path)
         _reject_unknown(value, RANGE_KEYS, f"{path}.range")
-        if any(not isinstance(bound, (int, float)) or isinstance(bound, bool)
-               for bound in value.values()):
+        if type_ == "timestamp":
+            # a timestamp is an ISO-8601 instant, never a bare number: a
+            # numeric bound used to compare against float() and match nothing
+            for key, bound in value.items():
+                if not isinstance(bound, str) or _parse_timestamp(bound) is None:
+                    raise QueryError(
+                        "bad_filter",
+                        "a timestamp range takes ISO-8601 strings "
+                        "(e.g. 2026-01-01T00:00:00Z), not a number or an "
+                        "unparseable string",
+                        path=f"{path}.range",
+                        valid=sorted(RANGE_KEYS),
+                    )
+        elif any(not isinstance(bound, (int, float)) or isinstance(bound, bool)
+                 for bound in value.values()):
             raise QueryError("bad_filter", "range bounds must be numbers",
                              path=f"{path}.range", valid=sorted(RANGE_KEYS))
 
@@ -1683,6 +1790,11 @@ def _execute_point(doc: Document, court, data) -> tuple[list, list, list]:
             "wip point: counts are exact interval overlap at the instant, not "
             "the daily gauge's average"
         )
+    else:
+        caveats.append(
+            "holder point: only PRs in flight at the instant are in scope; a "
+            "merged or declined PR has no holder"
+        )
     return [block], gaps, caveats
 
 
@@ -2427,14 +2539,18 @@ def _execute_rows(doc: Document, court, data, threads,
                 row for row in rows
                 if _in_time_window(row.get(anchor), window)
             ]
-    rows = [row for row in rows if _row_matches(row, doc.where)]
-    rows_total = len(rows)
     types = (
         {name: spec["type"] for name, spec in registry.entity_fields(doc.entity).items()}
         if not doc.timeline else {name: "string" for name in TIMELINE_FIELDS}
     )
     if doc.timeline:
         types["ts"] = "timestamp"
+    rows = [row for row in rows if _row_matches(row, doc.where, types)]
+    if doc.filters:
+        rows = [
+            row for row in rows if _row_filter_matches(row, doc.filters)
+        ]
+    rows_total = len(rows)
     _order_rows(rows, doc.order_by, registry.ENTITY_META[doc.entity]["key"],
                 timeline=doc.timeline, types=types)
     kept = rows[:doc.limit]
@@ -2499,19 +2615,48 @@ def _parse_timestamp(value) -> datetime | None:
         return None
 
 
-def _row_matches(row: dict, where: dict) -> bool:
+def _row_matches(row: dict, where: dict, types: dict | None = None) -> bool:
+    types = types or {}
     for field, spec in where.items():
         value = row.get(field)
         if "eq" in spec:
-            if value != spec["eq"]:
+            if types.get(field) == "timestamp":
+                stamp, wanted = _parse_timestamp(value), _parse_timestamp(spec["eq"])
+                if stamp is None or wanted is None or stamp != wanted:
+                    return False
+            elif value != spec["eq"]:
                 return False
         elif "in" in spec:
-            if value not in spec["in"]:
+            if types.get(field) == "timestamp":
+                stamp = _parse_timestamp(value)
+                wanted = {_parse_timestamp(item) for item in spec["in"]}
+                if stamp is None or stamp not in wanted:
+                    return False
+            elif value not in spec["in"]:
                 return False
         else:
             bounds = spec.get("range") or {}
             if value is None:
                 return False
+            if types.get(field) == "timestamp":
+                # timestamps compare as instants; a numeric bound was rejected
+                # by the validator, so both sides are ISO strings
+                stamp = _parse_timestamp(value)
+                if stamp is None:
+                    return False
+                parsed = {key: _parse_timestamp(bound)
+                          for key, bound in bounds.items()}
+                if any(bound is None for bound in parsed.values()):
+                    return False
+                if "gte" in parsed and stamp < parsed["gte"]:
+                    return False
+                if "gt" in parsed and stamp <= parsed["gt"]:
+                    return False
+                if "lte" in parsed and stamp > parsed["lte"]:
+                    return False
+                if "lt" in parsed and stamp >= parsed["lt"]:
+                    return False
+                continue
             try:
                 number = float(value)
             except (TypeError, ValueError):
