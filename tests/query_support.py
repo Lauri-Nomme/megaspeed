@@ -397,3 +397,28 @@ def targeted_fixture() -> Fixture:
              links_out=[{"type": "relates", "key": "DEMO-2"}])
     fx.epic("DEMO-1")
     return fx
+
+
+def s5_fixture() -> Fixture:
+    """The prd/96 §7.5 example verbatim: one unassigned PR waiting exactly 40 h.
+
+    * PR 7 opened 40 h before the snapshot and never touched: an **unassigned**
+      wait of exactly 40.0 h on the wall clock (the tests run without a
+      calendar), created inside a 28-day window;
+    * PR 8 opened 40 days before the snapshot with a pending reviewer: outside
+      that window (the rows window anchors on the entity's creation), so the
+      verbatim example keeps its single row while a wider query can show a
+      named holder;
+    * one story with a created and a status_changed event, for the timeline
+      row mode (``ts/activity/actor/state``).
+    """
+    fx = Fixture()
+    fx.pr(7, "AaAa", AS_OF - timedelta(hours=40), tickets=("DEMO-7",))
+    fx.pr(8, "BbBb", AS_OF - timedelta(days=40), tickets=("DEMO-8",))
+    fx.event(8, "reviewer_changed", "BbBb", 1, people=("RrRr",),
+             change="added")
+    fx.story("DEMO-7", AS_OF - timedelta(days=3), epic="DEMO-100",
+             events=[(AS_OF - timedelta(days=2), "status_changed",
+                      "in_review", "AaAa")])
+    fx.epic("DEMO-100")
+    return fx

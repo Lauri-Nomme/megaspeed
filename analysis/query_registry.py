@@ -33,7 +33,7 @@ from __future__ import annotations
 
 #: A grammar/definition change bumps this. The result cache keys on it, so a
 #: stale answer can never be served across a definition change (§9.6).
-CATALOG_VERSION = "2026-12-05.2"
+CATALOG_VERSION = "2026-12-05.3"
 
 #: The wire/document grammar version the server accepts. It is sent as ``v``
 #: in a query body and echoed as ``document_version`` in every response.
@@ -263,6 +263,7 @@ ENTITY_FIELDS: dict[str, tuple[tuple, ...]] = {
         ("pr", "string", None),
         ("repo", "string", None),
         ("number", "integer", None),
+        ("ticket", "string", None),
         ("tickets", "string[]", None),
         ("author", "string", None),
         ("state", "string", None),
@@ -274,6 +275,7 @@ ENTITY_FIELDS: dict[str, tuple[tuple, ...]] = {
         ("phase", "string", None),
         ("ball", "string", None),
         ("waiting_for", "string", None),
+        ("holders", "string[]", None),
         ("waiting_on", "string[]", None),
         ("holder_label", "string", None),
         ("holder_role", "string", None),
@@ -396,10 +398,43 @@ ENTITY_FIELDS: dict[str, tuple[tuple, ...]] = {
 #: Per entity: the deterministic tie-break key, the field a row window anchors
 #: on, the default order and whether the entity has a timeline mode.
 ENTITY_META: dict[str, dict] = {
-    "pr": {"key": "pr", "anchor": "created", "order": ["waiting_hours"],
-           "timeline": False},
+    "pr": {
+        "key": "pr", "anchor": "created", "order": ["waiting_hours"],
+        "timeline": False,
+        # The audit of prd/96 §7.5: the S5 example names ``holders``, so the
+        # allowlist carries the exact word (not only ``waiting_on``), and the
+        # page's canonical ticket is exposed as ``ticket`` for the §8.2 title
+        # contract. Documented here so ``describe.what=entity`` answers it.
+        "field_notes": {
+            "ticket": (
+                "the canonical ticket for this PR (ballcourt.primary_ticket, "
+                "the same key the pages label it with)"
+            ),
+            "tickets": "every ticket key the PR names, in store order",
+            "holders": (
+                "the persons holding the ball now — the same set waiting_on "
+                "names (pending reviewers plus the author while their debt "
+                "stands); [] when unassigned"
+            ),
+            "waiting_on": (
+                "kept for compatibility; the same persons as holders"
+            ),
+            "holder_label": (
+                "the queue fallback (review queue / ready to merge) when no "
+                "human holds the ball"
+            ),
+            "holder_role": "the holder's role, or the queue's role",
+            "waiting_hours": (
+                "business hours since the ball was last handed over"
+            ),
+        },
+    },
     "story": {"key": "key", "anchor": "created", "order": ["age_hours"],
-              "timeline": True},
+              "timeline": True,
+              "timeline_note": (
+                  "state is the event's target status (attributes.to_status); "
+                  "the raw attributes blob and comment text are never returned"
+              )},
     "thread": {"key": "id", "anchor": "created", "order": ["created"],
                "timeline": False},
     "worklog": {"key": "ts", "anchor": "ts", "order": ["ts"], "timeline": False},
@@ -436,7 +471,8 @@ def entity_projection(name: str) -> dict:
         raise KeyError(name)
     fields = entity_fields(name)
     meta = ENTITY_META[name]
-    return {
+    notes = meta.get("field_notes") or {}
+    projection = {
         "section": "entity",
         "entity": name,
         "key": meta["key"],
@@ -444,11 +480,20 @@ def entity_projection(name: str) -> dict:
         "timeline": meta["timeline"],
         "default_order": list(meta["order"]),
         "fields": [
-            {"name": field, **spec} for field, spec in fields.items()
+            {
+                "name": field,
+                **spec,
+                **({"note": notes[field]} if field in notes else {}),
+            }
+            for field, spec in fields.items()
         ],
         "field_count": len(fields),
-        **({"timeline_fields": list(TIMELINE_FIELDS)} if meta["timeline"] else {}),
     }
+    if meta["timeline"]:
+        projection["timeline_fields"] = list(TIMELINE_FIELDS)
+        if meta.get("timeline_note"):
+            projection["timeline_note"] = meta["timeline_note"]
+    return projection
 
 
 # --------------------------------------------------------------------------- #
@@ -752,6 +797,11 @@ def validate_registry() -> None:
                 raise ValueError(f"{entity}.{field}: unknown type {type_!r}")
         if ENTITY_META[entity]["key"] not in names:
             raise ValueError(f"{entity}: key field is not in the allowlist")
+        for field in (ENTITY_META[entity].get("field_notes") or {}):
+            if field not in names:
+                raise ValueError(
+                    f"{entity}: documented field {field!r} is not allowlisted"
+                )
     for entity, meta in ENTITY_META.items():
         if entity not in ENTITY_FIELDS:
             raise ValueError(f"{entity}: entity metadata without fields")

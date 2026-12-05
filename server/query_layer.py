@@ -1232,12 +1232,17 @@ def _row_matches(row: dict, where: dict) -> bool:
 
 def _order_rows(rows: list[dict], order_by: list[str], key: str, *,
                 timeline: bool = False, types: dict | None = None) -> None:
-    """Order then break ties on the entity key, so no row order is chance.
+    """Order by ``order_by``, then break ties on the entity key (§7.5).
 
     A timeline is chronological. Otherwise a timestamp or a number is
-    newest/largest first (top-N), a string ascending.
+    newest/largest first (top-N), a string ascending. The entity key is the
+    **least** significant key: Python's sort is stable, so it is applied first
+    and the caller's ordering passes are applied on top of it — the reverse
+    would make the entity key the primary order and silently ignore
+    ``order_by``.
     """
     types = types or {}
+    rows.sort(key=lambda row: _sortable(row.get(key)))
     for name in reversed(order_by):
         kind = types.get(name)
         if timeline:
@@ -1262,7 +1267,6 @@ def _order_rows(rows: list[dict], order_by: list[str], key: str, *,
                 rows.sort(
                     key=lambda row: (row.get(name) is None, _sortable(row.get(name))),
                 )
-    rows.sort(key=lambda row: _sortable(row.get(key)))
 
 
 def _descending(text: str) -> tuple:

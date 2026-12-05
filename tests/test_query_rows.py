@@ -1,25 +1,30 @@
-"""prd/96 phase 2 — S5 entity rows and the ``describe entity`` allowlists.
+"""prd/96 phases 2–3 — S5 entity rows and the ``describe entity`` allowlists.
 
 One entity per call, fields from the typed allowlist, ``where`` only on those
 fields, ``limit``/``rows_total`` top-N (no pagination), no comment text, no
 event ``attributes`` and no title. The story timeline is the one event-shaped
 mode: ``ts``/``activity``/``actor``/``state`` only.
 
-Run against the real ASGI app with the hand-written ``join_fixture`` (§13 S5:
-"PRs waiting > 40 h with owner and ticket").
+The PRD's own §7.5 example is run **verbatim** (``fields`` includes
+``holders``): the design is the contract, so the entity carries the exact word.
 """
 
 from __future__ import annotations
 
 import unittest
 
-from tests.query_support import AS_OF, join_fixture, targeted_fixture
+from tests.query_support import (
+    AS_OF, join_fixture, s5_fixture, targeted_fixture,
+)
 from tests.test_query_api import ApiCase
 
 
 class RowsCase(ApiCase):
     def build(self):
-        return {"demo": join_fixture(), "targeted": targeted_fixture()}
+        return {
+            "demo": join_fixture(), "targeted": targeted_fixture(),
+            "s5": s5_fixture(),
+        }
 
     def rows(self, entity, fields, *, tenant="demo", **extra):
         document = {"shape": "rows", "entity": entity, "fields": fields}
@@ -115,6 +120,111 @@ class PrRowsTests(RowsCase):
             self.post({"shape": "rows", "entity": "nope", "fields": ["pr"]}).json()["path"],
             "entity",
         )
+
+
+class PrdExampleTests(RowsCase):
+    """The §7.5 example, character for character."""
+
+    DOCUMENT = {
+        "shape": "rows", "entity": "pr", "window": {"days": 28},
+        "where": {"waiting_hours": {"range": {"gte": 40}}},
+        "fields": ["pr", "tickets", "state", "waiting_hours", "holders",
+                   "stale"],
+        "order_by": ["waiting_hours"], "limit": 20,
+    }
+
+    def test_the_example_returns_the_documented_row(self):
+        reply = self.post(self.DOCUMENT, tenant="s5")
+        self.assertEqual(reply.status, 200, reply.text)
+        body = reply.json()
+        block = body["blocks"][0]
+        self.assertEqual(block["columns"],
+                         ["pr", "tickets", "state", "waiting_hours",
+                          "holders", "stale"])
+        self.assertEqual(block["rows_total"], 1)
+        self.assertEqual(block["rows_returned"], 1)
+        self.assertFalse(block["truncated"])
+        # the PRD's own row: a single unassigned wait of exactly 40 h
+        self.assertEqual(block["rows"], [{
+            "pr": "DEMO/widget#7",
+            "tickets": ["DEMO-7"],
+            "state": "open",
+            "waiting_hours": 40.0,
+            "holders": [],
+            "stale": False,
+        }])
+        self.assertEqual(body["shape"], "rows")
+        self.assertEqual(body["window"]["days"], 28)
+        self.assertEqual(block["entity"], "pr")
+
+    def test_the_example_is_top_n_with_a_true_population(self):
+        # drop the window: both open PRs are eligible; limit keeps the top one
+        # but rows_total still names the whole population
+        document = {**self.DOCUMENT, "limit": 1}
+        document.pop("window")
+        block = self.post(document, tenant="s5").json()["blocks"][0]
+        self.assertEqual(block["rows_total"], 2)
+        self.assertEqual(block["rows_returned"], 1)
+        self.assertTrue(block["truncated"])
+        self.assertEqual([row["pr"] for row in block["rows"]],
+                         ["DEMO/widget#8"])  # the older wait is longer
+
+    def test_the_window_anchor_is_creation_and_the_catalog_says_so(self):
+        entity = self.get("entity", "pr").json()
+        self.assertEqual(entity["window_anchor"], "created")
+        self.assertIn(
+            "created", [field["name"] for field in entity["fields"]]
+        )
+
+    def test_holders_names_the_same_persons_as_waiting_on(self):
+        block = self.rows(
+            "pr", ["pr", "ticket", "tickets", "holders", "waiting_on",
+                   "holder_label", "holder_role"],
+            where={"pr": {"eq": "DEMO/widget#8"}}, tenant="s5",
+        ).json()["blocks"][0]
+        row = block["rows"][0]
+        self.assertEqual(row["holders"], ["RrRr"])
+        self.assertEqual(row["waiting_on"], row["holders"])
+        self.assertEqual(row["ticket"], "DEMO-8")
+        self.assertEqual(row["tickets"], ["DEMO-8"])
+        # an unassigned PR is an empty array, never null and never a queue name
+        unassigned = self.rows(
+            "pr", ["pr", "holders", "holder_label"],
+            where={"pr": {"eq": "DEMO/widget#7"}}, tenant="s5",
+        ).json()["blocks"][0]["rows"][0]
+        self.assertEqual(unassigned["holders"], [])
+        self.assertEqual(unassigned["holder_label"], "review queue")
+
+    def test_describe_entity_documents_holders_and_ticket(self):
+        entity = self.get("entity", "pr").json()
+        fields = {field["name"]: field for field in entity["fields"]}
+        self.assertEqual(fields["holders"]["type"], "string[]")
+        self.assertIn("waiting_on", fields["holders"]["note"])
+        self.assertEqual(fields["ticket"]["type"], "string")
+        self.assertIn("canonical", fields["ticket"]["note"])
+        # the alias stays for compatibility
+        self.assertIn("waiting_on", fields)
+        self.assertIn("holder_label", fields)
+        self.assertIn("holder_role", fields)
+
+    def test_the_timeline_row_mode(self):
+        body = self.post({
+            "shape": "rows", "entity": "story",
+            "fields": ["ts", "activity", "actor", "state"],
+            "order_by": ["ts"], "limit": 25,
+        }, tenant="s5").json()
+        block = body["blocks"][0]
+        self.assertTrue(block["timeline"])
+        self.assertEqual(block["columns"],
+                         ["ts", "activity", "actor", "state"])
+        self.assertEqual(block["rows_total"], block["rows_returned"])
+        self.assertTrue(all(set(row) == {"ts", "activity", "actor", "state"}
+                            for row in block["rows"]))
+        stamps = [row["ts"] for row in block["rows"]]
+        self.assertEqual(stamps, sorted(stamps))
+        states = {row["activity"]: row["state"] for row in block["rows"]}
+        self.assertEqual(states["status_changed"], "in_review")
+        self.assertIsNone(states["created"])
 
 
 class StoryRowsTests(RowsCase):
