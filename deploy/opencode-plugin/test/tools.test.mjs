@@ -83,11 +83,16 @@ test('registration puts one namespace and thirteen tools on the editor', () => {
       'sprint', 'ticket', 'worklog',
     ],
   );
+  // The two protocol tools are open at the loader surface (additionalProperties:
+  // true) so an unknown key survives to the plugin's own closed validator. Every
+  // digest tool has no such validator, so its surface stays closed (QA M11).
+  const loaderOpen = new Set(['query', 'describe']);
   for (const tool of editor.tools) {
     assert.equal(tool.options.namespace, 'megaspeed');
     assert.equal(tool.options.codemode, true);
     assert.equal(tool.input.type, 'object');
-    assert.equal(tool.input.additionalProperties, false, `${tool.name} rejects unknown args`);
+    assert.equal(tool.input.additionalProperties, loaderOpen.has(tool.name) ? true : false,
+      `${tool.name} ${loaderOpen.has(tool.name) ? 'keeps' : 'rejects'} unknown args at the loader`);
     assert.equal(typeof tool.execute, 'function');
   }
   const ticket = editor.tools.find((tool) => tool.name === 'ticket');

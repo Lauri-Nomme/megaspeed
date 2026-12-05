@@ -39,6 +39,19 @@ const NAME_FORBIDDEN = new Set(['index', 'dimensions', 'shapes', 'annotations'])
 
 const ANY = {};
 
+/*
+ * Two views of the same document:
+ *
+ *   - `querySchema` (below) is the **validator's** view: every fixed-shape
+ *     object is closed, so a typo is an `invalid_document` with a path.
+ *   - `QUERY_SCHEMA` is the **loader's** view: the OpenCode tool surface strips
+ *     properties that are not declared, so every object is opened
+ *     (`additionalProperties: true`). That lets an unknown key survive to
+ *     `validateDocument`, which rejects it before any request (QA M11).
+ *
+ * Never validate against the loader view — opening it is only about surviving
+ * the loader, not about accepting unknown keys.
+ */
 const querySchema = {
   type: 'object',
   required: ['shape'],
@@ -105,7 +118,9 @@ const querySchema = {
     clip: { type: 'boolean', description: 'Overlapped metrics only; default comes from the metric.' },
     filters: {
       type: 'object',
-      description: 'Dimension filters only (aggregate/series/point). Unknown dimensions are rejected by the server.',
+      description: 'Dimension filters (aggregate/series/point): keys are dimension names, e.g. '
+        + '{"repo":{"in":["DEMO/widget"]}}. Not for entity rows — use `where` there for row fields '
+        + 'such as `state` or `waiting_hours`. Unknown dimensions are rejected by the server.',
       additionalProperties: {
         type: 'object',
         additionalProperties: false,
@@ -123,7 +138,8 @@ const querySchema = {
     },
     where: {
       type: 'object',
-      description: 'Rows shape only: filters on allowlisted entity fields.',
+      description: 'Rows shape only: filters on allowlisted row fields from `describe.what=entity` '
+        + '(e.g. `state`, `waiting_hours`), not dimensions. Use `filters` for dimensions.',
       additionalProperties: {
         type: 'object',
         additionalProperties: false,
@@ -178,9 +194,8 @@ const querySchema = {
         + 'or "drop" (the bucket is omitted).',
     },
     row_limit: {
-      // Declared on purpose: the loader strips keys it does not know, which
-      // would hide this one before `validateDocument` could reject it (QA M11).
-      // It is removed in protocol 1 and is never accepted as an alias.
+      // Kept in the declared schema so the model sees the removal note even
+      // though unknown top-level keys now also reach `validateDocument` (QA M11).
       description: 'Removed in protocol 1 (prd/96 §6.2): use `limit` for both groups and rows. '
         + 'A document carrying it is rejected, never silently repaired.',
     },
@@ -202,20 +217,42 @@ const describeSchema = {
       maxLength: 128,
       description: 'The metric, entity or dimension named by `what`.',
     },
+    offset: {
+      type: 'integer',
+      minimum: 0,
+      description: 'values only: skip this many entries. The payload echoes offset and has_more, so '
+        + 'page a long list (e.g. sprints) with offset: 40.',
+    },
   },
 };
 
-export const QUERY_SCHEMA = querySchema;
-export const DESCRIBE_SCHEMA = describeSchema;
+/**
+ * Deep-copy a schema with every closed object opened, so the tool loader keeps
+ * unknown keys and passes them to the plugin's validator. `filters`/`where` are
+ * already open maps; their value/operator schemas are opened here too.
+ */
+function openForLoader(value) {
+  if (Array.isArray(value)) return value.map((item) => openForLoader(item));
+  if (!value || typeof value !== 'object') return value;
+  const out = {};
+  for (const [key, nested] of Object.entries(value)) {
+    out[key] = key === 'additionalProperties' && nested === false ? true : openForLoader(nested);
+  }
+  return out;
+}
+
+export const QUERY_SCHEMA = openForLoader(querySchema);
+export const DESCRIBE_SCHEMA = openForLoader(describeSchema);
 
 /* --------------------------------------------------------------- validation */
 
 class SchemaError extends Error {
-  constructor(message, path, valid) {
+  constructor(message, path, valid, hint) {
     super(message);
     this.name = 'SchemaError';
     this.path = path;
     this.valid = valid;
+    this.hint = hint;
   }
 }
 
@@ -336,7 +373,16 @@ function validateValue(value, schema, path) {
       if (Object.prototype.hasOwnProperty.call(properties, key)) {
         validateValue(nested, properties[key], path ? `${path}.${key}` : key);
       } else if (schema.additionalProperties === false) {
-        throw new SchemaError(`${label(path)} has unknown key ${JSON.stringify(key)}`, path ? `${path}.${key}` : key);
+        const allowed = Object.keys(properties);
+        const owner = label(path);
+        throw new SchemaError(
+          `${owner} has unknown key ${JSON.stringify(key)}`,
+          path ? `${path}.${key}` : key,
+          undefined,
+          `Unknown keys are rejected, not ignored: a misspelled filter could otherwise turn a `
+            + `filtered query into an unfiltered one. Allowed in ${owner}: `
+            + `${allowed.length ? allowed.join(', ') : '(none)'}. Call \`describe\` for valid names.`,
+        );
       } else if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
         validateValue(nested, schema.additionalProperties, path ? `${path}.${key}` : key);
       }
@@ -375,6 +421,7 @@ export function validateDocument(input, schema = querySchema) {
       error: error.message,
       path: error.path || '',
       ...(error.valid ? { valid: error.valid } : {}),
+      ...(error.hint ? { hint: error.hint } : {}),
     };
   }
   if (schema === querySchema && input && typeof input === 'object' && !Array.isArray(input)) {
@@ -417,7 +464,17 @@ export function validateDescribe(input) {
       hint: `Use {"what":${JSON.stringify(what)}} alone; names belong to metric, entity and values.`,
     };
   }
-  return { ok: true, what, name };
+  const offset = input && input.offset;
+  if (offset !== undefined && what !== 'values') {
+    return {
+      ok: false,
+      code: 'invalid_describe',
+      error: `describe ${what} takes no offset (got ${JSON.stringify(offset)})`,
+      path: 'offset',
+      hint: '`offset` pages `describe.values` only; other `what` projections are not paginated.',
+    };
+  }
+  return { ok: true, what, name, offset };
 }
 
 /* ------------------------------------------------------------------ summary */
@@ -951,9 +1008,10 @@ export function assembleQueryResponse(serverPayload, { source, tenant, documentV
 
 /* ------------------------------------------------------------------ catalog */
 
-function catalogPath(what, name) {
+function catalogPath(what, name, offset) {
   const params = new URLSearchParams({ section: what });
   if (name) params.set('name', name);
+  if (offset !== undefined && offset !== null) params.set('offset', String(offset));
   return `/api/query/catalog?${params.toString()}`;
 }
 
@@ -1108,17 +1166,17 @@ export function createProtocolTools({
       + 'titles state), metric (with name: one record with its dimensions, aggs, cohorts, window '
       + 'kinds, defaults and examples), dimensions, shapes (the five shapes and four capabilities), '
       + 'entity (with name: the allowlisted row fields), values (with name: person/sprint/annotation '
-      + 'ids, paginated), or annotations. Every answer is ≤ 4 KB. Call this when `query` rejects a '
+      + 'ids, paginated with offset), or annotations. Every answer is ≤ 4 KB. Call this when `query` rejects a '
       + 'name, field or value; two calls answer the whole corpus.',
-    input: describeSchema,
+    input: DESCRIBE_SCHEMA,
     options: { namespace: 'megaspeed', codemode: true },
     async execute(input, context) {
       try {
         const args = input && typeof input === 'object' ? input : {};
         const checked = validateDescribe(args);
         if (!checked.ok) return localFailure('describe', checked);
-        const { what, name } = checked;
-        const cacheKey = `${what}\u0000${name || ''}`;
+        const { what, name, offset } = checked;
+        const cacheKey = `${what}\u0000${name || ''}\u0000${offset ?? ''}`;
         let body = catalogCache.get(cacheKey);
         let status = 200;
         let cached = true;
@@ -1126,7 +1184,7 @@ export function createProtocolTools({
           cached = false;
           const result = await getJson({
             base,
-            path: catalogPath(what, name),
+            path: catalogPath(what, name, offset),
             tenant,
             timeoutMs,
             signal: context && context.signal,
@@ -1209,7 +1267,7 @@ export function createProtocolTools({
       + '"fields":["pr","tickets","state","waiting_hours"],"order_by":["waiting_hours"],"limit":20} '
       + 'answers "PRs waiting > 40 h". Call `describe` when a name, field or value is rejected; never '
       + 'fetch a page payload to post-process it. Titles are optional and come from the operator’s file.',
-    input: querySchema,
+    input: QUERY_SCHEMA,
     options: { namespace: 'megaspeed', codemode: true },
     async execute(input, context) {
       try {
