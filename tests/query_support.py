@@ -578,7 +578,8 @@ def values_fixture() -> Fixture:
     The people all fit one page (~1 KB), so all 60 must travel — the old cap
     hid ten of them. The sprint list does not fit 3.6 KB, so it pages newest
     first; the **active** sprint is deliberately older than every closed one,
-    proving "active first" is not just "newest start".
+    proving "active first" is not just "newest start", and it has **no stored
+    end** so ``values`` must return the snapshot as its band end.
     """
     fx = Fixture()
     for index in range(60):
@@ -591,8 +592,8 @@ def values_fixture() -> Fixture:
         start = T0 + timedelta(days=index)
         fx.sprint(f"SPRINT:DEMO#{300 + index}", start,
                   start + timedelta(days=14))
-    fx.sprint("SPRINT:DEMO#400", T0 - timedelta(days=30),
-              T0 + timedelta(days=7), state="active")
+    fx.sprint("SPRINT:DEMO#400", T0 - timedelta(days=30), None,
+              state="active")
     return fx
 
 
