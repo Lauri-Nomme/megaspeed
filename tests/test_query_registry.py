@@ -172,7 +172,34 @@ class RegistryTests(unittest.TestCase):
         }
         self.assertEqual(capabilities["joins"], "available")
         self.assertEqual(capabilities["absence"], "available")
-        self.assertEqual(capabilities["S9"], "not_implemented")
+        self.assertEqual(capabilities["S9"], "available")
+        s9 = next(cap for cap in shapes["capabilities"] if cap["name"] == "S9")
+        self.assertEqual(
+            [pair["id"] for pair in s9["pairs"]],
+            ["rounds_cycle", "size_wait"],
+        )
+        self.assertEqual(
+            [bins["id"] for bins in s9["histogram_bins"]],
+            ["pr_size_lines", "pr_size_commits"],
+        )
+        self.assertEqual(
+            s9["reference_populations"], ["all", "previous", "window"],
+        )
+        self.assertIn("corr", shapes["aggregates"])
+        self.assertIn("share_over", shapes["aggregates"])
+        # the S9 definitions ride the shapes catalog, inside the 4 KB describe
+        self.assertLessEqual(len(json.dumps(shapes).encode()), 4096)
+        # the records name the pairs they anchor, in the metric projection
+        rounds = query_registry.catalog("metric", "rounds")["metric"]
+        self.assertEqual([pair["id"] for pair in rounds["pairs"]], ["rounds_cycle"])
+        first = query_registry.catalog("metric", "first_review")["metric"]
+        self.assertEqual([pair["id"] for pair in first["pairs"]], ["size_wait"])
+        self.assertEqual(
+            [bins["id"] for bins in first["histograms"]],
+            ["pr_size_lines", "pr_size_commits"],
+        )
+        self.assertIn("corr", rounds["aggs"])
+        self.assertIn("share_over", first["aggs"])
 
     def test_point_entities_are_typed_and_allowlisted(self):
         self.assertEqual(

@@ -39,9 +39,19 @@ class Fixture:
     # -- PRs ---------------------------------------------------------------- #
     def pr(self, number: int, author: str, opened: datetime = T0, *,
            state: str = "open", closed: datetime | None = None,
-           tickets: tuple[str, ...] = ("DEMO-1",), repo: str = REPO) -> "Fixture":
+           tickets: tuple[str, ...] = ("DEMO-1",), repo: str = REPO,
+           diff_size: int | None = None,
+           lines_added: int | None = None,
+           lines_removed: int | None = None,
+           attributes: dict | None = None) -> "Fixture":
         self.opened[number] = opened
         self.repo_for[number] = repo
+        extra = dict(attributes or {})
+        if diff_size is not None:
+            extra["diff_size"] = diff_size
+        if lines_added is not None or lines_removed is not None:
+            extra["lines_added"] = lines_added or 0
+            extra["lines_removed"] = lines_removed or 0
         self.objects.append({
             "object_type": "PR",
             "object_id": f"PR:{repo}#{number}",
@@ -54,7 +64,7 @@ class Fixture:
             "closed_at": closed,
             "head_commit": "a" * 40,
             "message_class": None,
-            "attributes": {},
+            "attributes": extra,
         })
         self.event(number, "pr_opened", author, 0)
         return self

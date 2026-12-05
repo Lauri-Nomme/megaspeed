@@ -789,15 +789,24 @@ class BudgetTests(ApiCase):
 # protocol, concurrency, tenancy, observability
 # --------------------------------------------------------------------------- #
 class ProtocolTests(ApiCase):
-    def test_s9_stays_not_implemented(self):
+    def test_s9_reference_executes_and_share_needs_it(self):
+        # S9 is available: a reference threshold is computed, not refused
         reference = self.agg(
             [{"name": "review_wait"}],
             reference={"metric": "review_wait", "quantile": 0.85},
         )
-        self.assertEqual(reference.status, 400)
-        self.assertEqual(reference.json()["code"], "not_implemented")
-        self.assertEqual(reference.json()["phase"], 6)
-        # point and compare execute in phases 3/4; only S9 is still refused
+        self.assertEqual(reference.status, 200)
+        body = reference.json()
+        self.assertIn("reference", body)
+        self.assertEqual(body["reference"]["quantile_name"], "p85")
+        self.assertEqual(body["reference"]["population"], "previous")
+        # a share without a reference has nothing to count over
+        share = self.agg(
+            [{"name": "review_wait", "aggs": ["count", "share_over"]}],
+        )
+        self.assertEqual(share.status, 400)
+        self.assertEqual(share.json()["code"], "invalid_document")
+        self.assertEqual(share.json()["path"], "reference")
         point = self.post({"shape": "point", "entity": "holder"})
         self.assertEqual(point.status, 200)
         compare = self.post({
