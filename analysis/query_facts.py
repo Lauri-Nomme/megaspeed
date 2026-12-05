@@ -1830,6 +1830,28 @@ def _value_bytes(payload: dict) -> int:
     return len(json.dumps(payload, separators=(",", ":"), default=str).encode())
 
 
+def _sprint_band_end(sprint: dict, snapshot: datetime) -> datetime | None:
+    """The page's band end for one sprint (prd/68 F-02).
+
+    A sprint with a stored end keeps it. An **active** (or state-less open)
+    sprint's band stops at the snapshot, exactly like ``trend.sprint_bounds``
+    and ``/api/sprint``'s ``band_end`` — its stored end is null, not "no end".
+    A future sprint's band is its plan (start → planned end), never start →
+    snapshot; a dateless sprint has no band at all.
+    """
+    start = _parse(sprint.get("start"))
+    end = _parse(sprint.get("end"))
+    if end is not None:
+        return end
+    if start is None:
+        return None
+    state = sprint.get("state")
+    if state == "future" or start > snapshot:
+        planned = _parse(sprint.get("planned_end"))
+        return planned if planned is not None and planned > start else None
+    return snapshot
+
+
 def describe_values(name: str, court, data, *, offset: int = 0) -> dict:
     """The ids a model may filter on: people and sprints (sprint with bands).
 
@@ -1837,7 +1859,10 @@ def describe_values(name: str, court, data, *, offset: int = 0) -> dict:
     list at 50 hid half the people a model could ask about. A larger list is
     paginated from ``offset`` with ``total``/``has_more``/``next_offset``; the
     sprints are ordered **active first, then newest start**, so "this sprint"
-    is discoverable rather than being the 106th of the oldest-first 40.
+    is discoverable rather than being the 106th of the oldest-first 40. A
+    sprint's ``end`` is its **band** end: the stored close, or the snapshot for
+    an active/open sprint (the page's ``band_end``), never a null that makes
+    "this sprint" look unbounded.
     """
     if name not in registry.VALUE_SETS:
         raise KeyError(name)
@@ -1883,7 +1908,9 @@ def describe_values(name: str, court, data, *, offset: int = 0) -> dict:
                 "label": jira_analysis.sprint_label(sprint),
                 "state": sprint.get("state"),
                 "start": _iso(sprint.get("start")),
-                "end": _iso(sprint.get("end")),
+                # the resolved band, not the stored column: an open sprint's
+                # page number is snapshot-bounded (its stored end is null)
+                "end": _iso(_sprint_band_end(sprint, court.snapshot)),
             }
             for _object_id, sprint in sprints
         ]

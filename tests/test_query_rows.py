@@ -18,6 +18,7 @@ from tests.query_support import (
     values_fixture,
 )
 from tests.test_query_api import ApiCase
+from ingest.timeutil import iso
 
 
 class RowsCase(ApiCase):
@@ -519,11 +520,15 @@ class ValuesTests(RowsCase):
         self.assertIn("next_offset", body)
         self.assertEqual(body["values"][0]["id"], 400)  # active, though older
         self.assertEqual(body["values"][0]["state"], "active")
+        # QA minor: the active sprint's stored end is null; values must return
+        # the page's band end (the snapshot), not a null that reads unbounded
+        self.assertEqual(body["values"][0]["end"], iso(AS_OF))
         starts = [row["start"] for row in body["values"][1:]]
         self.assertEqual(starts, sorted(starts, reverse=True))
         for row in body["values"]:
             self.assertIn("start", row)
             self.assertIn("end", row)
+            self.assertIsNotNone(row["end"])
         page_two = self.get(
             "values", "sprint", tenant="values", offset=body["next_offset"],
         ).json()

@@ -87,7 +87,8 @@ class CohortCase(ApiCase):
         return court, data
 
     def cycle(self, cohort=None, **extra):
-        metric = {"name": "cycle", "aggs": ["count", "mean", "p50", "p85"]}
+        # the page's own cycle aggregates: n / median / p85 / p90
+        metric = {"name": "cycle", "aggs": ["count", "p50", "p85"]}
         if cohort is not None:
             metric["cohort"] = cohort
         document = {
@@ -205,7 +206,7 @@ class PageEqualTests(CohortCase):
             tenant="cohort",
         ).json()["blocks"][0]
         self.assertFalse(block["page_equal"])
-        self.assertIn("gauge mean", block["page_equal_note"])
+        self.assertIn("renders mean only", block["page_equal_note"])
         mean_only = self.agg(
             [{"name": "wip", "aggs": ["mean"]}], tenant="cohort",
         ).json()["blocks"][0]
@@ -220,6 +221,94 @@ class PageEqualTests(CohortCase):
         self.assertFalse(block["page_equal"])
         self.assertFalse(block["left"]["page_equal"])
         self.assertIn("created cohort", block["left"]["page_equal_note"])
+
+
+#: The page's aggregate truth, one request per cell: does asking for this
+#: aggregate **alone** keep the block a page number? (QA minor "aggregate-blind")
+PAGE_EQUAL_TRUTH = {
+    # reviewer_responsiveness: n + median; the queue's response table adds p90.
+    # No p85, no mean, no p75.
+    "review_wait": {
+        "count": True, "p50": True, "p90": True,
+        "mean": False, "p75": False, "p85": False, "max": False,
+    },
+    # cycle_time: n + median + p85 + p90; the mean/p75 are not rendered.
+    "cycle": {
+        "count": True, "p50": True, "p85": True, "p90": True,
+        "mean": False, "p75": False,
+    },
+    # mean_wip only: the gauge's quantiles and the sample count are a slice.
+    "wip": {
+        "mean": True,
+        "count": False, "count_distinct": False,
+        "p50": False, "p75": False, "p85": False, "p90": False,
+    },
+    # time_to_first_review: n + median + p85 + p90.
+    "first_review": {
+        "count": True, "p50": True, "p85": True, "p90": True,
+        "mean": False, "p75": False,
+    },
+    # rework_loops: n + mean + total + median + p90 (no p75/p85).
+    "rounds": {
+        "count": True, "mean": True, "sum": True, "p50": True, "p90": True,
+        "p75": False, "p85": False,
+    },
+}
+
+
+class PageEqualAggregateTests(CohortCase):
+    """QA minor — ``page_equal`` depends on the aggregates requested (M1)."""
+
+    def test_each_metric_aggregate_has_the_page_truth(self):
+        for metric, table in PAGE_EQUAL_TRUTH.items():
+            for agg, expected in table.items():
+                with self.subTest(metric=metric, agg=agg):
+                    reply = self.agg(
+                        [{"name": metric, "aggs": [agg]}], tenant="cohort",
+                    )
+                    self.assertEqual(reply.status, 200, reply.text)
+                    block = reply.json()["blocks"][0]
+                    self.assertEqual(
+                        block["page_equal"], expected,
+                        f"{metric} [{agg}]: {block.get('page_equal_note')}",
+                    )
+                    if expected:
+                        self.assertNotIn("page_equal_note", block)
+                    else:
+                        self.assertIn("no page equivalent", block["page_equal_note"])
+
+    def test_one_non_page_aggregate_makes_a_mixed_block_false(self):
+        mixed = self.agg(
+            [{"name": "wip", "aggs": ["mean", "count"]}], tenant="cohort",
+        ).json()["blocks"][0]
+        self.assertFalse(mixed["page_equal"])
+        self.assertIn("count", mixed["page_equal_note"])
+        cycle = self.agg(
+            [{"name": "cycle", "aggs": ["count", "p50", "mean"]}],
+            tenant="cohort",
+        ).json()["blocks"][0]
+        self.assertFalse(cycle["page_equal"])
+        self.assertIn("mean", cycle["page_equal_note"])
+
+    def test_the_note_names_the_page_aggregates(self):
+        block = self.agg(
+            [{"name": "review_wait", "aggs": ["p85"]}], tenant="cohort",
+        ).json()["blocks"][0]
+        self.assertFalse(block["page_equal"])
+        note = block["page_equal_note"]
+        self.assertIn("review_wait p85", note)
+        self.assertIn("count, p50, p90", note)
+
+    def test_cycle_p85_is_a_page_number(self):
+        # the registry's equality source, rules.cycle_time, renders p85_hours
+        # (and the cycle_p85 trend), so p85 is not an overclaim for cycle
+        court, _ = self.load("cohort")
+        page = rules.cycle_time(court, (AS_OF - timedelta(days=3650), AS_OF))
+        self.assertIsNotNone(page["p85_hours"])
+        block = self.agg(
+            [{"name": "cycle", "aggs": ["p85"]}], tenant="cohort",
+        ).json()["blocks"][0]
+        self.assertTrue(block["page_equal"])
 
 
 class ExactCountTests(CohortCase):

@@ -64,11 +64,40 @@ NUMERIC_AGGREGATES = {
     "slope_h_per_round", "slope_h_per_100_lines", "coverage",
 }
 EXACT_AGGREGATES = {"n", "count_distinct", "last"}
-#: Aggregates that are a **page number** for one metric. Absent means every
-#: plain aggregate in the record has a page counterpart. ``wip``'s gauge has
-#: only the per-person mean on the page (``mean_wip``): its percentiles are a
-#: slice the page never renders.
-PAGE_EQUAL_AGGS = {"wip": frozenset({"mean"})}
+#: Aggregates that are a **page number** for one metric. ``records.aggs`` is
+#: the query vocabulary; this is the smaller set the page actually renders, so
+#: a block is page-equal only when **every** aggregate it asks for is here.
+#: Derived from the equality source named in the registry (``computes``):
+#:
+#: * ``review_wait`` — ``rules.reviewer_responsiveness`` renders ``review_n``
+#:   and ``review_median_hours``; the queue page's response table adds the p90.
+#:   There is no p85.
+#: * ``author_wait`` — the author side of the same function (``author_n`` /
+#:   ``author_median_hours``).
+#: * ``wip`` — the gauge has only the per-person mean (``mean_wip``); every
+#:   quantile and the sample count are a slice the page never renders.
+#: * ``in_flight_age`` — ``aging.in_flight``'s chips are n / p50 / p85 / p95.
+#: * ``cycle`` — ``rules.cycle_time`` renders n, the median, p85 and p90 (the
+#:   p85 also drives the cycle_p85 trend), but never the mean.
+#: * ``segment_hours`` — the ticket/segment benchmark carries n and the median.
+#: * ``throughput`` — the page's delivery count (``sum`` is the same one-per-item
+#:   count).
+#: * ``first_review`` — ``rules.time_to_first_review`` renders n, median, p85,
+#:   p90.
+#: * ``rounds`` — ``rules.rework_loops`` renders n, mean, total, median and p90.
+#: * ``story_count`` — ``jira.cohort`` renders a count.
+PAGE_EQUAL_AGGS = {
+    "review_wait": frozenset({"count", "p50", "p90"}),
+    "author_wait": frozenset({"count", "p50"}),
+    "wip": frozenset({"mean"}),
+    "in_flight_age": frozenset({"count", "p50", "p85", "p95"}),
+    "cycle": frozenset({"count", "p50", "p85", "p90"}),
+    "segment_hours": frozenset({"count", "p50"}),
+    "throughput": frozenset({"count", "sum"}),
+    "first_review": frozenset({"count", "p50", "p85", "p90"}),
+    "rounds": frozenset({"count", "mean", "sum", "p50", "p90"}),
+    "story_count": frozenset({"count"}),
+}
 #: Aggregates that are an **estimate from the sample**; only these are hidden
 #: by ``min_n``. ``n``/``count``, ``count_distinct``, ``last`` and
 #: ``share_over``'s exact counters are always returned (a zero included).
@@ -2748,9 +2777,10 @@ def _page_equal(metric: MetricRequest, record: dict, doc: Document,
     One definition for every block. True only when the metric has a page
     counterpart **and** the block keeps the page's population: the default
     cohort, the default window kind, the default filters (never a user slice),
-    no grouping, no explosion, no clipping, and only aggregates the page
-    renders. A censored cohort is not a page number. ``size_wait`` is handled
-    by the correlation block itself (the page's size correlation is vs cycle).
+    no grouping, no explosion, no clipping, **and every aggregate it asks for
+    is one the page renders** (``PAGE_EQUAL_AGGS``). A censored cohort is not a
+    page number. ``size_wait`` is handled by the correlation block itself (the
+    page's size correlation is vs cycle).
     """
     if doc.clip:
         return False, (
@@ -2784,17 +2814,17 @@ def _page_equal(metric: MetricRequest, record: dict, doc: Document,
         return False, (
             "filtered slice: the page's number is the unfiltered cohort"
         )
-    allowed = PAGE_EQUAL_AGGS.get(metric.name)
-    if allowed is not None:
-        extra = [
-            agg for agg in metric.aggs
-            if agg not in ("corr", "slope", "histogram") and agg not in allowed
-        ]
-        if extra:
-            return False, (
-                f"{metric.name} {', '.join(extra)} has no page equivalent: "
-                "the page renders the gauge mean only"
-            )
+    allowed = PAGE_EQUAL_AGGS.get(metric.name, frozenset())
+    extra = [
+        agg for agg in metric.aggs
+        if agg not in registry.STAT_AGGREGATES and agg not in allowed
+    ]
+    if extra:
+        rendered = ", ".join(sorted(allowed)) or "no plain aggregate"
+        return False, (
+            f"{metric.name} {', '.join(extra)} has no page equivalent: "
+            f"{record['computes']} renders {rendered} only"
+        )
     return True, None
 
 
