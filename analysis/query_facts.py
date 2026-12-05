@@ -736,6 +736,8 @@ def _ensure_pr_flags(ctx: FactContext) -> None:
                 story and (story.target_start or story.target_end)
             ),
             "has_links": bool(story and (story.links_out or story.links_in)),
+            # internal: the PR row's canonical ticket (§8.2 title contract)
+            "_ticket": canonical,
         }
 
 
@@ -905,10 +907,12 @@ def _rows_pr(court, data, ctx: FactContext) -> list[dict]:
             continue
         pr = state.pr
         flags = ctx.pr_flags.get(pr["object_id"]) or {}
+        holders = list(row.get("waiting_on") or ())
         rows.append({
             "pr": f"{pr['repo']}#{pr['pr_id']}",
             "repo": pr["repo"],
             "number": pr["pr_id"],
+            "ticket": flags.get("_ticket"),
             "tickets": list(pr.get("ticket_keys") or ()),
             "author": pr.get("actor"),
             "state": pr.get("state"),
@@ -920,7 +924,8 @@ def _rows_pr(court, data, ctx: FactContext) -> list[dict]:
             "phase": row.get("phase"),
             "ball": row.get("ball"),
             "waiting_for": row.get("waiting_for"),
-            "waiting_on": list(row.get("waiting_on") or ()),
+            "holders": holders,
+            "waiting_on": holders,
             "holder_label": row.get("holder_label"),
             "holder_role": row.get("holder_role"),
             "stale": bool(row.get("stale")),
