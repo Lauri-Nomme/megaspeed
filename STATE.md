@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **1984** (1,960 passed, 24 skipped, 478 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **63** (`deploy/opencode-plugin`) green.
+Tests: **2020** (1,994 passed, 26 skipped, 478 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **69** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,34 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.47.1 — the query QA's correctness pass
+
+- **Cohorts now mean what the page means.** `cycle` completed is merged-only
+  (28 d: n=77, p50 6.18, p85 20.84 = `/api/insights`); declined PRs are not
+  completed samples. `first_review` counts a review that happened even when the
+  PR is still open (n=84); `open` is "no human review yet". `merged_open` uses
+  the canonical hygiene definition (1, not 2).
+- **Exact counts are exact.** `count`/`count_distinct`/`last` are never
+  suppressed, including zero. `page_equal` has one definition: default cohort,
+  window kind, filters, no grouping/explode, no clip, a page counterpart; WIP
+  gauge quantiles and `size_wait` are always non-page-equal, and compare requires
+  both sides to qualify.
+- **Point is current, not archaeological.** At the snapshot the holder entity
+  returns the **8 open PRs** (was 2,574 closed ones with `stale_interval`), phases
+  map `review`/`rebasing` correctly, and gap fallback applies only while a PR is
+  open. Past instants still answer across gaps.
+- **Rows are the entity, not a page's queue.** `epic` rows are the 71 EPIC
+  objects (no orphan `epic_key` values); `pr` rows cover open/merged/declined
+  (77 merged in 28 d) and dimension filters are applied instead of ignored;
+  `group_by`/`min_n` on rows and `group_by` on point are rejected, not silently
+  dropped. `describe values` returns all 80 people and pages sprints newest-first
+  with the active S353 first.
+- **Edges.** `gap` reaches the wire (zero buckets are 0); `row_limit` is rejected
+  with a path; timestamp ranges accept ISO only (numeric bounds are `bad_filter`);
+  summaries use each aggregate's own unit and label and omit rather than guess.
+  Three S9 statistics return an explicit "two fit" budget hint.
+- 1,994 pytest / 478 subtests (205 query tests), 957 node, 99 scrape, 69 plugin.
 
 ## v0.47.0 — S9: correlation, histogram and reference thresholds
 
