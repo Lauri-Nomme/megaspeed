@@ -1145,59 +1145,186 @@ def _hours(court, person, start, end) -> float | None:
     return round(court.business_hours(person, start, end), 2)
 
 
+def _pr_row_base(pr: dict, state, ctx: FactContext) -> dict:
+    """The fields every PR row carries, open or closed."""
+    flags = ctx.pr_flags.get(pr["object_id"]) or {}
+    return {
+        "pr": f"{pr['repo']}#{pr['pr_id']}",
+        "repo": pr["repo"],
+        "number": pr["pr_id"],
+        "ticket": flags.get("_ticket"),
+        "tickets": list(pr.get("ticket_keys") or ()),
+        "author": pr.get("actor"),
+        "state": pr.get("state"),
+        "created": _iso(pr.get("created_ts")),
+        "commits": len(state.commits),
+        "never_reviewed": bool(flags.get("never_reviewed")),
+        "has_pr": True,
+    }
+
+
+def _closed_pr_fields(court, state) -> dict:
+    """A finished PR's row: no current holder, no current wait.
+
+    A merged or declined PR is not a gap and nobody holds it. Its age is the
+    whole lifespan (created → closed); the last event is the store's own last
+    event, not a re-derived label.
+    """
+    pr = state.pr
+    closed = pr.get("closed_ts")
+    last = state.intervals[-1] if state.intervals else None
+    latest = max(
+        state.events or (),
+        key=lambda event: (event["_ts"], event.get("key") or ""),
+        default=None,
+    )
+    age = (
+        round(court.business_hours(None, pr.get("created_ts"), closed), 2)
+        if closed is not None and pr.get("created_ts") is not None else None
+    )
+    return {
+        "waiting_since": None,
+        "waiting_hours": None,
+        "age_hours": age,
+        "age_business_days": (
+            round(age / ballcourt.BUSINESS_HOURS_PER_DAY, 2)
+            if age is not None else None
+        ),
+        "phase": "closed",
+        "ball": None,
+        "waiting_for": None,
+        "holders": [],
+        "waiting_on": [],
+        "holder_label": None,
+        "holder_role": None,
+        "stale": False,
+        "unobserved": False,
+        "blocked": False,
+        "ci": False,
+        "rebasing": False,
+        "reviewers_total": len(last.roster) if last is not None else None,
+        "reviewers_pending": (
+            len(last.pending_all) if last is not None else None
+        ),
+        "reviewers_approved": (
+            len(last.approved) if last is not None else None
+        ),
+        "dependents": 0,
+        "impact_hours": None,
+        "last_event": _iso(latest["_ts"]) if latest is not None else None,
+        "last_event_activity": (
+            latest.get("activity") if latest is not None else None
+        ),
+        "last_event_actor": (
+            latest.get("actor") if latest is not None else None
+        ),
+    }
+
+
+def _open_pr_fallback(court, state) -> dict:
+    """An open PR the delivery page did not render (no event timeline yet)."""
+    pr = state.pr
+    last = state.intervals[-1] if state.intervals else None
+    created = pr.get("created_ts")
+    age = (
+        round(court.business_hours(None, created, court.snapshot), 2)
+        if created is not None else None
+    )
+    waiting_since = last.start if last is not None else created
+    waiting = (
+        round(court.business_hours(None, waiting_since, court.snapshot), 2)
+        if waiting_since is not None else None
+    )
+    return {
+        "waiting_since": _iso(waiting_since),
+        "waiting_hours": waiting,
+        "age_hours": age,
+        "age_business_days": (
+            round(age / ballcourt.BUSINESS_HOURS_PER_DAY, 2)
+            if age is not None else None
+        ),
+        "phase": last.phase if last is not None else None,
+        "ball": last.ball if last is not None else None,
+        "waiting_for": None,
+        "holders": [],
+        "waiting_on": [],
+        "holder_label": None,
+        "holder_role": None,
+        "stale": False,
+        "unobserved": bool(last is not None and last.phase == ballcourt.SNAPSHOT_PHASE),
+        "blocked": False,
+        "ci": bool(last.ci) if last is not None else False,
+        "rebasing": bool(last is not None and last.phase == "rebasing"),
+        "reviewers_total": len(last.roster) if last is not None else None,
+        "reviewers_pending": (
+            len(last.pending_all) if last is not None else None
+        ),
+        "reviewers_approved": (
+            len(last.approved) if last is not None else None
+        ),
+        "dependents": 0,
+        "impact_hours": None,
+        "last_event": _iso(last.start) if last is not None else None,
+        "last_event_activity": None,
+        "last_event_actor": None,
+    }
+
+
 def _rows_pr(court, data, ctx: FactContext) -> list[dict]:
+    """Every PR in the store, not only the open delivery queue (§7.5).
+
+    Rows are windowed on ``created`` by the caller, so a merged PR from last
+    month is answerable with ``where state=merged``. The open rows keep the
+    delivery page's own fields (waiting, holders, phase); a closed row says
+    ``phase: closed`` and carries no holder — a merged PR is finished, not a
+    gap.
+    """
     _ensure_pr_flags(ctx)
     done = ctx.done_keys
     delivery = ballcourt.delivery_list(
         court, window=(court.snapshot - timedelta(days=90), court.snapshot),
         done_tickets=set(done),
     )
-    states = {state.pr["object_id"]: state for state in court.prs}
+    open_rows = {row["object_id"]: row for row in delivery.get("rows") or ()}
     rows: list[dict] = []
-    for row in delivery.get("rows") or ():
-        state = states.get(row["object_id"])
-        if state is None:
-            continue
+    for state in court.prs:
         pr = state.pr
-        flags = ctx.pr_flags.get(pr["object_id"]) or {}
-        holders = list(row.get("waiting_on") or ())
-        rows.append({
-            "pr": f"{pr['repo']}#{pr['pr_id']}",
-            "repo": pr["repo"],
-            "number": pr["pr_id"],
-            "ticket": flags.get("_ticket"),
-            "tickets": list(pr.get("ticket_keys") or ()),
-            "author": pr.get("actor"),
-            "state": pr.get("state"),
-            "created": _iso(pr.get("created_ts")),
-            "waiting_since": row.get("waiting_since"),
-            "waiting_hours": row.get("waiting_hours"),
-            "age_hours": row.get("age_hours"),
-            "age_business_days": row.get("age_business_days"),
-            "phase": row.get("phase"),
-            "ball": row.get("ball"),
-            "waiting_for": row.get("waiting_for"),
-            "holders": holders,
-            "waiting_on": holders,
-            "holder_label": row.get("holder_label"),
-            "holder_role": row.get("holder_role"),
-            "stale": bool(row.get("stale")),
-            "unobserved": bool(row.get("unobserved")),
-            "blocked": bool(row.get("blocked")),
-            "ci": bool(row.get("ci")),
-            "rebasing": bool(row.get("rebasing")),
-            "reviewers_total": row.get("reviewers_total"),
-            "reviewers_pending": row.get("reviewers_pending"),
-            "reviewers_approved": row.get("reviewers_approved"),
-            "dependents": row.get("dependents"),
-            "impact_hours": row.get("impact_hours"),
-            "last_event": row.get("last_event"),
-            "last_event_activity": row.get("last_event_activity"),
-            "last_event_actor": row.get("last_event_actor"),
-            "commits": row.get("commits"),
-            "never_reviewed": bool(flags.get("never_reviewed")),
-            "has_pr": True,
-        })
+        row = _pr_row_base(pr, state, ctx)
+        live = open_rows.get(pr["object_id"])
+        if live is not None:
+            holders = list(live.get("waiting_on") or ())
+            row.update({
+                "waiting_since": live.get("waiting_since"),
+                "waiting_hours": live.get("waiting_hours"),
+                "age_hours": live.get("age_hours"),
+                "age_business_days": live.get("age_business_days"),
+                "phase": live.get("phase"),
+                "ball": live.get("ball"),
+                "waiting_for": live.get("waiting_for"),
+                "holders": holders,
+                "waiting_on": holders,
+                "holder_label": live.get("holder_label"),
+                "holder_role": live.get("holder_role"),
+                "stale": bool(live.get("stale")),
+                "unobserved": bool(live.get("unobserved")),
+                "blocked": bool(live.get("blocked")),
+                "ci": bool(live.get("ci")),
+                "rebasing": bool(live.get("rebasing")),
+                "reviewers_total": live.get("reviewers_total"),
+                "reviewers_pending": live.get("reviewers_pending"),
+                "reviewers_approved": live.get("reviewers_approved"),
+                "dependents": live.get("dependents"),
+                "impact_hours": live.get("impact_hours"),
+                "last_event": live.get("last_event"),
+                "last_event_activity": live.get("last_event_activity"),
+                "last_event_actor": live.get("last_event_actor"),
+                "commits": live.get("commits", row["commits"]),
+            })
+        elif pr.get("closed_ts") is not None:
+            row.update(_closed_pr_fields(court, state))
+        else:
+            row.update(_open_pr_fallback(court, state))
+        rows.append(row)
     return rows
 
 
@@ -1324,36 +1451,35 @@ def _rows_sprint(court, data, window) -> list[dict]:
 
 
 def _rows_epic(court, data, ctx: FactContext) -> list[dict]:
+    """One row per **EPIC object**, never a bare ``story.epic_key``.
+
+    A story may name a key with no EPIC object (an orphan reference); that key
+    is not an epic and must not appear as a 169th row beside the 71 the epic
+    page counts. The orphan's stories are simply not grouped here.
+    """
     _ensure_story_flags(ctx)
     keys = set(ctx.epic_objects)
-    keys.update(
-        story.epic_key for story in (data.stories if data is not None else ())
-        if story.epic_key
-    )
+    stories_by_key: dict[str, list] = {}
+    for story in (data.stories if data is not None else ()):
+        if story.epic_key:
+            stories_by_key.setdefault(story.epic_key, []).append(story)
     rows: list[dict] = []
     for key in sorted(keys):
-        obj = ctx.epic_objects.get(key)
-        stories = [
-            story for story in (data.stories if data is not None else ())
-            if story.epic_key == key
-        ]
+        obj = ctx.epic_objects.get(key) or {}
+        stories = stories_by_key.get(key) or []
         rows.append({
             "epic": key,
-            "state": (obj or {}).get("state") or "missing",
-            "created": _iso((obj or {}).get("created")),
-            "closed": _iso((obj or {}).get("closed")),
+            "state": obj.get("state") or "missing",
+            "created": _iso(obj.get("created")),
+            "closed": _iso(obj.get("closed")),
             "stories": len(stories),
             "open_stories": sum(1 for story in stories if not ctx.story_flags
                                 .get(story.key, {}).get("_done")),
             "done_stories": sum(1 for story in stories if ctx.story_flags
                                 .get(story.key, {}).get("_done")),
             "points": sum(int(story.points or 0) for story in stories),
-            "has_target": bool(
-                (obj or {}).get("target_start") or (obj or {}).get("target_end")
-            ),
-            "has_links": bool(
-                (obj or {}).get("links_out") or (obj or {}).get("links_in")
-            ),
+            "has_target": bool(obj.get("target_start") or obj.get("target_end")),
+            "has_links": bool(obj.get("links_out") or obj.get("links_in")),
         })
     return rows
 
@@ -1480,13 +1606,15 @@ def _holder_pr_matches(pr: dict, filters: dict) -> bool:
     return True
 
 
-def _point_phase(interval) -> str:
-    """The row's phase: the measured phase, or the page's current one at the tail.
+def _point_phase(interval, last_measured=None) -> str:
+    """The row's phase at ``at``: the measured phase, or the page's current one.
 
     The interval ending at the snapshot is ``unobserved`` by construction (no
     event since); the pages label its phase from the ball that is still held
     (``delivery_list``'s ``phase_now``), so a point at the snapshot must not
-    answer "unobserved" for a PR two reviewers are sitting on.
+    answer "unobserved" for a PR two reviewers are sitting on. The fallback is
+    the **last measured** phase (that is what the page prints for a review
+    ball nobody is pending on: ``rebasing`` for a PR last seen rebasing).
     """
     if interval.phase != ballcourt.SNAPSHOT_PHASE:
         return interval.phase
@@ -1495,17 +1623,43 @@ def _point_phase(interval) -> str:
     if interval.ci and not interval.author_open:
         return "ci"
     if interval.author_open or interval.ball == "author":
-        return interval.phase if interval.phase in ("active", "rebasing") else "active"
-    if interval.ball == ballcourt.READY:
+        if last_measured is not None and last_measured.phase in (
+            "active", "rebasing",
+        ):
+            return last_measured.phase
+        return "active"
+    if last_measured is not None:
+        return last_measured.phase
+    if interval.ball in (ballcourt.READY, ballcourt.REVIEW):
         return "review"
     return interval.phase
+
+
+def _pr_live_at(pr: dict, at: datetime) -> bool:
+    """True when ``at`` is inside the PR's lifespan (open at that instant).
+
+    A merged or declined PR is finished: it has no holder at or after its close
+    and must not fall back to its last interval. A PR created after ``at`` did
+    not exist yet.
+    """
+    created = pr.get("created_ts")
+    if created is not None and created > at:
+        return False
+    closed = pr.get("closed_ts")
+    if closed is not None and closed <= at:
+        return False
+    return True
 
 
 def point_holder(court, data, at: datetime, *, filters: dict,
                  ) -> tuple[list[dict], int, str | None]:
     """The interval row containing ``at`` for every filtered PR (§7.4).
 
-    A point inside a gap returns the **preceding** interval with
+    Only PRs **in flight at ``at``** are in scope: open at that instant (for
+    the snapshot, the live queue). A closed PR has no current holder and its
+    last interval is not a gap.
+
+    Inside a gap, an in-flight PR returns the **preceding** interval with
     ``stale_interval: true`` and ``gap_since`` — "who had it last" stays
     answerable. A PR with no interval at or before ``at`` (a point before its
     first stored event) contributes no row; when nothing is left the block is
@@ -1523,12 +1677,18 @@ def point_holder(court, data, at: datetime, *, filters: dict,
     skipped = 0
     for state in court.prs:
         pr = state.pr
+        if not _pr_live_at(pr, at):
+            continue
         if not _holder_pr_matches(pr, filters):
             continue
         intervals = by_pr.get(pr["object_id"]) or []
         if not intervals:
             skipped += 1
             continue
+        last_measured = max(
+            (interval for interval in intervals if interval.measured),
+            key=lambda row: (row.end, row.start), default=None,
+        )
         containing = [
             interval for interval in intervals
             if _point_contains(interval, at, court.snapshot)
@@ -1553,7 +1713,7 @@ def point_holder(court, data, at: datetime, *, filters: dict,
             "holders": list(interval.person_holders),
             "pending": list(interval.pending_all),
             "approved": list(interval.approved),
-            "phase": _point_phase(interval),
+            "phase": _point_phase(interval, last_measured),
             "ball": interval.ball,
             "waiting_since": _iso(interval.start),
             "age_hours": _hours(
@@ -1575,7 +1735,7 @@ def point_holder(court, data, at: datetime, *, filters: dict,
                 "(the point is before their first stored event)"
             )
         else:
-            reason = "no PR matched the point filters"
+            reason = "no PR in flight at this instant matched the point filters"
     return rows, skipped, reason
 
 
@@ -1670,12 +1830,20 @@ def _value_bytes(payload: dict) -> int:
     return len(json.dumps(payload, separators=(",", ":"), default=str).encode())
 
 
-def describe_values(name: str, court, data) -> dict:
-    """The ids a model may filter on: people and sprints (sprint with bands)."""
+def describe_values(name: str, court, data, *, offset: int = 0) -> dict:
+    """The ids a model may filter on: people and sprints (sprint with bands).
+
+    A list that fits the 3.6 KB page is returned **whole** — capping a 1 KB
+    list at 50 hid half the people a model could ask about. A larger list is
+    paginated from ``offset`` with ``total``/``has_more``/``next_offset``; the
+    sprints are ordered **active first, then newest start**, so "this sprint"
+    is discoverable rather than being the 106th of the oldest-first 40.
+    """
     if name not in registry.VALUE_SETS:
         raise KeyError(name)
     if name == "annotation":
         raise KeyError(name)
+    order = "name ascending"
     if name == "person":
         people: set[str] = set()
         for state in court.prs:
@@ -1695,37 +1863,61 @@ def describe_values(name: str, court, data) -> dict:
             and person not in ballcourt.SYNTHETIC
         )
     else:
+        order = "active first, then newest start"
+        sprints = sorted(
+            (data.sprints if data is not None else {}).items(),
+            key=lambda item: (
+                item[1].get("id") is None,
+                item[1].get("id") or 0,
+            ),
+            reverse=True,
+        )
+        sprints.sort(
+            key=lambda item: item[1].get("start") or datetime.min,
+            reverse=True,
+        )
+        sprints.sort(key=lambda item: item[1].get("state") != "active")
         values = [
             {
                 "id": sprint.get("id"),
                 "label": jira_analysis.sprint_label(sprint),
+                "state": sprint.get("state"),
                 "start": _iso(sprint.get("start")),
                 "end": _iso(sprint.get("end")),
             }
-            for _object_id, sprint in sorted(
-                (data.sprints if data is not None else {}).items(),
-                key=lambda item: (item[1].get("id") is None, item[1].get("id")),
-            )
+            for _object_id, sprint in sprints
         ]
     total = len(values)
+    start = min(max(offset, 0), total)
     kept: list = []
     payload = {"section": "values", "name": name, "values": kept}
-    for value in values[:50]:
+    for value in values[start:]:
         kept.append(value)
-        if _value_bytes(payload) > 3600:
+        if _value_bytes(payload) > 3400:
             kept.pop()
             break
-    return {
+    if not kept and start < total:
+        # an entry larger than the page still travels alone (never a silent
+        # empty page with a total that says otherwise)
+        kept.append(values[start])
+    has_more = start + len(kept) < total
+    out = {
         "section": "values",
         "name": name,
         "values": kept,
         "total": total,
-        "truncated": len(kept) < total,
+        "offset": start,
+        "has_more": has_more,
+        "truncated": has_more,
+        "order": order,
         "hint": (
-            "pass the ids in filters; a truncated list names the total, never "
-            "a silently short one"
-        ) if len(kept) < total else None,
+            "pass the ids in filters; page the rest with offset (newest/active "
+            "first for sprints), never a silently short list"
+        ) if has_more else None,
     }
+    if has_more:
+        out["next_offset"] = start + len(kept)
+    return out
 
 
 # --------------------------------------------------------------------------- #

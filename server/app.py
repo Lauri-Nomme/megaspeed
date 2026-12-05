@@ -3823,7 +3823,7 @@ def _query_log(*, shape, metrics, code, ms, size, tenant: str) -> None:
 @app.get("/api/query/catalog")
 def query_catalog(request: Request):
     """The registry projection the plugin forwards as ``describe`` (§9.1)."""
-    valid = ("section", "name", TENANT_PARAM)
+    valid = ("section", "name", "offset", TENANT_PARAM)
     unknown = _unknown_params(request, valid)
     if unknown is not None:
         return unknown
@@ -3848,6 +3848,15 @@ def query_catalog(request: Request):
         pass  # implemented in phase 4: read the store's own annotations below
     try:
         with store_conn(path) as con:
+            offset = _int_param(request, "offset", 0, minimum=0) or 0
+            if "offset" in request.query_params and (
+                section != "values" or name == "annotation"
+            ):
+                return _bad_request(
+                    "offset is only meaningful for a paged value set "
+                    "(values person/sprint)",
+                    code="invalid_document", path="offset",
+                )
             snapshot = _catalog_snapshot(con)
             if section == "values" and name == "annotation":
                 entries = annotation_view.load(con)
@@ -3863,7 +3872,7 @@ def query_catalog(request: Request):
             elif section == "values":
                 bundle = _query_bundle(con, tenant, path)
                 projection = query_facts.describe_values(
-                    name, bundle.court, bundle.jira(con),
+                    name, bundle.court, bundle.jira(con), offset=offset,
                 )
             else:
                 projection = query_layer.registry.catalog(section, name)
