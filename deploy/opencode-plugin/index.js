@@ -2,8 +2,8 @@
  *
  * `plugins: ["/absolute/path/to/deploy/opencode-plugin"]` in opencode.json loads
  * this. The server part registers one namespace — `tools.megaspeed.*` — with
- * eleven read-only digest tools and the two closed query-protocol tools
- * (`describe`, `query`).
+ * twelve read-only digest tools (including prd/98's `what_next`) and the two
+ * closed query-protocol tools (`describe`, `query`).
  *
  * Options (the config entry's `options` object):
  *

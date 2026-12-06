@@ -19,6 +19,7 @@ dashboard renders, so a tool answer and a screen cannot disagree.
 | `sprint` | `id?` | numeric sprint id or omit for active; payload names the sprint number; clock, committed vs adopted, at-risk, forecast refusal, carry |
 | `ticket` | `key` | the one-sentence answer, segments, PRs, efficiency, censoring |
 | `people` | `days?` | per person (pseudonyms, bots out): PRs owed, oldest/median wait, mean concurrent WIP |
+| `what_next` | `days?`, `blockers?`, `include_idle?` | deterministic morning brief: team blockers ranked by a fixed score (`blockers` 1–10, default 3) and each person's next action; key-shaped, titles when they fit |
 | `reviews` | `days?` | first-human-review median/p90 (the payload’s tail quantile), rounds median over merged PRs + p90, size vs cap, oversize cost |
 | `worklog` | `days?` | logged vs visible PR hours: per-story outliers plus the aggregate, late worklogs |
 | `hygiene` | `days?` | Done-with-open-PR, closed-unmerged, no-PR, missing boundaries, labels |
@@ -26,7 +27,7 @@ dashboard renders, so a tool answer and a screen cannot disagree.
 | `describe` | `what?`, `name?` | the query registry: index (default), metric, dimensions, shapes, entity, values, annotations; ≤ 4 KB |
 | `query` | the closed query document | aggregate / series / rows / point / compare, metrics ≤ 3, limit ≤ 25 |
 
-Every digest returns the same envelope:
+The `days` digests return the same envelope:
 
 ```json
 {"ok": true, "as_of": "…", "tenant": "demo", "window": {"days": 28, "label": "4 weeks"},
@@ -127,6 +128,13 @@ Digest rows get `title`/`issuetype`. Query responses follow prd/96 §8:
   says so; an unparseable filename attaches with the same kind of warning;
 - a missing or malformed file is `{available: false, reason}` — the query still
   answers.
+
+The `what_next` brief annotates the same key placements (`tickets` arrays on
+blockers and a person’s `next`/`alternates`/`authored`, plus any `key`/`ticket`/
+`epic` field) and reports `titles.attached` and `titles.omitted`. The brief is
+already near 4 KB, so titles are attached greedily only while the whole response
+fits; the rest are counted as omitted. A blocker, a person or a number is never
+dropped to make room for a title.
 
 ## Test and benchmark
 

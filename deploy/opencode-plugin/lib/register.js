@@ -14,7 +14,7 @@ export function titleSourceFrom(options = {}) {
 }
 
 /**
- * Put the catalogue on an editor: one namespace, eleven tools. Returns the
+ * Put the catalogue on an editor: one namespace, fourteen tools. Returns the
  * built catalogue so a test (or an operator's diagnostic) can inspect it.
  */
 export function register(editor, options = {}) {
