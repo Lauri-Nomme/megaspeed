@@ -2,10 +2,13 @@
 
 The brief is a digest: the PR/ticket facts are the query layer's own rows, the
 score is the fixed product rule from §B4, and the payload is deterministic and
-≤ 4 KB. These tests pin:
+≤ 8 KB (prd/98 §B3's explicit exception). These tests pin:
 
-* the six blocker kinds, their exact scores and the documented tie-break;
-* ``blockers`` as a real parameter (default 3, 1/3/10, ``blocker_total``);
+* the blocker kinds, their exact scores and the documented tie-break;
+* ``blockers`` as a real parameter (default 3, 1/3/10, ``blocker_total``) and
+  the post-QA amendments: every active person at every count, one diagnosis per
+  PR/ticket, duplicate authors + waiting reviewers, a Done ticket in the
+  per-person action, an owner for the ownerless kinds and the two totals;
 * the per-person priority, alternates and idle list (§B5);
 * honesty: every ``why`` number exists in its item, gaps for a missing owner,
   the snapshot age/freshness, no titles, empty and no-Jira stores;
@@ -33,7 +36,7 @@ TENANT = "demo"
 
 def _pr(fx: Fixture, number: int, author: str, age_h: float, *,
         ticket: str, state: str = "open", reviewers=(), approved=(),
-        repo: str = "DEMO/widget") -> None:
+        repo: str = "DEMO/widget", extra_tickets=()) -> None:
     """One PR opened ``age_h`` before the snapshot, with its reviewers."""
     fx.pr(
         number, author, AS_OF - timedelta(hours=age_h), state=state,
@@ -41,7 +44,7 @@ def _pr(fx: Fixture, number: int, author: str, age_h: float, *,
             AS_OF - timedelta(hours=age_h - 2)
             if state != "open" else None
         ),
-        tickets=(ticket,), repo=repo,
+        tickets=(ticket, *extra_tickets), repo=repo,
     )
     for person in reviewers:
         fx.event(number, "reviewer_changed", author, 1,
@@ -124,6 +127,62 @@ def people_fixture() -> Fixture:
     return fx
 
 
+def active_fixture() -> Fixture:
+    """Nine active people in the live brief's three post-QA shapes.
+
+    * DEMO-30 — two open PRs: #101 approved by ReA1 (author FuSu), #102 by
+      MaRa pending ReA1/ReA2/FuSu and approved by QqZz. ``duplicate_ticket``;
+      its ``people`` are the authors FuSu/MaRa, the reviewers wait;
+    * DEMO-33 (open) + DEMO-31 (Done) — PR #103 by LaNo names both and is
+      pending MaPo/YeAk. The primary ticket is DEMO-33, but the person's action
+      must name the **Done** DEMO-31;
+    * DEMO-32 — PR #104 by MaPa, no current reviewer, 8 h: owned by MaPa;
+    * DEMO-34 — PR #105 by OlPe, no reviewer, 20 h: ``no_reviewer`` selects it,
+      leaving #104 as the oldest uncovered PR, still owned by MaPa.
+    """
+    fx = Fixture()
+    fx.epic("DEMO-100")
+    for key, done in (
+        ("DEMO-30", False), ("DEMO-31", True), ("DEMO-32", False),
+        ("DEMO-33", False), ("DEMO-34", False),
+    ):
+        fx.story(
+            key, AS_OF - timedelta(hours=900),
+            done=AS_OF - timedelta(hours=400) if done else None,
+            epic="DEMO-100",
+        )
+    _pr(fx, 101, "FuSu", 40, ticket="DEMO-30", approved=("ReA1",))
+    _pr(fx, 102, "MaRa", 20, ticket="DEMO-30",
+        reviewers=("ReA1", "ReA2", "FuSu"), approved=("QqZz",))
+    _pr(fx, 103, "LaNo", 10, ticket="DEMO-33",
+        extra_tickets=("DEMO-31",), reviewers=("MaPo", "YeAk"))
+    _pr(fx, 104, "MaPa", 8, ticket="DEMO-32")
+    _pr(fx, 105, "OlPe", 20, ticket="DEMO-34")
+    return fx
+
+
+def stacked_fixture() -> Fixture:
+    """Two different duplicate tickets: one is the blocker, the other stacked.
+
+    * DEMO-40 — two open PRs with four pending reviewers: the best duplicate;
+    * DEMO-41 — three open PRs with no reviewer: ``duplicate_ticket`` already
+      covers its PRs as a candidate, so it is returned as ``stacked_ticket``,
+      never as the same PR set twice.
+    """
+    fx = Fixture()
+    fx.epic("DEMO-100")
+    for key in ("DEMO-40", "DEMO-41"):
+        fx.story(key, AS_OF - timedelta(hours=900), epic="DEMO-100")
+    _pr(fx, 200, "StAa", 30, ticket="DEMO-40",
+        reviewers=("Rr01", "Rr02"))
+    _pr(fx, 201, "StBb", 25, ticket="DEMO-40",
+        reviewers=("Rr03", "Rr04"))
+    _pr(fx, 210, "StCc", 50, ticket="DEMO-41")
+    _pr(fx, 211, "StDd", 45, ticket="DEMO-41")
+    _pr(fx, 212, "StEe", 40, ticket="DEMO-41")
+    return fx
+
+
 def empty_fixture() -> Fixture:
     """No PRs at all; one story gives the store a human to call idle."""
     fx = Fixture()
@@ -143,6 +202,8 @@ class WhatNextCase(ApiCase):
         return {
             "demo": ranking_fixture(),
             "people": people_fixture(),
+            "active": active_fixture(),
+            "stacked": stacked_fixture(),
             "empty": empty_fixture(),
             "prs": prs_only_fixture(),
         }
@@ -185,7 +246,7 @@ def allowed_numbers(item: dict) -> set[str]:
             allowed.update(numbers(value))
 
     for key, value in item.items():
-        if key in ("tickets", "prs", "people"):
+        if key in ("tickets", "prs", "people", "waiting"):
             add(len(value))
         elif key != "actions":
             add(value)
@@ -196,7 +257,7 @@ class BlockerRankingTests(WhatNextCase):
     def test_defaults_are_echoed_and_the_three_kinds(self):
         body = self.brief().json()
         self.assertEqual(body["blockers_requested"], 3)
-        self.assertEqual(body["blocker_total"], 6)
+        self.assertEqual(body["blocker_total"], 5)
         self.assertEqual(len(body["blockers"]), 3)
         self.assertEqual(body["window"], {"days": 28, "label": "28 days"})
         self.assertEqual(
@@ -206,7 +267,7 @@ class BlockerRankingTests(WhatNextCase):
         self.assertEqual([row["rank"] for row in body["blockers"]], [1, 2, 3])
 
     def test_one_three_and_ten_are_all_the_parameter(self):
-        for count, expected in ((1, 1), (3, 3), (10, 6)):
+        for count, expected in ((1, 1), (3, 3), (10, 5)):
             with self.subTest(blockers=count):
                 body = self.brief(blockers=count).json()
                 self.assertEqual(body["blockers_requested"], count)
@@ -218,7 +279,7 @@ class BlockerRankingTests(WhatNextCase):
         self.assertEqual(
             [row["kind"] for row in self.brief(blockers=10).json()["blockers"]],
             ["duplicate_ticket", "stale_done_pr", "blocked_review",
-             "no_reviewer", "oldest_open", "stacked_ticket"],
+             "no_reviewer", "oldest_open"],
         )
 
     def test_the_scores_are_the_documented_rule(self):
@@ -229,7 +290,8 @@ class BlockerRankingTests(WhatNextCase):
         self.assertEqual(scores["blocked_review"], 104)      # 80+10·2+96/24
         self.assertEqual(scores["no_reviewer"], 65)          # 60+40/8
         self.assertEqual(scores["oldest_open"], 62.5)        # 50+300/24
-        self.assertEqual(scores["stacked_ticket"], 40)       # 40+5·0
+        # stacked is suppressed: DEMO-1's three PRs are already the duplicate.
+        self.assertNotIn("stacked_ticket", scores)
         self.assertEqual(
             [row["score"] for row in body["blockers"]],
             sorted((row["score"] for row in body["blockers"]), reverse=True),
@@ -244,7 +306,20 @@ class BlockerRankingTests(WhatNextCase):
             first["prs"], ["DEMO/widget#21", "DEMO/widget#91",
                            "DEMO/widget#92"],
         )
-        self.assertEqual(first["people"], ["EeEe", "RrRr"])
+        # The people are the PR authors (the deciders), not the reviewers.
+        self.assertEqual(first["people"], ["AaAa", "BbBb", "CcCc"])
+        self.assertEqual(
+            [row["person"] for row in first["waiting"]],
+            ["EeEe", "RrRr"],
+        )
+        self.assertTrue(all(
+            row["action"] == "hold until the duplicate is resolved"
+            for row in first["waiting"]
+        ))
+        self.assertTrue(all(
+            row["action"] == "decide the canonical PR"
+            for row in first["actions"]
+        ))
         self.assertEqual(first["open_prs"], 3)
         self.assertEqual(second["kind"], "stale_done_pr")
         self.assertEqual(second["prs"], ["DEMO/widget#30"])
@@ -275,10 +350,104 @@ class BlockerRankingTests(WhatNextCase):
         self.assertEqual(by_kind["no_reviewer"]["prs"], ["DEMO/widget#88"])
         self.assertEqual(by_kind["no_reviewer"]["age_h"], 40)
         self.assertEqual(by_kind["no_reviewer"]["pending"], 0)
+        # Ownerless kinds carry an owner and an action (QA M7).
+        self.assertEqual(by_kind["no_reviewer"]["people"], ["HhHh"])
+        self.assertEqual(
+            by_kind["no_reviewer"]["actions"],
+            [{"person": "HhHh", "action": "assign a reviewer"}],
+        )
         self.assertEqual(by_kind["oldest_open"]["prs"], ["DEMO/widget#95"])
         self.assertEqual(by_kind["oldest_open"]["age_h"], 300)
-        self.assertEqual(by_kind["stacked_ticket"]["prs"],
-                         by_kind["duplicate_ticket"]["prs"])
+        self.assertEqual(by_kind["oldest_open"]["people"], ["IiIi"])
+        self.assertEqual(
+            by_kind["oldest_open"]["actions"],
+            [{"person": "IiIi", "action": "push or close this PR"}],
+        )
+        # DEMO-1's three PRs are the duplicate, not a second stacked item.
+        self.assertNotIn("stacked_ticket", by_kind)
+
+    def test_one_diagnosis_per_pr_and_the_two_totals(self):
+        body = self.brief(blockers=10).json()
+        seen: set[str] = set()
+        for blocker in body["blockers"]:
+            overlap = seen & set(blocker["prs"])
+            self.assertFalse(
+                overlap, (blocker["kind"], sorted(overlap)),
+            )
+            seen.update(blocker["prs"])
+        self.assertEqual(body["blocker_total"], len(body["blockers"]))
+        self.assertEqual(body["blocker_total"], 5)
+        self.assertEqual(body["blocker_instances_total"], 5)
+
+    def test_a_different_stacked_ticket_is_still_a_diagnosis(self):
+        body = self.brief(tenant="stacked", blockers=10).json()
+        by_kind = {row["kind"]: row for row in body["blockers"]}
+        self.assertEqual(set(by_kind), {"duplicate_ticket", "stacked_ticket"})
+        self.assertEqual(by_kind["duplicate_ticket"]["tickets"], ["DEMO-40"])
+        self.assertEqual(by_kind["stacked_ticket"]["tickets"], ["DEMO-41"])
+        self.assertFalse(
+            set(by_kind["duplicate_ticket"]["prs"])
+            & set(by_kind["stacked_ticket"]["prs"])
+        )
+        # Two duplicate candidates (DEMO-40 selected, DEMO-41 covered by
+        # stacked) and one stacked instance: kinds 2, instances 3.
+        self.assertEqual(body["blocker_total"], 2)
+        self.assertEqual(body["blocker_instances_total"], 3)
+
+    def test_every_active_person_is_present_at_one_three_and_ten(self):
+        expected = {
+            "FuSu", "MaRa", "LaNo", "MaPa", "OlPe",
+            "ReA1", "ReA2", "MaPo", "YeAk",
+        }
+        for count in (1, 3, 10):
+            with self.subTest(blockers=count):
+                body = self.brief(tenant="active", blockers=count).json()
+                names = {row["person"] for row in body["people"]}
+                self.assertEqual(names, expected)
+                self.assertIn("MaRa", names)
+                self.assertIn("LaNo", names)
+                self.assertTrue(all(
+                    row["next"]["kind"] != "none" for row in body["people"]
+                ))
+
+    def test_duplicate_authors_decide_and_reviewers_wait(self):
+        body = self.brief(tenant="active", blockers=3).json()
+        duplicate = next(
+            row for row in body["blockers"] if row["kind"] == "duplicate_ticket"
+        )
+        self.assertEqual(duplicate["tickets"], ["DEMO-30"])
+        self.assertEqual(duplicate["people"], ["FuSu", "MaRa"])
+        self.assertEqual(
+            duplicate["actions"],
+            [{"person": "FuSu", "action": "decide the canonical PR"},
+             {"person": "MaRa", "action": "decide the canonical PR"}],
+        )
+        self.assertEqual(
+            [row["person"] for row in duplicate["waiting"]], ["ReA1", "ReA2"],
+        )
+        self.assertFalse(
+            set(duplicate["people"]) & {row["person"] for row in duplicate["waiting"]}
+        )
+        # MaRa is an author of the duplicate's second PR and must be a person
+        # at the default count, not trimmed away.
+        people = {row["person"]: row for row in body["people"]}
+        self.assertEqual(people["MaRa"]["next"]["kind"], "merge")
+
+    def test_stale_person_action_names_the_done_ticket(self):
+        body = self.brief(tenant="active", blockers=10).json()
+        blocker = next(
+            row for row in body["blockers"] if row["kind"] == "stale_done_pr"
+        )
+        self.assertEqual(blocker["prs"], ["DEMO/widget#103"])
+        self.assertEqual(blocker["tickets"], ["DEMO-31"])
+        people = {row["person"]: row for row in body["people"]}
+        for person in ("MaPo", "YeAk"):
+            nxt = people[person]["next"]
+            self.assertEqual(nxt["kind"], "check_with_author")
+            self.assertEqual(nxt["tickets"], ["DEMO-31"])
+            self.assertEqual(nxt["ticket_state"], "done")
+            self.assertIn("Done", nxt["why"])
+            self.assertNotIn("DEMO-33", nxt["tickets"])
 
     def test_every_why_number_is_in_its_item(self):
         body = self.brief(blockers=10).json()
@@ -287,11 +456,30 @@ class BlockerRankingTests(WhatNextCase):
                 missing = numbers(blocker["why"]) - allowed_numbers(blocker)
                 self.assertFalse(missing, (blocker["why"], missing))
 
-    def test_payload_is_under_four_kilobytes(self):
-        for tenant in ("demo", "people"):
+    def test_payload_is_under_eight_kilobytes(self):
+        for tenant in ("demo", "people", "active", "stacked"):
             reply = self.brief(tenant=tenant, blockers=10, include_idle="true")
             self.assertEqual(reply.status, 200, reply.body)
-            self.assertLessEqual(len(reply.body), 4096, tenant)
+            self.assertLessEqual(len(reply.body), 8192, tenant)
+        # The 8 KB rule is the exception; the shared digest budget is still 4 KB.
+        self.assertEqual(what_next_view.BUDGET_BYTES, 8192)
+        self.assertEqual(app_module.digest_view.BUDGET_BYTES, 4096)
+
+    def test_budget_failure_never_drops_an_active_person(self):
+        payload = {
+            "blockers": [{"why": "a blocker", "actions": []}],
+            "people": [{
+                "person": "AaAa", "alternates": [], "authored": [],
+                "next": {"kind": "review", "why": "waiting on your review"},
+            }],
+            "idle": {"count": 0},
+            "blocker_total": 1,
+            "caveats": [],
+        }
+        with self.assertRaises(what_next_view.BudgetExceeded):
+            what_next_view._fit(payload, budget=64)
+        self.assertEqual(payload["people"][0]["person"], "AaAa")
+        self.assertIn("next", payload["people"][0])
 
     def test_the_payload_is_deterministic(self):
         frozen = AS_OF + timedelta(hours=2)
@@ -340,6 +528,26 @@ class PeopleTests(WhatNextCase):
         self.assertTrue({"FfFf", "GgGg"} <= set(listed["idle"]["people"]))
         active = {row["person"] for row in listed["people"]}
         self.assertFalse(active & set(listed["idle"]["people"]))
+
+    def test_include_idle_lists_people_at_every_blocker_count(self):
+        for count in (1, 3, 10):
+            with self.subTest(blockers=count):
+                body = self.brief(
+                    tenant="people", blockers=count, include_idle="true",
+                ).json()
+                self.assertTrue(body["idle"]["people"])
+                self.assertEqual(
+                    body["idle"]["count"], len(body["idle"]["people"]),
+                )
+
+    def test_include_idle_is_a_bounded_page_with_the_population(self):
+        with mock.patch.object(what_next_view, "MAX_IDLE_PEOPLE", 2):
+            body = self.brief(
+                tenant="people", blockers=3, include_idle="true",
+            ).json()
+        self.assertEqual(body["idle"]["count"], 4)
+        self.assertEqual(len(body["idle"]["people"]), 2)
+        self.assertTrue(body["idle"]["truncated"])
 
     def test_missing_assignee_is_a_gap_not_a_null(self):
         body = self.brief(tenant="people").json()
@@ -433,7 +641,12 @@ class AgreementTests(WhatNextCase):
         pending = set()
         for row in group:
             pending.update(set(row["waiting_on"]) - {row["author"]})
-        self.assertEqual(sorted(pending), duplicate["people"])
+        authors = {row["author"] for row in group}
+        self.assertEqual(sorted(authors), duplicate["people"])
+        self.assertEqual(
+            sorted(pending - authors),
+            [row["person"] for row in duplicate["waiting"]],
+        )
         ticket = self.rows(
             "ticket", ["key", "open_prs", "prs"],
             where={"key": {"eq": "DEMO-1"}},
@@ -444,7 +657,8 @@ class AgreementTests(WhatNextCase):
         )
         self.assertEqual(
             duplicate["score"],
-            100 + 10 * (ticket["open_prs"] - 2) + 5 * len(duplicate["people"]),
+            100 + 10 * (ticket["open_prs"] - 2)
+            + 5 * len(duplicate["waiting"]),
         )
 
         done = by_kind["stale_done_pr"]
@@ -476,14 +690,7 @@ class AgreementTests(WhatNextCase):
         self.assertEqual(oldest["score"], 50 + row["age_hours"] / 24)
         self.assertEqual(oldest["age_h"], row["age_hours"])
 
-        stacked = by_kind["stacked_ticket"]
-        ticket = self.rows(
-            "ticket", ["key", "open_prs"],
-            where={"key": {"eq": "DEMO-1"}},
-        )["rows"][0]
-        self.assertEqual(
-            stacked["score"], 40 + 5 * (ticket["open_prs"] - 3),
-        )
+        self.assertNotIn("stacked_ticket", by_kind)
 
 
 class ColdStartTests(WhatNextCase):

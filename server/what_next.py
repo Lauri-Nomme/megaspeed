@@ -23,16 +23,23 @@ Envelope (prd/98 §B3)::
 
     {ok, as_of, tenant, snapshot_age_h, fresh, window, blockers_requested,
      blockers: [{rank, kind, tickets, prs, people, score, age_h, pending,
-                 why, actions}],
+                 why, actions[, waiting]}],
      people: [{person, person_kind, wip, next, alternates, authored}],
-     idle: {count, suggestion[, people]}, blocker_total, caveats, gaps}
+     idle: {count, suggestion[, people, truncated]},
+     blocker_total, blocker_instances_total, caveats, gaps}
 
 ``blockers_requested`` echoes the ``blockers`` parameter — the response's
 ``blockers`` array is already named ``blockers``, so the echo needs its own key;
-nothing in the builder assumes three. The payload is trimmed to 4096 bytes by
-dropping alternates first, then idle details, then the lowest-ranked people,
-then a blocker's action list; a returned blocker's PR and ticket keys are never
-trimmed.
+nothing in the builder assumes three. ``blocker_total`` is the number of blocker
+**kinds** that fired; ``blocker_instances_total`` counts the instances behind
+them (a second Done-ticket PR is an instance even when only the best one is
+returned).
+
+The payload is trimmed to **8192 bytes** (prd/98 §B3's explicit exception to the
+digest budget) in this order: idle list → alternates → authored details → ``why``
+prose. Every **active** person and their ``next`` are mandatory — a brief that
+still cannot fit raises a readable budget failure instead of losing one. A
+returned blocker's PR and ticket keys are never trimmed.
 
 ``days`` is the brief's stated window (default 28, echo in ``window``). v1 ranks
 the **current** snapshot — there is no historical weight yet — so an open PR of
@@ -74,13 +81,20 @@ IDLE_SUGGESTION = "take a zero-reviewer PR or pair on the oldest one"
 MAX_ALTERNATES = 2
 #: Authored PRs per person are a supporting detail, not the brief.
 MAX_AUTHORED = 3
+#: ``include_idle`` lists a bounded page; ``idle.count`` is still the population.
+MAX_IDLE_PEOPLE = 100
 
-#: The same 4 KB budget as every digest (prd/95).
-BUDGET_BYTES = digest_view.BUDGET_BYTES
+#: prd/98 §B3: the brief's own **8 KB** budget (an explicit exception to the
+#: 4 KB digest rule — every active person is mandatory).
+BUDGET_BYTES = 8 * 1024
 
 #: The only gaps this digest owns (prd/98 §B3): an owner, a target, a link.
 #: ``titles`` is not listed because the digest never carries a title.
 _GAP_FIELDS = ("assignee", "target_end", "links")
+
+
+class BudgetExceeded(ValueError):
+    """The brief cannot fit 8 KB without dropping an active person (§B3)."""
 
 
 def _now() -> datetime:
@@ -169,6 +183,7 @@ def _pr_facts(court, jira, ctx) -> tuple[list[dict], bool]:
         facts.append({
             "pr": row.get("pr"),
             "author": author,
+            "author_human": _human(court, author),
             "tickets": tickets,
             "ticket": row.get("ticket"),
             "ticket_state": row.get("primary_ticket_state"),
@@ -200,14 +215,23 @@ def _actions(kind: str, people: list[str]) -> list[dict]:
         "stale_done_pr": "check with the author before reviewing",
         "blocked_review": "review this PR",
         "no_reviewer": "assign a reviewer",
-        "oldest_open": "review this PR",
+        "oldest_open": "push or close this PR",
     }.get(kind, "review this PR")
     return [{"person": person, "action": verb} for person in people]
 
 
+#: The duplicate/stacked reviewers' action: they cannot decide the canonical PR.
+WAITING_ACTION = "hold until the duplicate is resolved"
+
+
+def _waiting(people: list[str]) -> list[dict]:
+    return [{"person": person, "action": WAITING_ACTION} for person in people]
+
+
 def _item(*, kind: str, tickets: list[str], prs: list[str],
           people: list[str], score: float, age_h, pending: int,
-          why: str, extra: dict | None = None) -> dict:
+          why: str, extra: dict | None = None,
+          waiting: list[str] | None = None) -> dict:
     item = {
         "kind": kind,
         "tickets": tickets,
@@ -219,6 +243,8 @@ def _item(*, kind: str, tickets: list[str], prs: list[str],
         "why": why,
         "actions": _actions(kind, people),
     }
+    if waiting is not None:
+        item["waiting"] = _waiting(waiting)
     if extra:
         item.update(extra)
     item["_key"] = min(prs or tickets or [kind])
@@ -237,20 +263,40 @@ def _better(item: dict, best: dict | None) -> bool:
     return item["_key"] < best["_key"]
 
 
-def _blockers(facts: list[dict], tickets: dict[str, dict]) -> list[dict]:
+def _best(items: list[dict]) -> dict | None:
+    best = None
+    for item in items:
+        if _better(item, best):
+            best = item
+    return best
+
+
+def _blockers(facts: list[dict], tickets: dict[str, dict]) -> tuple[list[dict], int]:
     """One candidate per kind that fired, best instance, prd/98 §B4.
 
     Which tickets are duplicates is the ``ticket`` entity row's own
     ``open_prs`` count (prd/98 A2); the PR list is the matching open rows.
+    A PR (and a ticket) is diagnosed by **one** kind only: the kinds run in a
+    fixed order (duplicate → stale → blocked → stacked → no_reviewer → oldest)
+    and every later kind excludes the PRs and tickets already covered, so
+    duplicate+stacked can never return the same PR set twice (QA M8).
+
+    The second return value is the number of blocker **instances** behind the
+    returned kinds (``blocker_instances_total``), not the number of kinds.
     """
     candidates: list[dict] = []
+    covered: set[str] = set()
+    covered_tickets: set[str] = set()
+    instances = 0
 
-    # duplicate_ticket — one ticket, >= 2 open PRs.
+    # duplicate_ticket — one ticket, >= 2 open PRs. The deciding people are the
+    # PR **authors**; the pending reviewers cannot decide and are reported as
+    # waiting (prd/98 post-QA amendment 3).
     duplicate_tickets: dict[str, list[dict]] = defaultdict(list)
     for fact in facts:
         for ticket in fact["tickets"]:
             duplicate_tickets[ticket].append(fact)
-    best = None
+    duplicate_items: list[dict] = []
     for ticket in sorted(duplicate_tickets):
         group = duplicate_tickets[ticket]
         row = tickets.get(ticket)
@@ -258,36 +304,45 @@ def _blockers(facts: list[dict], tickets: dict[str, dict]) -> list[dict]:
             continue
         if len(group) < 2:
             continue
-        people = sorted({p for fact in group for p in fact["pending"]})
+        authors = sorted({
+            fact["author"] for fact in group
+            if fact["author_human"]
+        })
+        waiting = sorted({
+            person for fact in group for person in fact["pending"]
+            if person not in authors
+        })
         approved_prs = sum(1 for fact in group if fact["approved_n"] > 0)
-        score = 100 + 10 * (len(group) - 2) + 5 * len(people)
+        score = 100 + 10 * (len(group) - 2) + 5 * len(waiting)
         age = max((fact["age_h"] or 0.0) for fact in group)
         why = (
             f"{len(group)} open PRs for one ticket; "
-            f"{len(people)} people are asked to review"
+            f"{len(waiting)} reviewers are waiting on it"
         )
         if approved_prs:
-            why += f"; {approved_prs} of them already have approvals"
-        item = _item(
+            why += f"; {approved_prs} of the PRs already have approvals"
+        duplicate_items.append(_item(
             kind="duplicate_ticket", tickets=[ticket],
-            prs=sorted(fact["pr"] for fact in group), people=people,
-            score=score, age_h=round(age, 2), pending=len(people), why=why,
+            prs=sorted(fact["pr"] for fact in group), people=authors,
+            score=score, age_h=round(age, 2), pending=len(waiting), why=why,
             extra={"open_prs": len(group), "approved_prs": approved_prs},
-        )
-        if _better(item, best):
-            best = item
+            waiting=waiting,
+        ))
+    instances += len(duplicate_items)
+    best = _best(duplicate_items)
     if best is not None:
         candidates.append(best)
+        covered.update(best["prs"])
+        covered_tickets.update(best["tickets"])
 
     # stale_done_pr — an open PR whose ticket is Done. Every Done PR is
     # "diagnosed" by this kind, even when only the best instance is returned:
     # a Done ticket must never reappear as "assign a reviewer" or "oldest".
-    diagnosed: set[str] = {
-        fact["pr"] for fact in facts if fact["done_tickets"]
-    }
-    best = None
+    stale_items: list[dict] = []
     for fact in facts:
-        if not fact["done_tickets"]:
+        if not fact["done_tickets"] or fact["pr"] in covered:
+            continue
+        if set(fact["done_tickets"]) & covered_tickets:
             continue
         age = fact["age_h"] or 0.0
         score = 90 + age / 8.0 + 5 * fact["pending_n"]
@@ -295,26 +350,35 @@ def _blockers(facts: list[dict], tickets: dict[str, dict]) -> list[dict]:
             f"its ticket is Done while the PR is open; "
             f"{_fmt(age)} h old with {fact['pending_n']} pending reviewer(s)"
         )
-        item = _item(
+        stale_items.append(_item(
             kind="stale_done_pr", tickets=list(fact["done_tickets"]),
             prs=[fact["pr"]], people=list(fact["pending"]),
             score=score, age_h=fact["age_h"], pending=fact["pending_n"],
             why=why,
-        )
-        if _better(item, best):
-            best = item
+        ))
+    instances += len(stale_items)
+    best = _best(stale_items)
     if best is not None:
         candidates.append(best)
-        diagnosed.update(best["prs"])
+    # A Done PR is never "no reviewer" or "oldest": the Done ticket decides.
+    covered.update(
+        fact["pr"] for fact in facts if fact["done_tickets"]
+    )
+    covered_tickets.update(
+        ticket for item in stale_items for ticket in item["tickets"]
+    )
 
     # blocked_review — pending >= 2 and no approval. A PR already diagnosed as
-    # ``stale_done_pr`` is not also a blocked review: the Done fact is the
-    # action, and one PR must not fill two blocker slots (prd/98 §B8).
-    best = None
+    # ``stale_done_pr`` or a duplicate is not also a blocked review: one PR must
+    # not fill two blocker slots (prd/98 §B8, post-QA amendment 2).
+    blocked_items: list[dict] = []
     for fact in facts:
-        if fact["pr"] in diagnosed:
+        if fact["pr"] in covered:
             continue
         if fact["pending_n"] < 2 or fact["approved_n"] > 0:
+            continue
+        fact_tickets = _tickets_of(fact)
+        if set(fact_tickets) & covered_tickets:
             continue
         age = fact["age_h"] or 0.0
         score = 80 + 10 * fact["pending_n"] + age / SCORE_DAY_HOURS
@@ -322,86 +386,107 @@ def _blockers(facts: list[dict], tickets: dict[str, dict]) -> list[dict]:
             f"{fact['pending_n']} reviewers are pending and none has approved; "
             f"{_fmt(age)} h old"
         )
-        item = _item(
-            kind="blocked_review", tickets=_tickets_of(fact), prs=[fact["pr"]],
+        blocked_items.append(_item(
+            kind="blocked_review", tickets=fact_tickets, prs=[fact["pr"]],
             people=list(fact["pending"]), score=score, age_h=fact["age_h"],
             pending=fact["pending_n"], why=why,
-        )
-        if _better(item, best):
-            best = item
+        ))
+    instances += len(blocked_items)
+    best = _best(blocked_items)
     if best is not None:
         candidates.append(best)
-        diagnosed.update(best["prs"])
+        covered.update(best["prs"])
+        covered_tickets.update(best["tickets"])
 
-    # no_reviewer — open, nobody was ever asked, at least four hours old.
-    # ``has_reviewer`` (prd/98 A3) counts a *pending* reviewer, so a fully
-    # approved PR also has none pending; "no reviewer" means no roster and no
-    # approval, never a review that already landed.
-    best = None
-    for fact in facts:
-        if fact["pr"] in diagnosed:
-            continue
-        if (fact["pending_n"] or fact["approved_n"]
-                or (fact["reviewers_total"] or 0) > 0):
-            continue
-        if fact["age_h"] is None or fact["age_h"] < 4:
-            continue
-        age = fact["age_h"]
-        score = 60 + age / 8.0
-        why = f"no reviewer has been asked; {_fmt(age)} h old"
-        item = _item(
-            kind="no_reviewer", tickets=_tickets_of(fact), prs=[fact["pr"]],
-            people=[], score=score, age_h=age, pending=0, why=why,
-        )
-        if _better(item, best):
-            best = item
-    if best is not None:
-        candidates.append(best)
-        diagnosed.update(best["prs"])
-
-    # stacked_ticket — >= 3 open PRs on one ticket.
-    best = None
+    # stacked_ticket — >= 3 open PRs on one ticket. Suppressed when the
+    # duplicate ticket already covers the same PRs; a different stacked ticket
+    # is still a diagnosis of its own (post-QA amendment 2). It runs after the
+    # higher-base per-PR kinds but before ``no_reviewer`` so a stacked ticket is
+    # not silently stolen by "assign a reviewer".
+    stacked_items: list[dict] = []
     for ticket in sorted(duplicate_tickets):
+        if ticket in covered_tickets:
+            continue
         group = duplicate_tickets[ticket]
         row = tickets.get(ticket)
         if row is None or int(row.get("open_prs") or 0) < 3:
             continue
-        if len(group) < 3:
+        if len(group) < 3 or any(fact["pr"] in covered for fact in group):
             continue
-        people = sorted({p for fact in group for p in fact["pending"]})
+        authors = sorted({
+            fact["author"] for fact in group
+            if fact["author_human"]
+        })
+        waiting = sorted({
+            person for fact in group for person in fact["pending"]
+            if person not in authors
+        })
         score = 40 + 5 * (len(group) - 3)
         age = max((fact["age_h"] or 0.0) for fact in group)
-        item = _item(
+        stacked_items.append(_item(
             kind="stacked_ticket", tickets=[ticket],
-            prs=sorted(fact["pr"] for fact in group), people=people,
-            score=score, age_h=round(age, 2), pending=len(people),
+            prs=sorted(fact["pr"] for fact in group), people=authors,
+            score=score, age_h=round(age, 2), pending=len(waiting),
             why=f"{len(group)} open PRs on one ticket",
-            extra={"open_prs": len(group)},
-        )
-        if _better(item, best):
-            best = item
+            extra={"open_prs": len(group)}, waiting=waiting,
+        ))
+    instances += len(stacked_items)
+    best = _best(stacked_items)
     if best is not None:
         candidates.append(best)
+        covered.update(best["prs"])
+        covered_tickets.update(best["tickets"])
 
-    # oldest_open — the oldest open PR not covered by another kind.
-    covered = {pr for candidate in candidates for pr in candidate["prs"]}
-    covered |= diagnosed
+    # no_reviewer — open, no **current** reviewer and no approval, at least four
+    # hours old. The condition is the pending/approved set, not a historical
+    # roster: a PR whose only reviewer already landed is an author action
+    # (post-QA amendment 5 / QA M7).
+    no_reviewer_items: list[dict] = []
+    for fact in facts:
+        if fact["pr"] in covered:
+            continue
+        if fact["pending_n"] or fact["approved_n"]:
+            continue
+        if fact["age_h"] is None or fact["age_h"] < 4:
+            continue
+        fact_tickets = _tickets_of(fact)
+        if set(fact_tickets) & covered_tickets:
+            continue
+        age = fact["age_h"]
+        score = 60 + age / 8.0
+        why = f"no reviewer has been asked; {_fmt(age)} h old"
+        owner = [fact["author"]] if fact["author_human"] else []
+        no_reviewer_items.append(_item(
+            kind="no_reviewer", tickets=fact_tickets, prs=[fact["pr"]],
+            people=owner, score=score, age_h=age, pending=0, why=why,
+        ))
+    instances += len(no_reviewer_items)
+    best = _best(no_reviewer_items)
+    if best is not None:
+        candidates.append(best)
+        covered.update(best["prs"])
+        covered_tickets.update(best["tickets"])
+
+    # oldest_open — the oldest open PR not covered by another kind. Its owner is
+    # the author (push/close), never an ownerless entry (post-QA amendment 5).
     uncovered = [
         fact for fact in facts
         if fact["pr"] not in covered and fact["age_h"] is not None
+        and not (set(_tickets_of(fact)) & covered_tickets)
     ]
     if uncovered:
         fact = sorted(
             uncovered, key=lambda item: (-(item["age_h"]), item["pr"]),
         )[0]
         age = fact["age_h"]
-        item = _item(
+        owner = [fact["author"]] if fact["author_human"] else []
+        instances += 1
+        candidates.append(_item(
             kind="oldest_open", tickets=_tickets_of(fact), prs=[fact["pr"]],
-            people=list(fact["pending"]),
+            people=owner,
             score=50 + age / SCORE_DAY_HOURS, age_h=age, pending=fact["pending_n"],
             why=f"the oldest open PR no other blocker covers; {_fmt(age)} h old",
-        )
-        candidates.append(item)
+        ))
 
     candidates.sort(key=lambda item: (
         -item["score"], -(item["age_h"] or 0.0), item["_key"],
@@ -409,7 +494,7 @@ def _blockers(facts: list[dict], tickets: dict[str, dict]) -> list[dict]:
     for index, item in enumerate(candidates, start=1):
         item["rank"] = index
         item.pop("_key", None)
-    return candidates
+    return candidates, instances
 
 
 def _tickets_of(fact: dict) -> list[str]:
@@ -425,12 +510,20 @@ def _tickets_of(fact: dict) -> list[str]:
 def _next_candidate(kind: str, fact: dict) -> dict:
     """One action for one PR, with the numbers its ``why`` may quote."""
     age = fact["age_h"]
+    # A Done-ticket PR is diagnosed by the Done ticket: the person action must
+    # name that ticket and its state, never the primary open ticket while the
+    # why says "Done" (post-QA amendment 4 / QA M5).
+    tickets = _tickets_of(fact)
+    ticket_state = fact["ticket_state"]
+    if kind in ("check_with_author", "resolve_stale") and fact["done_tickets"]:
+        tickets = list(fact["done_tickets"])
+        ticket_state = "done"
     item = {
         "kind": kind,
         "pr": fact["pr"],
-        "tickets": _tickets_of(fact),
+        "tickets": tickets,
         "age_h": age,
-        "ticket_state": fact["ticket_state"],
+        "ticket_state": ticket_state,
     }
     if kind == "review":
         item["approvals"] = fact["approved_n"]
@@ -471,7 +564,6 @@ def _person_actions(reviews: list[dict], authored: list[dict]) -> list[tuple]:
                         fact["pr"], "check_with_author", fact))
     for fact in authored:
         if (not fact["pending_n"] and not fact["approved_n"]
-                and not (fact["reviewers_total"] or 0)
                 and not (fact["stale"] or fact["done_tickets"])):
             out.append((2, 0, -(fact["age_h"] or 0.0),
                         fact["pr"], "assign_reviewer", fact))
@@ -581,85 +673,115 @@ def _people(court, jira, facts: list[dict], *,
     idle_people = sorted(set(humans) - set(active))
     idle = {"count": len(idle_people), "suggestion": IDLE_SUGGESTION}
     if include_idle:
-        idle["people"] = idle_people
+        # A bounded page, not a caveat: the caller asked for the people, and
+        # ``count`` stays the honest population (post-QA amendment 1 / M3).
+        idle["people"] = idle_people[:MAX_IDLE_PEOPLE]
+        if len(idle_people) > MAX_IDLE_PEOPLE:
+            idle["truncated"] = True
     return rows, idle
 
 
 # --------------------------------------------------------------------------- #
-# the 4 KB trim (prd/98 §B3)
+# the 8 KB trim (prd/98 §B3)
 # --------------------------------------------------------------------------- #
 #: Room reserved for the truncation flag and its caveat once trimming begins,
-#: so the final payload cannot cross 4096 bytes *after* the trim loop stops.
-TRIM_RESERVE = 192
+#: so the final payload cannot cross the budget *after* the trim loop stops.
+TRIM_RESERVE = 256
 
 
-def _truncation_caveat(offered: int, kept: int) -> str:
-    if kept < offered:
-        return (
-            f"people truncated to the top {kept} of {offered} for the 4 KB "
-            "budget"
-        )
-    return "alternates, idle details or blocker actions trimmed for the 4 KB budget"
+def _truncation_caveat(parts: list[str]) -> str:
+    return (
+        f"trimmed for the 8 KB budget: {', '.join(parts)}"
+        if parts else "trimmed for the 8 KB budget"
+    )
 
 
 def _fit(payload: dict, budget: int = BUDGET_BYTES) -> dict:
-    """Trim alternates, then idle details, then people; never a blocker key.
+    """Trim in the fixed §B3 order; never drop an active person or their next.
 
-    The reserve is the point: the trim loops must stop below the budget minus
-    the caveat they are about to add, or the final payload crosses 4 KB the
-    moment it explains itself.
+    Order: idle list → alternates → authored details → ``why`` prose. The
+    blocker list, every active person, their ``next``, ``blocker_total`` and the
+    freshness frame are mandatory. If even the prose cannot make it fit, raise a
+    readable budget failure rather than lose a person (prd/98 §B3).
     """
     if digest_view.size(payload) <= budget:
         return payload
     limit = max(0, budget - TRIM_RESERVE)
-    people = payload["people"]
-    offered = len(people)
+    parts: list[str] = []
 
-    while digest_view.size(payload) > limit:
+    def over() -> bool:
+        return digest_view.size(payload) > limit
+
+    idle = payload["idle"]
+    idle_people = idle.get("people")
+    while over() and idle_people:
+        idle_people.pop()
+        idle["truncated"] = True
+        if "idle list" not in parts:
+            parts.append("idle list")
+    if idle_people == []:
+        idle.pop("people", None)
+
+    while over():
         trimmed = False
-        for row in reversed(people):
+        for row in reversed(payload["people"]):
             if row["alternates"]:
                 row["alternates"].pop()
                 trimmed = True
                 break
         if not trimmed:
             break
+        if "alternates" not in parts:
+            parts.append("alternates")
 
-    idle_people = payload["idle"].get("people")
-    while digest_view.size(payload) > limit and idle_people:
-        idle_people.pop()
-    if idle_people == []:
-        payload["idle"].pop("people", None)
-
-    while digest_view.size(payload) > limit and people:
-        people.pop()
-
-    # A blocker's PR/ticket keys are never trimmed, but its action list is a
-    # presentation detail; drop those last if even an empty people list is not
-    # enough (a very wide stacked blocker).
-    while digest_view.size(payload) > limit and any(
-        item["actions"] for item in payload["blockers"]
-    ):
-        for item in reversed(payload["blockers"]):
-            if item["actions"]:
-                item["actions"].pop()
+    while over():
+        trimmed = False
+        for row in reversed(payload["people"]):
+            if row["authored"]:
+                row["authored"].pop()
+                trimmed = True
                 break
+        if not trimmed:
+            break
+        if "authored details" not in parts:
+            parts.append("authored details")
+
+    while over():
+        trimmed = False
+        for item in reversed(payload["blockers"]):
+            if item.get("why"):
+                item.pop("why")
+                trimmed = True
+                break
+        if trimmed:
+            if "why prose" not in parts:
+                parts.append("why prose")
+            continue
+        for row in reversed(payload["people"]):
+            if row["next"].get("why"):
+                row["next"].pop("why")
+                trimmed = True
+                break
+        if not trimmed:
+            break
+        if "why prose" not in parts:
+            parts.append("why prose")
+
+    if digest_view.size(payload) > budget:
+        raise BudgetExceeded(
+            "the what_next brief does not fit the 8 KB budget without dropping "
+            "an active person; lower the store's open-PR count or raise the "
+            "budget"
+        )
 
     payload["truncated"] = True
-    payload["caveats"].append(_truncation_caveat(offered, len(people)))
-
-    # The reserve is generous, not an assumption: if the caveat was larger than
-    # expected, keep dropping people (then actions) and rewrite the sentence.
-    while digest_view.size(payload) > budget and people:
-        people.pop()
-        payload["caveats"][-1] = _truncation_caveat(offered, len(people))
-    while digest_view.size(payload) > budget and any(
-        item["actions"] for item in payload["blockers"]
-    ):
-        for item in reversed(payload["blockers"]):
-            if item["actions"]:
-                item["actions"].pop()
-                break
+    payload["caveats"].append(_truncation_caveat(parts))
+    if digest_view.size(payload) > budget:
+        raise BudgetExceeded(
+            "the what_next brief does not fit the 8 KB budget without dropping "
+            "an active person; lower the store's open-PR count or raise the "
+            "budget"
+        )
     return payload
 
 
@@ -694,7 +816,9 @@ def build(*, tenant: str, court, jira, days: float = DAYS_DEFAULT,
             "ticket", court, jira, window=None, ctx=ctx,
         )
     }
-    ranked = _blockers(facts, tickets) if facts else []
+    ranked, instances = (
+        _blockers(facts, tickets) if facts else ([], 0)
+    )
     people, idle = _people(court, jira, facts, include_idle=include_idle)
 
     caveats: list[str] = []
@@ -720,6 +844,7 @@ def build(*, tenant: str, court, jira, days: float = DAYS_DEFAULT,
         "people": people,
         "idle": idle,
         "blocker_total": len(ranked),
+        "blocker_instances_total": instances,
         "caveats": caveats,
         "gaps": _gaps(jira),
     }
