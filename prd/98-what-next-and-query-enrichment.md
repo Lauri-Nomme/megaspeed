@@ -1,6 +1,6 @@
 # 98 — `what_next`, and the query enrichments it needs
 
-Status: **design approved for implementation; no code yet.**
+Status: **Part A implemented in v0.48.0; Part B (what_next) next.**
 
 Two deliverables, one PRD because the second depends on the first:
 

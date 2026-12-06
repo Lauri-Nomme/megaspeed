@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2024** (1,998 passed, 26 skipped, 478 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **71** (`deploy/opencode-plugin`) green.
+Tests: **2047** (2,021 passed, 26 skipped, 511 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **71** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,28 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.48.0 — query enrichments for the morning question
+
+- **PR rows and the holder point are self-sufficient.** `author`, `ticket_states`,
+  `primary_ticket_state`, bounded `stale_reasons`, `has_reviewer`,
+  `reviewers_pending/approved` and `approved` now travel with the row. A Done
+  ticket with an open PR (`DEMO-57507` / `#11030`) says so without a second
+  query; `has_reviewer:false` finds the invisible work.
+- **`entity: ticket`** exposes `open_prs`, `prs`, state, epic and the pending
+  flags, so duplicate-PR tickets are one filter: `open_prs >= 2` finds the two
+  open PRs on one ticket. It is the story source under the ticket vocabulary,
+  documented as such.
+- **Paging and story context.** `offset` on rows/point (with `rows_total` and
+  `next_offset`), current `segment`/`waiting_hours`/`waiting_since` on story rows
+  when measurable, and a complete catalog (`holder`, `wip`, `ticket`). The plugin
+  schema now accepts `entity: ticket`.
+- **Three calls, measured:** holder point 3,296 B / 87 ms; open PR rows 3,053 B /
+  18 ms; tickets-by-`in` 2,851 B / 18 ms — 9,200 B total, all under 4 KB. This is
+  the acceptance from prd/98; the `what_next` digest can now be built without
+  re-deriving any of it.
+- 2,021 pytest / 511 subtests (new `test_query_enrich.py`), 957 node, 99 scrape,
+  71 plugin. `what_next` is next.
 
 ## v0.47.2 — the query QA verification's residuals
 
