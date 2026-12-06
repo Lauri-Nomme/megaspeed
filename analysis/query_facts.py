@@ -1529,6 +1529,10 @@ def _rows_ticket(court, data, ctx: FactContext) -> list[dict]:
     for story_row in _story_rows(court, data, ctx, segments=False):
         row = {field: story_row.get(field) for field in fields}
         row["open_prs"] = story_row.get("_open_prs", 0)
+        row["done_with_open_pr"] = (
+            str(story_row.get("state") or "").lower() in {"done", "closed"}
+            and row["open_prs"] > 0
+        )
         rows.append(row)
     return rows
 

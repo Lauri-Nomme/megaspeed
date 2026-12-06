@@ -367,6 +367,7 @@ ENTITY_FIELDS: dict[str, tuple[tuple, ...]] = {
         ("prs", "string[]", None),
         ("open_prs", "integer", None),
         ("merged_open", "boolean", None),
+        ("done_with_open_pr", "boolean", None),
         ("has_pr", "boolean", None),
         ("has_target", "boolean", None),
         ("has_links", "boolean", None),
@@ -545,8 +546,12 @@ ENTITY_META: dict[str, dict] = {
             ),
             "prs": "every PR key that names this ticket (open and closed)",
             "merged_open": (
-                "the ticket is Done in Jira while one of its PRs is still "
-                "open (the delivery page's 'Done in Jira, PR open')"
+                "the hygiene 'merged but open' case: Done in Jira while a "
+                "merged PR is still open"
+            ),
+            "done_with_open_pr": (
+                "Done in Jira while any of its PRs is still open, merged or "
+                "not; this is the stale-Done flag what_next ranks"
             ),
             "sprint": "the committed (first) sprint",
         },

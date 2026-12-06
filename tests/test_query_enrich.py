@@ -233,8 +233,8 @@ class PrTicketContextTests(EnrichCase):
 # --------------------------------------------------------------------------- #
 TICKET_FIELDS = [
     "key", "state", "issue_type", "points", "epic", "epic_state", "sprint",
-    "created", "age_hours", "prs", "open_prs", "merged_open", "has_pr",
-    "has_target", "has_links",
+    "created", "age_hours", "prs", "open_prs", "merged_open",
+    "done_with_open_pr", "has_pr", "has_target", "has_links",
 ]
 
 
@@ -255,10 +255,12 @@ class TicketEntityTests(EnrichCase):
         self.assertTrue(duplicate["has_pr"])
         self.assertEqual(rows["DEMO-2"]["open_prs"], 1)
         self.assertTrue(rows["DEMO-2"]["merged_open"])
+        self.assertTrue(rows["DEMO-2"]["done_with_open_pr"])
         self.assertEqual(rows["DEMO-2"]["state"], "done")
         self.assertEqual(rows["DEMO-3"]["open_prs"], 0)
         self.assertEqual(rows["DEMO-3"]["prs"], ["DEMO/widget#40"])
         self.assertFalse(rows["DEMO-3"]["merged_open"])
+        self.assertFalse(rows["DEMO-3"]["done_with_open_pr"])
         self.assertFalse(rows["DEMO-4"]["has_pr"])
         self.assertEqual(rows["DEMO-4"]["prs"], [])
 
@@ -281,6 +283,16 @@ class TicketEntityTests(EnrichCase):
             [("DEMO-2", "done")],
         )
 
+    def test_done_with_any_open_pr_is_a_separate_flag(self):
+        block = self.rows(
+            "ticket", ["key", "state", "open_prs", "merged_open", "done_with_open_pr"],
+            where={"done_with_open_pr": {"eq": True}},
+        ).json()["blocks"][0]
+        self.assertEqual(
+            [(row["key"], row["state"]) for row in block["rows"]],
+            [("DEMO-2", "done")],
+        )
+
     def test_a_vs_story_is_an_alias_over_one_source(self):
         ticket = self.get("entity", "ticket").json()
         self.assertEqual(ticket["alias_of"], "story")
@@ -291,7 +303,7 @@ class TicketEntityTests(EnrichCase):
         ticket_fields = {field["name"] for field in ticket["fields"]}
         story_fields = {field["name"] for field in story.json()["fields"]}
         # the ticket projection is the story allowlist plus its own PR count
-        self.assertTrue(ticket_fields - {"open_prs"} <= story_fields)
+        self.assertTrue(ticket_fields - {"open_prs", "done_with_open_pr"} <= story_fields)
         self.assertIn("open_prs", ticket_fields)
         self.assertNotIn("open_prs", story_fields)
         # and the rows agree row for row
