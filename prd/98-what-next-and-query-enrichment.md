@@ -1,6 +1,6 @@
 # 98 — `what_next`, and the query enrichments it needs
 
-Status: **implemented: Part A v0.48.0 (query enrichments), Part B v0.49.0 (`what_next` digest + tool).**
+Status: **implemented and QA-corrected: Part A v0.48.0, Part B v0.49.0, QA pass v0.49.1.**
 
 Two deliverables, one PRD because the second depends on the first:
 

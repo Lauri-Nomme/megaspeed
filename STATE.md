@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2067** (2,041 passed, 26 skipped, 528 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **81** (`deploy/opencode-plugin`) green.
+Tests: **2076** (2,050 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **85** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,35 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.49.1 — the what_next QA correctness pass
+
+- **Every active person, always.** `what_next` has an explicit **8 KB** budget (the
+  4 KB rule still applies to `query`/the digests) and a trim order that never
+  drops a requested blocker, an active person, their `next`, or freshness. At
+  `blockers=3` the live brief now has **8/8 active people**, including LaNo
+  (resolve stale `#11030`) and MaRa (merge `#11091`); `blocks=10` likewise.
+  `include_idle` actually lists the idle people.
+- **One diagnosis per item.** A PR/ticket appears in at most one blocker kind;
+  stacked is suppressed under duplicate, and no reviewer/oldest exclude covered
+  PRs. `blocker_total` is kinds (5), `blocker_instances_total` is instances (6).
+- **Duplicate tickets are the authors' decision.** `people` = the PR authors
+  (FuSu/MaRa), reviewers are in `waiting` with "hold until the duplicate is
+  resolved".
+- **A stale action names the Done ticket.** `#11096` → `DEMO-9714`,
+  `ticket_state:"done"`, "check with the author"; LaNo's `#11030` →
+  `DEMO-57507`, done.
+- **Ownerless kinds have owners.** `no_reviewer` → "assign a reviewer" for the
+  author; `oldest_open` → "push or close" (MaPa/#11093 gets an action).
+- **Tool edges.** Unknown keys and a string `blockers` are rejected before the
+  network (loader-open/validator-closed, zero requests); the `what_next` cap is
+  8 KB with unique title counts; `query` exposes `offset` on rows/point and
+  rejects it elsewhere.
+- **Ticket flags.** `merged_open` stays the hygiene case; new
+  `done_with_open_pr` covers "Done with any open PR" and is true for both
+  `DEMO-57507` and `DEMO-9714`.
+- Measured: blockers=1/3/10 → 3,817/4,592/5,107 B (idle up to 5,622), all under
+  8 KB; 2,050 pytest / 533 subtests, 957 node, 99 scrape, 85 plugin.
 
 ## v0.49.0 — `what_next`: the morning brief
 
