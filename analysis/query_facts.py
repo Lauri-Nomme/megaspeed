@@ -873,6 +873,14 @@ class FactContext:
     story_flags: dict[str, dict] = field(default_factory=dict)
     pr_flags: dict[str, dict] = field(default_factory=dict)
     pr_tickets: dict[str, list[str]] = field(default_factory=dict)
+    #: prd/98 A1: ``key -> state`` from the loaded STORY/EPIC layer, so a PR
+    #: row's ticket map is a dictionary lookup and not a second query.
+    ticket_states: dict[str, str] = field(default_factory=dict)
+    #: the matching ``key -> STORY|EPIC`` map ``primary_ticket`` chooses with
+    ticket_kinds: dict[str, str] = field(default_factory=dict)
+    #: prd/98 A1: ``object_id -> delivery row`` for the current snapshot, built
+    #: once and shared by the PR rows and the holder point.
+    delivery_rows: dict[str, dict] = field(default_factory=dict)
     done_keys: frozenset = frozenset()
     store_has_target: bool = False
     store_has_links: bool = False
@@ -886,6 +894,11 @@ def context(court, data) -> FactContext:
     ctx.done_keys = frozenset(done)
     if data is not None:
         ctx.epic_objects = dict(getattr(data, "epic_objects", {}) or {})
+        # the page's own key→state map (stories and epic keys), so a ticket
+        # state on a row is the same string the ticket page prints
+        _kind_by_key, state_by_key = ballcourt.ticket_maps(data)
+        ctx.ticket_kinds = dict(_kind_by_key)
+        ctx.ticket_states = dict(state_by_key)
         for story in data.stories:
             ctx.stories_by_key[story.key] = story
             if story.target_start or story.target_end:
@@ -1145,10 +1158,63 @@ def _hours(court, person, start, end) -> float | None:
     return round(court.business_hours(person, start, end), 2)
 
 
+#: prd/98 A1: how many ticket keys the bounded ``ticket_states`` map prints.
+#: A stacked PR can name several; the row lists the first N and says how many
+#: it left out, so the map cannot grow the row past the wire budget.
+TICKET_STATE_LIMIT = 8
+
+
+def _human_pending(interval) -> list[str]:
+    """The reviewers still owing a verdict, never a synthetic queue label."""
+    return [
+        person for person in (interval.pending_all if interval is not None else ())
+        if person not in ballcourt.SYNTHETIC
+    ]
+
+
+def _ticket_state_fields(ctx: FactContext, tickets, canonical: str | None) -> dict:
+    """``ticket_states``/``ticket_states_more``/``primary_ticket_state``.
+
+    The states come from the loaded Jira layer (``ballcourt.ticket_maps``), the
+    same map the ticket page and ``primary_ticket`` read; a key the store does
+    not know maps to ``null`` — never a fabricated "open".
+    """
+    keys = [str(key) for key in (tickets or ())]
+    shown = keys[:TICKET_STATE_LIMIT]
+    return {
+        "ticket_states": {key: ctx.ticket_states.get(key) for key in shown},
+        "ticket_states_more": max(0, len(keys) - len(shown)),
+        "primary_ticket_state": (
+            ctx.ticket_states.get(canonical) if canonical else None
+        ),
+    }
+
+
+def _delivery_rows(court, data, ctx: FactContext) -> dict[str, dict]:
+    """The delivery page's rows for the current snapshot, built once per query.
+
+    prd/98 A1: ``stale_reasons``, ``has_reviewer``, the approval names and the
+    reviewer counts must be the page's own numbers. Reading them from
+    :func:`ballcourt.delivery_list` (rather than re-deriving them) is what makes
+    the query and the page unable to disagree.
+    """
+    if "delivery" in ctx.ready:
+        return ctx.delivery_rows
+    ctx.ready.add("delivery")
+    delivery = ballcourt.delivery_list(
+        court, window=(court.snapshot - timedelta(days=90), court.snapshot),
+        done_tickets=set(ctx.done_keys),
+    )
+    ctx.delivery_rows = {
+        row["object_id"]: row for row in delivery.get("rows") or ()
+    }
+    return ctx.delivery_rows
+
+
 def _pr_row_base(pr: dict, state, ctx: FactContext) -> dict:
     """The fields every PR row carries, open or closed."""
     flags = ctx.pr_flags.get(pr["object_id"]) or {}
-    return {
+    row = {
         "pr": f"{pr['repo']}#{pr['pr_id']}",
         "repo": pr["repo"],
         "number": pr["pr_id"],
@@ -1161,6 +1227,10 @@ def _pr_row_base(pr: dict, state, ctx: FactContext) -> dict:
         "never_reviewed": bool(flags.get("never_reviewed")),
         "has_pr": True,
     }
+    row.update(
+        _ticket_state_fields(ctx, row["tickets"], row["ticket"]),
+    )
+    return row
 
 
 def _closed_pr_fields(court, state) -> dict:
@@ -1198,6 +1268,9 @@ def _closed_pr_fields(court, state) -> dict:
         "holder_label": None,
         "holder_role": None,
         "stale": False,
+        "stale_reasons": [],
+        "has_reviewer": bool(_human_pending(last)),
+        "approved": sorted(last.approved) if last is not None else [],
         "unobserved": False,
         "blocked": False,
         "ci": False,
@@ -1251,6 +1324,9 @@ def _open_pr_fallback(court, state) -> dict:
         "holder_label": None,
         "holder_role": None,
         "stale": False,
+        "stale_reasons": [],
+        "has_reviewer": bool(_human_pending(last)),
+        "approved": sorted(last.approved) if last is not None else [],
         "unobserved": bool(last is not None and last.phase == ballcourt.SNAPSHOT_PHASE),
         "blocked": False,
         "ci": bool(last.ci) if last is not None else False,
@@ -1280,12 +1356,7 @@ def _rows_pr(court, data, ctx: FactContext) -> list[dict]:
     gap.
     """
     _ensure_pr_flags(ctx)
-    done = ctx.done_keys
-    delivery = ballcourt.delivery_list(
-        court, window=(court.snapshot - timedelta(days=90), court.snapshot),
-        done_tickets=set(done),
-    )
-    open_rows = {row["object_id"]: row for row in delivery.get("rows") or ()}
+    open_rows = _delivery_rows(court, data, ctx)
     rows: list[dict] = []
     for state in court.prs:
         pr = state.pr
@@ -1306,6 +1377,10 @@ def _rows_pr(court, data, ctx: FactContext) -> list[dict]:
                 "holder_label": live.get("holder_label"),
                 "holder_role": live.get("holder_role"),
                 "stale": bool(live.get("stale")),
+                # prd/98 A1/A3: the page's own reasons and pending set
+                "stale_reasons": list(live.get("stale_reasons") or ()),
+                "has_reviewer": bool(live.get("reviewers_pending")),
+                "approved": sorted(live.get("approved") or ()),
                 "unobserved": bool(live.get("unobserved")),
                 "blocked": bool(live.get("blocked")),
                 "ci": bool(live.get("ci")),
@@ -1328,7 +1403,63 @@ def _rows_pr(court, data, ctx: FactContext) -> list[dict]:
     return rows
 
 
-def _rows_story(court, data, ctx: FactContext) -> list[dict]:
+def _story_segment(court, data, story) -> dict:
+    """The workflow segment the story is in now, and how long it has been there.
+
+    prd/98 A5: the current segment is the **last** segment with a measured left
+    boundary (``jira._cycle``'s ordered bounds); its right boundary closes the
+    span, or is still missing and the hours run to the snapshot. The cycle is
+    memoised on the story (``Story._cycle_cache``), so asking a thousand rows
+    derives a cycle once per story, never once per row.
+
+    A story with no created boundary has no segment at all: the four values are
+    ``null`` and ``segment_note`` says why. A censored segment still has a
+    measured ``waiting_hours`` and carries a note saying the span is open.
+    """
+    cycle = jira_analysis._cycle(story)
+    keys = jira_analysis.segment_keys(
+        cycle.boundaries, verification=jira_analysis.uses_verification(data),
+    )
+    current: tuple[str, datetime, datetime | None] | None = None
+    for key in keys:
+        t1, t2, _raw1, _raw2 = jira_analysis.segment_bounds_for(cycle, key)
+        if t1 is not None:
+            current = (key, t1, t2)
+    if current is None:
+        return {
+            "segment": None,
+            "segment_label": None,
+            "waiting_since": None,
+            "waiting_hours": None,
+            "segment_note": (
+                "no cycle boundary: the story has no created event, so no "
+                "segment can be measured"
+            ),
+        }
+    key, start, end = current
+    return {
+        "segment": key,
+        "segment_label": jira_analysis.SEGMENT_LABEL.get(key),
+        "waiting_since": _iso(start),
+        "waiting_hours": _hours(
+            court, story.actor, start, end if end is not None else court.snapshot,
+        ),
+        "segment_note": (
+            None if end is not None else
+            "censored: the segment has no right boundary yet; its hours run to "
+            "the snapshot"
+        ),
+    }
+
+
+def _story_rows(court, data, ctx: FactContext, *,
+                segments: bool = True) -> list[dict]:
+    """Every story row; ``segments`` is False for the ticket projection.
+
+    prd/98 A5: the segment costs a cycle per story, so it is computed for
+    ``entity: story`` only (the ticket projection never carries it) — and the
+    cycle itself is memoised on the Story object.
+    """
     _ensure_story_flags(ctx)
     _ensure_memberships(ctx)
     rows: list[dict] = []
@@ -1336,7 +1467,13 @@ def _rows_story(court, data, ctx: FactContext) -> list[dict]:
         flags = ctx.story_flags.get(story.key) or {}
         membership = ctx.memberships.get(story.key) or {}
         epic = story.epic_key
-        rows.append({
+        prs = [
+            f"{state.pr['repo']}#{state.pr['pr_id']}" for state in story.prs
+        ]
+        open_prs = sum(
+            1 for state in story.prs if state.pr.get("closed_ts") is None
+        )
+        row = {
             "key": story.key,
             "state": story.state,
             "assignee": story.assignee,
@@ -1355,9 +1492,9 @@ def _rows_story(court, data, ctx: FactContext) -> list[dict]:
             "closed": _iso(story.closed),
             "done_at": _iso(jira_analysis.story_done_at(story)),
             "age_hours": flags.get("_age_hours"),
-            "prs": [
-                f"{state.pr['repo']}#{state.pr['pr_id']}" for state in story.prs
-            ],
+            "prs": prs,
+            # internal: the ticket row's own count (never projected on story)
+            "_open_prs": open_prs,
             "has_pr": bool(flags.get("has_pr")),
             "has_target": bool(flags.get("has_target")),
             "has_links": bool(flags.get("has_links")),
@@ -1365,7 +1502,34 @@ def _rows_story(court, data, ctx: FactContext) -> list[dict]:
             "boundary_missing": bool(flags.get("boundary_missing")),
             "unobserved": bool(flags.get("unobserved")),
             "abandoned": bool(flags.get("abandoned")),
-        })
+        }
+        if segments:
+            row.update(_story_segment(court, data, story))
+        rows.append(row)
+    return rows
+
+
+def _rows_story(court, data, ctx: FactContext) -> list[dict]:
+    return _story_rows(court, data, ctx)
+
+
+def _rows_ticket(court, data, ctx: FactContext) -> list[dict]:
+    """prd/98 A2: the same STORY object, through the ticket projection.
+
+    A ``TICKET`` object in this store is a link placeholder (no state, no
+    created instant), so it is not a row: the ticket is the STORY object, which
+    is exactly the source ``entity: story`` reads.
+    """
+    fields = (
+        "key", "state", "issue_type", "points", "epic", "epic_state", "sprint",
+        "created", "age_hours", "prs", "merged_open", "has_pr", "has_target",
+        "has_links",
+    )
+    rows: list[dict] = []
+    for story_row in _story_rows(court, data, ctx, segments=False):
+        row = {field: story_row.get(field) for field in fields}
+        row["open_prs"] = story_row.get("_open_prs", 0)
+        rows.append(row)
     return rows
 
 
@@ -1513,6 +1677,8 @@ def entity_rows(entity: str, court, data, *, window, ctx: FactContext | None = N
         return _rows_pr(court, data, ctx)
     if entity == "story":
         return _rows_story(court, data, ctx)
+    if entity == "ticket":
+        return _rows_ticket(court, data, ctx)
     if entity == "thread":
         return _rows_thread(court, data, threads)
     if entity == "worklog":
@@ -1652,6 +1818,7 @@ def _pr_live_at(pr: dict, at: datetime) -> bool:
 
 
 def point_holder(court, data, at: datetime, *, filters: dict,
+                 ctx: FactContext | None = None,
                  ) -> tuple[list[dict], int, str | None]:
     """The interval row containing ``at`` for every filtered PR (§7.4).
 
@@ -1667,6 +1834,12 @@ def point_holder(court, data, at: datetime, *, filters: dict,
 
     Returns ``(rows, skipped, reason)``.
     """
+    ctx = ctx or context(court, data)
+    # prd/98 A1: the page's own reasons/reviewer counts for the same PRs. The
+    # delivery page is the *current* queue, so a point before the snapshot has
+    # no stale reasons to quote (``null``, never a fabricated []).
+    current = at >= court.snapshot
+    delivery = _delivery_rows(court, data, ctx) if current else {}
     by_pr: dict[str, list] = {}
     for interval in court.intervals:
         by_pr.setdefault(interval.object_id, []).append(interval)
@@ -1707,12 +1880,31 @@ def point_holder(court, data, at: datetime, *, filters: dict,
             interval = max(preceding, key=lambda row: (row.end, row.start))
             stale = True
             gap_since = interval.end
+        tickets = [str(key) for key in (interval.tickets or ())]
+        canonical = ballcourt.primary_ticket(
+            tickets, kind_by_key=ctx.ticket_kinds,
+            state_by_key=ctx.ticket_states,
+        )
+        page = delivery.get(pr["object_id"])
+        if page is not None:
+            pending = list(page.get("waiting_on") or ())
+            approved = sorted(page.get("approved") or ())
+            pending_count = int(page.get("reviewers_pending") or 0)
+            approved_count = int(page.get("reviewers_approved") or 0)
+            total = page.get("reviewers_total")
+        else:
+            pending = _human_pending(interval)
+            approved = sorted(interval.approved)
+            pending_count = len(pending)
+            approved_count = len(approved)
+            total = len(interval.roster)
         row = {
             "pr": f"{pr['repo']}#{pr['pr_id']}",
-            "tickets": [str(key) for key in (interval.tickets or ())],
+            "tickets": tickets,
+            "author": pr.get("actor"),
             "holders": list(interval.person_holders),
-            "pending": list(interval.pending_all),
-            "approved": list(interval.approved),
+            "pending": pending,
+            "approved": approved,
             "phase": _point_phase(interval, last_measured),
             "ball": interval.ball,
             "waiting_since": _iso(interval.start),
@@ -1721,7 +1913,16 @@ def point_holder(court, data, at: datetime, *, filters: dict,
                 at if at <= interval.end else interval.end,
             ),
             "stale_interval": stale,
+            "has_reviewer": pending_count > 0,
+            "reviewers_total": total,
+            "reviewers_pending": pending_count,
+            "reviewers_approved": approved_count,
+            "stale_reasons": (
+                list(page.get("stale_reasons") or ()) if page is not None
+                else ([] if current else None)
+            ),
         }
+        row.update(_ticket_state_fields(ctx, tickets, canonical))
         if stale:
             row["gap_since"] = _iso(gap_since)
         if _holder_filters_match(interval, row, filters):

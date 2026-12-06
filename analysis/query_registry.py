@@ -38,7 +38,7 @@ from __future__ import annotations
 
 #: A grammar/definition change bumps this. The result cache keys on it, so a
 #: stale answer can never be served across a definition change (§9.6).
-CATALOG_VERSION = "2026-12-05.5"
+CATALOG_VERSION = "2026-12-06.1"
 
 #: The wire/document grammar version the server accepts. It is sent as ``v``
 #: in a query body and echoed as ``document_version`` in every response.
@@ -272,9 +272,10 @@ def multiplicity(dim: str, sample_kind: str) -> str:
 # row entities (S5, §7.5): allowlisted fields and their types
 # --------------------------------------------------------------------------- #
 #: ``(name, type, unit)``. The types are the store's, not JSON Schema enums:
-#: ``string`` · ``integer`` · ``number`` · ``boolean`` · ``timestamp`` and the
-#: two array forms. A field is here only when a page renders the same fact; no
-#: comment text, no event ``attributes`` blob and no title is ever listed.
+#: ``string`` · ``integer`` · ``number`` · ``boolean`` · ``timestamp``,
+#: ``string_map`` (a ``{key: state}`` lookup, never free text) and the two array
+#: forms. A field is here only when a page renders the same fact; no comment
+#: text, no event ``attributes`` blob and no title is ever listed.
 ENTITY_FIELDS: dict[str, tuple[tuple, ...]] = {
     "pr": (
         ("pr", "string", None),
@@ -297,13 +298,20 @@ ENTITY_FIELDS: dict[str, tuple[tuple, ...]] = {
         ("holder_label", "string", None),
         ("holder_role", "string", None),
         ("stale", "boolean", None),
+        ("stale_reasons", "string[]", None),
         ("unobserved", "boolean", None),
         ("blocked", "boolean", None),
         ("ci", "boolean", None),
         ("rebasing", "boolean", None),
+        # prd/98 A1/A3: the ticket context a reader would otherwise join by hand
+        ("ticket_states", "string_map", None),
+        ("ticket_states_more", "integer", None),
+        ("primary_ticket_state", "string", None),
+        ("has_reviewer", "boolean", None),
         ("reviewers_total", "integer", None),
         ("reviewers_pending", "integer", None),
         ("reviewers_approved", "integer", None),
+        ("approved", "string[]", None),
         ("dependents", "integer", None),
         ("impact_hours", "number", "h"),
         ("last_event", "timestamp", None),
@@ -329,6 +337,11 @@ ENTITY_FIELDS: dict[str, tuple[tuple, ...]] = {
         ("closed", "timestamp", None),
         ("done_at", "timestamp", None),
         ("age_hours", "number", "h"),
+        ("segment", "string", None),
+        ("segment_label", "string", None),
+        ("waiting_hours", "number", "h"),
+        ("waiting_since", "timestamp", None),
+        ("segment_note", "string", None),
         ("prs", "string[]", None),
         ("has_pr", "boolean", None),
         ("has_target", "boolean", None),
@@ -337,6 +350,26 @@ ENTITY_FIELDS: dict[str, tuple[tuple, ...]] = {
         ("boundary_missing", "boolean", None),
         ("unobserved", "boolean", None),
         ("abandoned", "boolean", None),
+    ),
+    # prd/98 A2: the same STORY object as ``story``, seen through the word the
+    # morning question uses ("ticket"). A ticket default projection: no owner,
+    # no timeline, and the PR counts that make duplicate work filterable.
+    "ticket": (
+        ("key", "string", None),
+        ("state", "string", None),
+        ("issue_type", "string", None),
+        ("points", "integer", None),
+        ("epic", "string", None),
+        ("epic_state", "string", None),
+        ("sprint", "integer", None),
+        ("created", "timestamp", None),
+        ("age_hours", "number", "h"),
+        ("prs", "string[]", None),
+        ("open_prs", "integer", None),
+        ("merged_open", "boolean", None),
+        ("has_pr", "boolean", None),
+        ("has_target", "boolean", None),
+        ("has_links", "boolean", None),
     ),
     "thread": (
         ("id", "string", None),
@@ -444,6 +477,31 @@ ENTITY_META: dict[str, dict] = {
             "waiting_hours": (
                 "business hours since the ball was last handed over"
             ),
+            "stale_reasons": (
+                "the delivery page's own reasons (open too long, ticket Done "
+                "while the PR is open); [] when not stale"
+            ),
+            "ticket_states": (
+                "state per ticket key the PR names, joined from the loaded "
+                "Jira layer (STORY objects, and EPIC keys the store knows); a "
+                "key the store does not know maps to null"
+            ),
+            "ticket_states_more": (
+                "how many ticket keys the bounded map left out (0 when whole)"
+            ),
+            "primary_ticket_state": (
+                "the state of the canonical ticket (``ticket``), so a reader "
+                "does not have to look it up in the map"
+            ),
+            "has_reviewer": (
+                "at least one reviewer is still pending (the delivery row's "
+                "reviewers_pending > 0). false means nobody is pending: no "
+                "reviewer was asked at all (reviewers_approved is 0 too) or "
+                "everyone has answered"
+            ),
+            "reviewers_pending": "reviewers still owing a verdict",
+            "reviewers_approved": "reviewers whose approval stands",
+            "approved": "the approving reviewers, by pseudonym",
         },
     },
     "story": {"key": "key", "anchor": "created", "order": ["age_hours"],
@@ -451,7 +509,48 @@ ENTITY_META: dict[str, dict] = {
               "timeline_note": (
                   "state is the event's target status (attributes.to_status); "
                   "the raw attributes blob and comment text are never returned"
-              )},
+              ),
+              "field_notes": {
+                  "segment": (
+                      "the workflow segment the story is in now: the last "
+                      "segment with a measured left boundary (jira._cycle's "
+                      "ordered bounds)"
+                  ),
+                  "segment_label": "the segment's human label",
+                  "waiting_hours": (
+                      "business hours from the segment's start to its right "
+                      "boundary, or to the snapshot while it is still open"
+                  ),
+                  "waiting_since": "the segment's start instant",
+                  "segment_note": (
+                      "why the segment is not a plain finished span: censored "
+                      "(no right boundary yet, hours run to the snapshot) or "
+                      "unmeasurable (no created boundary); null when both "
+                      "bounds are measured"
+                  ),
+              }},
+    "ticket": {
+        "key": "key", "anchor": "created", "order": ["age_hours"],
+        "timeline": False,
+        "alias_of": "story",
+        "note": (
+            "the same STORY/TICKET object as entity story, with a ticket "
+            "default projection; 'ticket' is the morning vocabulary and "
+            "'story' the planning one, so both names answer from one source"
+        ),
+        "field_notes": {
+            "open_prs": (
+                "how many of the ticket's ``prs`` are still open; "
+                "where {open_prs: {range: {gte: 2}}} finds duplicate work"
+            ),
+            "prs": "every PR key that names this ticket (open and closed)",
+            "merged_open": (
+                "the ticket is Done in Jira while one of its PRs is still "
+                "open (the delivery page's 'Done in Jira, PR open')"
+            ),
+            "sprint": "the committed (first) sprint",
+        },
+    },
     "thread": {"key": "id", "anchor": "created", "order": ["created"],
                "timeline": False},
     "worklog": {"key": "ts", "anchor": "ts", "order": ["ts"], "timeline": False},
@@ -477,6 +576,7 @@ POINT_FIELDS: dict[str, tuple[tuple, ...]] = {
     "holder": (
         ("pr", "string", None),
         ("tickets", "string[]", None),
+        ("author", "string", None),
         ("holders", "string[]", None),
         ("pending", "string[]", None),
         ("approved", "string[]", None),
@@ -486,6 +586,16 @@ POINT_FIELDS: dict[str, tuple[tuple, ...]] = {
         ("age_hours", "number", "h"),
         ("stale_interval", "boolean", None),
         ("gap_since", "timestamp", None),
+        # prd/98 A1/A3: the same ticket context the PR rows carry, so a holder
+        # point and a rows query cannot disagree about the same PR.
+        ("ticket_states", "string_map", None),
+        ("ticket_states_more", "integer", None),
+        ("primary_ticket_state", "string", None),
+        ("stale_reasons", "string[]", None),
+        ("has_reviewer", "boolean", None),
+        ("reviewers_total", "integer", None),
+        ("reviewers_pending", "integer", None),
+        ("reviewers_approved", "integer", None),
     ),
     "wip": (
         ("person", "string", None),
@@ -551,6 +661,10 @@ def entity_projection(name: str) -> dict:
         ],
         "field_count": len(fields),
     }
+    if meta.get("alias_of"):
+        projection["alias_of"] = meta["alias_of"]
+    if meta.get("note"):
+        projection["note"] = meta["note"]
     if meta["timeline"]:
         projection["timeline_fields"] = list(TIMELINE_FIELDS)
         if meta.get("timeline_note"):
@@ -1053,7 +1167,7 @@ def validate_registry() -> None:
         for field, type_, _unit in fields:
             if type_ not in {
                 "string", "integer", "number", "boolean", "timestamp",
-                "string[]", "integer[]",
+                "string[]", "integer[]", "string_map",
             }:
                 raise ValueError(f"{entity}.{field}: unknown type {type_!r}")
         if ENTITY_META[entity]["key"] not in names:
@@ -1080,7 +1194,7 @@ def validate_registry() -> None:
         for field, type_, _unit in fields:
             if type_ not in {
                 "string", "integer", "number", "boolean", "timestamp",
-                "string[]", "integer[]",
+                "string[]", "integer[]", "string_map",
             }:
                 raise ValueError(f"{entity}.{field}: unknown point field type")
         for dim in POINT_FILTER_DIMS[entity]:
@@ -1259,11 +1373,17 @@ def _examples(name: str) -> list[dict]:
 
 
 def limits() -> dict:
-    """The hard caps the server enforces (§9.7)."""
+    """The hard caps the server enforces (§9.7).
+
+    ``limit`` is the page size ceiling for every shape and ``offset`` is the
+    pager's default (rows/point page with ``limit`` + ``offset``, the same
+    convention ``describe.values`` uses). ``wire_bytes`` is the answer cap.
+    """
     return {
         "metrics": 3,
         "group_by": 2,
         "limit": 25,
+        "offset": 0,
         "series_points": 60,
         "window_days": 3650,
         "wire_bytes": 3584,
@@ -1402,7 +1522,11 @@ def catalog(section: str = "index", name: str | None = None) -> dict:
         "section": "index",
         "metrics": [metric_index_projection(r) for r in METRICS.values()],
         "dimensions": sorted(DIMENSIONS),
-        "entities": list(ENTITY_FIELDS),
+        # prd/98 A6: the point entities and ``ticket`` are entities too, so the
+        # index names every one a query may ask for (names only, ≤ 4 KB).
+        "entities": list(ENTITY_FIELDS) + [
+            point for point in POINT_ENTITIES if point not in ENTITY_FIELDS
+        ],
         "values": list(VALUE_SETS),
         "shapes": list(SHAPES),
         "limits": limits(),

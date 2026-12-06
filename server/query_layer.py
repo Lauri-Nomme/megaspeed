@@ -38,6 +38,10 @@ MAX_METRICS = 3
 MAX_GROUPS = 2
 MAX_LIMIT = 25
 ROW_DEFAULT_LIMIT = 20
+#: prd/98 A4: rows and point page with ``limit`` + ``offset`` (the
+#: ``describe.values`` convention). ``limit`` stays the page-size cap; the
+#: offset has a large ceiling so a nonsense value is refused, not wrapped.
+MAX_OFFSET = 1_000_000_000
 MAX_POINTS = 60
 MAX_WINDOW_DAYS = 3650
 WIRE_BYTES = 3584
@@ -48,7 +52,7 @@ ENVELOPE_RESERVE = 320
 TOP_LEVEL = {
     "shape", "metrics", "entity", "window", "at", "bucket", "group_by",
     "clip", "filters", "where", "compare", "reference", "order_by", "limit",
-    "fields", "min_n", "v", "gap",
+    "fields", "min_n", "v", "gap", "offset",
 }
 METRIC_KEYS = {"name", "aggs", "cohort", "window_kind"}
 WINDOW_KEYS = {"days", "start", "end"}
@@ -196,6 +200,8 @@ class Document:
     fields: list[str] = field(default_factory=list)
     where: dict = field(default_factory=dict)
     timeline: bool = False
+    #: rows/point: how many filtered, ordered rows to skip (default 0)
+    offset: int = 0
     #: point only: the resolved instant, the literal the request sent, and
     #: whether the document omitted ``at`` (``at: "snapshot"`` is the default)
     at: datetime | None = None
@@ -212,6 +218,21 @@ class Document:
 
 def _is_int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _validate_offset(raw) -> int:
+    """prd/98 A4: the pager offset — an integer in 0..MAX_OFFSET, default 0."""
+    if raw is None:
+        return 0
+    if not _is_int(raw) or not 0 <= raw <= MAX_OFFSET:
+        raise QueryError(
+            "invalid_document",
+            f"offset must be an integer in 0..{MAX_OFFSET}",
+            path="offset", valid=["0"],
+            hint="page with limit + offset; the block echoes next_offset when "
+                 "more rows remain",
+        )
+    return raw
 
 
 def _reject_unknown(obj: dict, allowed: set[str], path: str) -> None:
@@ -263,6 +284,13 @@ def validate_document(document: dict, *, snapshot: datetime) -> Document:
         raise QueryError(
             "invalid_document", "compare is only valid for shape compare",
             path="compare", valid=list(registry.SHAPES),
+        )
+    if "offset" in document and shape != "rows":
+        raise QueryError(
+            "invalid_document",
+            f"offset is not valid for shape {shape}",
+            path="offset", valid=["rows", "point"],
+            hint="only rows and point page; an aggregate is one block",
         )
 
     clip = document.get("clip", False)
@@ -552,6 +580,7 @@ def _validate_rows_document(document: dict, snapshot: datetime, *,
         fields=fields,
         where=clean_where,
         timeline=timeline,
+        offset=_validate_offset(document.get("offset")),
     )
 
 
@@ -711,6 +740,7 @@ def _validate_point_document(document: dict, snapshot: datetime) -> Document:
         fields=fields,
         at=at,
         requested_at=requested_at,
+        offset=_validate_offset(document.get("offset")),
     )
 
 
@@ -768,7 +798,8 @@ def _validate_compare_document(document: dict, snapshot: datetime) -> Document:
     names the paired cohort explicitly; ``annotation`` forbids a window and
     splits on the annotation's date. The older side is always ``left``.
     """
-    for forbidden in ("at", "entity", "bucket", "where", "fields", "gap"):
+    for forbidden in ("at", "entity", "bucket", "where", "fields", "gap",
+                      "offset"):
         if forbidden in document:
             raise QueryError(
                 "invalid_document",
@@ -1780,6 +1811,7 @@ def _execute_point(doc: Document, court, data) -> tuple[list, list, list]:
     if doc.entity == "holder":
         rows, skipped, reason = query_facts.point_holder(
             court, data, doc.at, filters=doc.filters,
+            ctx=query_facts.context(court, data),
         )
     else:
         rows, reason = query_facts.point_wip(
@@ -1787,7 +1819,8 @@ def _execute_point(doc: Document, court, data) -> tuple[list, list, list]:
         )
         skipped = 0
     rows_total = len(rows)
-    kept = rows[:doc.limit]
+    offset = min(doc.offset, rows_total)
+    kept = rows[offset:offset + doc.limit]
     projected = [
         {name: row.get(name) for name in doc.fields} for row in kept
     ]
@@ -1801,9 +1834,13 @@ def _execute_point(doc: Document, court, data) -> tuple[list, list, list]:
         "columns": list(doc.fields),
         "rows_total": rows_total,
         "rows_returned": len(projected),
-        "truncated": rows_total > len(projected),
+        "offset": offset,
+        "truncated": rows_total > offset + len(projected),
         "rows": projected,
     }
+    if block["truncated"]:
+        block["next_offset"] = offset + len(projected)
+        block["has_more"] = True
     if skipped:
         block["skipped"] = skipped
     if reason:
@@ -2582,7 +2619,8 @@ def _execute_rows(doc: Document, court, data, threads,
     rows_total = len(rows)
     _order_rows(rows, doc.order_by, registry.ENTITY_META[doc.entity]["key"],
                 timeline=doc.timeline, types=types)
-    kept = rows[:doc.limit]
+    offset = min(doc.offset, rows_total)
+    kept = rows[offset:offset + doc.limit]
     projected = [
         {name: row.get(name) for name in doc.fields} for row in kept
     ]
@@ -2594,9 +2632,13 @@ def _execute_rows(doc: Document, court, data, threads,
         "columns": list(doc.fields),
         "rows_total": rows_total,
         "rows_returned": len(projected),
-        "truncated": rows_total > len(projected),
+        "offset": offset,
+        "truncated": rows_total > offset + len(projected),
         "rows": projected,
     }
+    if block["truncated"]:
+        block["next_offset"] = offset + len(projected)
+        block["has_more"] = True
     if doc.timeline:
         block["timeline"] = True
         block["order"] = "ts ascending"
@@ -3211,6 +3253,17 @@ def trim_to_budget(envelope: dict, max_bytes: int = WIRE_BYTES) -> dict:
         envelope["truncated"] = True
         if not block["rows"]:
             block["rows"] = []
+        # prd/98 A4: a page trimmed by the budget must not echo an offset that
+        # names rows it no longer returned. Only rows/point blocks carry an
+        # ``offset``; an aggregate block's rows are groups, not pages.
+        if "offset" in block:
+            next_offset = block["offset"] + len(block["rows"])
+            if block.get("truncated") and next_offset < block.get("rows_total", 0):
+                block["next_offset"] = next_offset
+                block["has_more"] = True
+            else:
+                block.pop("next_offset", None)
+                block.pop("has_more", None)
     if json_bytes(envelope) > max_bytes:
         raise QueryError(
             "budget", "the envelope cannot fit the wire budget",

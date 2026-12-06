@@ -255,6 +255,24 @@ class Fixture:
         self.relations.append((event_key, "STORY", f"STORY:{key}"))
         return self
 
+    def bare_story(self, key: str, state: str = "open") -> "Fixture":
+        """A STORY object with no created instant and no events (A5's null)."""
+        self.objects.append({
+            "object_type": "STORY",
+            "object_id": f"STORY:{key}",
+            "repo": None,
+            "pr_id": None,
+            "ticket_keys": [key],
+            "actor": None,
+            "state": state,
+            "created_at": None,
+            "closed_at": None,
+            "head_commit": None,
+            "message_class": None,
+            "attributes": {"points": None},
+        })
+        return self
+
     def epic(self, key: str, state: str = "open") -> "Fixture":
         self.objects.append({
             "object_type": "EPIC",
@@ -569,6 +587,88 @@ def pr_table_fixture() -> Fixture:
     for number in (100, 101, 102, 104, 105):
         fx.event(number, "pr_merged" if number in (100, 102, 104)
                  else "pr_declined", "AaAa", 1)
+    return fx
+
+
+def duplicate_fixture() -> Fixture:
+    """prd/98 A2/A3: a duplicate ticket, a Done-ticket PR and a zero-reviewer PR.
+
+    * DEMO-1 — **two open PRs** (#21 approved by RrRr, #91 pending on RrRr):
+      the duplicate the morning question is about;
+    * DEMO-2 — its ticket is Done while PR #30 is still open (``merged_open``);
+    * DEMO-3 — its only PR merged (``open_prs`` 0);
+    * DEMO-4 — an open ticket with no PR at all.
+    """
+    fx = Fixture()
+    fx.epic("DEMO-100")
+    fx.pr(21, "AaAa", T0, tickets=("DEMO-1",))
+    fx.review_comment(21, "RrRr", 2)
+    fx.event(21, "pr_approved", "RrRr", 3)
+    fx.pr(91, "BbBb", T0 + timedelta(days=1), tickets=("DEMO-1",))
+    fx.event(91, "reviewer_changed", "BbBb", 1, people=("RrRr",),
+             change="added")
+    fx.story("DEMO-1", T0, epic="DEMO-100")
+    fx.pr(30, "CcCc", T0 + timedelta(days=2), tickets=("DEMO-2",))
+    fx.story("DEMO-2", T0 + timedelta(days=1), done=T0 + timedelta(days=2),
+             epic="DEMO-100")
+    fx.pr(40, "DdDd", T0 + timedelta(days=3), state="merged",
+          closed=T0 + timedelta(days=4), tickets=("DEMO-3",))
+    fx.story("DEMO-3", T0 + timedelta(days=3), done=T0 + timedelta(days=4),
+             epic="DEMO-100")
+    fx.story("DEMO-4", T0 + timedelta(days=5), epic="DEMO-100")
+    # DEMO-50: a stacked PR naming ten tickets — the bounded map's counter-case
+    fx.pr(50, "EeEe", T0, tickets=tuple(f"DEMO-{200 + i}" for i in range(10)))
+    for index in range(10):
+        fx.story(f"DEMO-{200 + index}", T0 + timedelta(days=6),
+                 epic="DEMO-100")
+    return fx
+
+
+def segment_fixture() -> Fixture:
+    """prd/98 A5: story rows can say which segment a story is in.
+
+    * DEMO-500 — a completed story with every boundary in order (created,
+      ready, sprint, in progress, PR open, reviewer added, first review,
+      approval, merge, done): its current segment is ``merge_done``;
+    * DEMO-501 — open, created and in progress, no PR: the current segment is
+      censored (no right boundary), with hours to the snapshot and a note;
+    * DEMO-502 — a STORY object with no created instant and no events: the
+      segment fields are null and the note says why, never a guessed segment.
+    """
+    fx = Fixture()
+    fx.epic("DEMO-100")
+    created = T0
+    opened = created + timedelta(hours=4)
+    fx.pr(500, "AaAa", opened, state="merged",
+          closed=created + timedelta(hours=8), tickets=("DEMO-500",))
+    fx.event(500, "reviewer_changed", "AaAa", 1, people=("RrRr",),
+             change="added")
+    fx.review_comment(500, "RrRr", 2)
+    fx.event(500, "pr_approved", "RrRr", 3)
+    fx.story("DEMO-500", created, done=created + timedelta(hours=9),
+             epic="DEMO-100",
+             events=[
+                 (created + timedelta(hours=1), "status_changed", "ready",
+                  "AaAa"),
+                 (created + timedelta(hours=3), "status_changed", "in_progress",
+                  "AaAa"),
+             ])
+    fx.sprint_event("DEMO-500", 1, created + timedelta(hours=2))
+    fx.story("DEMO-501", T0, epic="DEMO-100",
+             events=[(T0 + timedelta(hours=1), "status_changed", "in_progress",
+                      "AaAa")])
+    fx.bare_story("DEMO-502")
+    return fx
+
+
+def wip_fixture() -> Fixture:
+    """prd/98 A4: 30 people each holding one PR at the snapshot (point paging)."""
+    fx = Fixture()
+    for index in range(30):
+        number = 600 + index
+        fx.pr(number, "AaAa", T0, tickets=(f"DEMO-{number}",))
+        fx.event(number, "reviewer_changed", "AaAa", 1,
+                 people=(f"Pp{index:02d}",), change="added")
     return fx
 
 

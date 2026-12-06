@@ -106,7 +106,8 @@ class RegistryTests(unittest.TestCase):
     def test_every_entity_declares_typed_allowlisted_fields(self):
         self.assertEqual(
             set(query_registry.ENTITY_FIELDS),
-            {"pr", "story", "thread", "worklog", "sprint", "epic", "handover"},
+            {"pr", "story", "ticket", "thread", "worklog", "sprint", "epic",
+             "handover"},
         )
         for entity, fields in query_registry.ENTITY_FIELDS.items():
             names = [field for field, _type, _unit in fields]
@@ -120,7 +121,7 @@ class RegistryTests(unittest.TestCase):
             for field in projection["fields"]:
                 self.assertIn(field["type"], {
                     "string", "integer", "number", "boolean", "timestamp",
-                    "string[]", "integer[]",
+                    "string[]", "integer[]", "string_map",
                 })
                 # no free text, no event attributes blob, no title
                 self.assertNotIn(field["name"], {
@@ -146,7 +147,16 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(index["section"], "index")
         self.assertEqual(len(index["metrics"]), 10)
         self.assertIn("pr", index["entities"])
-        self.assertLessEqual(len(json.dumps(index).encode()), 4096)
+        # prd/98 A6: the point entities and ``ticket`` are listed too
+        for entity in ("holder", "wip", "ticket"):
+            self.assertIn(entity, index["entities"])
+        self.assertEqual(index["limits"]["limit"], 25)
+        self.assertEqual(index["limits"]["offset"], 0)
+        # the wire is compact JSON (the server's own ``json_bytes``), so the
+        # 4 KB cap is measured the same way the response is written
+        self.assertLessEqual(
+            len(json.dumps(index, separators=(",", ":")).encode()), 4096,
+        )
 
         metric = query_registry.catalog("metric", "review_wait")["metric"]
         self.assertEqual(metric["name"], "review_wait")
