@@ -1,6 +1,6 @@
 # 98 — `what_next`, and the query enrichments it needs
 
-Status: **implemented and QA-corrected: Part A v0.48.0, Part B v0.49.0, QA pass v0.49.1.**
+Status: **implemented and QA-verified: Part A v0.48.0, Part B v0.49.0, v0.49.1 — ship with two edge caveats (string `blockers` coercion, fixture-only double count).**
 
 Two deliverables, one PRD because the second depends on the first:
 

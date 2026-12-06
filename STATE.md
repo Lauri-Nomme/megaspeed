@@ -101,6 +101,12 @@ are ignored, an unavailable report is not written.
   `DEMO-57507` and `DEMO-9714`.
 - Measured: blockers=1/3/10 → 3,817/4,592/5,107 B (idle up to 5,622), all under
   8 KB; 2,050 pytest / 533 subtests, 957 node, 99 scrape, 85 plugin.
+- **Delta verification: ship with caveats** (7 fixed, 2 partly, no new blockers).
+  Remaining: the real harness coerces `blockers:"3"` to the integer 3 before the
+  plugin can reject it (it cannot see the string); and the repo fixture can put
+  one PR in two kinds (`covered` tracks only the best item), though the live
+  blockers=10 list is disjoint. Both are edge/coercion caveats, not wrong
+  answers; fix with the next change.
 
 ## v0.49.0 — `what_next`: the morning brief
 
