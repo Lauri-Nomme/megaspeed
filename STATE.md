@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2047** (2,021 passed, 26 skipped, 511 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **71** (`deploy/opencode-plugin`) green.
+Tests: **2067** (2,041 passed, 26 skipped, 528 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **81** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,28 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.49.0 — `what_next`: the morning brief
+
+- **One deterministic call answers "what should each person do next?"**
+  `GET /api/digest/what-next` and `tools.megaspeed.what_next`. `blockers` is a
+  parameter, default **3**, range 1–10, echoed as `blockers_requested`; nothing
+  assumes three. `blocker_total` says how many kinds fired (5 on this snapshot).
+- **Ranking is documented and testable:** duplicate ticket (two open PRs on one
+  ticket) > stale Done-ticket PR > blocked review > no reviewer > oldest open >
+  stacked ticket, with age/pending additions and a deterministic tie-break. On the
+  8-PR snapshot: duplicate ticket, Done-ticket PR, blocked review — the same three
+  a human picked.
+- **Per person:** primary next action (review, check-with-author for a Done PR,
+  assign a reviewer, resolve/rebase, merge, or none), up to two alternates, and
+  authored PRs; idle people counted or listed with `include_idle`.
+- **Honest freshness:** `as_of`, `snapshot_age_h`, `fresh` (≤48 h) and a caveat.
+  Live: 332 h old, `fresh:false`; the Slack post must say so. No titles server-side;
+  the plugin annotates only if it fits, never shortening the brief.
+- **Cold start fixed:** the query deadline now starts after the bundle resolves;
+  `what_next` returns 200 on a 2.7 s cold build instead of failing.
+- Measured: blockers=1/3/10 → 3,727 / 3,693 / 3,838 B, warm 0.2–0.4 s. 2,041
+  pytest / 528 subtests (20 what_next tests), 957 node, 99 scrape, 81 plugin.
 
 ## v0.48.0 — query enrichments for the morning question
 
