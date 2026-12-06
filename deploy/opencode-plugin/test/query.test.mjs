@@ -1114,6 +1114,80 @@ test('describe.values forwards offset and caches each page separately (M11 offse
   assert.equal(served.calls, 2, 'an offset outside values never reaches the network');
 });
 
+test('rows and point forward offset; aggregate/series/compare reject it (M2)', async (t) => {
+  const page = (offset) => queryResponse({
+    shape: 'rows',
+    blocks: [{
+      metric: null,
+      shape: 'rows',
+      entity: 'ticket',
+      offset,
+      limit: 2,
+      rows_returned: 2,
+      rows_total: 6,
+      next_offset: offset + 2,
+      truncated: true,
+      columns: ['key', 'state', 'open_prs'],
+      rows: [
+        { key: `DEMO-${100 + offset}`, state: 'open', open_prs: 2 },
+        { key: `DEMO-${101 + offset}`, state: 'done', open_prs: 1 },
+      ],
+    }],
+  });
+  const served = await stub((request) => (
+    request.pathname === '/api/query'
+      ? { body: page(Number(request.body.offset || 0)) }
+      : catalogReply(request)
+  ));
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, tenant: 'demo', titles: null });
+
+  const first = parse(await call(tools, 'query', {
+    shape: 'rows', entity: 'ticket', window: { days: 28 }, limit: 2,
+  }));
+  assert.equal(first.ok, true);
+  assert.equal(served.requests[0].body.offset, undefined, 'the first page sends no offset');
+  assert.equal(first.blocks[0].offset, 0);
+
+  const second = parse(await call(tools, 'query', {
+    shape: 'rows', entity: 'ticket', window: { days: 28 }, limit: 2, offset: 2,
+  }));
+  assert.equal(served.requests[1].body.offset, 2, 'rows offset reaches the wire');
+  assert.equal(second.blocks[0].offset, 2);
+  assert.equal(second.blocks[0].next_offset, 4);
+  assert.equal(second.blocks[0].rows[0].key, 'DEMO-102');
+
+  const point = parse(await call(tools, 'query', {
+    shape: 'point', entity: 'wip', at: 'snapshot', limit: 2, offset: 2,
+  }));
+  assert.equal(point.ok, true);
+  assert.equal(served.requests[2].body.offset, 2, 'point offset reaches the wire');
+  assert.equal(point.blocks[0].offset, 2);
+
+  for (const input of [
+    { shape: 'aggregate', metrics: [{ name: 'review_wait' }], window: { days: 28 }, offset: 2 },
+    { shape: 'series', metrics: [{ name: 'review_wait' }], window: { days: 28 }, bucket: 'week', offset: 2 },
+    { shape: 'compare', metrics: [{ name: 'review_wait' }], compare: { mode: 'previous' }, offset: 2 },
+  ]) {
+    const body = parse(await call(tools, 'query', input));
+    assert.equal(body.ok, false, `${input.shape} refuses offset`);
+    assert.equal(body.code, 'invalid_document');
+    assert.equal(body.path, 'offset');
+    assert.match(body.error, new RegExp(`offset is not valid for shape "${input.shape}"`));
+    assert.match(body.hint, /rows.*point/);
+  }
+
+  for (const offset of [-1, '2', 1.5]) {
+    const body = parse(await call(tools, 'query', {
+      shape: 'rows', entity: 'ticket', offset,
+    }));
+    assert.equal(body.code, 'invalid_document', `offset ${JSON.stringify(offset)} is refused`);
+    assert.equal(body.path, 'offset');
+  }
+
+  assert.equal(served.calls, 3, 'no invalid offset reaches the network');
+});
+
 test('describe index reports the plugin titles state', async (t) => {
   const file = titlesFile(t, { mtimeMs: Date.now() - 2 * 36e5 });
   const served = await stub(catalogReply);

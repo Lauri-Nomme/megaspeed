@@ -186,6 +186,13 @@ const querySchema = {
       maximum: 25,
       description: 'Groups (aggregate) or rows (rows shape); at most 25.',
     },
+    offset: {
+      type: 'integer',
+      minimum: 0,
+      description: 'Rows and point only: skip this many rows/people before the page, so a long list '
+        + 'pages with `limit` + `offset`. The block echoes `offset` and `next_offset`. Rejected on '
+        + 'aggregate, series and compare, which are single blocks.',
+    },
     fields: { type: 'array', items: { type: 'string' }, description: 'Row fields from `describe.what=entity`.' },
     min_n: { type: 'integer', minimum: 1 },
     gap: {
@@ -231,7 +238,7 @@ const describeSchema = {
  * unknown keys and passes them to the plugin's validator. `filters`/`where` are
  * already open maps; their value/operator schemas are opened here too.
  */
-function openForLoader(value) {
+export function openForLoader(value) {
   if (Array.isArray(value)) return value.map((item) => openForLoader(item));
   if (!value || typeof value !== 'object') return value;
   const out = {};
@@ -425,6 +432,19 @@ export function validateDocument(input, schema = querySchema) {
     };
   }
   if (schema === querySchema && input && typeof input === 'object' && !Array.isArray(input)) {
+    // prd/98 §A4: the pager is a rows/point field. The schema cannot express a
+    // shape-conditional key, so the validator owns the rule — the same pattern
+    // as `describe`'s values-only `offset`.
+    if (input.offset !== undefined && input.shape !== 'rows' && input.shape !== 'point') {
+      return {
+        ok: false,
+        code: 'invalid_document',
+        error: `offset is not valid for shape ${JSON.stringify(input.shape)}`,
+        path: 'offset',
+        hint: '`offset` pages `rows` and `point`; aggregate, series and compare are single blocks. '
+          + 'Use `limit` for their size, or `limit` + `offset` to page rows/people.',
+      };
+    }
     for (const [key, note] of Object.entries(REMOVED_KEYS)) {
       if (!Object.prototype.hasOwnProperty.call(input, key)) continue;
       return {
@@ -789,6 +809,8 @@ export function titleState(source, tenant) {
  */
 export function annotateObject(object, source) {
   const added = [];
+  const keys = [];
+  const omittedKeys = [];
   let count = 0;
   let omitted = 0;
   let truncated = false;
@@ -798,12 +820,14 @@ export function annotateObject(object, source) {
   };
 
   for (const [field, out] of TITLE_KEY_FIELDS) {
-    const found = lookupTitle(source, object[field]);
+    const key = normalizeTitleKey(object[field]);
+    const found = key ? lookupTitle(source, key) : null;
     if (!found) continue;
     const capped = capTitle(found.summary);
     truncated = truncated || capped.truncated;
     put(out, capped.value);
     count += 1;
+    keys.push(key);
     if (found.issuetype && !object.issuetype) put('issuetype', String(found.issuetype));
   }
 
@@ -819,6 +843,7 @@ export function annotateObject(object, source) {
       if (!found) continue;
       if (taken >= TITLE_MAP_CAP) {
         omitted += 1;
+        omittedKeys.push(key);
         continue;
       }
       const capped = capTitle(found.summary);
@@ -826,6 +851,7 @@ export function annotateObject(object, source) {
       map[key] = capped.value;
       taken += 1;
       count += 1;
+      keys.push(key);
     }
     if (taken) put(`${field}_titles`, map);
   }
@@ -833,7 +859,11 @@ export function annotateObject(object, source) {
   if (!count && !omitted) return null;
   if (count) put('title_source', TITLE_SOURCE);
   if (truncated) put('title_truncated', true);
-  return { holder: object, fields: added, count, omitted };
+  // `keys`/`omitted_keys` let a caller count **unique** titles rather than
+  // placements (the what_next brief does; QA m4).
+  return {
+    holder: object, fields: added, count, omitted, keys, omitted_keys: omittedKeys,
+  };
 }
 
 /** Every row (or series group object) the plugin may annotate. */
@@ -1264,7 +1294,8 @@ export function createProtocolTools({
       'Run one read-only project-flow query over the megaspeed bundle. Shapes: aggregate (grouped '
       + 'aggregate/quantiles), series (bucketed), rows (entity rows), point (point-in-time) and '
       + 'compare (same cohort, two windows). Metrics and fields are registry names; at most three '
-      + 'metrics, two group dimensions and 25 groups/rows. The server applies and echoes every '
+      + 'metrics, two group dimensions and 25 groups/rows; rows and point page with `limit` + '
+      + '`offset` and the block echoes `offset`/`next_offset`. The server applies and echoes every '
       + 'default; this tool adds only the configured tenant and the document version. '
       + 'Examples: {"shape":"aggregate","metrics":[{"name":"review_wait","aggs":["count","mean","p50","p85"]}],'
       + '"window":{"days":28},"group_by":[{"dim":"repo"}]} answers "median wait by repo, 28 d"; '
