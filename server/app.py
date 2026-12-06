@@ -3881,7 +3881,9 @@ def query_catalog(request: Request):
             return _bad_request(
                 f"unknown entity {name!r}",
                 code="invalid_document",
-                valid=list(query_layer.registry.ENTITY_FIELDS),
+                valid=list(query_layer.registry.ENTITY_FIELDS)
+                + [point for point in query_layer.registry.POINT_ENTITIES
+                   if point not in query_layer.registry.ENTITY_FIELDS],
             )
         return _bad_request(
             f"unknown catalog section {section!r}",

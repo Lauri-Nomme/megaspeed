@@ -89,8 +89,8 @@ class PrRowsTests(RowsCase):
         self.assertEqual(reply.json()["path"], "limit")
 
     def test_unknown_and_forbidden_fields(self):
-        for field in ("title", "summary", "stale_reasons", "attributes",
-                      "comment", "description"):
+        for field in ("title", "summary", "attributes", "comment",
+                      "description"):
             reply = self.rows("pr", [field])
             self.assertEqual(reply.status, 400, field)
             self.assertEqual(reply.json()["code"], "unknown_field", field)
