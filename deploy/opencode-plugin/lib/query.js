@@ -80,7 +80,7 @@ const querySchema = {
       },
     },
     entity: {
-      enum: ['pr', 'story', 'thread', 'worklog', 'sprint', 'epic', 'handover', 'holder', 'wip'],
+      enum: ['pr', 'story', 'ticket', 'thread', 'worklog', 'sprint', 'epic', 'handover', 'holder', 'wip'],
       description: 'Rows/point entity; `describe.what=entity` lists the fields.',
     },
     window: {

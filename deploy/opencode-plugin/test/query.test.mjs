@@ -313,6 +313,15 @@ test('every shape forwards exactly the documented fields, adds v, and sends the 
     },
     {
       input: {
+        shape: 'rows',
+        entity: 'ticket',
+        where: { open_prs: { range: { gte: 2 } } },
+        fields: ['key', 'state', 'open_prs', 'prs'],
+        limit: 10,
+      },
+    },
+    {
+      input: {
         shape: 'point',
         entity: 'holder',
         at: 'snapshot',
