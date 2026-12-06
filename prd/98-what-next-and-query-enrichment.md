@@ -224,8 +224,12 @@ Rules:
 - `people` lists humans with current debt (pending review, authored open PR, or
   WIP); idle people are a count unless `include_idle`;
 - no titles; the plugin may attach them like every other tool;
-- ≤ 4 KB: trim alternates first, then idle details, then people; never trim a
-  returned blocker's PR/ticket keys.
+- **≤ 8 KB** for `what_next` (an explicit exception to the 4 KB digest budget):
+  every **active** person is mandatory, so the brief may not be shortened by
+  dropping one. Trim order: idle list → alternates → authored details → `why`
+  prose; never trim a requested blocker, an active person, their `next`, the
+  `blocker_total`, or `as_of`/`fresh`. If it still cannot fit, return a readable
+  `budget` failure rather than lose a person.
 
 ## B4. Blocker kinds and score
 
@@ -306,6 +310,47 @@ there for questions the digest has not imagined.
   alternates, and report `truncated`;
 - multiple repos → all included; `repo` is not a v1 parameter (a filter would be
   a future addition, not a hidden default).
+
+## Post-QA amendments (v0.49.1)
+
+`docs/qa-what-next.md` found a blocker and eight majors; these are the design
+decisions taken in response. They override the earlier text where they differ.
+
+1. **Budget.** `what_next` is allowed **8 KB**. The 4 KB rule stays for
+   `query`/the digests; a brief whose contract is "every team member" cannot drop
+   active people to fit a byte budget. Trim order is fixed in §B3; active people
+   and their `next` are never trimmed. `include_idle:true` must actually list the
+   idle people (or a bounded page with a count), not just change a caveat.
+2. **One diagnosis per item.** A PR (and a ticket) appears in at most one blocker
+   kind. `stacked_ticket` is suppressed when `duplicate_ticket` already covers
+   the same PRs; `oldest_open`, `no_reviewer` and `blocked_review` exclude items
+   already covered by a higher kind. No double counting.
+3. **Duplicate-ticket people are the authors**, not the pending reviewers: they
+   are the ones who can decide the canonical PR. Reviewers are reported in
+   `waiting`, with the action "hold until the duplicate is resolved".
+4. **Stale per-person action names the stale ticket.** For a Done-ticket PR, the
+   person's `next.tickets` is the Done ticket (not the primary open one),
+   `ticket_state:"done"`, and the why says "check with the author". Never a
+   Done ticket in `why` with an open ticket in `tickets`.
+5. **`no_reviewer` and `oldest_open` carry an owner and an action.** If a PR has
+   no pending reviewer but the author is known, the action is "assign a reviewer"
+   for the author; `oldest_open` is an author action, not an ownerless entry.
+6. **`blocker_total` is the number of kinds that fired**; add
+   `blocker_instances_total` for the number of blocker instances. `blockers`
+   still returns `min(parameter, blocker_total)`.
+7. **Unknown keys.** `what_next` uses the same loader-open/validator-closed
+   pattern as `query`: unknown keys reach the plugin and are rejected with a
+   `path` before the network, including a string `blockers` where an integer is
+   required.
+8. **`offset` is a tool field too.** The plugin schema exposes `offset` for
+   `rows`/`point` and forwards it; it remains invalid on aggregate/series/
+   compare. The server already supports it.
+9. **Titles.** The 8 KB brief annotates when it fits; `titles.attached` counts
+   **unique titles actually rendered**, not placements, so the number is
+   comparable to the file's row count. Omitted titles are counted once.
+10. **`days` is a stated window, not a ranking weight in v1.** The parameter
+    labels the brief and is the frame for future historical weights; the ranks
+    are the snapshot. Say so in the description rather than implying history.
 
 # Implementation plan
 
