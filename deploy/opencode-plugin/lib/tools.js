@@ -1,7 +1,8 @@
 /* The megaspeed tool catalogue (prd/95, prd/96).
  *
- * Thirteen tools, one envelope: eleven digests (prd/95) and the two closed
- * query-protocol tools (`describe`, `query`, prd/96). The names and arguments
+ * Fourteen tools, one envelope: twelve digests (prd/95, plus prd/98's
+ * `what_next`) and the two closed query-protocol tools (`describe`, `query`,
+ * prd/96). The names and arguments
  * were chosen from the 24-question benchmark in the PRD, not from the endpoint
  * list: a model should ask "what's the constraint", not "which of thirty
  * routes holds cycle time".
@@ -18,6 +19,7 @@ import {
 } from './client.js';
 import { createProtocolTools } from './query.js';
 import { createTitleSource } from './titles.js';
+import { whatNextTool } from './what_next.js';
 
 export const NAMESPACE = {
   name: 'megaspeed',
@@ -414,6 +416,11 @@ export function catalog(options = {}) {
     documentVersion: options.document_version,
   });
   tools.push(...protocol.tools);
+
+  // The fourteenth tool (prd/98 Part B): its own argument validation, path and
+  // budget-aware title pass, since it is a digest of blockers and people rather
+  // than of `rows`.
+  tools.push(whatNextTool({ base, tenant, timeoutMs, fetchImpl, titles }));
 
   return { namespace: NAMESPACE, tools };
 }

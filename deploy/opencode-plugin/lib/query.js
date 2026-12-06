@@ -747,8 +747,13 @@ function capTitle(summary, cap = TITLE_CAP) {
     : { value, truncated: false };
 }
 
-/** The titles state, with the filename's tenant checked (prd/96 §8.4). */
-function titleState(source, tenant) {
+/**
+ * The titles state, with the filename's tenant checked (prd/96 §8.4).
+ *
+ * Exported for the `what_next` digest, which needs the same tenant boundary
+ * and the same per-object annotation rules without re-deriving them.
+ */
+export function titleState(source, tenant) {
   if (!source || typeof source.stats !== 'function') {
     return { available: false, reason: 'titles_csv not configured' };
   }
@@ -782,7 +787,7 @@ function titleState(source, tenant) {
  * needs — which fields were added, how many titles survive, how many keys were
  * dropped by the five-key cap — or `null` when the object carries no title.
  */
-function annotateObject(object, source) {
+export function annotateObject(object, source) {
   const added = [];
   let count = 0;
   let omitted = 0;
