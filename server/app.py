@@ -1665,7 +1665,9 @@ def digest_what_next(request: Request):
     ``blockers`` is a normal argument (default 3, range 1–10) and is echoed as
     ``blockers_requested``; the builder never assumes a count. ``days`` sets the
     brief's stated window (currently the age weight's frame; the ranks
-    themselves are the snapshot). Read-only, same tenant/origin rules as every
+    themselves are the snapshot). The payload has the brief's own 8 KB budget
+    (prd/98 §B3), and a brief that cannot fit raises ``budget_exceeded`` rather
+    than dropping an active person. Read-only, same tenant/origin rules as every
     digest.
     """
     unknown = _unknown_params(request, _params(DIGEST_WHAT_NEXT))
@@ -1699,6 +1701,12 @@ def digest_what_next(request: Request):
                 ),
                 include_idle=include_idle,
             )
+    except what_next_view.BudgetExceeded as exc:
+        # prd/98 §B3: a readable budget failure beats dropping an active person.
+        return JSONResponse(
+            status_code=500,
+            content={"ok": False, "code": "budget_exceeded", "error": str(exc)},
+        )
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(DIGEST_WHAT_NEXT)))
     except Exception as exc:  # noqa: BLE001
