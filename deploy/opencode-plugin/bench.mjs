@@ -23,6 +23,7 @@
 
 import { catalog } from './lib/tools.js';
 import { DIGEST_CAP, RAW_CAP, byteLength } from './lib/client.js';
+import { WHAT_NEXT_CAP } from './lib/what_next.js';
 
 const TICKET_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
 
@@ -233,7 +234,7 @@ async function main() {
     }
     const result = await execute(byName, name, args);
     const verdict = evaluate(name, result.body);
-    const cap = name === 'raw' ? RAW_CAP : DIGEST_CAP;
+    const cap = name === 'raw' ? RAW_CAP : name === 'what_next' ? WHAT_NEXT_CAP : DIGEST_CAP;
     rows.push({
       ...base,
       ms: result.ms,

@@ -19,13 +19,13 @@ dashboard renders, so a tool answer and a screen cannot disagree.
 | `sprint` | `id?` | numeric sprint id or omit for active; payload names the sprint number; clock, committed vs adopted, at-risk, forecast refusal, carry |
 | `ticket` | `key` | the one-sentence answer, segments, PRs, efficiency, censoring |
 | `people` | `days?` | per person (pseudonyms, bots out): PRs owed, oldest/median wait, mean concurrent WIP |
-| `what_next` | `days?`, `blockers?`, `include_idle?` | deterministic morning brief: team blockers ranked by a fixed score (`blockers` 1–10, default 3) and each person's next action; key-shaped, titles when they fit |
+| `what_next` | `days?`, `blockers?`, `include_idle?` | deterministic morning brief: team blockers ranked by a fixed score (`blockers` 1–10, default 3) and each person's next action; key-shaped, ≤ 8 KB, titles when they fit; unknown arguments rejected before the network |
 | `reviews` | `days?` | first-human-review median/p90 (the payload’s tail quantile), rounds median over merged PRs + p90, size vs cap, oversize cost |
 | `worklog` | `days?` | logged vs visible PR hours: per-story outliers plus the aggregate, late worklogs |
 | `hygiene` | `days?` | Done-with-open-PR, closed-unmerged, no-PR, missing boundaries, labels |
 | `raw` | `path` | GET one allowlisted `/api/…` read path, max 64 KB, labelled `raw: true` |
 | `describe` | `what?`, `name?` | the query registry: index (default), metric, dimensions, shapes, entity, values, annotations; ≤ 4 KB |
-| `query` | the closed query document | aggregate / series / rows / point / compare, metrics ≤ 3, limit ≤ 25 |
+| `query` | the closed query document | aggregate / series / rows / point / compare, metrics ≤ 3, limit ≤ 25, `offset` pages rows/point |
 
 The `days` digests return the same envelope:
 
@@ -64,7 +64,9 @@ loader strips properties it does not know; that lets a typo reach the plugin's
 **own closed validator** instead of silently answering an unfiltered query
 (QA M11). The validator opens only the two maps whose keys are data
 (`filters`, `where`), not their operators. `describe.values` pages with
-`offset`, and every `describe` answer is served from a
+`offset`, `rows`/`point` page with `limit` + `offset` (the block echoes
+`offset`/`next_offset`; aggregate, series and compare reject it), and every
+`describe` answer is served from a
 `(what, name, offset)` cache. The plugin surfaces the server's
 `{code, error, path, valid, hint}` verbatim. Call `describe` when a name, field
 or value is rejected; two calls answer the corpus.
@@ -131,10 +133,13 @@ Digest rows get `title`/`issuetype`. Query responses follow prd/96 §8:
 
 The `what_next` brief annotates the same key placements (`tickets` arrays on
 blockers and a person’s `next`/`alternates`/`authored`, plus any `key`/`ticket`/
-`epic` field) and reports `titles.attached` and `titles.omitted`. The brief is
-already near 4 KB, so titles are attached greedily only while the whole response
-fits; the rest are counted as omitted. A blocker, a person or a number is never
-dropped to make room for a title.
+`epic` field) and reports `titles.attached` and `titles.omitted`. The brief has
+its own **8 KB** budget (prd/98 §B3: every active person is mandatory), so
+titles are attached greedily only while the whole response fits; the rest are
+omitted. `attached` counts the unique titles rendered and `omitted` counts each
+omitted title once, so both are comparable to the file's row count rather than
+to placements. A blocker, a person or a number is never dropped to make room for
+a title.
 
 ## Test and benchmark
 
