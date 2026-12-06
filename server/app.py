@@ -202,6 +202,7 @@ from server import query as query  # noqa: E402  (filters, paging, aggregation)
 from server import query_layer as query_layer  # noqa: E402  (prd/96 query protocol)
 from server import tenants as tenantreg  # noqa: E402  (tenant = data/<name>.duckdb)
 from server import version as build  # noqa: E402  (prd/32: tag + short SHA)
+from server import what_next as what_next_view  # noqa: E402  (prd/98 the brief)
 from server.harness import BrowserBridge  # noqa: E402
 
 bridge = BrowserBridge()
@@ -351,6 +352,19 @@ def _num_param(request: Request, name: str, default=None, minimum: float | None 
     if maximum is not None and value > maximum:
         raise ValueError(f"{name} must be <= {maximum}")
     return value
+
+
+def _bool_param(request: Request, name: str, default: bool = False) -> bool:
+    """A boolean query parameter: true/false (1/0 accepted), never guessed."""
+    raw = request.query_params.get(name)
+    if raw is None or raw == "":
+        return default
+    value = raw.strip().lower()
+    if value in ("true", "1"):
+        return True
+    if value in ("false", "0"):
+        return False
+    raise ValueError(f"{name} must be true or false")
 
 
 @contextlib.asynccontextmanager
@@ -1635,6 +1649,58 @@ def digest_hygiene(request: Request):
                 threads=bundle.threads(con), delivery=delivery, window=window,
                 days=days,
             )
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    return JSONResponse(digest, headers={"X-Tenant": tenant})
+
+
+#: prd/98 §B2: the brief's own parameters (the tenant selector is added).
+DIGEST_WHAT_NEXT = ("days", "blockers", "include_idle")
+
+
+@app.get("/api/digest/what-next")
+def digest_what_next(request: Request):
+    """prd/98 §B: the morning brief — team blockers and one next per person.
+
+    ``blockers`` is a normal argument (default 3, range 1–10) and is echoed as
+    ``blockers_requested``; the builder never assumes a count. ``days`` sets the
+    brief's stated window (currently the age weight's frame; the ranks
+    themselves are the snapshot). Read-only, same tenant/origin rules as every
+    digest.
+    """
+    unknown = _unknown_params(request, _params(DIGEST_WHAT_NEXT))
+    if unknown is not None:
+        return unknown
+    try:
+        days = _num_param(
+            request, "days", default=None,
+            minimum=what_next_view.DAYS_MIN, maximum=what_next_view.DAYS_MAX,
+        )
+        blockers = _int_param(
+            request, "blockers", default=None,
+            minimum=what_next_view.BLOCKER_MIN,
+            maximum=what_next_view.BLOCKER_MAX,
+        )
+        include_idle = _bool_param(request, "include_idle", default=False)
+    except ValueError as exc:
+        return _bad_request(str(exc), valid=list(_params(DIGEST_WHAT_NEXT)))
+    tenant, path, error = _digest_tenant(request)
+    if error is not None:
+        return error
+    try:
+        with store_conn(path) as con:
+            bundle = _analysis_bundle(con, tenant, path)
+            digest = what_next_view.build(
+                tenant=tenant, court=bundle.court, jira=bundle.jira(con),
+                days=(what_next_view.DAYS_DEFAULT if days is None else days),
+                blockers=(
+                    what_next_view.BLOCKER_DEFAULT
+                    if blockers is None else blockers
+                ),
+                include_idle=include_idle,
+            )
+    except ValueError as exc:
+        return _bad_request(str(exc), valid=list(_params(DIGEST_WHAT_NEXT)))
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
     return JSONResponse(digest, headers={"X-Tenant": tenant})
@@ -3970,10 +4036,14 @@ async def query_run(request: Request):
                 item.get("name") for item in raw_metrics
                 if isinstance(item, dict) and item.get("name")
             ]
-        deadline = started + QUERY_BUDGET_SECONDS
+        # prd/98 Part B: the 2 s budget prices the query, not the one-time cold
+        # build. A 72 MB store needs ~4 s to build the first bundle; charging
+        # that to the deadline made the first morning call fail with
+        # ``deadline_exceeded``. The deadline starts once the bundle is warm.
         try:
             with store_conn(path) as con:
                 bundle = _query_bundle(con, tenant, path)
+                deadline = time.monotonic() + QUERY_BUDGET_SECONDS
                 bundle_key = _query_bundle_key(tenant, path)
                 cache_key = _query_cache_key(
                     tenant, bundle_key, document, tenant_source=source,
