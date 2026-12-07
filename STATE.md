@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2092** (2,066 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **85** (`deploy/opencode-plugin`) green.
+Tests: **2094** (2,068 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **85** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,17 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.49.4 — the bundle corrector
+
+- **`tools/fix_push_class.py`** reads a scrape bundle, re-fetches only its PRs,
+  runs the normal `PushClassifier` against the git cache, and writes a corrected
+  bundle: `pr_pushed`/`PRREV` `push_class` and the PR object's
+  `lines_added`/`lines_removed`. It refuses to overwrite `--out` before any
+  network work. Import the corrected bundle instead of the original; event rows
+  already imported are `INSERT OR IGNORE`, so this is the pre-import path.
+- Two tests pin the refusal (byte-identical existing `--out`) and the help
+  contract. 2,068 pytest / 533 subtests.
 
 ## v0.49.3 — the same resume guarantee for Jira
 
