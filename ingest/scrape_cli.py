@@ -41,7 +41,14 @@ from collections import Counter
 from pathlib import Path
 
 from . import __version__, classify, gitclass
-from .config import REPO_ROOT, Config, filter_scope, load_config, parse_teams
+from .config import (
+    DEFAULT_CONFIG_PATH,
+    REPO_ROOT,
+    Config,
+    filter_scope,
+    load_config,
+    parse_teams,
+)
 from .hans import HansTransport
 from .progress import DEFAULT_INTERVAL as DEFAULT_PROGRESS_INTERVAL
 from .progress import ProgressReporter
@@ -59,7 +66,115 @@ DEFAULT_JIRA_OUT = "export/megaspeed-jira.tgz"
 HANS_ENV = "MEGASPEED_HANS_SCRAPE"
 
 
-def _probe(cfg: Config, as_json: bool, bypass_filter: bool) -> int:
+# --------------------------------------------------------------------------- #
+# provenance (prd/101 §4): every command names its target before it works
+# --------------------------------------------------------------------------- #
+def _config_path(config_arg: str | os.PathLike[str] | None) -> tuple[Path, str]:
+    """Resolve the config file the way :func:`load_config` does, plus its origin.
+
+    Returned absolute even when the file is missing: the *path the command
+    would have read* is the useful fact (a typo'd ``MEGASPEED_CONFIG`` must be
+    visible, not silently replaced by the default).
+    """
+    if config_arg:
+        raw, source = str(config_arg), "--config"
+    elif os.environ.get("MEGASPEED_CONFIG"):
+        raw, source = os.environ["MEGASPEED_CONFIG"], "MEGASPEED_CONFIG"
+    else:
+        raw, source = str(DEFAULT_CONFIG_PATH), "default"
+    path = Path(raw).expanduser()
+    return (path.resolve() if path.exists() else path.absolute()), source
+
+
+def cli_provenance(
+    cfg: Config,
+    *,
+    config_arg: str | os.PathLike[str] | None = None,
+    state_dir: str | os.PathLike[str] | None = None,
+    db_flag: bool = False,
+    configured_db: str | os.PathLike[str] | None = None,
+    identity_path: str | os.PathLike[str] | None = None,
+) -> dict:
+    """The resolved target of one command (prd/101 P4).
+
+    ``tenant`` is the store's own name (its file stem), which is what the server
+    serves as ``?tenant=`` (prd/12); ``tenant_named`` is the explicit
+    ``MEGASPEED_TENANT``, when set. A command that would write one tenant's
+    database while the environment names another refuses (see
+    :func:`provenance_problem`) instead of touching the wrong store.
+    """
+    cfg_path, cfg_source = _config_path(config_arg)
+    db = Path(cfg.db_path).expanduser().absolute()
+    configured = Path(configured_db or cfg.db_path).expanduser().absolute()
+    if db_flag:
+        db_source = "--db"
+    elif os.environ.get("MEGASPEED_DB", "").strip():
+        db_source = "MEGASPEED_DB"
+    elif cfg_source == "default":
+        db_source = "default"
+    else:
+        db_source = "config"
+    named_tenant = os.environ.get("MEGASPEED_TENANT", "").strip()
+    identity = Path(identity_path or cfg.identity_path).expanduser().absolute()
+    state = Path(state_dir).expanduser().absolute() if state_dir else None
+    return {
+        "config": str(cfg_path),
+        "config_source": cfg_source,
+        "config_exists": cfg_path.is_file(),
+        "db": str(db),
+        "configured_db": str(configured),
+        "db_source": db_source,
+        "tenant": db.stem,
+        "tenant_named": named_tenant,
+        "identity": str(identity),
+        "state_dir": str(state) if state is not None else None,
+    }
+
+
+def provenance_problem(prov: dict) -> str | None:
+    """Why the resolved target may not be used, or ``None`` (prd/101 §4).
+
+    Only an *explicit* tenant name can contradict the resolved database: a
+    ``--db`` override is the documented way to pick a tenant (prd/12), so it is
+    labelled (``db_source``), never refused. ``MEGASPEED_TENANT`` names the
+    dataset, and writing a different file under that name is the one mistake
+    that silently corrupts a tenant.
+    """
+    tenant = str(prov.get("tenant") or "")
+    named = str(prov.get("tenant_named") or "")
+    if not tenant:
+        return f"refusing: the resolved database {prov.get('db')} has no tenant name"
+    if named and named != tenant:
+        return (
+            f"refusing: the resolved database {prov['db']} is tenant {tenant!r},"
+            f" but MEGASPEED_TENANT names {named!r}; point --db/MEGASPEED_DB at"
+            f" {named}.duckdb (or unset MEGASPEED_TENANT)"
+        )
+    return None
+
+
+def print_provenance(prov: dict, *, db_first: bool = False, stream=None) -> None:
+    """Prose form of :func:`cli_provenance`; ``db_first`` for ``--verify``."""
+    stream = stream or sys.stdout
+    source = prov.get("config_source")
+    suffix = "" if prov.get("config_exists") else "  (missing: defaults + environment only)"
+    if db_first:
+        print(f"store          {prov['db']}  (tenant {prov['tenant']})", file=stream)
+    print(f"config         {prov['config']}  ({source}){suffix}", file=stream)
+    if not db_first:
+        print(f"db             {prov['db']}  ({prov.get('db_source')})", file=stream)
+        if prov.get("configured_db") and prov["configured_db"] != prov["db"]:
+            print(f"               --db overrides the configured store {prov['configured_db']}",
+                  file=stream)
+    print(f"tenant         {prov['tenant']}", file=stream)
+    print(f"identity       {prov['identity']}", file=stream)
+    print(
+        f"state          {prov['state_dir'] or '— (this command writes no raw-zone state)'}",
+        file=stream,
+    )
+
+
+def _probe(cfg: Config, as_json: bool, bypass_filter: bool, meta: dict | None = None) -> int:
     from .bitbucket import BitbucketClient
     from .probe import probe as run_probe
 
@@ -69,6 +184,8 @@ def _probe(cfg: Config, as_json: bool, bypass_filter: bool) -> int:
     transport.check()
     client = BitbucketClient(transport, page_limit=cfg.page_limit, min_interval=0.05)
     report = run_probe(cfg, client, bypass_filter=bypass_filter)
+    if meta is not None:
+        report["meta"] = meta
     if as_json:
         print(json.dumps(report, indent=2, default=str))
         return 0
@@ -191,7 +308,8 @@ PROBE_SAMPLE = 200
 
 
 def _jira_probe(cfg: Config, transport, as_json: bool, client=None,
-                projects: tuple[str, ...] | None = None) -> int:
+                projects: tuple[str, ...] | None = None,
+                meta: dict | None = None) -> int:
     """Read-only Jira diagnostics: version, board, sprints, issue counts.
 
     Every step prints as it completes (``flush=True``): the old version only
@@ -273,6 +391,8 @@ def _jira_probe(cfg: Config, transport, as_json: bool, client=None,
         say(f"issues         {project}: {label} ({basis}: {shown})")
     report["requests"] = client.requests
     report["requests_by_kind"] = dict(sorted(client.requests_by_kind.items()))
+    if meta is not None:
+        report["meta"] = meta
     if as_json:
         print(json.dumps(report, indent=2, default=str))
         return 0
@@ -775,6 +895,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     progress = ProgressReporter(interval=interval)
 
+    # prd/101 §4: name the target before the work. A database that belongs to a
+    # different tenant than MEGASPEED_TENANT names is refused here, before any
+    # request is made or bundle is written.
+    prov = cli_provenance(
+        cfg, config_arg=args.config, state_dir=state_dir, identity_path=args.identity
+    )
+    problem = provenance_problem(prov)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
+    if not args.json:
+        print_provenance(prov)
+        print()
+
     if args.jira:
         from .jira import JiraError
         from .scrape_jira import scrape as scrape_jira
@@ -793,7 +927,8 @@ def main(argv: list[str] | None = None) -> int:
                     return 2
                 transport, _source, _limit, client = _jira_transport(cfg, args)
                 return _jira_probe(
-                    cfg, transport, args.json, client=client, projects=projects
+                    cfg, transport, args.json, client=client, projects=projects,
+                    meta=prov,
                 )
             transport, source, limit, client = _jira_transport(cfg, args)
             if args.sprints_only:
@@ -830,6 +965,7 @@ def main(argv: list[str] | None = None) -> int:
         except SystemExit as exc:
             print(str(exc.code) if exc.code not in (0, None) else "bad configuration", file=sys.stderr)
             return 2
+        report.setdefault("meta", prov)
         if args.json:
             print(json.dumps(report, indent=2, default=str))
         else:
@@ -854,7 +990,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("live mode needs MEGASPEED_BB_BASE_URL (and MEGASPEED_BB_TOKEN)", file=sys.stderr)
                 return 2
             if args.probe:
-                return _probe(cfg, args.json, args.probe_bypass_filter)
+                return _probe(cfg, args.json, args.probe_bypass_filter, meta=prov)
             transport = HttpTransport(
                 cfg.base_url, token=cfg.auth_token, user=cfg.auth_user, password=cfg.auth_password
             )
@@ -921,6 +1057,7 @@ def main(argv: list[str] | None = None) -> int:
         # bundle's own ``source`` is ``hans`` (repo-scoped: see prd/31).
         report["hans_scrape"] = hans.report()
 
+    report.setdefault("meta", prov)
     if args.json:
         print(json.dumps(report, indent=2, default=str))
     else:

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -26,6 +27,13 @@ from ingest.bundle import read_bundle, write_bundle
 from ingest.config import Config
 from ingest.importer import ImportRejected, import_bundle
 from ingest.scrape import scrape
+from ingest.store import (
+    connect,
+    ensure_schema,
+    utcnow,
+    write_objects,
+    write_run,
+)
 from ingest.transport import FixtureTransport
 
 
@@ -198,6 +206,176 @@ class MixedScopeStoreTests(unittest.TestCase):
 
         report = import_bundle(self.cfg, narrow)    # used to be rejected
         self.assertTrue(report["verified"], report["problems"])
+        # prd/101 §2: the gate checked the artifact's own keys, the audit checked
+        # the store against the broad criterion and says so.
+        self.assertEqual(report["artifact_scope"]["criterion"], "ticket_keys")
+        self.assertGreater(report["artifact_scope"]["n"], 0)
+        self.assertEqual(report["scope"]["criterion"], "projects")
+        self.assertEqual(report["scope"]["source"], "store-runs")
+        self.assertGreater(report["scope"]["n"], 0)
+
+
+class OutOfScopeGateTests(unittest.TestCase):
+    """An out-of-scope row is rejected by the pre-merge gate, not the audit."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        cls.cfg = Config(
+            db_path=cls.root / "source.duckdb",
+            identity_path=cls.root / "identity.json",
+            ticket_regex=r"\b[A-Z]+-\d+\b",
+            key_shape=r"^[A-Z][A-Z0-9_]{0,9}-\d{1,6}$",
+            repos=[("ENG", "platform")],
+            ticket_projects=("PROJ", "OPS", "ARCH"),
+        )
+        cls.source = cls.root / "source.tgz"
+        scrape(
+            cls.cfg,
+            FixtureTransport(fixtures.generate(n=4, seed=47)),
+            "fixture",
+            out=cls.source,
+            state_dir=cls.root / "source.state",
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_an_out_of_scope_row_is_rejected_before_the_store_opens(self):
+        bundle = read_bundle(self.source)
+        objects = [dict(obj) for obj in bundle.objects]
+        pr = next(obj for obj in objects if obj["object_type"] == "PR")
+        pr["ticket_keys"] = ["OTHER-1"]
+        path = self.root / "out-of-scope.tgz"
+        write_bundle(
+            path,
+            manifest=dict(bundle.manifest),
+            events=[dict(event) for event in bundle.events],
+            objects=objects,
+            relations=bundle.relations,
+        )
+        cfg = Config(
+            db_path=self.root / "rejected.duckdb",
+            identity_path=self.root / "rejected.json",
+            ticket_regex=self.cfg.ticket_regex,
+            key_shape=self.cfg.key_shape,
+            repos=list(self.cfg.repos),
+            ticket_projects=self.cfg.ticket_projects,
+        )
+
+        with self.assertRaises(ImportRejected) as caught:
+            import_bundle(cfg, path)
+
+        message = str(caught.exception)
+        self.assertIn("objects.ticket_keys", message)
+        self.assertIn("outside the configured scope", message)
+        self.assertFalse(cfg.db_path.exists())
+
+
+class ScopeResolutionTests(unittest.TestCase):
+    """Per-run scopes -> effective scope (prd/101 §2), as a function."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.con = connect(self.root / "scope.duckdb")
+        ensure_schema(self.con)
+        self.cfg = Config(
+            db_path=self.root / "scope.duckdb",
+            identity_path=self.root / "identity.json",
+            ticket_regex=r"\b[A-Z]+-\d+\b",
+            key_shape=r"^[A-Z][A-Z0-9_]{0,9}-\d{1,6}$",
+            repos=[("DEMO", "demo")],
+            ticket_projects=("DEMO", "PROJ"),
+        )
+        write_objects(self.con, [{
+            "object_type": "PR", "object_id": "PR:DEMO/demo#1",
+            "repo": "DEMO/demo", "pr_id": 1, "ticket_keys": ["DEMO-1"],
+            "attributes": {},
+        }])
+
+    def tearDown(self):
+        self.con.close()
+        self.tmp.cleanup()
+
+    def _run(self, run_id: str, keys: tuple[str, ...]) -> None:
+        write_run(self.con, {
+            "run_id": run_id, "source": "fixture", "as_of": utcnow(),
+            "source_watermark": None, "classifier_version": "deterministic-v2",
+            "ticket_keys": list(keys), "prs_seen": 1, "prs_kept": 1,
+            "prs_dropped": 0, "events_written": 1, "events_skipped": 0,
+        })
+
+    def test_runs_that_agree_on_one_set_keep_it(self):
+        self._run("run-1", ("DEMO-1",))
+        self._run("run-2", ("DEMO-1",))
+
+        scope = importer.effective_store_scope(self.con, self.cfg)
+
+        self.assertEqual(scope.criterion, "ticket_keys")
+        self.assertEqual(scope.values, ("DEMO-1",))
+        self.assertEqual(scope.source, "store-runs")
+        self.assertEqual(scope.n, 1)
+
+    def test_a_prefix_scoped_run_makes_the_broad_criterion_apply(self):
+        self._run("run-1", ())
+        self._run("run-2", ("DEMO-1",))
+
+        scope = importer.effective_store_scope(self.con, self.cfg)
+
+        self.assertEqual(scope.criterion, "projects")
+        self.assertEqual(scope.values, ("DEMO", "PROJ"))
+        self.assertEqual(scope.n, 1)
+
+    def test_two_different_sets_are_not_a_union(self):
+        self._run("run-1", ("DEMO-1",))
+        self._run("run-2", ("PROJ-9",))
+
+        scope = importer.effective_store_scope(self.con, self.cfg)
+
+        self.assertEqual(scope.criterion, "projects")
+        self.assertEqual(scope.values, ("DEMO", "PROJ"))
+
+    def test_no_runs_falls_back_to_the_configured_prefixes(self):
+        scope = importer.effective_store_scope(self.con, self.cfg)
+
+        self.assertEqual(scope.criterion, "projects")
+        self.assertEqual(scope.source, "config")
+        self.assertEqual(scope.n, 1)
+
+    def test_a_store_with_no_rows_is_reported_as_n_zero(self):
+        con = connect(self.root / "empty.duckdb")
+        try:
+            ensure_schema(con)
+            scope = importer.effective_store_scope(con, self.cfg)
+        finally:
+            con.close()
+
+        self.assertEqual(scope.n, 0)
+
+    def test_an_empty_store_verify_is_not_a_pass(self):
+        """prd/101 §2: a check that examined zero rows is a failure."""
+        from ingest.__main__ import main
+
+        db = self.root / "empty-verify.duckdb"
+        con = connect(db)
+        ensure_schema(con)
+        con.close()
+        env = {
+            "MEGASPEED_CONFIG": str(self.root / "no-config.toml"),
+            "MEGASPEED_DB": str(db),
+            "MEGASPEED_TENANT": "",
+        }
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                code = main(["--verify", "--json"])
+        self.assertEqual(code, 1, out.getvalue())
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["scope"]["n"], 0)
+        self.assertFalse(report["ok"])
 
 
 if __name__ == "__main__":
