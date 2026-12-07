@@ -2468,6 +2468,154 @@ def holder_attribution(
     }
 
 
+# --------------------------------------------------------------------------- #
+# the person's clock (prd/102 P3): one derived phase, one open charge
+# --------------------------------------------------------------------------- #
+def phase_of(interval: "Interval | None", last_measured: "Interval | None" = None) -> str:
+    """The interval's **derived** phase — the measured one, or the page's now.
+
+    The interval ending at the snapshot is ``unobserved`` by construction (no
+    event since); the pages label its phase from the ball that is still held
+    (``delivery_list``'s ``phase_now``), so a point at the snapshot must not
+    answer "unobserved" for a PR two reviewers are sitting on. The fallback is
+    the **last measured** phase (that is what the page prints for a review
+    ball nobody is pending on: ``rebasing`` for a PR last seen rebasing).
+
+    One function for ``phase_now``, the holder point and the phase run
+    (prd/102 P3): a raw comparison would stop at the first step on every open
+    item, because its tail is literally ``unobserved``.
+    """
+    if interval is None:
+        return "no events"
+    if interval.phase != SNAPSHOT_PHASE:
+        return interval.phase
+    if interval.pending_all:
+        return "review"
+    if interval.ci and not interval.author_open:
+        return "ci"
+    if interval.author_open or interval.ball == "author":
+        if last_measured is not None and last_measured.phase in (
+            "active", "rebasing",
+        ):
+            return last_measured.phase
+        return "active"
+    if last_measured is not None:
+        return last_measured.phase
+    if interval.ball in (READY, REVIEW):
+        return "review"
+    return interval.phase
+
+
+def phase_run(intervals) -> dict:
+    """The item's current derived phase and the business hours spent in it.
+
+    Every interval is priced through :func:`phase_of` (never its raw phase),
+    then the run is walked back from the tail while the derived phase is
+    unchanged. An item with no intervals states ``null`` rather than zero.
+    """
+    ordered = sorted(intervals or (), key=lambda row: (row.start, row.end))
+    if not ordered:
+        return {"phase": None, "phase_h": None, "phase_since": None}
+    derived: list[str] = []
+    measured: Interval | None = None
+    for interval in ordered:
+        derived.append(phase_of(interval, measured))
+        if interval.measured:
+            measured = interval
+    phase = derived[-1]
+    hours = 0.0
+    since = ordered[-1].start
+    for index in range(len(ordered) - 1, -1, -1):
+        if derived[index] != phase:
+            break
+        hours += ordered[index].hours
+        since = ordered[index].start
+    return {"phase": phase, "phase_h": round(hours, 2), "phase_since": since}
+
+
+@dataclass(slots=True)
+class Charge:
+    """One person's open charge on one item (prd/102 P3).
+
+    ``asked_since`` is when the **current** charge opened — the reviewer's
+    enlistment, or the sentinel's gate opening (prd/40) — and ``hours`` is the
+    business hours in that run on the person's own calendar. It is continuous
+    across handovers around them and restarts on removal/re-add; a person the
+    delivery row already names as pending while the gate has not opened carries
+    ``charged: false`` and no clock, never a zero.
+    """
+
+    person: str
+    object_id: str
+    role: str                       # author | reviewer | sentinel
+    asked_since: datetime | None
+    hours: float | None
+    charged: bool
+
+    def fields(self) -> dict:
+        return {
+            "person": self.person,
+            "role": self.role,
+            "asked_since": iso(self.asked_since),
+            "turn_h": self.hours,
+            "charged": self.charged,
+        }
+
+
+def open_charges(bc: "BallCourt") -> dict[tuple[str, str], Charge]:
+    """``(object_id, person) -> Charge`` for everyone holding a ball now.
+
+    The run is the person's consecutive intervals as a holder — pending
+    reviewer, or the author while their debt stands — priced per interval on
+    *their* calendar (``Interval.hours_for``). It is the same shape as the
+    open episode cohort (``rules._episodes``), so ``people`` and the query
+    layer price one clock, not the PR's last handover.
+    """
+    out: dict[tuple[str, str], Charge] = {}
+
+    def holds(interval: Interval, person: str) -> bool:
+        return not interval.abandoned and person in interval.person_holders
+
+    for state in bc.prs:
+        intervals = sorted(state.intervals, key=lambda row: (row.start, row.end))
+        if not intervals:
+            continue
+        author = state.pr["actor"]
+        for person in intervals[-1].person_holders:
+            run: list[Interval] = []
+            for interval in reversed(intervals):
+                if not holds(interval, person):
+                    break
+                run.append(interval)
+            if not run:
+                continue
+            role = (
+                "author" if person == author
+                else ("sentinel" if person in bc.sentinels else "reviewer")
+            )
+            out[(state.pr["object_id"], person)] = Charge(
+                person=person,
+                object_id=state.pr["object_id"],
+                role=role,
+                asked_since=min(interval.start for interval in run),
+                hours=round(sum(interval.hours_for(person) for interval in run), 2),
+                charged=True,
+            )
+    return out
+
+
+def charge_for(charges: dict[tuple[str, str], Charge], object_id: str,
+               person: str, role: str = "reviewer") -> Charge:
+    """The person's charge, or an explicit uncharged one (the sentinel gate)."""
+    found = charges.get((object_id, person))
+    if found is not None:
+        return found
+    return Charge(
+        person=person, object_id=object_id, role=role,
+        asked_since=None, hours=None, charged=False,
+    )
+
+
 def delivery_list(
     bc: BallCourt,
     window: tuple[datetime, datetime] | None = None,
@@ -2537,6 +2685,8 @@ def delivery_list(
             if key not in parent_keys:
                 open_tickets[key].add(object_id)
 
+    # prd/102 P3: the person's own open charge, built once for the snapshot.
+    charges = open_charges(bc)
     rows = []
     for object_id, pr in prs.items():
         if pr["closed_ts"] is not None:
@@ -2643,19 +2793,22 @@ def delivery_list(
         # that just ended. #53's last measured phase was `active` (the author's
         # final push) while two reviewers held the ball for 21 days; the list
         # called it active and "waiting on author: no" on the same row.
+        # prd/102 P3: one shared derivation (`phase_of`), so the page, the
+        # holder point and the phase run cannot disagree.
         latest = tail if tail is not None else current
-        if latest is not None and latest.pending_all:
-            phase_now = "review"
-        elif latest is not None and latest.ci and not latest.author_open:
-            phase_now = "ci"
-        elif latest is not None and (latest.author_open or latest.ball == "author"):
-            phase_now = latest.phase if latest.phase in ("active", "rebasing") else (
-                current.phase if current is not None else "active"
-            )
-        elif latest is not None and latest.ball == READY:
-            phase_now = "review"
-        else:
-            phase_now = current.phase if current else "no events"
+        phase_now = phase_of(latest, current)
+        run = phase_run(states[object_id].intervals)
+        row_charges = [
+            charge_for(
+                charges, object_id, person,
+                role=(
+                    "author" if person == pr["actor"] and author_open
+                    else ("sentinel" if person in bc.sentinels else "reviewer")
+                ),
+            ).fields()
+            for person in waiting_on
+            if person not in bc.bots and person not in SYNTHETIC
+        ]
         rows.append({
             "object_id": object_id,
             "id": f"{pr['repo'].split('/')[-1]}#{pr['pr_id']}",
@@ -2709,6 +2862,11 @@ def delivery_list(
             "waiting_since": iso(waiting_since),
             "waiting_hours": waiting_hours,
             "age_hours": age_hours,
+            # prd/102 P3: the person's own clock (not the PR's last handover),
+            # the current phase's run and the item's age under its own name.
+            "charges": row_charges,
+            "phase_h": run["phase_h"],
+            "open_h": age_hours,
             "blocked": ball != READY and kind in (
                 "pr_needs_work", "pr_unapproved", "needs_work", "blocker_comment", "unapproved"
             ),
@@ -2768,6 +2926,15 @@ def delivery_list(
             "the person scope means 'waiting on X' here and in the queue view: a "
             "row matches when X is one of its holders (pending reviewer or the "
             "author whose debt stands), not when X authored it"
+        ),
+        # prd/102 P3: three clocks, three names — never one number reused.
+        "clock_note": (
+            "charges is one entry per person who owes: turn_h is that person's "
+            "own open charge (business hours since the current enlistment, or "
+            "the sentinel gate opening) and asked_since is that instant; a "
+            "gated sentinel is charged:false with no clock. open_h is since "
+            "created, phase_h is the business hours in the item's current "
+            "derived phase, and waiting_hours stays the PR's last handover."
         ),
         "stale_note": (
             f"stale = open longer than "

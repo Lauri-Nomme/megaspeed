@@ -1777,32 +1777,13 @@ def _holder_pr_matches(pr: dict, filters: dict) -> bool:
 
 
 def _point_phase(interval, last_measured=None) -> str:
-    """The row's phase at ``at``: the measured phase, or the page's current one.
+    """The row's phase at ``at`` — the one shared derivation (prd/102 P3).
 
-    The interval ending at the snapshot is ``unobserved`` by construction (no
-    event since); the pages label its phase from the ball that is still held
-    (``delivery_list``'s ``phase_now``), so a point at the snapshot must not
-    answer "unobserved" for a PR two reviewers are sitting on. The fallback is
-    the **last measured** phase (that is what the page prints for a review
-    ball nobody is pending on: ``rebasing`` for a PR last seen rebasing).
+    Deliberately a thin delegate: ``ballcourt.phase_of`` is the same function
+    the delivery page's ``phase_now`` and the phase run use, so a point and the
+    page cannot label the same PR differently.
     """
-    if interval.phase != ballcourt.SNAPSHOT_PHASE:
-        return interval.phase
-    if interval.pending_all:
-        return "review"
-    if interval.ci and not interval.author_open:
-        return "ci"
-    if interval.author_open or interval.ball == "author":
-        if last_measured is not None and last_measured.phase in (
-            "active", "rebasing",
-        ):
-            return last_measured.phase
-        return "active"
-    if last_measured is not None:
-        return last_measured.phase
-    if interval.ball in (ballcourt.READY, ballcourt.REVIEW):
-        return "review"
-    return interval.phase
+    return ballcourt.phase_of(interval, last_measured)
 
 
 def _pr_live_at(pr: dict, at: datetime) -> bool:

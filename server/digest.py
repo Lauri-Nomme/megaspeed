@@ -1695,15 +1695,18 @@ def people(*, tenant: str, court, delivery: dict, queues: dict, aging: dict,
            jira, days: float | None) -> dict:
     """Per person: PRs owed + oldest/median wait, WIP, stories in flight."""
     bots = set(court.bots or ())
-    owed: dict[str, list[float]] = {}
+    # prd/102 P3: the person's **own** open charge, not the PR's last handover.
+    # ``waiting_hours`` resets for every holder whenever anyone joins, so
+    # copying it onto each pending reviewer said ``oldest_h: 0`` for a reviewer
+    # who had been asked 40 h earlier. ``charges`` is one entry per person who
+    # owes, each with their own episode (``turn_h``/``asked_since``/``charged``).
+    owed: dict[str, list[float | None]] = {}
     for row in delivery.get("rows") or ():
-        hours = row.get("waiting_hours")
-        for person in row.get("waiting_on") or ():
+        for charge in row.get("charges") or ():
+            person = charge.get("person")
             if not person or person in bots:
                 continue
-            owed.setdefault(person, [])
-            if hours is not None:
-                owed[person].append(float(hours))
+            owed.setdefault(person, []).append(charge.get("turn_h"))
     wip: dict[str, dict] = {}
     for stream in queues.get("streams") or ():
         if stream.get("role") == "synthetic" or stream.get("id") in bots:
@@ -1725,10 +1728,11 @@ def people(*, tenant: str, court, delivery: dict, queues: dict, aging: dict,
     people_ids = set(owed) | set(wip) | set(stories)
     rows = []
     for person in people_ids:
-        waits = owed.get(person) or []
+        slots_for = owed.get(person) or []
+        waits = [float(hours) for hours in slots_for if hours is not None]
         row = {
             "person": person,
-            "reviews": len(waits),
+            "reviews": len(slots_for),
             "oldest_h": _r(max(waits)) if waits else None,
             "median_h": _r(_median(waits)) if waits else None,
             "wip": _r((wip.get(person) or {}).get("wip")),
@@ -1796,8 +1800,9 @@ def people(*, tenant: str, court, delivery: dict, queues: dict, aging: dict,
         answer = "No human holds an open PR in this window."
     caveats = [
         "bots excluded from every queue and count",
-        "concurrent holders share the same wait; person-hours are never summed "
-        "across people",
+        "oldest_h and median_h are each person's own open charge (business "
+        "hours since their current enlistment or the sentinel gate), never the "
+        "PR's waiting_hours — a handover around them does not reset it",
     ]
     return _envelope(
         tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
