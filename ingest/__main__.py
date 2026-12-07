@@ -178,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         args.jira = True
 
     cfg: Config = load_config(args.config)
+    configured_db = cfg.db_path
     if args.db:
         cfg.db_path = Path(args.db).expanduser().resolve()
     # prd/66: one-run team scope override (the env/config value still wins when
@@ -204,6 +205,26 @@ def main(argv: list[str] | None = None) -> int:
     seed = args.seed if args.seed is not None else cfg.seed
     generate_n = args.n if args.n is not None else 50
 
+    # prd/101 §4: every command names its target before it works, and a database
+    # that belongs to another tenant than MEGASPEED_TENANT names is refused.
+    from .scrape_cli import cli_provenance, print_provenance, provenance_problem
+
+    prov = cli_provenance(
+        cfg,
+        config_arg=args.config,
+        configured_db=configured_db,
+        db_flag=bool(args.db),
+        state_dir=args.state_dir,
+    )
+    problem = provenance_problem(prov)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
+    if not args.json:
+        # --verify's first line is the store it is about to judge.
+        print_provenance(prov, db_first=args.verify)
+        print()
+
     if args.write_fixtures:
         path = fixtures_mod.write_bundle(Path(args.out), n=generate_n, seed=seed)
         print(path)
@@ -212,24 +233,36 @@ def main(argv: list[str] | None = None) -> int:
     if args.verify:
         # Import side: DuckDB is needed here, not on the scrape side, so the
         # scrape subcommand above must stay importable without it.
-        from .store import connect, imported_scope, verify
+        from .importer import Scope, effective_store_scope
+        from .store import connect, verify
 
         if not cfg.db_path.exists():
             print(f"no store at {cfg.db_path} — run: python3 -m ingest --fixture --n 50", file=sys.stderr)
             return 2
         con = connect(cfg.db_path, read_only=True)
         try:
-            # prd/27: an epic-scoped (or key-scoped) store carries its scope in
-            # ingest_runs, so --verify enforces the same set the import did even
-            # though the operator only configured MEGASPEED_JIRA_EPICS.
-            keys = cfg.ticket_keys or imported_scope(con)
-            report = verify(con, cfg.key_shape, cfg.ticket_projects, keys)
+            # prd/27 + prd/101: an epic- or key-scoped store carries its scope in
+            # ingest_runs, so --verify enforces the set the store's runs agreed
+            # on. An explicit configured set still wins, and is named as such.
+            scope = effective_store_scope(con, cfg)
+            if cfg.ticket_keys:
+                scope = Scope("ticket_keys", "config", tuple(cfg.ticket_keys), scope.n)
+            report = verify(con, cfg.key_shape, cfg.ticket_projects, scope.values
+                            if scope.criterion == "ticket_keys" else ())
+            report["scope"] = scope.as_report()
+            if scope.n == 0:
+                report["ok"] = False
+                report["problems"].append(
+                    f"scope {scope.criterion} ({scope.source}) examined 0 row(s);"
+                    " a check that covers nothing is not a pass"
+                )
         finally:
             con.close()
+        report["meta"] = prov
         if args.json:
             print(json.dumps(report, indent=2))
         else:
-            _print_verify(report, cfg.db_path)
+            _print_verify(report)
         return 0 if report["ok"] else 1
 
     if args.import_bundle:
@@ -243,6 +276,7 @@ def main(argv: list[str] | None = None) -> int:
         except (BundleError, ImportRejected) as exc:
             print(f"bundle rejected: {exc}", file=sys.stderr)
             return 2
+        imported["meta"] = prov
         if args.json:
             print(json.dumps(imported, indent=2, default=str))
         elif imported.get("mode") == "label-patch":
@@ -256,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.jira:
-        return _run_jira(cfg, args)
+        return _run_jira(cfg, args, prov)
 
     if not cfg.repos:
         print(
@@ -331,6 +365,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.json:
+        report.setdefault("meta", prov)
         print(json.dumps(report, indent=2, default=str))
     else:
         _print_run(report)
@@ -342,7 +377,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _run_jira(cfg: Config, args) -> int:
+def _run_jira(cfg: Config, args, prov: dict | None = None) -> int:
     """``python3 -m ingest --jira ...``: the Jira dev shortcut (scrape + import)."""
     from .jira import JiraError
     from .live import run_jira
@@ -362,6 +397,7 @@ def _run_jira(cfg: Config, args) -> int:
         return _jira_probe(
             cfg, transport, args.json, client=client,
             projects=tuple(args.project) if args.project else None,
+            meta=prov,
         )
 
     projects = None
@@ -388,6 +424,7 @@ def _run_jira(cfg: Config, args) -> int:
         return 2
 
     if args.json:
+        report.setdefault("meta", prov)
         print(json.dumps(report, indent=2, default=str))
     else:
         print(f"source         {report['source']} (run {report['run_id']})")
@@ -448,10 +485,15 @@ def _print_run(r: dict) -> None:
     print(f"contract       {'OK — no free text, no canaries' if r['verified'] else 'VIOLATED'}")
 
 
-def _print_verify(report: dict, db: Path) -> None:
+def _print_verify(report: dict) -> None:
     s = report["summary"]
-    print(f"store          {db}")
     print(f"events         {s['events']}   PRs {s['prs']}   commits {s['commits']}   as_of {s['as_of']}")
+    scope = report.get("scope") or {}
+    if scope:
+        print(
+            f"scope          {scope['criterion']} ({scope['source']})"
+            f" · {scope['n']} row(s) checked"
+        )
     keys = report.get("ticket_keys") or []
     if keys:
         shown = ", ".join(keys[:4]) + (" …" if len(keys) > 4 else "")

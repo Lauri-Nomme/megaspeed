@@ -19,6 +19,7 @@ commits -- but never writes an ``ingest_runs`` row and never moves the watermark
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import re
 import sys
@@ -33,6 +34,7 @@ from .store import (
     CONTENT_HASH_RE,
     EVENT_KEY_RE,
     HEAD_COMMIT_RE,
+    KEYED_OBJECT_TYPES,
     REPO_RE,
     REPO_SCOPED_SOURCES,
     RUN_ID_RE,
@@ -41,6 +43,7 @@ from .store import (
     ensure_schema,
     imported_scope,
     object_shape_problems,
+    repo_scoped_store,
     summary,
     utcnow,
     verify,
@@ -58,6 +61,137 @@ class ImportRejected(RuntimeError):
     """The bundle is structurally fine but may not be merged into this store."""
 
 
+@dataclasses.dataclass(frozen=True)
+class Scope:
+    """What a validator actually covered (prd/101 §2).
+
+    ``criterion`` is the rule the rows were checked against (``ticket_keys``,
+    ``projects``, ``repo`` or ``sprint_refresh``); ``source`` says where that
+    rule came from (the incoming bundle, the config, or the store's runs); ``n``
+    is the number of rows examined. A scope with ``n == 0`` is a failure, not a
+    pass: a check that looked at nothing proves nothing.
+    """
+
+    criterion: str
+    source: str
+    values: tuple[str, ...] = ()
+    n: int = 0
+
+    def as_report(self) -> dict:
+        return {"criterion": self.criterion, "source": self.source, "n": int(self.n)}
+
+
+def _keyed_object_rows(objects) -> int:
+    """Objects whose ticket key(s) a key/prefix criterion examines."""
+    count = 0
+    for obj in objects:
+        keys = [str(k).strip() for k in (obj.get("ticket_keys") or ()) if str(k).strip()]
+        if keys or obj.get("object_type") in KEYED_OBJECT_TYPES:
+            count += 1
+    return count
+
+
+def artifact_scope(
+    bundle: Bundle,
+    *,
+    keys: tuple[str, ...],
+    projects: tuple[str, ...],
+    key_shape: str,
+    sprint_refresh: bool,
+    repo_scoped: bool,
+) -> Scope:
+    """The scope **the incoming artifact** declares (prd/101 §2).
+
+    The pre-merge gate may only use this: it must never read a row the artifact
+    does not carry, so a store that already holds a differently-scoped run
+    cannot make its own rows part of the check. ``source`` is ``bundle`` when
+    the bundle names its scope, ``config`` when it inherits the operator's.
+    """
+    if sprint_refresh:
+        # A sprint-only tgz carries no keys; its rows are the SPRINT objects it
+        # exists to refresh, so that is the scope it is checked against.
+        return Scope("sprint_refresh", "bundle", ("sprint_refresh",), len(bundle.objects))
+    declared = tuple(str(k).strip().upper() for k in bundle.ticket_keys or () if str(k).strip())
+    source = "bundle" if declared else "config"
+    if repo_scoped and not declared:
+        # prd/31: a capture is its own scope; the rows it covers are its PRs.
+        rows = sum(1 for obj in bundle.objects if obj.get("object_type") == "PR")
+        return Scope("repo", "bundle", (str(bundle.source),), rows)
+    if keys:
+        return Scope("ticket_keys", source, tuple(keys), _keyed_object_rows(bundle.objects))
+    if projects:
+        return Scope(
+            "projects", source, tuple(str(p).upper() for p in projects),
+            _keyed_object_rows(bundle.objects),
+        )
+    return Scope("key_shape", source, (key_shape,), _keyed_object_rows(bundle.objects))
+
+
+def effective_store_scope(con, cfg: Config, *, sprint_refresh: bool = False) -> Scope:
+    """The criterion the store's runs agree on (prd/101 §2).
+
+    Multi-run stores are the normal case, so this is a documented function
+    rather than an inline ``or``:
+
+    * every run named the **same** explicit key set -> that set (the
+      intersection; identical sets intersect to themselves);
+    * any run is prefix-scoped, or two runs named *different* sets -> the broad
+      criterion, the configured project prefixes. There is no single key set
+      the store agreed to, and enforcing one run's set store-wide is what
+      rejected a legitimate differently-scoped run (v0.49.6's failure).
+    * a store with no runs at all is checked against the configured prefixes.
+
+    ``n`` is the number of object rows carrying a ticket key. A store whose
+    only rows are a repo-scoped capture (keyless PRs) is checked by its PRs
+    instead, because that is the criterion that actually applies to it.
+    """
+    if sprint_refresh:
+        rows = int(con.execute(
+            "SELECT count(*) FROM objects WHERE object_type = 'SPRINT'"
+        ).fetchone()[0])
+        return Scope("sprint_refresh", "store", ("sprint_refresh",), rows)
+    try:
+        runs = con.execute("SELECT ticket_keys FROM ingest_runs").fetchall()
+    except Exception:  # a store from a build without the table/column
+        runs = []
+    per_run = [
+        tuple(sorted({str(k).strip().upper() for k in (row[0] or ()) if str(k).strip()}))
+        for row in runs
+    ]
+    key_rows = int(con.execute(
+        "SELECT count(*) FROM objects"
+        " WHERE ticket_keys IS NOT NULL AND len(ticket_keys) > 0"
+    ).fetchone()[0])
+    explicit = [keys for keys in per_run if keys]
+    agreed = bool(per_run) and len(explicit) == len(per_run) and len(set(per_run)) == 1
+    if agreed and key_rows:
+        return Scope("ticket_keys", "store-runs", tuple(per_run[0]), key_rows)
+    if key_rows:
+        return Scope(
+            "projects",
+            "store-runs" if per_run else "config",
+            tuple(str(p).upper() for p in cfg.ticket_projects),
+            key_rows,
+        )
+    if repo_scoped_store(con):
+        rows = int(con.execute(
+            "SELECT count(*) FROM objects WHERE object_type = 'PR'"
+        ).fetchone()[0])
+        if rows:
+            sources = tuple(sorted({
+                str(row[0]) for row in con.execute(
+                    "SELECT DISTINCT source FROM ingest_runs"
+                ).fetchall()
+            }))
+            return Scope("repo", "store-runs", sources, rows)
+    return Scope(
+        "projects",
+        "store-runs" if per_run else "config",
+        tuple(str(p).upper() for p in cfg.ticket_projects),
+        0,
+    )
+
+
 def _matches(pattern: str, value) -> bool:
     return isinstance(value, str) and re.fullmatch(pattern, value) is not None
 
@@ -68,7 +202,7 @@ def validate_bundle(
     key_shape: str,
     ticket_projects: tuple[str, ...],
     ticket_keys: tuple[str, ...],
-) -> None:
+) -> Scope:
     """The pre-write half of the pseudonymisation gate (SEC-1).
 
     ``read_bundle`` checks the container (checksums, schema, closed
@@ -78,6 +212,13 @@ def validate_bundle(
     scope, and attribute bags must be closed. A violation raises
     :class:`ImportRejected` *before* the store is opened for writing, so a
     tampered tgz cannot leave even one row behind.
+
+    The check is scoped to the **artifact**: only the rows this bundle carries
+    are validated, against the scope the bundle itself declares (falling back to
+    the configured scope for a bundle that names none). The store's existing
+    runs are deliberately not read here -- that is the post-merge audit's job
+    (:func:`effective_store_scope`), and mixing the two is what rejected a
+    legitimate differently-scoped run (prd/101 §2).
 
     It deliberately re-implements nothing from ``verify`` that can be shared:
     object-id/state shapes come from :func:`store.object_shape_problems`, so the
@@ -94,6 +235,14 @@ def validate_bundle(
     # prd/31: a repo-scoped capture (a hans scrape) imports PRs that reference no
     # ticket key -- the capture is the scope. Every other source keeps the guard.
     repo_scoped = bundle.source in REPO_SCOPED_SOURCES
+    scope = artifact_scope(
+        bundle,
+        keys=key_set,
+        projects=projects,
+        key_shape=key_shape,
+        sprint_refresh=sprint_refresh,
+        repo_scoped=repo_scoped,
+    )
 
     def key_ok(value) -> bool:
         key = str(value)
@@ -178,6 +327,15 @@ def validate_bundle(
             if (otype, object_id) not in object_ids:
                 problems.append(f"event {key} references an object not in the bundle: {object_id}")
 
+    if scope.n == 0 and (bundle.events or bundle.objects):
+        # prd/101 §2: a check that examined zero rows is a failure, not a pass.
+        # An artifact that carries no rows at all is not a failed check -- there
+        # is nothing to gate, and the post-merge audit is reported as skipped
+        # below rather than blessed.
+        problems.append(
+            f"the incoming artifact's {scope.criterion} scope ({scope.source})"
+            " covers 0 row(s); a gate that examined nothing is not a pass"
+        )
     if problems:
         shown = "\n  - ".join(problems[:50])
         more = f"\n  … and {len(problems) - 50} more" if len(problems) > 50 else ""
@@ -185,6 +343,7 @@ def validate_bundle(
             f"bundle {bundle.path} violates the pseudonymisation contract;"
             f" nothing was written:\n  - {shown}{more}"
         )
+    return scope
 
 
 def _previous_watermark(con, source: str):
@@ -226,8 +385,9 @@ def import_bundle(cfg: Config, path: str | Path, *, verify_contract: bool = True
     keys = bundle.ticket_keys or cfg.ticket_keys
 
     # SEC-1: nothing below this line may write a row unless every actor, hash,
-    # key and identifier in the bundle is of the expected shape.
-    validate_bundle(
+    # key and identifier in the bundle is of the expected shape. The gate reads
+    # only the artifact's own rows, against the scope the artifact declares.
+    gate_scope = validate_bundle(
         bundle, key_shape=cfg.key_shape, ticket_projects=projects, ticket_keys=keys
     )
 
@@ -237,17 +397,23 @@ def import_bundle(cfg: Config, path: str | Path, *, verify_contract: bool = True
         ensure_schema(con)
         if not sprint_refresh:
             check_watermark(con, bundle)
-        # The store-wide audit can enforce an explicit key set only when every
-        # run already in the store agreed on one (``store.imported_scope``). A
-        # store that also holds a prefix-scoped run -- a hans capture, a live
-        # Bitbucket scrape -- legitimately carries PR ticket keys outside a Jira
-        # bundle's team scope, and enforcing that scope store-wide would reject
-        # those existing rows. The bundle's *own* rows were already checked
-        # against its scope by ``validate_bundle`` above, so nothing narrower
-        # slips in; the store-wide pass falls back to the project prefixes.
-        store_scope = imported_scope(con)
-        verify_keys = store_scope if sprint_refresh else (keys if store_scope else ())
+        # The **post-merge audit** checks the whole store against the criterion
+        # its runs agreed on (prd/101 §2): an explicit key set only when every
+        # run named the same one, the broad project prefixes otherwise. A store
+        # that also holds a prefix-scoped run -- a hans capture, a live Bitbucket
+        # scrape -- legitimately carries keys outside a Jira bundle's team scope;
+        # one run's set must never be enforced store-wide. The bundle's own rows
+        # were already checked above, so nothing narrower slips in.
+        #
+        # The pre-merge scope is kept because ``ingest_runs.run_id`` is the
+        # primary key: a re-import of the same run overwrites its row, and the
+        # post-merge store would then look as if the earlier, differently-scoped
+        # run never existed. If what the store held before and after disagree,
+        # there is no set the store agreed on and the broad criterion applies.
+        runs_before = int(con.execute("SELECT count(*) FROM ingest_runs").fetchone()[0])
+        pre_scope = effective_store_scope(con, cfg)
         before = con.execute("SELECT count(*) FROM events").fetchone()[0]
+        objects_before = con.execute("SELECT count(*) FROM objects").fetchone()[0]
         report = None
         con.execute("BEGIN")
         try:
@@ -281,7 +447,37 @@ def import_bundle(cfg: Config, path: str | Path, *, verify_contract: bool = True
                         "events_skipped": len(bundle.events) - written,
                     },
                 )
-            report = verify(con, cfg.key_shape, projects, verify_keys) if verify_contract else None
+            # Scope resolution runs *after* the merge so the audit describes the
+            # store this import produced, not the one it found.
+            audit_scope = effective_store_scope(con, cfg, sprint_refresh=sprint_refresh)
+            if sprint_refresh:
+                ticket_scope = effective_store_scope(con, cfg)
+            else:
+                if runs_before and (
+                    (pre_scope.criterion, pre_scope.values)
+                    != (audit_scope.criterion, audit_scope.values)
+                ):
+                    audit_scope = Scope(
+                        "projects", "store-runs",
+                        tuple(str(p).upper() for p in cfg.ticket_projects),
+                        audit_scope.n,
+                    )
+                ticket_scope = audit_scope
+            verify_keys = (
+                ticket_scope.values if ticket_scope.criterion == "ticket_keys" else ()
+            )
+            report = verify(con, cfg.key_shape, cfg.ticket_projects, verify_keys) \
+                if verify_contract and (
+                    bundle.events or bundle.objects or before or objects_before
+                ) else None
+            if report is not None:
+                report["scope"] = audit_scope.as_report()
+                if audit_scope.n == 0:
+                    report["ok"] = False
+                    report["problems"].append(
+                        f"scope {audit_scope.criterion} ({audit_scope.source})"
+                        " examined 0 row(s); a check that covers nothing is not a pass"
+                    )
             if report is not None and not report["ok"]:
                 raise ImportRejected(
                     "bundle merged but the store failed the pseudonymisation"
@@ -321,6 +517,12 @@ def import_bundle(cfg: Config, path: str | Path, *, verify_contract: bool = True
         "objects": len(bundle.objects),
         "verified": bool(report["ok"]) if report else None,
         "problems": list(report["problems"]) if report else [],
+        # prd/101 §2: the gate's scope (incoming artifact only) and the audit's
+        # (the whole store, against the criterion its runs agreed on).
+        "artifact_scope": gate_scope.as_report(),
+        "scope": (
+            report["scope"] if report is not None else audit_scope.as_report()
+        ),
         "summary": totals,
     }
 
@@ -463,10 +665,22 @@ def _print_import(r: dict) -> None:
         f"{r['events_rewritten']} rewritten, {r['events_derived']} re-derived"
     )
     print(f"objects        {r['objects']}")
+    gate = r.get("artifact_scope") or {}
+    if gate:
+        print(
+            f"gate scope     {gate['criterion']} ({gate['source']})"
+            f" · {gate['n']} row(s) of the incoming artifact"
+        )
+    scope = r.get("scope") or {}
+    if scope:
+        print(
+            f"scope          {scope['criterion']} ({scope['source']})"
+            f" · {scope['n']} row(s) checked in the store"
+        )
     if r.get("ticket_keys"):
         # prd/27: the scope the bundle was scraped with (an epic set resolved to
         # epics + children looks exactly like an explicit key set here).
-        print(f"scope          {len(r['ticket_keys'])} explicit ticket key(s)")
+        print(f"ticket keys    {len(r['ticket_keys'])} explicit ticket key(s)")
     s = r["summary"]
     print(f"store now      {s['events']} events, {s['prs']} PRs, {s['commits']} commits, as_of {s['as_of']}")
     if s.get("stories") or s.get("epics"):
@@ -475,7 +689,13 @@ def _print_import(r: dict) -> None:
             f" {s.get('sprints', 0)} sprints"
         )
     if r["verified"] is None:
-        print("contract       skipped (--no-verify)")
+        if not r.get("events_loaded") and not r.get("objects"):
+            print(
+                "contract       skipped — the artifact carries no rows, so nothing"
+                " was audited (this is not a pass)"
+            )
+        else:
+            print("contract       skipped (--no-verify)")
     else:
         print(f"contract       {'OK — no free text, no canaries' if r['verified'] else 'VIOLATED'}")
 
@@ -495,7 +715,13 @@ def _print_sprint_refresh(r: dict) -> None:
         f" {s.get('sprints', 0)} sprints, as_of {s['as_of']}"
     )
     if r["verified"] is None:
-        print("contract       skipped (--no-verify)")
+        if not r.get("events_loaded") and not r.get("objects"):
+            print(
+                "contract       skipped — the artifact carries no rows, so nothing"
+                " was audited (this is not a pass)"
+            )
+        else:
+            print("contract       skipped (--no-verify)")
     else:
         print(f"contract       {'OK — no free text, no canaries' if r['verified'] else 'VIOLATED'}")
 
@@ -514,11 +740,41 @@ def build_parser(prog: str = "python3 -m ingest import") -> argparse.ArgumentPar
     return ap
 
 
+def cli_meta(cfg: Config, *, config_arg=None, configured_db=None, db_flag: bool = False) -> dict:
+    """Provenance for the import side (prd/101 §4).
+
+    Defined here so the main side can name the target without importing the
+    scrape CLI's source machinery; the implementation is shared with
+    ``megaspeed-scrape`` so both sides print the same shape.
+    """
+    from .scrape_cli import cli_provenance
+
+    return cli_provenance(
+        cfg, config_arg=config_arg, configured_db=configured_db, db_flag=db_flag
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     cfg = load_config(args.config)
+    configured_db = cfg.db_path
     if args.db:
         cfg.db_path = Path(args.db).expanduser().resolve()
+
+    # prd/101 §4: print (or embed) the resolved target before the import, and
+    # refuse a database that is not the tenant's.
+    from .scrape_cli import print_provenance, provenance_problem
+
+    prov = cli_meta(
+        cfg, config_arg=args.config, configured_db=configured_db, db_flag=bool(args.db)
+    )
+    problem = provenance_problem(prov)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
+    if not args.json:
+        print_provenance(prov)
+        print()
 
     try:
         report = import_path(cfg, args.bundle, verify_contract=not args.no_verify)
@@ -529,6 +785,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"import rejected: {exc}", file=sys.stderr)
         return 2
 
+    report["meta"] = prov
     if args.json:
         print(json.dumps(report, indent=2, default=str))
     elif report.get("mode") == "label-patch":
@@ -548,7 +805,11 @@ def main(argv: list[str] | None = None) -> int:
 __all__ = [
     "BundleError",
     "ImportRejected",
+    "Scope",
+    "artifact_scope",
     "bundles_supported",
+    "cli_meta",
+    "effective_store_scope",
     "import_bundle",
     "import_label_patch",
     "import_path",
