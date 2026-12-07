@@ -240,6 +240,17 @@ const DIGESTS = [
     path: (input) => digestPath('sprint', input),
   },
   {
+    name: 'sprints',
+    args: { days: daysSchema },
+    description:
+      'The sprint portfolio: one row per sprint in the window — state, length, committed vs '
+      + 'adopted, done, carry-out, delivered items, cycle p50/p85 — with the sprint in flight '
+      + 'marked. A closed row is measured as of its close. Use for "how did the last N sprints go"; '
+      + 'ask `sprint` for one sprint\'s forecast and at-risk list.',
+    days: true,
+    path: (input) => digestPath('sprints', input),
+  },
+  {
     name: 'ticket',
     args: { key: ticketKeySchema },
     description:

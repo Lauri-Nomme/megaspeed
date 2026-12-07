@@ -151,6 +151,6 @@ Draft. Iterating in committed slices. **No implementation yet.**
 | `95-megaspeed-agent-tool.md` | megaspeed as an agent tool (MCP vs plugin vs skill) — analysis, no impl |
 | `96-flexible-query-layer.md` | The flexible query layer: two protocols, S1–S10, plugin-side titles — S1–S10 live and QA-confirmed v0.47.2 |
 | `98-what-next-and-query-enrichment.md` | `what_next` morning brief (blockers parameterised) + query enrichments — live and QA-verified v0.49.1 |
-| `99-tool-contract-addressing.md` | The tool contract: addressable objects (labels, not internal ids) and strict inputs (no silent defaults) |
-| `100-cohorts-and-clocks.md` | One fact, one population, one clock: cohort-qualified dimensions, as-of contracts, sprint outcome vs now |
-| `101-operations-that-prove-their-effect.md` | A transform reports its delta or fails; validators name their scope; paths resolve once; commands announce provenance |
+| `99-tool-contract-addressing.md` | The tool contract: addressable objects (labels, not internal ids) and strict inputs (no silent defaults) — v0.50.0 |
+| `100-cohorts-and-clocks.md` | One fact, one population, one clock: cohort-qualified dimensions, as-of contracts, sprint outcome vs now — v0.50.0 |
+| `101-operations-that-prove-their-effect.md` | A transform reports its delta or fails; validators name their scope; paths resolve once; commands announce provenance — v0.50.0 |

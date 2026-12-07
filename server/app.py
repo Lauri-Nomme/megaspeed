@@ -1496,6 +1496,36 @@ def digest_sprint(sprint_id: str, request: Request):
     return JSONResponse(digest, headers={"X-Tenant": tenant})
 
 
+@app.get("/api/digest/sprints")
+def digest_sprints(request: Request):
+    """prd/100 §4: the sprint portfolio — how the last N sprints went."""
+    unknown = _unknown_params(request, _params(DIGEST_DAYS))
+    if unknown is not None:
+        return unknown
+    try:
+        days = _num_param(request, "days", minimum=0, maximum=3650)
+    except ValueError as exc:
+        return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
+    tenant, path, error = _digest_tenant(request)
+    if error is not None:
+        return error
+    try:
+        with store_conn(path) as con:
+            bundle = _analysis_bundle(con, tenant, path)
+            court = bundle.court
+            jira = bundle.jira(con)
+            window = insights_rules.window_for(court, _days(days) if days else None, jira)
+            lens = jira_analysis.sprints(court, jira, window)
+            portfolio = _sprint_portfolio(court, jira, window, lens.get("sprints") or [])
+            digest = digest_view.sprints(
+                tenant=tenant, court=court, portfolio=portfolio, jira=jira,
+                days=days,
+            )
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    return JSONResponse(digest, headers={"X-Tenant": tenant})
+
+
 @app.get("/api/digest/ticket/{key}")
 def digest_ticket(key: str, request: Request):
     """Q23: one ticket's answer, segments and PRs in one ≤ 4 KB payload."""
@@ -4042,6 +4072,21 @@ def _query_log(*, shape, metrics, code, ms, size, tenant: str) -> None:
     )
 
 
+def _with_cohort_names(projection: dict) -> dict:
+    """Name the cohort dimensions in the index (prd/100 §1).
+
+    The full block does not fit the 4 KB describe budget next to the registry's
+    rows, so the index carries the **names** (enough to ask for one) and
+    ``section=cohorts`` carries the detail. The dimension list stays unchanged
+    for the same reason.
+    """
+    names = sorted(
+        set(projection.get("dimensions") or ())
+        | set(query_layer.catalog_cohort_dimensions()["dimensions"])
+    )
+    return {**projection, "dimensions": names}
+
+
 @app.get("/api/query/catalog")
 def query_catalog(request: Request):
     """The registry projection the plugin forwards as ``describe`` (§9.1)."""
@@ -4091,6 +4136,15 @@ def query_catalog(request: Request):
                 projection = query_facts.describe_annotations(
                     annotation_view.load(con),
                 )
+            elif section == "cohorts":
+                # prd/100: the cohort vocabulary is the query path's, not the
+                # registry's, so it is served from its single definition. It has
+                # its own section because the full block does not fit the 4 KB
+                # describe budget (prd/96 §9.1).
+                projection = {
+                    "section": "cohorts",
+                    **query_layer.catalog_cohort_dimensions(),
+                }
             elif section == "values":
                 bundle = _query_bundle(con, tenant, path)
                 projection = query_facts.describe_values(
@@ -4098,6 +4152,8 @@ def query_catalog(request: Request):
                 )
             else:
                 projection = query_layer.registry.catalog(section, name)
+                if section == "index":
+                    projection = _with_cohort_names(projection)
     except KeyError:
         if section == "entity":
             return _bad_request(
@@ -4111,7 +4167,7 @@ def query_catalog(request: Request):
             f"unknown catalog section {section!r}",
             code="invalid_document",
             valid=["index", "metric", "dimensions", "shapes", "entity",
-                   "values", "annotations"],
+                   "values", "annotations", "cohorts"],
         )
     except ValueError as exc:
         return _bad_request(str(exc), code="invalid_document")

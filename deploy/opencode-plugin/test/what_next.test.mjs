@@ -113,9 +113,9 @@ function padDigest(bytes) {
   return digest;
 }
 
-test('what_next is the fourteenth tool, with an open loader schema and closed validator', () => {
+test('what_next is catalogued, with an open loader schema and closed validator', () => {
   const { tools } = catalog({ url: 'http://127.0.0.1:9', titles: null });
-  assert.equal(tools.length, 14);
+  assert.equal(tools.length, 15);
   const tool = tools.find((entry) => entry.name === 'what_next');
   assert.ok(tool);
   assert.match(tool.description, /deterministic morning brief/);

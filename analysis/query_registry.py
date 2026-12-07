@@ -38,7 +38,7 @@ from __future__ import annotations
 
 #: A grammar/definition change bumps this. The result cache keys on it, so a
 #: stale answer can never be served across a definition change (§9.6).
-CATALOG_VERSION = "2026-12-06.1"
+CATALOG_VERSION = "2026-12-07.1"
 
 #: The wire/document grammar version the server accepts. It is sent as ``v``
 #: in a query body and echoed as ``document_version`` in every response.

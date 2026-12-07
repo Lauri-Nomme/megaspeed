@@ -66,7 +66,7 @@ function parse(result) {
   return JSON.parse(result.content);
 }
 
-test('registration puts one namespace and fourteen tools on the editor', () => {
+test('registration puts one namespace and fifteen tools on the editor', () => {
   const editor = {
     namespaceValue: null,
     tools: [],
@@ -75,12 +75,12 @@ test('registration puts one namespace and fourteen tools on the editor', () => {
   };
   const built = register(editor, { url: 'http://127.0.0.1:9', fetch: async () => { throw new Error('not called'); } });
   assert.equal(editor.namespaceValue.name, 'megaspeed');
-  assert.equal(editor.tools.length, 14);
+  assert.equal(editor.tools.length, 15);
   assert.deepEqual(
     editor.tools.map((tool) => tool.name).sort(),
     [
       'describe', 'epic', 'epics', 'flow', 'hygiene', 'overview', 'people', 'query', 'raw', 'reviews',
-      'sprint', 'ticket', 'what_next', 'worklog',
+      'sprint', 'sprints', 'ticket', 'what_next', 'worklog',
     ],
   );
   // Every tool has a closed validator in the plugin, so every loader surface is

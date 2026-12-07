@@ -1478,6 +1478,74 @@ def sprint(*, tenant: str, court, payload: dict, jira, days: float | None = None
     )
 
 
+def sprints(*, tenant: str, court, portfolio: dict, jira, days: float | None = None) -> dict:
+    """prd/100 §4: how the last N sprints went, one row per sprint.
+
+    The sprint analogue of ``epics``: the comparison a lead actually asks for
+    ("352 and 353 — how did they go?") without four separate queries. Every row
+    carries the same cohorts and clock the single-sprint digest uses; the
+    columns are the portfolio's own, not redefined here.
+    """
+    rows_in = [row for row in (portfolio.get("rows") or ()) if isinstance(row, dict)]
+    rows_in.sort(key=lambda row: str(row.get("start") or ""))
+    rows = [{
+        "label": row.get("label"),
+        "state": row.get("state"),
+        "current": bool(row.get("current")),
+        "closed_on": row.get("closed_on"),
+        "days": (row.get("business_days") if row.get("business_days") is not None
+                 else row.get("calendar_days")),
+        "committed": row.get("committed"),
+        "adopted": row.get("adopted"),
+        "in_sprint": row.get("in_sprint"),
+        "done": row.get("done"),
+        "carry_out": row.get("carry_out"),
+        "delivered": row.get("throughput_total"),
+        "cycle_p50": _r(row.get("cycle_p50")),
+        "cycle_p85": _r(row.get("cycle_p85")),
+    } for row in rows_in]
+    closed = [row for row in rows if row.get("state") == "closed"]
+    latest = closed[-1] if closed else None
+    live = next((row for row in rows if row.get("current")), None)
+    delivered = sum(int(row.get("delivered") or 0) for row in closed)
+    kpis = [
+        _k("sprints", len(rows), "sprints", len(rows)),
+        _k("closed", len(closed), "sprints", len(rows)),
+        _k("delivered (closed sprints)", delivered, "items", len(closed)),
+    ]
+    if latest is not None:
+        kpis.append(_k("last closed done", latest.get("done"), "stories", 1))
+        kpis.append(_k("last closed p50 cycle", latest.get("cycle_p50"), "h", 1))
+    if latest is not None:
+        answer = (
+            f"{len(rows)} sprint(s) in the window and {len(closed)} closed; the "
+            f"last closed, {latest.get('label')}, finished {latest.get('done')} "
+            f"of {latest.get('in_sprint')} in-sprint stories and carried out "
+            f"{latest.get('carry_out')}."
+        )
+    else:
+        answer = f"{len(rows)} sprint(s) in the window; none has closed yet."
+    if live is not None:
+        answer += f" {live.get('label')} is in flight."
+    caveats = [
+        "rows are the sprint lens' own bands; a closed row's outcome columns are "
+        "as of its close, the current row's are as of the snapshot",
+    ]
+    gaps = store_gaps(jira)
+    gaps.insert(0, {
+        "field": "forecast",
+        "why": "a portfolio is descriptive; ask `sprint` for one sprint's forecast",
+    })
+    return _envelope(
+        tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
+        rows=rows[-8:], rows_total=len(rows), caveats=caveats, gaps=gaps,
+        extra={
+            "clock": {"basis": portfolio.get("basis"), "as_of": iso(court.snapshot)},
+            "cohorts": portfolio.get("cohorts"),
+        },
+    )
+
+
 # --------------------------------------------------------------------------- #
 # /api/digest/ticket/{key} — Q23
 # --------------------------------------------------------------------------- #

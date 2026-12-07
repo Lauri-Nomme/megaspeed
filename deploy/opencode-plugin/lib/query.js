@@ -30,10 +30,11 @@ export const DESCRIBE_CAP = 4096;
 /** `describe`'s pagination: one projection per `what`. */
 export const DESCRIBE_WHATS = [
   'index', 'metric', 'dimensions', 'shapes', 'entity', 'values', 'annotations', 'addresses',
+  'cohorts',
 ];
 
 const NAME_REQUIRED = new Set(['metric', 'entity', 'values']);
-const NAME_FORBIDDEN = new Set(['index', 'dimensions', 'shapes', 'annotations']);
+const NAME_FORBIDDEN = new Set(['index', 'dimensions', 'shapes', 'annotations', 'cohorts']);
 
 /**
  * The address contract per object family (prd/99 §2).

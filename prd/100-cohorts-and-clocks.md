@@ -1,6 +1,6 @@
 # 100 — One fact, one population, one clock
 
-Status: **design, not implemented.** Builds on prd/85 (the sprint surface),
+Status: **implemented (v0.50.0).** Builds on prd/85 (the sprint surface),
 prd/96 (the query layer) and prd/26 (the sprint lens).
 
 ## Problem

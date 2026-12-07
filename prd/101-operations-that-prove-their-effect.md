@@ -1,6 +1,6 @@
 # 101 — Operations that must prove their effect
 
-Status: **design, not implemented.** From three failures in one ingest weekend;
+Status: **implemented (v0.50.0).** From three failures in one ingest weekend;
 each is an instance of a general rule, and the rule is what this PRD writes down.
 
 ## Problem

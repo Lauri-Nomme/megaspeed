@@ -385,6 +385,7 @@ ROUTES = [
     ("/api/digest/epics", {"days": 28}),
     (f"/api/digest/epic/{EPIC}", {}),
     (f"/api/digest/sprint/{SPRINT_ACTIVE}", {}),
+    ("/api/digest/sprints", {"days": 28}),
     ("/api/digest/ticket/DEMO-20", {}),
     ("/api/digest/people", {"days": 28}),
     ("/api/digest/reviews", {"days": 28}),

@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2097** (2,071 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **85** (`deploy/opencode-plugin`) green.
+Tests: **2132** (2,106 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **97** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,39 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.50.0 — the tool contract, cohorts and clocks, evidence
+
+Three PRDs from one sprint analysis and one ingest weekend.
+
+- **prd/99 — addressable objects, strict inputs.** `sprint` accepts `S352`, `352`,
+  `18568` and `active|next|previous|latest`, resolved server-side against the
+  sprint clock (never "newest row"), echoing `resolved {id,label,form}`; an
+  ambiguous address is a 409 with candidates. Every digest tool now validates its
+  arguments against the declared schema, so an unknown key is `unknown_field`
+  with `valid` instead of a silent default (the bug: `sprint({sprint: 17988})`
+  answered the *active* sprint). Aggregate aliases (`median`→`p50`, `avg`→`mean`)
+  are accepted and echoed in `accepted_aliases`; `describe what=addresses`
+  publishes the vocabulary per family.
+- **prd/100 — one fact, one population, one clock.** Dimensions gain cohorts
+  (`sprint_member` / `sprint_primary` / `sprint_current`, `epic_member` /
+  `epic_primary`, `state_now`); the bare names stay as deprecated aliases that
+  resolve to the primary cohort and are echoed in `dimension_cohorts`. The sprint
+  digest gains `clock` (`basis: close|snapshot`, `closed_at`, labels), closed
+  outcome KPIs measured at close with `at risk (as of now)` separate, `closed_on`
+  and its length instead of "day N of M", and `carry_out` naming the destination
+  sprint. A closed sprint page no longer emits day counters. New
+  `GET /api/digest/sprints` is the portfolio ("how did the last N sprints go"),
+  and `/api/query/catalog?section=cohorts` publishes the cohort table (the index
+  carries the names only: the 4 KB describe budget).
+- **prd/101 — operations that prove their effect.** The bundle corrector reports
+  a delta and fails on zero (exit 3, artifact removed), refuses an existing
+  output before any network, and re-reads what it wrote (exit 4 on a missing
+  change). The import gate validates the artifact against its own scope, the
+  store-wide audit uses the criterion the runs agree on and reports
+  `scope {criterion,source,n}` (n = 0 is a failure), and every command prints
+  config/db/tenant/identity/state with the same under `meta` in `--json`.
+- Tests: 2,106 pytest / 533 subtests, 99 scrape, 957 node, 97 plugin.
 
 ## v0.49.6 — a scoped import no longer rejects a mixed store
 

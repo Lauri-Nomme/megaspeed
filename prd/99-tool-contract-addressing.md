@@ -1,6 +1,6 @@
 # 99 — The tool contract: addressable objects, strict inputs
 
-Status: **design, not implemented.** Follows prd/95 (the tool catalogue) and
+Status: **implemented (v0.50.0).** Follows prd/95 (the tool catalogue) and
 prd/96 (the query layer). This PRD is about the *handshake*, not about adding
 more answers.
 

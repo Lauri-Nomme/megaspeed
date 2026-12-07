@@ -2453,8 +2453,11 @@ def _sprint_clock(court, band: dict, as_of: datetime) -> dict:
             court, today + timedelta(days=1), plan_end,
         )
     else:
-        clock["day"] = max(1, min(total, total))
-        clock["business_days_left"] = 0
+        # prd/100 §2: a closed sprint has a close date and a length, not a
+        # calendar-day counter. "day 34 of 34" on a sprint that ended three
+        # weeks ago reads as live; the UI and the digest both guard on
+        # ``clock.day``, so omitting it is the whole change.
+        clock["closed_on"] = _iso(measured_end or plan_end)
     # prd/55 §5 / prd/85 §3: a sprint that ran longer than planned says so.
     measured = band.get("days")
     planned = band.get("planned_days")
