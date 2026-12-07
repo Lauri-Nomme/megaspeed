@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2084** (2,058 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **85** (`deploy/opencode-plugin`) green.
+Tests: **2092** (2,066 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **85** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,23 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.49.3 — the same resume guarantee for Jira
+
+- **Jira's version of the hazard was the per-issue claim**, not the watermark: a
+  checkpoint wrote `jira_issues.json` entries with the run id while the rows lived
+  only in the spool; a bad resume reset the spool and left those issues "seen"
+  forever, even in later wide-window runs.
+- **Ported chain + ordering:** in-flight marker (complete false, chain) → identity
+  → spool → `jira_issues.json` → sprint cache → cursors. The chain records the
+  start watermark and run ids; recovery drops only that chain's claims, rewinds,
+  quarantines the spool as `.lost-<ts>`, and reprocesses. No chain → abort with a
+  restore/reset/`--full` message. `--full` states that it drops staged rows.
+- **Tests:** 8 cases, including a 101-issue corpus with 20 checkpointed issues and
+  the deleted-spool shape (`staged − bundle = ∅`), the stale-claim case where a
+  later narrow run must still re-emit them, torn spool kept aside, marker-only
+  crash, and chain written/cleared. 2,066 pytest / 533 subtests, 99 scrape, 957
+  node, 85 plugin.
 
 ## v0.49.2 — a bad resume can no longer lose checkpointed rows
 
