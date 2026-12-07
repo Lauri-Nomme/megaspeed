@@ -93,12 +93,24 @@ boundary, :func:`scrape`), not only at the end. A checkpoint is **incremental**:
 it stages only the rows added since the last one in ``<out>.parts/`` (an
 append-only spool, :class:`ingest.bundle.BundleSpool`), so its cost is
 proportional to the new work rather than to the bundle so far, and the tgz is
-built once when the run finishes. Order is deliberate: identity map, then the
-staged rows, then ``prs.json``, then ``watermark.json`` -- the last one is the
-commit marker (``complete: false``). A run that dies leaves a readable spool plus
+built once when the run finishes. Order is deliberate: the in-flight marker
+(``complete: false``, cursors unchanged), the identity map, the staged rows,
+``prs.json``, and only then ``watermark.json`` with the advanced cursors -- the
+last one is the commit marker. A run that dies leaves a readable spool plus
 ``complete: false``; the next run loads that checkpoint (``resumed: true``),
 skips the PRs the interrupted run already checkpointed, and finishes the walk
 instead of starting over.
+
+**... and a corrupt checkpoint must not cost it either.** While a run is in
+flight the state also records the **chain** it belongs to (the watermark and
+per-repo cursors the original run started from, and the run ids whose
+``prs.json`` entries are covered only by the spool -- :meth:`ScrapeState.chain`).
+If the spool of an incomplete run cannot be read, the resume does **not** start
+from the advanced cursor: it forgets exactly that chain's PR entries, rewinds
+both cursors to the chain's start, says ``recovering from lost spool;
+reprocessing from <ts>``, and walks the span again. A state file from a build
+that recorded no chain cannot be recovered safely, so the run **aborts** with a
+precise message instead of silently skipping the rows.
 """
 
 from __future__ import annotations
@@ -126,6 +138,9 @@ STATE_SCHEMA_VERSION = 2
 #: ``watermark.json`` written by earlier versions is still readable (the per-repo
 #: cursor was added in v2; a v1 file simply has no repo watermarks yet).
 SUPPORTED_STATE_VERSIONS = frozenset({1, STATE_SCHEMA_VERSION})
+#: "leave this field exactly as it is" for :meth:`ScrapeState.record`. A present
+#: ``None`` is a *value* here: "the in-flight chain started from no cursor yet".
+_KEEP = object()
 PR_STATE_SCHEMA_VERSION = 1
 STATE_FILE = "watermark.json"
 PR_STATE_FILE = "prs.json"
@@ -164,6 +179,15 @@ class ScrapeState:
     (each checkpoint rewrites the file) and ``True`` once the final bundle is
     written. ``last_bundle_path`` points at that in-flight bundle so a later run
     can resume from it (:func:`scrape`).
+
+    While ``complete`` is ``False`` the entry also carries the **chain**
+    (``started_watermark`` / ``started_repos`` / ``started_run_ids``): what the
+    current uninterrupted sequence of runs -- the original run plus every resume
+    of it -- started from, and which runs contributed the rows that only live in
+    the checkpoint spool. It is what lets :func:`scrape` rewind precisely when
+    the spool turns out to be unreadable, instead of skipping the rows (see
+    :meth:`chain`). A completed run drops it: a finished bundle has no in-flight
+    rows left to lose.
     """
 
     def __init__(self, path: str | Path):
@@ -203,6 +227,28 @@ class ScrapeState:
         value = entry.get("last_bundle_path")
         return Path(value) if value else None
 
+    def chain(self, source: str) -> dict | None:
+        """The in-flight chain's start snapshot, or ``None`` when not recorded.
+
+        ``{"watermark": datetime | None, "repos": {...}, "run_ids": [...]}``
+
+        ``watermark`` is the source cursor the original run started from
+        (``None``: there was none yet, i.e. a first full walk); ``repos`` is the
+        per-repo cursor block at that moment; ``run_ids`` are the runs whose
+        ``prs.json`` entries were written *while their rows were only in the
+        spool*. ``None`` means "unknown" -- a state file from a build that did
+        not record it, or a completed run -- and the caller must not guess.
+        """
+        entry = self.sources.get(source) or {}
+        if "started_watermark" not in entry and not entry.get("started_run_ids"):
+            return None
+        value = entry.get("started_watermark")
+        return {
+            "watermark": to_naive_utc(value) if value else None,
+            "repos": dict(entry.get("started_repos") or {}),
+            "run_ids": [str(run) for run in (entry.get("started_run_ids") or []) if run],
+        }
+
     def repo_entries(self, source: str) -> dict[str, dict]:
         return dict((self.sources.get(source) or {}).get("repos") or {})
 
@@ -230,6 +276,7 @@ class ScrapeState:
         resumed: bool = False,
         count_run: bool = True,
         ref_digest_key_id: str | None = None,
+        chain: dict | None = _KEEP,
     ) -> None:
         entry = dict(self.sources.get(source) or {})
         stored = dict(entry.get("repos") or {})
@@ -254,6 +301,21 @@ class ScrapeState:
             "updated_at": iso(utcnow()),
             "repos": stored,
         }
+        target = self.sources[source]
+        # The chain lives exactly as long as the run is in flight: a completed
+        # run has no spool rows left to find or rewind to, so it drops it. While
+        # incomplete, ``_KEEP`` leaves it alone and ``None`` removes it (the
+        # interrupted chain is over: its spool is gone and its cursors are
+        # rewound).
+        if complete or chain is None:
+            for key in ("started_watermark", "started_repos", "started_run_ids"):
+                target.pop(key, None)
+        elif chain is not _KEEP:
+            target["started_watermark"] = iso(chain.get("watermark"))
+            target["started_repos"] = dict(chain.get("repos") or {})
+            target["started_run_ids"] = [
+                str(run) for run in (chain.get("run_ids") or []) if run
+            ]
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -301,6 +363,27 @@ class PullRequestState:
 
     def entries(self, source: str) -> dict[str, dict]:
         return dict(self.sources.get(source) or {})
+
+    def forget_runs(self, source: str, run_ids: set[str]) -> int:
+        """Drop the entries written by ``run_ids``; return how many were dropped.
+
+        Used by the lost-spool recovery (:func:`scrape`): an entry says "this PR
+        was read", but the only copy of the rows it produced is the spool that
+        turned out to be unreadable, so the PR must be read again. Entries from
+        other runs -- a completed run's history -- are left untouched, which is
+        what keeps the recovery proportional to the interrupted run.
+        """
+        doomed = set(run_ids) - {""}
+        if not doomed:
+            return 0
+        entries = self.sources.get(source) or {}
+        keys = [
+            key for key, entry in entries.items()
+            if str(entry.get("run_id") or "") in doomed
+        ]
+        for key in keys:
+            del entries[key]
+        return len(keys)
 
     def done_count(self, source: str) -> int:
         return sum(1 for entry in self.entries(source).values() if entry.get("done"))
@@ -1068,6 +1151,72 @@ def _merge_events(carried: list[dict], fresh: list[dict]) -> list[dict]:
     return list(merged.values())
 
 
+def _read_checkpoint(
+    path: Path, source: str, run_ids: set[str]
+) -> tuple[bundle_mod.Bundle | None, str]:
+    """Read the in-flight checkpoint an interrupted run left at ``path``.
+
+    ``run_ids`` are the runs whose rows may legitimately be in the artifact: the
+    interrupted run, plus the rest of its chain (a checkpoint's marker names the
+    new run before its first row is staged). Returns ``(bundle, "")`` for a
+    readable checkpoint of one of them for ``source``, or ``(None, reason)`` --
+    the caller then decides whether to rewind (see :func:`scrape`). What is
+    refused on purpose:
+
+    * no artifact at all (the spool was deleted, or the machine never wrote it);
+    * an unreadable/torn spool (:class:`ingest.bundle.BundleError`);
+    * an artifact that belongs to another source;
+    * an artifact written by **another run**. ``inflight_path`` falls back to
+      ``<out>`` itself, and for a run that died before its own tgz landed that
+      file is the *previous* run's finished bundle: carrying its rows would
+      resurrect rows the store already has and -- far worse -- let this run's
+      ``prs.json`` entries keep their coverage although their rows are gone.
+      ``run.run_id`` is the honest test, and unlike a "is it a checkpoint?" flag
+      it also accepts the one good case: a run that wrote its final tgz and then
+      died before committing the state.
+    """
+    try:
+        if bundle_mod.inflight_path(path) is None:
+            return None, f"no checkpoint at {path}"
+        carried = bundle_mod.read_inflight(path)
+    except bundle_mod.BundleError as exc:
+        return None, str(exc)
+    if carried.source != source:
+        return None, f"it holds source {carried.source!r}, not {source!r}"
+    recorded = str((carried.manifest.get("run") or {}).get("run_id") or "")
+    if not recorded or recorded not in run_ids:
+        known = ", ".join(sorted(run_ids)) or "(unknown)"
+        return None, (
+            f"it belongs to run {recorded or '(unknown)'}, not to the interrupted"
+            f" run(s) {known}"
+        )
+    return carried, ""
+
+
+def _quarantine_spool(directory: Path) -> Path | None:
+    """Move an unreadable spool aside instead of deleting it, and say where.
+
+    A spool the resume could not read is the *only* copy of rows a checkpoint
+    already claimed (``prs.json`` + an advanced cursor). It is worthless to this
+    run -- which reprocesses the span from the chain's start -- but it is the
+    evidence an operator needs, so it is kept under a timestamped name rather
+    than removed. Renaming (not copying) also keeps it out of the new bundle's
+    staging directory.
+    """
+    if not directory.is_dir():
+        return None
+    stamp = utcnow().strftime("%Y%m%dT%H%M%SZ")
+    aside = directory.with_name(f"{directory.name}.lost-{stamp}")
+    suffix = 1
+    while aside.exists():
+        suffix += 1
+        aside = directory.with_name(f"{directory.name}.lost-{stamp}-{suffix}")
+    # A rename can fail on a read-only mount; refusing the run is better than
+    # silently deleting the rows, so the error propagates.
+    directory.rename(aside)
+    return aside
+
+
 def _write_bundle_atomic(
     path: Path,
     *,
@@ -1153,12 +1302,24 @@ def scrape(
     behaviour). A checkpoint stages only the **delta** in ``<out>.parts/`` and
     the tgz is written once at the end, so checkpoints stay cheap however large
     the bundle grows (:class:`ingest.bundle.BundleSpool`). The write order is
-    identity -> staged rows -> ``prs.json`` -> ``watermark.json``, and
-    ``watermark.json`` is the commit marker (``complete: false`` until the final
-    bundle lands). If the run dies, the next call with the same ``--state-dir``
-    resumes: it reads the checkpointed rows back, carries them into the new
-    bundle, and skips the PRs the interrupted run already read (matched by
-    ``run_id`` + ``updatedDate``). The report says so via ``resumed``.
+    in-flight marker -> identity -> staged rows -> ``prs.json`` ->
+    ``watermark.json``, and ``watermark.json`` is the commit marker
+    (``complete: false`` until the final bundle lands). If the run dies, the next
+    call with the same ``--state-dir`` resumes: it reads the checkpointed rows
+    back, carries them into the new bundle, and skips the PRs the interrupted run
+    already read (matched by ``run_id`` + ``updatedDate``). The report says so
+    via ``resumed``.
+
+    An interrupted run whose spool is missing or unreadable is never resumed from
+    its advanced cursor (that would skip every row it checkpointed): the run
+    forgets that chain's ``prs.json`` entries, rewinds the source and per-repo
+    cursors to the ``started_watermark`` the chain recorded, reports
+    ``recovering from lost spool; reprocessing from <ts>``, and walks the span
+    again. When the state cannot say where the chain started (a file written by
+    an older build), the run aborts with a message naming the spool and the state
+    dir rather than guessing. The unreadable spool is moved aside, never deleted.
+    ``--full`` ignores the cursors entirely, so it re-reads every PR; it says so
+    instead of silently dropping the spool.
 
     **Quiescence.** ``verify_quiet`` (default: on for a live source, off for a
     fixture) re-reads each repo's newest PR before and after the walk; a repo
@@ -1280,48 +1441,136 @@ def scrape(
 
             text.on_fallback = _text_failed
     quiet_check = (source not in ("fixture", "hans")) if verify_quiet is None else bool(verify_quiet)
-    prior_repo_entries = state.repo_entries(source)
     # Crash safety is incremental (see ``checkpoint``): the in-flight rows are
     # staged in ``<out>.parts/`` and the tgz is written once, at the end.
-    spool = bundle_mod.BundleSpool(bundle_mod.spool_dir(out))
+    spool_path = bundle_mod.spool_dir(out)
 
-    # -- resume an interrupted run (module docstring "crash safety") --------
+    # -- resume, or recover from, an interrupted run ------------------------
+    # Module docstring "crash safety". A checkpoint advances the cursor and
+    # writes ``complete: false`` while the rows it describes live *only* in the
+    # spool, so the resume has to find those rows. "The spool cannot be read" is
+    # never a reason to start from the advanced cursor: the PRs would be skipped
+    # as seen (``prs.json``) and their events would never be emitted again --
+    # that is how a 144-PR live run resumed with 11.
     resume_run_id: str | None = None
     resume_bundle: Path | None = None
     carried_bundle: bundle_mod.Bundle | None = None
     carry_events: list[dict] = []
     carry_objects: list[dict] = []
-    if not full and state.incomplete(source):
+    lost_spool_recovery = False
+    if full and state.incomplete(source):
+        # --full re-reads every PR and ignores both cursors, so the interrupted
+        # run's rows are redundant -- but dropping a spool is never silent.
+        reporter.emit(
+            f"[scrape] --full: ignoring interrupted run {state.last_run_id(source)}"
+            " and its staged rows at"
+            f" {bundle_mod.spool_dir(state.last_bundle_path(source) or out)}"
+            " (--full re-reads every PR, so no row is skipped)"
+        )
+    elif state.incomplete(source):
         resume_run_id = state.last_run_id(source)
         resume_bundle = state.last_bundle_path(source) or out
-        if bundle_mod.inflight_path(resume_bundle) is not None:
-            try:
-                carried = bundle_mod.read_inflight(resume_bundle)
-            except bundle_mod.BundleError as exc:
-                reporter.emit(f"[scrape] cannot resume from {resume_bundle}: {exc}")
-                resume_run_id, resume_bundle = None, None
-            else:
-                if carried.source != source:
-                    reporter.emit(
-                        f"[scrape] not resuming {resume_bundle}: it holds source"
-                        f" {carried.source!r}, not {source!r}"
-                    )
-                    resume_run_id, resume_bundle = None, None
-                else:
-                    carried_bundle = carried
-                    carry_events, carry_objects = carried.events, carried.objects
-                    reporter.emit(
-                        f"[scrape] resuming interrupted run {resume_run_id}"
-                        f" from {resume_bundle}: carrying {len(carry_events)} event(s),"
-                        f" {len(carry_objects)} object(s)"
-                    )
+        lost = state.chain(source)
+        known = {resume_run_id} if resume_run_id else set()
+        if lost is not None:
+            known.update(lost["run_ids"])
+        carried_bundle, reason = _read_checkpoint(resume_bundle, source, known)
+        if carried_bundle is not None:
+            carry_events, carry_objects = carried_bundle.events, carried_bundle.objects
+            reporter.emit(
+                f"[scrape] resuming interrupted run {resume_run_id}"
+                f" from {resume_bundle}: carrying {len(carry_events)} event(s),"
+                f" {len(carry_objects)} object(s)"
+            )
+        else:
+            reporter.emit(
+                f"[scrape] warning: cannot resume interrupted run {resume_run_id}"
+                f" from {resume_bundle}: {reason}"
+            )
+            if lost is None:
+                raise SystemExit(
+                    f"[scrape] cannot resume {source}: the interrupted run"
+                    f" {resume_run_id} advanced the cursors but left no readable"
+                    f" checkpoint ({reason}), and {state.path} records neither a"
+                    " started_watermark nor the run ids it checkpointed -- so the"
+                    " rows that run already committed cannot be found, and"
+                    " starting from its advanced watermark would skip every one"
+                    " of them forever. Restore the checkpoint spool"
+                    f" {bundle_mod.spool_dir(resume_bundle)}, or reset the state"
+                    f" dir {state_dir} (or re-scrape with --full) to start over."
+                )
+            # Close the window the safe way: forget the coverage those runs
+            # claimed, rewind both cursors to where the chain started, and let
+            # the walk re-read and re-emit the whole span. Only this chain's
+            # PRs are forgotten; a completed run's history is left alone.
+            dropped = pr_state.forget_runs(source, set(lost["run_ids"]))
+            if dropped:
+                pr_state.save()
+            state.record(
+                source, lost["watermark"], resume_run_id or "", out,
+                repos=lost["repos"], complete=True, count_run=False, chain=None,
+            )
+            state.save()
+            aside = _quarantine_spool(bundle_mod.spool_dir(resume_bundle))
+            if aside is None and bundle_mod.spool_dir(resume_bundle) != spool_path:
+                aside = _quarantine_spool(spool_path)
+            started = iso(lost["watermark"]) or "the beginning"
+            reporter.emit(
+                f"[scrape] recovering from lost spool; reprocessing from {started}"
+                f" ({dropped} checkpointed PR entr{'y' if dropped == 1 else 'ies'}"
+                f" dropped, {len(lost['run_ids'])} interrupted run(s) rewound)"
+            )
+            if aside is not None:
+                reporter.emit(
+                    f"[scrape] the unreadable checkpoint spool was kept, not"
+                    f" deleted: {aside} (no row of it is imported; reuse only to"
+                    " inspect why the resume could not read it)"
+                )
+            lost_spool_recovery = True
+            resume_run_id, resume_bundle = None, None
+
+    spool = bundle_mod.BundleSpool(spool_path)
     if carried_bundle is None:
-        # A fresh run: never let a dead run's staged rows leak into this bundle.
+        # A fresh run (or a recovered one): never let a dead run's staged rows
+        # leak into this bundle.
         spool.reset()
+    elif bundle_mod.inflight_path(resume_bundle) == spool_path:
+        spool.resume(carried_bundle)
     else:
+        # The checkpoint is at another ``--out``: its rows are not in this
+        # spool, so stage them once (and drop anything this spool held).
+        spool.reset()
         spool.resume(carried_bundle)
 
     previous = None if full else state.watermark(source)
+    prior_repo_entries = state.repo_entries(source)
+    # -- the in-flight chain (crash-resume bookkeeping) ---------------------
+    # What this uninterrupted sequence of runs -- the original run plus every
+    # resume of it -- started from, and which runs wrote the ``prs.json`` entries
+    # whose rows only live in the spool. The first checkpoint records it; the
+    # recovery above rewinds to it. ``None`` means "unknown" (a state file from a
+    # build that did not record it, or a ``--full`` run): a later lost spool must
+    # then abort rather than guess a cursor.
+    chain: dict | None = None
+    if not full:
+        chain = state.chain(source)
+        if chain is None and resume_run_id is None:
+            chain = {
+                "watermark": previous,
+                "repos": state.repo_entries(source),
+                "run_ids": [],
+            }
+    # A resuming run joins the marker its predecessor already wrote; a fresh or
+    # recovered run has to write it at its first checkpoint (see ``checkpoint``).
+    marked_in_flight = bool(state.incomplete(source)) and not full
+
+    def _chain_payload(run_id: str) -> dict | None:
+        """The chain block to persist, with this run's id added on first use."""
+        if chain is None:
+            return None
+        if run_id and run_id not in chain["run_ids"]:
+            chain["run_ids"].append(run_id)
+        return chain
     # FR-1: the overlap cutoff is for PRs whose history is already in the store.
     # A PR this scraper has never kept (no ``prs.json`` entry, or one recorded
     # without ticket keys) must be emitted in full regardless of age, otherwise
@@ -1375,7 +1624,21 @@ def scrape(
         :class:`ingest.bundle.BundleSpool`). The crash-resume contract is
         unchanged -- a run that dies still leaves a readable checkpoint that the
         next run resumes from.
+
+        The write order closes the crash window rather than just narrowing it:
+
+        1. the **in-flight marker** (``complete: false`` + the chain block),
+           written *before* any row is staged and without advancing a cursor, so
+           a kill cannot leave ``complete: true`` next to orphaned parts (the
+           next run would reset the spool and skip the rows), nor an advanced
+           cursor whose rows never landed;
+        2. the identity map -- the rows name its pseudonyms;
+        3. the staged rows (the spool);
+        4. ``prs.json`` -- last possible moment: an entry always claims coverage
+           of a row that is *already* on disk;
+        5. the advanced cursors (``watermark.json``), the commit marker.
         """
+        nonlocal marked_in_flight
         events_now = _emitted_events(collected_now)
         emitted = max((e["ts"] for e in events_now), default=None)
         watermark_now = max((w for w in (previous, emitted) if w is not None), default=None)
@@ -1389,8 +1652,18 @@ def scrape(
             checkpoint=True,
             ref_digest_key_id=ref_digest_key_id,
         )
-        # Identity first: the bundle names these pseudonyms, so the map must
-        # never lag behind a bundle that mentions them.
+        chain_now = _chain_payload(collected_now.run_id)
+        if not marked_in_flight:
+            marked_in_flight = True
+            # Cursors deliberately untouched: the commit of an advanced cursor
+            # without its rows is the data-loss window this marker exists for.
+            state.record(
+                source, state.watermark(source), collected_now.run_id, out,
+                repos=state.repo_entries(source),
+                complete=False, resumed=collected_now.resumed, count_run=False,
+                ref_digest_key_id=ref_digest_key_id, chain=chain_now,
+            )
+            state.save()
         if collected_now.identity is not None:
             collected_now.identity.save()
         spool.append(
@@ -1404,7 +1677,7 @@ def scrape(
             source, watermark_now, collected_now.run_id, out,
             repos=_repo_entries(collected_now, current, final=False),
             complete=False, resumed=collected_now.resumed, count_run=False,
-            ref_digest_key_id=ref_digest_key_id,
+            ref_digest_key_id=ref_digest_key_id, chain=chain_now,
         )
         state.save()
 
@@ -1511,6 +1784,9 @@ def scrape(
         "full": bool(full),
         "resumed": bool(collected.resumed),
         "resumed_from": str(resume_bundle) if resume_bundle else None,
+        # The interrupted run's spool could not be read: its span was
+        # reprocessed from the chain's start instead of skipped (see scrape()).
+        "recovered_from_lost_spool": lost_spool_recovery,
         "checkpoint_every": max(0, int(checkpoint_every)),
         "source_moved": list(collected.source_moved),
         "partial": partial,
