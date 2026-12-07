@@ -211,7 +211,7 @@ def _envelope(*, tenant: str, court, days: float | None, answer: str,
               kpis: list[dict], rows: list[dict], rows_total: int,
               caveats: list[str], gaps: list[dict],
               scope: str | None = None, window: dict | None = None,
-              rows_total_shown: bool = False) -> dict:
+              rows_total_shown: bool = False, extra: dict | None = None) -> dict:
     # M2: the answer always names its window, so a store-wide total is never
     # read as "this week". ``scope`` overrides the phrase for hygiene's
     # store-wide checks; ``window`` overrides the envelope's own window block.
@@ -231,6 +231,10 @@ def _envelope(*, tenant: str, court, days: float | None, answer: str,
         "caveats": [c for c in caveats if c],
         "gaps": _dedupe_gaps(gaps),
     }
+    if extra:
+        # prd/100: the clock and cohort blocks travel with the envelope so a
+        # closed sprint's "as of close" KPIs sit beside its "as of now" rows.
+        payload.update(extra)
     payload = _fit(payload)
     if rows_total_shown:
         # M8: hygiene's ``rows_total`` is the number of rows the reader got,
@@ -1117,8 +1121,195 @@ def resolve_sprint_address(address, sprints, snapshot: datetime | None) -> dict:
 # --------------------------------------------------------------------------- #
 # /api/digest/sprint/{id} — Q13, Q14, Q16
 # --------------------------------------------------------------------------- #
+#: prd/100: a sprint's state in the three words the payload promises. The
+#: store's own ``state`` wins; only a state-less sprint is inferred from its
+#: dates, and a dateless one stays ``unknown`` rather than guessed.
+SPRINT_STATES = ("future", "active", "closed")
+
+
+def sprint_stamp(value) -> datetime | None:
+    """A sprint boundary as a naive UTC instant (a date-only plan included)."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def sprint_state(band: dict, court) -> str:
+    state = str(band.get("state") or "").lower()
+    if state in SPRINT_STATES:
+        return state
+    start = sprint_stamp(band.get("start"))
+    if start is not None and court is not None and start > court.snapshot:
+        return "future"
+    if band.get("closed") or band.get("end"):
+        return "closed"
+    if band.get("open"):
+        return "active"
+    return "unknown"
+
+
+def sprint_business_days(court, start: datetime | None, end: datetime | None) -> int | None:
+    """Working days in ``[start, end]`` on the team calendar, or ``None``.
+
+    A store without a calendar has no business day, so the payload omits the
+    number instead of calling a calendar day a business day (prd/35).
+    """
+    calendar = getattr(court, "calendar", None)
+    if calendar is None or start is None or end is None or end < start:
+        return None
+    return calendar.working_days(None, start.date(), end.date())
+
+
+def sprint_calendar_days(start: datetime | None, end: datetime | None) -> int | None:
+    if start is None or end is None or end < start:
+        return None
+    return (end.date() - start.date()).days + 1
+
+
+def sprint_window(court, band: dict, state: str) -> dict:
+    """prd/100 §3: the planned window, the actual close and the sprint's length.
+
+    ``start``/``end`` are the planned window the board configured (``end`` falls
+    back to the stored close when the plan was not ingested); ``closed_on`` is
+    the instant the sprint actually closed, which may differ from ``end``.
+    ``calendar_days``/``business_days`` are the length **it ran** — the close for
+    a closed sprint, the snapshot for the one in flight, the plan for a future
+    one — so "this sprint was worse" can be read against how long it was.
+    """
+    start = sprint_stamp(band.get("start"))
+    planned = sprint_stamp(band.get("planned_end"))
+    stored_end = sprint_stamp(band.get("end"))
+    band_end = sprint_stamp(band.get("band_end"))
+    if state == "closed":
+        ran_to = stored_end or band_end
+    elif state == "future":
+        ran_to = planned or stored_end
+    else:
+        ran_to = band_end or planned or stored_end
+    planned_to = planned or stored_end
+    return {
+        "start": iso(start) if start else None,
+        "end": iso(planned_to) if planned_to else None,
+        "planned_end": iso(planned) if planned else None,
+        "closed_on": (
+            iso(stored_end) if state == "closed" and stored_end else None
+        ),
+        "calendar_days": sprint_calendar_days(start, ran_to),
+        "business_days": sprint_business_days(court, start, ran_to),
+    }
+
+
+def sprint_clock_block(court, state: str, window: dict) -> dict:
+    """prd/100 §2: the as-of contract, stated rather than implied.
+
+    A closed sprint answers ``basis: close`` for its outcome KPIs and
+    ``snapshot`` for its "where is it now" rows; both labels are present, so no
+    number pretends to be the other.
+    """
+    closed = state == "closed"
+    block = {
+        "as_of": iso(court.snapshot),
+        "basis": "close" if closed else "snapshot",
+        "labels": {
+            "kpis": "as of close" if closed else "as of snapshot",
+            "rows": "as of now" if closed else "as of snapshot",
+            "at_risk_now": "as of now",
+        },
+    }
+    if closed:
+        block["closed_at"] = window.get("closed_on")
+    return block
+
+
+def sprint_cohorts(state: str) -> dict:
+    """The population each sprint number counted (prd/100 §1).
+
+    ``sprint_member`` is the sprint's story set (every story attached during
+    its window); ``sprint_current`` is the sprint the story is attached to
+    today. They differ for a story pulled back to the backlog, so both travel
+    with their name — never one number under two labels.
+    """
+    closed = state == "closed"
+    basis = "close" if closed else "snapshot"
+    return {
+        "in_sprint": {"dimension": "sprint_member", "basis": basis},
+        "in_sprint_now": {
+            "dimension": "sprint_current", "basis": "snapshot",
+        },
+        "done": {
+            "dimension": "sprint_member",
+            "state": "state_at_close" if closed else "state_now",
+            "basis": basis,
+        },
+        "at_risk_now": {
+            "dimension": "state_now", "basis": "snapshot", "label": "as of now",
+        },
+    }
+
+
+def _carry_out(court, jira, band: dict, sid, limit: int = 6) -> dict:
+    """The stories a closed sprint did not deliver, and where they went next.
+
+    prd/100 §3: "carried out" is only half the fact; the other half is the
+    **destination** sprint. A story never re-committed to a later sprint was
+    dropped, not carried, and says so (``destination: null``).
+    """
+    keys = list(band.get("carried_out") or ())
+    sprints = getattr(jira, "sprints", {}) or {}
+    ordered = sorted(
+        (sprint for sprint in sprints.values() if sprint.get("id") is not None),
+        key=lambda sprint: (
+            sprint_stamp(sprint.get("start")) or datetime.max,
+            sprint.get("id") or 0,
+        ),
+    )
+    ids = [sprint.get("id") for sprint in ordered]
+    by_id = {sprint.get("id"): sprint for sprint in ordered}
+    later = ids[ids.index(sid) + 1:] if sid in ids else []
+    memberships = jira_analysis.sprint_outcomes(court, jira)[0]
+    all_rows: list[dict] = []
+    for key in keys:
+        history = list((memberships.get(key) or {}).get("sprints") or ())
+        destination = next(
+            (candidate for candidate in later if candidate in history), None,
+        )
+        all_rows.append({
+            "key": key,
+            "destination": (
+                jira_analysis.sprint_label(by_id.get(destination))
+                if destination is not None else None
+            ),
+            "destination_sprint_id": destination,
+            "reappears": destination is not None,
+        })
+    named = sum(1 for row in all_rows if row["destination"])
+    return {
+        "basis": "as of close",
+        "total": len(all_rows),
+        "named": named,
+        "unassigned": len(all_rows) - named,
+        "rows": all_rows[:limit],
+    }
+
+
 def sprint(*, tenant: str, court, payload: dict, jira, days: float | None = None) -> dict:
-    """The sprint head, at-risk top N, carry counts and the forecast/refusal."""
+    """The sprint head, at-risk top N, carry counts and the forecast/refusal.
+
+    prd/100: a closed sprint is not a live one. Its outcome KPIs are the state
+    at its close (``committed``/``adopted``/``done``/``done points``/
+    ``carry out``), its ``clock`` says ``basis: close`` with ``closed_at``, and
+    it carries ``closed_on`` and its length instead of "day N of M" or
+    "business days left". ``at risk (as of now)`` is the snapshot cohort and is
+    labelled as such, never folded into the close numbers.
+    """
     if not payload:
         return _envelope(
             tenant=tenant, court=court, days=days,
@@ -1129,38 +1320,59 @@ def sprint(*, tenant: str, court, payload: dict, jira, days: float | None = None
     band = payload.get("sprint") or {}
     risk = payload.get("at_risk") or {}
     carry = payload.get("carry_over") or {}
-    clock = payload.get("clock") or {}
+    page_clock = payload.get("clock") or {}
     forecast = payload.get("forecast") or {}
     sprint_no = band.get("sprint_no")
     sprint_id = band.get("sprint_id")
+    state = sprint_state(band, court)
+    closed = state == "closed"
+    window = sprint_window(court, band, state)
+    members = band.get("story_count") or 0
+    current = band.get("current_count")
+    done_label = "done (as of close)" if closed else "done (as of now)"
     kpis = [
-        _k("committed", band.get("committed") or 0, "stories",
-           band.get("story_count") or 0),
-        _k("adopted", band.get("adopted") or 0, "stories",
-           band.get("story_count") or 0),
-        _k("in sprint", band.get("story_count") or 0, "stories",
-           band.get("story_count") or 0),
-        _k("done", band.get("done_by_end") or 0, "stories",
-           band.get("story_count") or 0),
-        _k("at risk", risk.get("count") or 0, "stories",
-           band.get("story_count") or 0),
-        _k("points at risk", risk.get("points_at_risk") or 0, "pts",
-           band.get("story_count") or 0),
+        _k("committed", band.get("committed") or 0, "stories", members),
+        _k("adopted", band.get("adopted") or 0, "stories", members),
+        # prd/100 §1: the two sprint numbers, each naming its population.
+        _k("in sprint (members)", members, "stories", members),
+        _k("in sprint (current field)", current or 0, "stories", members),
+        _k(done_label, band.get("done_by_end") or 0, "stories", members),
+        _k(
+            "done points (as of close)" if closed else "done points (as of now)",
+            band.get("done_points") or 0, "pts", members,
+        ),
+        # prd/100 §3: the snapshot cohort, explicitly "as of now".
+        _k("at risk (as of now)", risk.get("count") or 0, "stories", members),
+        _k("points at risk (as of now)", risk.get("points_at_risk") or 0, "pts",
+           members),
         _k("carry in", carry.get("count_in") or 0, "stories",
            len(payload.get("stories") or ())),
-        _k("carry out", carry.get("count_out") or 0, "stories",
-           len(payload.get("stories") or ())),
     ]
+    if closed:
+        # an active sprint has not missed anything yet: no carry-out until it
+        # closes, and never the still-open set renamed as one (prd/100 §3).
+        kpis.append(_k("carry out (as of close)",
+                       len(band.get("carried_out") or ()), "stories",
+                       len(payload.get("stories") or ())))
+    if window.get("business_days") is not None:
+        kpis.append(_k("business days", window["business_days"], "days", 1))
+    if window.get("calendar_days") is not None:
+        kpis.append(_k("calendar days", window["calendar_days"], "days", 1))
     # M12: the sprint's own identity, so a model can confirm it is S353 and
     # quote the numeric id the route takes without a 2.2 MB /api/sprints read.
     if sprint_no is not None:
         kpis.append(_k("sprint no", sprint_no, "sprint", 1))
     if sprint_id is not None:
         kpis.append(_k("sprint id", sprint_id, "id", 1))
-    if clock.get("day") is not None:
-        kpis.append(_k("day", clock.get("day"), "day", clock.get("days") or 1))
-    if clock.get("business_days_left") is not None:
-        kpis.append(_k("business days left", clock.get("business_days_left"), "days", 1))
+    # prd/100 §2: day counters are emitted **only while open**; a closed sprint
+    # gets closed_on and its length instead of "day 34 of 34".
+    if not closed:
+        if page_clock.get("day") is not None:
+            kpis.append(_k("day", page_clock.get("day"), "day",
+                           page_clock.get("days") or 1))
+        if page_clock.get("business_days_left") is not None:
+            kpis.append(_k("business days left", page_clock.get("business_days_left"),
+                           "days", 1))
 
     rows = [
         {
@@ -1181,21 +1393,47 @@ def sprint(*, tenant: str, court, payload: dict, jira, days: float | None = None
         refused = (forecast.get("delegate") or {}).get("reason")
 
     identity = f"Sprint S{_fmt(sprint_no)} " if sprint_no is not None else "This sprint "
-    if clock.get("day") is not None:
+    if closed:
+        carried = len(band.get("carried_out") or ())
+        if window.get("business_days") is not None:
+            length = (
+                f"after {_fmt(window.get('business_days'))} business days "
+                f"({_fmt(window.get('calendar_days'))} calendar days)"
+            )
+        else:
+            length = (
+                f"after {_fmt(window.get('calendar_days'))} calendar days"
+            )
+        done_now = band.get("done_by_end") or 0
         answer = (
-            f"{identity}is day {_fmt(clock.get('day'))} of "
-            f"{_fmt(clock.get('days'))}: {_fmt(band.get('done_by_end') or 0)} of "
-            f"{_fmt(band.get('committed') or 0)} committed stories are done and "
-            f"{_fmt(risk.get('count') or 0)} of "
-            f"{_fmt(band.get('story_count') or 0)} in-sprint stories are at risk "
+            f"{identity}closed {length}: "
+            f"{_fmt(done_now)} of "
+            f"{_fmt(band.get('committed') or 0)} committed stories "
+            f"{'was' if done_now == 1 else 'were'} done by "
+            f"the close and {_fmt(carried)} "
+            f"{'was' if carried == 1 else 'were'} carried out; "
+            f"{_fmt(risk.get('count') or 0)} of {_fmt(members)} member stories "
+            f"{'is' if (risk.get('count') or 0) == 1 else 'are'} at risk as of now."
+        )
+    elif page_clock.get("day") is not None:
+        at_risk = risk.get("count") or 0
+        answer = (
+            f"{identity}is day {_fmt(page_clock.get('day'))} of "
+            f"{_fmt(page_clock.get('days'))}: {_fmt(band.get('done_by_end') or 0)} "
+            f"of {_fmt(band.get('committed') or 0)} committed stories are done and "
+            f"{_fmt(at_risk)} of "
+            f"{_fmt(members)} in-sprint stories "
+            f"{'is' if at_risk == 1 else 'are'} at risk as of now "
             f"({_fmt(risk.get('points_at_risk') or 0)} points, from "
             f"{_fmt(band.get('committed') or 0)} committed + "
             f"{_fmt(band.get('adopted') or 0)} adopted)."
         )
     else:
+        at_risk = risk.get("count") or 0
         answer = (
-            f"{identity}has no dated clock; {_fmt(risk.get('count') or 0)} of "
-            f"{_fmt(band.get('story_count') or 0)} in-sprint stories are at risk "
+            f"{identity}has no dated clock; {_fmt(at_risk)} of "
+            f"{_fmt(members)} in-sprint stories "
+            f"{'is' if at_risk == 1 else 'are'} at risk as of now "
             f"({_fmt(band.get('committed') or 0)} committed + "
             f"{_fmt(band.get('adopted') or 0)} adopted)."
         )
@@ -1204,15 +1442,39 @@ def sprint(*, tenant: str, court, payload: dict, jira, days: float | None = None
         "at-risk rows are the sprint page's own classes (done-but-unmerged, "
         "stuck-on, approved-unmerged, no-live-pr)",
     ]
+    if closed:
+        caveats.append(
+            "outcome KPIs are measured at the sprint's close; the at-risk rows "
+            "are the snapshot's state and are labelled as of now"
+        )
+        if window.get("closed_on") is None:
+            caveats.append(
+                "the store did not keep this sprint's close instant; closed_on "
+                "is null and the length stops at the snapshot"
+            )
     gaps = store_gaps(jira)
     if refused:
         gaps.insert(0, {"field": "forecast", "why": _top(refused, 100)})
     notes = payload.get("notes") or {}
     if notes.get("owner"):
         gaps.insert(0, {"field": "assignee", "why": "not split from reporter yet"})
+    clock_block = sprint_clock_block(court, state, window)
+    extra = {
+        "sprint": {
+            "id": sprint_id,
+            "no": sprint_no,
+            "state": state,
+            **window,
+        },
+        "clock": clock_block,
+        "cohorts": sprint_cohorts(state),
+    }
+    if closed:
+        extra["carry_out"] = _carry_out(court, jira, band, sprint_id)
     return _envelope(
         tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
         rows=rows, rows_total=len(risk.get("rows") or ()), caveats=caveats, gaps=gaps,
+        extra=extra,
     )
 
 

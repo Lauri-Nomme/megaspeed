@@ -611,12 +611,15 @@ class DigestApiTests(unittest.TestCase):
         band = page["sprint"]
         self.assertEqual(kpis["committed"]["value"], band["committed"])
         self.assertEqual(kpis["adopted"]["value"], band["adopted"])
-        self.assertEqual(kpis["done"]["value"], band["done_by_end"])
-        self.assertEqual(kpis["at risk"]["value"], page["at_risk"]["count"])
-        self.assertEqual(kpis["points at risk"]["value"],
+        self.assertEqual(kpis["done (as of now)"]["value"], band["done_by_end"])
+        self.assertEqual(kpis["at risk (as of now)"]["value"],
+                         page["at_risk"]["count"])
+        self.assertEqual(kpis["points at risk (as of now)"]["value"],
                          page["at_risk"]["points_at_risk"])
         self.assertEqual(kpis["carry in"]["value"], page["carry_over"]["count_in"])
-        self.assertEqual(kpis["carry out"]["value"], page["carry_over"]["count_out"])
+        # prd/100: an active sprint has not missed anything yet, so its
+        # still-open members are not renamed as a carry-out
+        self.assertNotIn("carry out (as of close)", kpis)
         self.assertEqual(kpis["day"]["value"], page["clock"]["day"])
         self.assertEqual({row["key"]: row["why"] for row in digest["rows"]},
                          {row["key"]: row["reason"] for row in page["at_risk"]["rows"]})
@@ -1148,7 +1151,7 @@ class DigestApiTests(unittest.TestCase):
         kpis = {kpi["label"]: kpi for kpi in body["kpis"]}
         self.assertEqual(kpis["sprint no"]["value"], band["sprint_no"])
         self.assertEqual(kpis["sprint id"]["value"], band["sprint_id"])
-        self.assertEqual(kpis["in sprint"]["value"], band["story_count"])
+        self.assertEqual(kpis["in sprint (members)"]["value"], band["story_count"])
         self.assertIn(f"Sprint S{band['sprint_no']}", body["answer"])
         self.assertIn("in-sprint stories", body["answer"])
         self.assertIn("adopted", body["answer"])
