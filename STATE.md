@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2096** (2,070 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **85** (`deploy/opencode-plugin`) green.
+Tests: **2097** (2,071 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **85** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,23 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.49.6 — a scoped import no longer rejects a mixed store
+
+- **Cause:** `import` verified the whole store against the *bundle's* explicit
+  ticket-key set. A store that already held a prefix-scoped run (hans, or a live
+  Bitbucket scrape) carries PR ticket keys the Jira team scope never asked for,
+  so importing a Jira bundle afterwards failed with thousands of
+  `objects.ticket_keys … outside the configured ticket keys` and rolled back --
+  even though every rejected row was legitimate.
+- **Fix:** the store-wide audit uses the bundle's explicit set only when every
+  run already in the store agreed on one (`store.imported_scope`); otherwise it
+  falls back to the configured project prefixes, which is what `--verify`
+  already does. The bundle's own rows are still checked against its scope
+  before the merge, so nothing outside it can be imported.
+- Regression test: a prefix-scoped fixture import followed by a one-PR bundle
+  declaring only that PR's keys (rejected before, imports now).
+- 2,071 pytest / 533 subtests, 99 scrape.
 
 ## v0.49.5 — a relative state dir broke the whole git cache
 

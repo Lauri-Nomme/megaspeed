@@ -137,5 +137,68 @@ class ImportGateTests(unittest.TestCase):
         self.assertGreater(report["events_new"], 0)
 
 
+class MixedScopeStoreTests(unittest.TestCase):
+    """A scoped bundle imported **after** a prefix-scoped scrape.
+
+    The store then holds PR ticket keys that a Jira team scope never asked for
+    (they came from PRs). The bundle's own rows are checked against its scope
+    before the merge; the store-wide audit must fall back to the configured
+    project prefixes instead of rejecting the existing rows.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        cls.cfg = Config(
+            db_path=cls.root / "mixed.duckdb",
+            identity_path=cls.root / "identity.json",
+            ticket_regex=r"\b[A-Z]+-\d+\b",
+            key_shape=r"^[A-Z][A-Z0-9_]{0,9}-\d{1,6}$",
+            repos=[("ENG", "platform"), ("ENG", "mobile")],
+            ticket_projects=("PROJ", "OPS", "ARCH"),
+        )
+        cls.full = cls.root / "full.tgz"
+        scrape(
+            cls.cfg,
+            FixtureTransport(fixtures.generate(n=8, seed=43)),
+            "fixture",
+            out=cls.full,
+            state_dir=cls.root / "full.state",
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def _one_pr_bundle(self, path: Path) -> list[str]:
+        """Re-emit the fixture bundle as a scoped bundle holding one PR."""
+        bundle = read_bundle(self.full)
+        first = next(e for e in bundle.events if e.get("repo"))
+        target = (first["repo"], first["pr_id"])
+        events = [e for e in bundle.events
+                  if (e.get("repo"), e.get("pr_id")) == target]
+        wanted = {oid for event in events for oid in event.get("objects") or ()}
+        objects = [obj for obj in bundle.objects if obj["object_id"] in wanted]
+        keys = sorted({
+            obj["object_id"].partition(":")[2]
+            for obj in objects if obj["object_type"] == "TICKET"
+        })
+        manifest = dict(bundle.manifest)
+        manifest["ticket_keys"] = keys
+        write_bundle(path, manifest=manifest, events=events, objects=objects,
+                     relations=bundle.relations)
+        return keys
+
+    def test_a_narrow_bundle_imports_into_a_mixed_store(self):
+        import_bundle(self.cfg, self.full)          # prefix-scoped run
+        narrow = self.root / "narrow.tgz"
+        keys = self._one_pr_bundle(narrow)
+        self.assertTrue(keys)
+
+        report = import_bundle(self.cfg, narrow)    # used to be rejected
+        self.assertTrue(report["verified"], report["problems"])
+
+
 if __name__ == "__main__":
     unittest.main()

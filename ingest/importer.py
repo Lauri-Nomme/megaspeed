@@ -237,9 +237,16 @@ def import_bundle(cfg: Config, path: str | Path, *, verify_contract: bool = True
         ensure_schema(con)
         if not sprint_refresh:
             check_watermark(con, bundle)
-        # A sprint-only bundle carries no scope of its own, so verify the store
-        # against the scope its imports agreed on (like a label patch does).
-        verify_keys = keys or (imported_scope(con) if sprint_refresh else ())
+        # The store-wide audit can enforce an explicit key set only when every
+        # run already in the store agreed on one (``store.imported_scope``). A
+        # store that also holds a prefix-scoped run -- a hans capture, a live
+        # Bitbucket scrape -- legitimately carries PR ticket keys outside a Jira
+        # bundle's team scope, and enforcing that scope store-wide would reject
+        # those existing rows. The bundle's *own* rows were already checked
+        # against its scope by ``validate_bundle`` above, so nothing narrower
+        # slips in; the store-wide pass falls back to the project prefixes.
+        store_scope = imported_scope(con)
+        verify_keys = store_scope if sprint_refresh else (keys if store_scope else ())
         before = con.execute("SELECT count(*) FROM events").fetchone()[0]
         report = None
         con.execute("BEGIN")
