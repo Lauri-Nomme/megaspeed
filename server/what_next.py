@@ -220,6 +220,24 @@ def _actions(kind: str, people: list[str]) -> list[dict]:
     return [{"person": person, "action": verb} for person in people]
 
 
+#: prd/102 §5: the structural action when a review is spread across too many
+#: reviewers. It rides **beside** the personal `next` the brief guarantees, so
+#: the reviewer is still told to review and the team is told to focus.
+STRUCTURAL_ACTION = "narrow the reviewer set"
+#: The pending-reviewer count from which the set is the problem, not the people.
+UNFOCUSED_REVIEWERS = 3
+
+#: prd/102 §5: `cause` refines `kind`; `action_kind` says whose move it is.
+ACTION_KINDS = {"structural", "personal"}
+
+
+def _action_kind(kind: str) -> str:
+    """Whether the kind's action changes the process or one person's next step."""
+    return "structural" if kind in (
+        "duplicate_ticket", "stacked_ticket",
+    ) else "personal"
+
+
 #: The duplicate/stacked reviewers' action: they cannot decide the canonical PR.
 WAITING_ACTION = "hold until the duplicate is resolved"
 
@@ -231,9 +249,16 @@ def _waiting(people: list[str]) -> list[dict]:
 def _item(*, kind: str, tickets: list[str], prs: list[str],
           people: list[str], score: float, age_h, pending: int,
           why: str, extra: dict | None = None,
-          waiting: list[str] | None = None) -> dict:
+          waiting: list[str] | None = None,
+          cause: str | None = None,
+          action_kind: str | None = None,
+          actions: list[dict] | None = None) -> dict:
     item = {
         "kind": kind,
+        # prd/102 §5: `cause` refines `kind` (never a fourth label) and
+        # `action_kind` says whether the action is structural or personal.
+        "cause": cause or kind,
+        "action_kind": action_kind or _action_kind(kind),
         "tickets": tickets,
         "prs": prs,
         "people": people,
@@ -241,7 +266,7 @@ def _item(*, kind: str, tickets: list[str], prs: list[str],
         "age_h": age_h,
         "pending": pending,
         "why": why,
-        "actions": _actions(kind, people),
+        "actions": _actions(kind, people) if actions is None else actions,
     }
     if waiting is not None:
         item["waiting"] = _waiting(waiting)
@@ -389,10 +414,22 @@ def _blockers(facts: list[dict], tickets: dict[str, dict]) -> tuple[list[dict], 
             f"{fact['pending_n']} reviewers are pending and none has approved; "
             f"{_fmt(age)} h old"
         )
+        # prd/102 §5: "5 assigned, 0 approved" is a structural problem — the
+        # reviewer set is the cause — but the reviewer's own `next` (in
+        # `people[]`) is untouched: the brief still tells them to review.
+        unfocused = (
+            fact["pending_n"] >= UNFOCUSED_REVIEWERS and fact["approved_n"] == 0
+        )
         blocked_items.append(_item(
             kind="blocked_review", tickets=fact_tickets, prs=[fact["pr"]],
             people=list(fact["pending"]), score=score, age_h=fact["age_h"],
             pending=fact["pending_n"], why=why,
+            cause="reviewer_set_unfocused" if unfocused else None,
+            action_kind="structural" if unfocused else "personal",
+            actions=(
+                [{"person": None, "action": STRUCTURAL_ACTION}]
+                if unfocused else None
+            ),
         ))
     instances.extend(blocked_items)
     best = _best(blocked_items)

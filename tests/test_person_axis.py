@@ -428,10 +428,58 @@ def many_debtors_fixture() -> Fixture:
     return fx
 
 
+def stalled_fixture() -> Fixture:
+    """prd/102 §5: ten merged PRs give the `review` phase a 21 h median.
+
+    * the cohort: ten merged PRs whose review phase is 21 h (1 h from enlistment
+      to answer, then the post-answer review stretch), so the threshold is
+      ``3 × 21 = 63 h`` — above the 40 h floor;
+    * PR 600, 90 h old with one pending reviewer: 89 h stopped, ``stalled``;
+    * PR 601, 20 h old with one pending reviewer: 19 h stopped, not stalled;
+    * PR 602, 100 h old with no events at all: no phase median to quote, so the
+      floor applies and the item is stalled.
+    """
+    fx = Fixture()
+    for index in range(10):
+        number = 550 + index
+        opened = AS_OF - 400 * HOUR + index * HOUR
+        fx.pr(number, "AaAa", opened, state="merged",
+              closed=opened + 23 * HOUR, tickets=(f"DEMO-{number}",))
+        fx.event(number, "reviewer_changed", "AaAa", 1,
+                 people=("ReVw",), change="added")
+        fx.review_comment(number, "ReVw", 21)
+        fx.event(number, "pr_pushed", "AaAa", 22, push_class="content")
+        fx.event(number, "pr_merged", "ReVw", 23)
+    fx.pr(600, "BbBb", AS_OF - 90 * HOUR, tickets=("DEMO-600",))
+    fx.event(600, "reviewer_changed", "BbBb", 1, people=("ReVw",), change="added")
+    fx.pr(601, "CcCc", AS_OF - 20 * HOUR, tickets=("DEMO-601",))
+    fx.event(601, "reviewer_changed", "CcCc", 1, people=("ReVw",), change="added")
+    fx.pr(602, "DdDd", AS_OF - 100 * HOUR, tickets=("DEMO-602",))
+    # PR 603 is old (stale) but never stops: last push 1 h before the snapshot
+    fx.pr(603, "EeEe", AS_OF - 90 * HOUR, tickets=("DEMO-603",))
+    for index in range(1, 10):
+        fx.event(603, "pr_pushed", "EeEe", index * 10 - 1,
+                 push_class="content")
+    return fx
+
+
+def unfocused_fixture() -> Fixture:
+    """prd/102 §5: three reviewers, no approval — a structural cause."""
+    fx = Fixture()
+    fx.story("DEMO-7", AS_OF - 500 * HOUR)
+    fx.pr(700, "AaAa", AS_OF - 50 * HOUR, tickets=("DEMO-7",))
+    for person in ("Rr01", "Rr02", "Rr03"):
+        fx.event(700, "reviewer_changed", "AaAa", 0.5,
+                 people=(person,), change="added")
+    return fx
+
+
 class BriefCase(ApiCase):
     def build(self) -> dict[str, Fixture]:
         return {"axis": axis_fixture(), "brief": brief_fixture(),
-                "many": many_debtors_fixture()}
+                "many": many_debtors_fixture(),
+                "stalled": stalled_fixture(),
+                "unfocused": unfocused_fixture()}
 
     def brief(self, **params) -> dict:
         if isinstance(params.get("people"), (list, tuple)):
@@ -527,6 +575,131 @@ class WhatNextSelectionTests(BriefCase):
         self.assertEqual(reply.status, 404)
         self.assertEqual(reply.json()["code"], "unaddressable")
         self.assertIn("pseudonym", reply.json()["hint"])
+
+
+class VocabularyTests(BriefCase):
+    def test_stalled_is_no_movement_past_the_phases_own_median(self):
+        """acceptance: `stalled` beside `stale`; unobserved consumers unchanged."""
+        body = call(
+            "/api/delivery", query=urlencode({"tenant": "stalled", "days": 28}),
+        ).json()
+        rows = {row["number"]: row for row in body["rows"]}
+        # the cohort's review phase is 22 h, so 3×22 = 66 h beats the 40 h floor
+        self.assertEqual(rows[600]["stalled_threshold_h"], 66.0)
+        self.assertEqual(rows[600]["stalled_h"], 89.0)
+        self.assertTrue(rows[600]["stalled"])
+        # old but stopped only 19 h: unobserved is true, stalled is not
+        self.assertTrue(rows[601]["unobserved"])
+        self.assertEqual(rows[601]["stalled_h"], 19.0)
+        self.assertFalse(rows[601]["stalled"])
+        # no phase cohort at all: the absolute floor is the threshold
+        self.assertEqual(rows[602]["stalled_threshold_h"], 40.0)
+        self.assertTrue(rows[602]["stalled"])
+        # the shipped fields are unchanged for existing consumers
+        for number in (600, 601, 602):
+            self.assertIn("unobserved_since", rows[number])
+            self.assertTrue(rows[number]["unobserved_since"])
+            self.assertTrue(rows[number]["unobserved"])
+        self.assertEqual(body["counts"]["stalled"], 2)
+        self.assertEqual(body["counts"]["unobserved"], 4)
+        self.assertIn("stalled = no event since unobserved_since",
+                      body["stalled_note"])
+
+    def test_stalled_never_equals_stale(self):
+        body = call(
+            "/api/delivery", query=urlencode({"tenant": "stalled", "days": 28}),
+        ).json()
+        rows = {row["number"]: row for row in body["rows"]}
+        # the flags discriminate: `stale` is age, `stalled` is movement
+        self.assertTrue(rows[603]["stale"])
+        self.assertFalse(rows[603]["stalled"])
+        self.assertTrue(rows[600]["stalled"])
+        self.assertTrue(all(
+            row["unobserved"] for row in body["rows"] if row["stalled"]
+        ))
+
+    def test_a_spread_review_is_a_structural_cause_and_keeps_the_personal_next(self):
+        """acceptance: ≥3 reviewers, 0 approvals — structural action + personal next."""
+        brief = call(
+            "/api/digest/what-next",
+            query=urlencode({"tenant": "unfocused"}),
+        ).json()
+        blocker = brief["blockers"][0]
+        self.assertEqual(blocker["kind"], "blocked_review")
+        self.assertEqual(blocker["cause"], "reviewer_set_unfocused")
+        self.assertEqual(blocker["action_kind"], "structural")
+        self.assertEqual(
+            blocker["actions"],
+            [{"person": None, "action": "narrow the reviewer set"}],
+        )
+        self.assertEqual(blocker["pending"], 3)
+        # the personal next the brief guarantees is still there for each reviewer
+        reviewers = {row["person"]: row for row in brief["people"]}
+        self.assertTrue({"Rr01", "Rr02", "Rr03"} <= set(reviewers))
+        for person in ("Rr01", "Rr02", "Rr03"):
+            # a personal next, not "none": the stale PR routes it through the
+            # author first, but the reviewer is still told what to do
+            self.assertNotEqual(reviewers[person]["next"]["kind"], "none")
+            self.assertEqual(reviewers[person]["next"]["pr"], "DEMO/widget#700")
+
+    def test_cause_refines_kind_and_action_kind_says_whose_move(self):
+        team = call(
+            "/api/digest/what-next",
+            query=urlencode({"tenant": "brief", "blockers": 10}),
+        ).json()
+        self.assertEqual(
+            {row["kind"]: row["cause"] for row in team["blockers"]},
+            {
+                "duplicate_ticket": "duplicate_ticket",
+                "blocked_review": "blocked_review",
+                "no_reviewer": "no_reviewer",
+                "oldest_open": "oldest_open",
+            },
+        )
+        kinds = {row["kind"]: row["action_kind"] for row in team["blockers"]}
+        self.assertEqual(kinds["duplicate_ticket"], "structural")
+        self.assertEqual(kinds["blocked_review"], "personal")
+        self.assertEqual(kinds["no_reviewer"], "personal")
+        self.assertEqual(kinds["oldest_open"], "personal")
+
+    def test_blocking_states_its_direction_window_and_tense(self):
+        """acceptance: direction + window + current:false in the payload."""
+        body = call(
+            "/api/blocking", query=urlencode({"tenant": "axis", "level": "person"}),
+        ).json()
+        self.assertEqual(body["direction"], "waits_on")
+        self.assertFalse(body["current"])
+        self.assertIn("start", body["window"])
+        self.assertIn("end", body["window"])
+        self.assertIn("days", body["window"])
+        self.assertIn("from -> to", body["direction_note"])
+
+    def test_stalled_is_published_on_the_pr_row_entity_too(self):
+        reply = self.post({
+            "shape": "rows", "entity": "pr",
+            "fields": ["pr", "stale", "stalled", "unobserved"],
+        }, tenant="stalled")
+        self.assertEqual(reply.status, 200, reply.body)
+        rows = {row["pr"]: row for row in reply.json()["blocks"][0]["rows"]}
+        stalled = {pr for pr, row in rows.items() if row["stalled"]}
+        self.assertEqual(len(stalled), 2)
+        self.assertTrue(rows["DEMO/widget#603"]["stale"])
+        self.assertFalse(rows["DEMO/widget#603"]["stalled"])
+
+    def test_assignee_owned_work_with_no_pr_is_a_named_gap(self):
+        body = call(
+            "/api/digest/person/ZzZz", query=urlencode({"tenant": "axis"}),
+        ).json()
+        fields = {gap["field"]: gap["why"] for gap in body["gaps"]}
+        self.assertIn("assignee_work", fields)
+        self.assertIn("no open PR", fields["assignee_work"])
+        # a person with no such story does not carry the gap
+        other = call(
+            "/api/digest/person/GgGg", query=urlencode({"tenant": "axis"}),
+        ).json()
+        self.assertNotIn(
+            "assignee_work", {gap["field"] for gap in other["gaps"]},
+        )
 
 
 class PeopleCapTests(BriefCase):

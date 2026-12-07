@@ -2076,6 +2076,29 @@ def person(*, tenant: str, court, delivery: dict, jira, person: str,
                    "(prd/85 owns the sprint surface)",
         },
     ]
+    # prd/102 §5: assignee-owned work with no PR is only a count today, so it
+    # ships as a named gap rather than as silence on the `waits` side.
+    open_keys = {
+        str(key)
+        for row in rows_in
+        for key in (row.get("tickets") or ())
+    }
+    unlinked = [
+        story for story in (getattr(jira, "stories", ()) or ())
+        if (story.assignee or story.actor) == person
+        and (story.state or "open") == "open"
+        and str(story.key) not in open_keys
+    ]
+    if unlinked:
+        gaps.append({
+            "field": "assignee_work",
+            "why": (
+                f"{len(unlinked)} open story{'ies' if len(unlinked) != 1 else ''} "
+                "this person owns name no open PR; the store keeps no per-story "
+                "hours or cause for them (the people digest counts them only) "
+                "and cannot always split assignee from reporter"
+            ),
+        })
     return _envelope(
         tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
         rows=rows, rows_total=len(rows), caveats=caveats, gaps=gaps,

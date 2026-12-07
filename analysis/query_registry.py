@@ -306,6 +306,9 @@ ENTITY_FIELDS: dict[str, tuple[tuple, ...]] = {
         ("stale", "boolean", None),
         ("stale_reasons", "string[]", None),
         ("unobserved", "boolean", None),
+        # prd/102 §5: `stalled` (no movement) sits beside `stale` (old); the
+        # two flags discriminate, so a row can be one without the other.
+        ("stalled", "boolean", None),
         ("blocked", "boolean", None),
         ("ci", "boolean", None),
         ("rebasing", "boolean", None),

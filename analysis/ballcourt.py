@@ -187,6 +187,16 @@ SENTINEL_WAIT_DEFINITION = (
 #: card, the row pill, the list header and the footer all read this number.
 WAITING_WEEK_HOURS = 5.0 * BUSINESS_HOURS_PER_DAY
 
+#: prd/102 §5: ``stalled`` is *no movement*, beside ``stale`` (old). It is the
+#: hours since ``unobserved_since`` against the item's own phase median, with an
+#: absolute floor so a fast phase cannot make a one-hour silence "stalled".
+STALLED_MULTIPLE = 3.0
+STALLED_FLOOR_HOURS = WAITING_WEEK_HOURS
+STALLED_BASIS = (
+    "3× the median hours in this PR phase over merged PRs, floored at one "
+    "business week (40 h)"
+)
+
 
 def _hours(seconds: float) -> float:
     return round(max(0.0, seconds) / 3600.0, 2)
@@ -1447,6 +1457,16 @@ def blocking_graph(bc: BallCourt, level: str = "queue", window: tuple[datetime, 
             "queue counts one wait per PR, however many reviewers were asked"
         ),
         "hours_kind": "person-hours" if level == "person" else "wait-hours",
+        # prd/102 §5: the edge meaning and its tense, in data. An edge is
+        # `from -> to` = "from waited on to for N hours" over the window; it is
+        # an aggregate, never who holds the ball now (the holder point answers
+        # that, per person and per direction).
+        "direction": "waits_on",
+        "current": False,
+        "direction_note": (
+            "every edge is from -> to = 'from waited on to for N hours' over "
+            "the window; this is an aggregate, not who holds the ball now"
+        ),
         "level": level,
         "bots_excluded": sorted(bc.bots),
         # prd/41 P4: the two person-level figures are different questions and
@@ -2637,7 +2657,9 @@ def delivery_list(
     (``done_tickets``) while the PR is still open. ``unobserved`` marks a PR
     whose tail has no events since the snapshot: the ball-court excludes that
     tail from the blocking graph, so this list is where the stuck tail stays
-    visible.
+    visible. prd/102 §5 adds ``stalled`` — the same unobserved tail, but only
+    when it has run past the item's own phase median (with a one-week floor) —
+    so ``stale`` (old) and ``stalled`` (no movement) discriminate.
     """
     start, end = window or (bc.snapshot - timedelta(days=90), bc.snapshot)
     done_tickets = done_tickets or set()
@@ -2837,6 +2859,13 @@ def delivery_list(
             "age_business_days": age_business_days,
             "unobserved": unobserved,
             "unobserved_since": iso(tail.start) if unobserved else None,
+            # prd/102 §5: `stalled` is no movement — hours since the
+            # unobserved tail began — beside `stale` (old). `unobserved` and
+            # `unobserved_since` are untouched for existing consumers.
+            "stalled_h": (
+                _hours(bc.business_hours(None, tail.start, bc.snapshot) * 3600.0)
+                if unobserved and tail is not None else None
+            ),
             "author_open": author_open,
             "doubly_blocked": bool(author_open and pending),
             "ready_since": iso(waiting_since) if ball == READY else None,
@@ -2915,6 +2944,20 @@ def delivery_list(
                                       basis=PHASE_BENCHMARK_BASIS)
             for phase, hours in (row.get("phase_hours") or {}).items()
         }
+        # prd/102 §5: `stalled` — no movement past the item's own phase median
+        # (the `phase_benchmarks` pattern), never below the absolute floor.
+        bench = (row["phase_benchmarks"].get(row.get("phase")) or {})
+        threshold = STALLED_FLOOR_HOURS
+        if bench.get("available") and bench.get("median"):
+            threshold = max(
+                STALLED_FLOOR_HOURS, STALLED_MULTIPLE * float(bench["median"]),
+            )
+        row["stalled_threshold_h"] = round(threshold, 2)
+        row["stalled"] = bool(
+            row["unobserved"]
+            and row.get("stalled_h") is not None
+            and row["stalled_h"] >= row["stalled_threshold_h"]
+        )
     blocked = [r for r in rows if r["blocked"]]
     # prd/41 B3: one threshold — a working week is 40 business hours
     # (concepts.md §1) — behind every "waiting over a week" label.
@@ -2967,6 +3010,13 @@ def delivery_list(
             f"{human_hours(stale_business_days * BUSINESS_HOURS_PER_DAY)} "
             "or a ticket that is Done in Jira while its PR is still open"
         ),
+        # prd/102 §5: `stalled` beside `stale`; the two flags discriminate.
+        "stalled_note": (
+            "stalled = no event since unobserved_since for at least "
+            f"{human_hours(STALLED_FLOOR_HOURS)} (one business week) or "
+            f"{STALLED_MULTIPLE:g}× the median of this PR's own phase; "
+            "stalled_threshold_h states which applied"
+        ),
         "unobserved_note": (
             "unobserved = no events since the snapshot: the blocking graph "
             "excludes that tail, so the row stays here rather than disappearing"
@@ -2995,6 +3045,8 @@ def delivery_list(
             ),
             "stale": len([r for r in rows if r["stale"]]),
             "unobserved": len([r for r in rows if r["unobserved"]]),
+            # prd/102 §5: `stalled` is its own count, never folding stale in.
+            "stalled": len([r for r in rows if r["stalled"]]),
         },
         "rows": rows,
     }
