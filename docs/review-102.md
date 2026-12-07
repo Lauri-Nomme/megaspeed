@@ -247,3 +247,166 @@ the question.
   test run, so test claims are from reading the files.
 - `rules._episodes` excludes the unobserved tail via `_overlap`'s `measured`
   filter (`rules.py:343-344`); the open cohort (`query_facts.py:229-273`) is the form to reuse.
+
+---
+
+## Re-review — revision 2
+
+Reviewed at `6949f16` on `main`. Read-only: no store or live API queried, no
+tests run. The findings above are kept as history; this section judges only
+whether rev.2 resolves them and what it broke.
+
+### Verdict for rev.2
+
+**Partially resolved.** F1 and F2 are fixed in substance — the episode clock is
+the right one, and the person brief is honestly labelled — but the rewrite
+introduces two new blockers:
+
+- **N1.** `turn_h`/`asked_since` **do not exist for the `waits` direction** the
+  PRD adds. The episode definitions are directional: `review` episodes exclude
+  the author (`rules.py:1310-1317`, `query_facts.py:236-241`), and `author`
+  episodes are only the author's *debt* (`rules.py:1310-1315`). An author
+  waiting on reviewers has no episode of their own, so "every digest row carries
+  `turn_h`" (prd/102:83-84) is false for half the primitive.
+- **N2.** The person brief **re-runs** `_blockers` on filtered facts, so the
+  same PR can change kind — and the person can be told to review a PR the team
+  brief says to hold. Selecting the team's instances is not the same as
+  re-deriving them.
+
+Neither needs a redesign; both are changes to §1/§2 text and one loop.
+
+### Finding by finding
+
+| # | status | evidence / one line |
+|---|---|---|
+| F1 | **resolved** (2 wording fixes) | (a) per-person: `hours_for(person)` per interval (`query_facts.py:257`). (b) continuous: `holders` keeps a pending reviewer while the author has debt (`ballcourt.py:834-839`). (c) reachable for a peer who never acted: `_holders` takes `pending`, so they are in the interval from enlistment (`:834-837`). (d) stops at removal and restarts at re-add — correct, but the text says "first asked" (wrong-as-written 1). |
+| F2 | **partial** | Scoping is honest (no "of the team's N"), but re-running on filtered facts changes each kind's winner and its action (N2). `instances_matched` also cannot reconcile with the rows (wrong-as-written 8). |
+| F3 | **partial** | One flat `rows` with `direction` is right and matches `_envelope`/`_fit` (`digest.py:210-243`). The row *shapes* are not compatible (N1, N7): the fields differ by direction. |
+| F4 | **partial** | `open_h` is free everywhere in the tree (grep: no hits), and the rename away from `age_hours` is correct. `phase_h` as written is wrong (N3). |
+| F5 | **resolved** | The family table names the same gaps I raised. Correction to my rev.1 claim: a story assignee *is* in the value set, because `story.actor` is "assignee or reporter" (`ingest/jira_pipeline.py:697-706`) and `describe_values` adds `story.actor` (`query_facts.py:2086-2088`) — the acceptance row can pass. |
+| F6 | **resolved** | Bots are store state (`load_bots`, `ballcourt.py:1012-1028`); sentinels are derived at load (`:1216-1221`); `person_kind` needs only `court.bots`/`court.sentinels` (`query_facts.py:101-108`). No new state. |
+| F7 | **resolved** | Keeps `unobserved`, adds `stalled`, reuses the benchmark pattern (`ballcourt.py:2737-2741`). |
+| F8 | **resolved** | `cause` refines `kind`, `action_kind`, personal `next` kept. One leftover: §4 and open question 1 still say "the phase as the cause" — one name for one concept. |
+| F9 | **partial** | The uppercase claim is exactly right (`client.js:54-59`), but "don't uppercase" is not sufficient: `digestPath` has no generic key branch, so `person` needs its own branch, and the **`people` tool** is missed if `people` gains a person filter (wrong-as-written 9, 11). |
+
+### New findings, ranked
+
+#### N1 — blocker — `turn_h` has no source on a `waits` row
+
+Every episode is directional. `kind="author"` samples only the stretch where
+`author_open` (`rules.py:1310-1315`); `kind="review"` excludes the author
+(`rules.py:1317`, `query_facts.py:236-241`). The `waits` side the PRD adds is
+"the author waiting on reviewers", where `author_open` is false and the review
+episode belongs to the reviewers — so the author's `turn_h` is either null or
+someone else's clock, which P3 forbids. The same holds for a service-court wait.
+
+**Fix:** give `waits` rows their own clock set — `phase_h`, `open_h`, and the
+longest pending reviewer's `turn_h` under a different name (`blocked_by_h`) —
+and change 83-84 to "every row carries `turn_h` **or** `blocked_by_h` plus
+`phase_h`, and the row says which". This is also what a `role`-keyed row
+allowlist would enforce.
+
+#### N2 — blocker — the person brief re-derives, so it can contradict the team
+
+`_blockers` builds the duplicate/stacked groups from the `facts` it is given and
+skips a group below two (`what_next.py:295-306`, `:410-414`). Pass one person's
+facts and the same PR stops being `duplicate_ticket` and becomes
+`blocked_review` with the action "review this PR" (`:378-393`, `:211-220`) —
+while the team brief reports the reviewers as `waiting` with "hold until the
+duplicate is resolved" (`:223-228`). Two briefs, same PR, opposite instruction.
+
+**Fix (also fixes wrong-as-written 8):** keep every instance in `_blockers` (it already counts
+them for `instances_matched`), then the person brief **selects** candidates whose
+`people` or `waiting` name the person, preserving the team's kind and role. That
+is the only version where `instances_matched` equals the rows returned and a
+person's non-best instance is still visible.
+
+#### N3 — major — `phase_h` compares a raw phase to a derived one
+
+"Walk the intervals back while `phase == phase_now`" (prd/102:52-53) stops at the
+first interval on every open PR: the tail's raw phase is `unobserved`
+(`ballcourt.py:926`), while `phase_now` is derived from the ball
+(`:2646-2658`). The walk must go through the derived phase — exactly what
+`_point_phase` already does per interval (`query_facts.py:1779-1805`).
+**Fix:** say so, and extract one `phase_of(interval, last_measured)` used by
+`phase_now`, the point row and the walk, so the three cannot disagree.
+
+#### N4 — medium — `direction` on the holder point changes a shipped filter
+
+`filters.person` on the holder point means "X is a holder"
+(`query_facts.py:1734-1741`, `query_registry.py:617`). Making it also match the
+author changes a shipped query's rows with no version change.
+**Fix:** state the default (`direction: "owes"`, existing rows unchanged) and
+bump `document_version` (`query_registry.py:44`, `:1539`) — *this* is the catalog
+change the PRD should name, not the digest rename (wrong-as-written 11).
+
+#### N5 — medium — a gated sentinel has no `turn_h` although it owes
+
+`holders` is the **gated** pending set (`ballcourt.py:834-837`, gate at
+`:556-559`); `waiting_on` is the ungated `pending_all` (`:2558-2565`). So a
+sentinel the delivery row already names as pending has no episode until the gate
+opens, and `asked_since` is null.
+**Fix:** say the sentinel's charge opens with the gate (prd/40) and carry
+`charged: false` on that row — otherwise the row says "owes" with a zero clock.
+
+#### N6 — medium — the example's `state` is not a new field
+
+`state: "review"` (prd/102:94) collides with the delivery row's `state` = the
+PR's lifecycle state (`ballcourt.py:2668`). The field the row needs is `phase`
+(the ticket payload already uses `phase`/`phase_now`, `tickets.py`).
+
+#### N7 — medium — the row families need a discriminator, not just `direction`
+
+Fields by direction: `asked_since`/`turn_h` — `owes` only (N1);
+`blocked_on` — `waits` only; `self_review` — `owes` only; `kind` — the
+what_next vocabulary on `owes` (`blocked_review`, `no_reviewer`) but a ball or
+phase on `waits` (`ready`, `ci`); `reviewers_*` — PR-review rows only.
+**Fix:** add `row_type` (`review_owed|author_waiting|service_wait`) with a typed
+field allowlist per type, the same pattern as `POINT_FIELDS`
+(`query_registry.py:590-616`), and assert nullability in the acceptance tests.
+
+### Wrong as written (rev.2)
+
+1. "business hours since *they* were first asked" (49-51) — a removal/re-add
+   restarts the episode, and a sentinel's charge opens at the gate; say "since
+   the current charge opened (enlistment, or the gate)".
+2. "Every digest row carries `turn_h` **and** `phase_h`" (83-84) — false for
+   `waits` (N1).
+3. "walk the intervals back while `phase == phase_now`" (52-53) — raw vs derived
+   (N3).
+4. `"state": "review"` (94) — `state` is the PR's lifecycle state; use `phase`.
+5. The example sets `turn_h = phase_h = open_h = 40` (93) — it cannot show the
+   distinction it exists to show. Make them differ (asked at hour 20 of a 40 h
+   PR: `phase_h ≈ 20`, `open_h ≈ 40`).
+6. "`scope: {population: "open PRs", of: 20}`" (88, 103) — one `of` cannot
+   denominate `owes` (open PRs) and `waits` (the person's own items); and for the
+   person brief `of: 20` denominates neither `kinds_matched` nor the rows.
+7. "`scope: {people: [], population: "team"}`" (107-108) — "team" is not a
+   population of rows; use `{kind: "team"|"person", population: "open PRs", of}`
+   so both payloads name the same population.
+8. "2 blockers (1 of the 6 kinds)" (105) — one row per kind, so one kind cannot
+   show two blockers; only N2's fix makes this sentence true.
+9. "a zero row (`n: 0`) for a requested person" (119) — no `person` input on
+   `/api/digest/people` is decided, and the route rejects unknown params today;
+   either move the zero row to the `person` digest or specify the parameter.
+10. "the phase as the cause" (136) — a ball/phase is not a `kind`; §5 says
+    `cause` refines `kind`. Use `court: ready|ci`.
+11. "follows prd/100's alias rule and a catalog/document version bump" (171-172)
+    — digests carry no `document_version` (only the query catalog does,
+    `query_registry.py:44`), and the rename is unnecessary once the aggregate's
+    input is the episode: `oldest_h` keeps its meaning, its values change.
+12. "404 unaddressable with the valid person values" (182) — prd/99's hint names
+    the address forms; pasting the set is not the hint.
+13. "the roster stays" (111-113) — right, but say how: one fact list, filtered
+    for `_blockers`, unfiltered for `_people` (three lines, one read).
+
+### Can unit 1 ship on its own?
+
+**Yes, but only after re-scoping: unit 1 is the clock fix plus its own payload
+consequences, not "zeros" or the rename.** The clock needs no new endpoint, but
+`people`'s caveat "concurrent holders share the same wait"
+(`digest.py:1797-1801`) becomes false, and `tests/test_digests.py:657-681`
+asserts `oldest_h == max(delivery waiting_hours)` — both must change in unit 1.
+The zero row needs a `person` input on `people` (a new parameter plus the plugin
+schema) or the new `person` digest, which is unit 2's surface; and the rename is
+not needed at all if `oldest_h` simply starts aggregating episode hours.
