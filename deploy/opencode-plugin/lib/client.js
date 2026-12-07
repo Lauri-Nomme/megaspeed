@@ -228,9 +228,9 @@ export function failure(tool, error, hint) {
  * The server's own explanation of a non-200, if it sent one.
  *
  * megaspeed answers failures with `{ok:false, error, valid?, hint?, detail?}`
- * (`unknown sprint 99999999`, `sprint id 'S353' is not a number`). Replacing
- * that with "HTTP 404" throws away the only sentence that can tell a model what
- * to do next, so it is kept and paired with `valid`/`hint`.
+ * (`unknown sprint S999`, `sprint S400 matches 2 sprints`). Replacing that with
+ * "HTTP 404" throws away the only sentence that can tell a model what to do
+ * next, so it is kept and paired with `valid`/`hint`.
  */
 export function serverFailure(result) {
   const body = result && result.json && typeof result.json === 'object' ? result.json : null;

@@ -29,11 +29,82 @@ export const DESCRIBE_CAP = 4096;
 
 /** `describe`'s pagination: one projection per `what`. */
 export const DESCRIBE_WHATS = [
-  'index', 'metric', 'dimensions', 'shapes', 'entity', 'values', 'annotations',
+  'index', 'metric', 'dimensions', 'shapes', 'entity', 'values', 'annotations', 'addresses',
 ];
 
 const NAME_REQUIRED = new Set(['metric', 'entity', 'values']);
 const NAME_FORBIDDEN = new Set(['index', 'dimensions', 'shapes', 'annotations']);
+
+/**
+ * The address contract per object family (prd/99 §2).
+ *
+ * This is documentation, not a resolver: resolution is server-side (prd/99 P3),
+ * and the plugin forwards the address string unchanged. The block exists so one
+ * `describe what=addresses` call teaches the whole vocabulary — patterns and
+ * examples, not prose.
+ */
+export const ADDRESS_FAMILIES = Object.freeze({
+  sprint: {
+    family: 'sprint',
+    forms: [
+      { form: 'id', pattern: '^[0-9]+$', example: '18568' },
+      { form: 'label', pattern: '^[Ss][0-9]+$', example: 'S353' },
+      { form: 'number', pattern: '^[0-9]{1,4}$', example: '353' },
+      {
+        form: 'state',
+        values: ['active', 'next', 'previous', 'latest'],
+        example: 'active',
+        note: 'Relative to the sprint clock at the snapshot (start date), never the newest row.',
+      },
+    ],
+    routes: ['/api/sprint/{address}', '/api/digest/sprint/{address}'],
+    resolved: '{id, label, form}',
+  },
+  epic: {
+    family: 'epic',
+    forms: [
+      { form: 'key', pattern: '^[A-Za-z][A-Za-z0-9_]*-[0-9]+$', example: 'DEMO-12345' },
+    ],
+    routes: ['/api/epic/{key}', '/api/digest/epic/{key}'],
+  },
+  ticket: {
+    family: 'ticket',
+    forms: [
+      { form: 'key', pattern: '^[A-Za-z][A-Za-z0-9_]*-[0-9]+$', example: 'DEMO-12345' },
+    ],
+    routes: ['/api/ticket/{key}', '/api/digest/ticket/{key}'],
+  },
+  pr: {
+    family: 'pr',
+    forms: [
+      {
+        form: 'pr',
+        pattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$',
+        example: 'DEMO/widget#123',
+      },
+    ],
+    routes: ['query shape=rows/point with entity=pr'],
+  },
+});
+
+/** `describe what=addresses`: every family, or one named family. */
+export function addressesProjection(name) {
+  if (name === undefined || name === null || name === '') {
+    return { ok: true, families: Object.values(ADDRESS_FAMILIES) };
+  }
+  const family = ADDRESS_FAMILIES[String(name).toLowerCase()];
+  if (!family) {
+    return {
+      ok: false,
+      code: 'invalid_describe',
+      error: `unknown address family ${JSON.stringify(name)}`,
+      path: 'name',
+      valid: Object.keys(ADDRESS_FAMILIES),
+      hint: 'Call describe {what:"addresses"} for every family, or name one of the families above.',
+    };
+  }
+  return { ok: true, families: [family] };
+}
 
 /* ------------------------------------------------------------------ schema */
 
@@ -216,13 +287,14 @@ const describeSchema = {
     what: {
       enum: DESCRIBE_WHATS,
       description: 'index (default): families, dimensions, shapes, limits, versions and the titles state. '
-        + 'metric/entity/values need a name; dimensions, shapes and annotations take none.',
+        + 'metric/entity/values need a name; dimensions, shapes and annotations take none; addresses '
+        + 'lists the address forms per family and accepts an optional family name.',
     },
     name: {
       type: 'string',
       minLength: 1,
       maxLength: 128,
-      description: 'The metric, entity or dimension named by `what`.',
+      description: 'The metric, entity, dimension or address family named by `what`.',
     },
     offset: {
       type: 'integer',
@@ -353,6 +425,12 @@ function validateValue(value, schema, path) {
     if (schema.maxLength !== undefined && value.length > schema.maxLength) {
       throw new SchemaError(`${label(path)} must be at most ${schema.maxLength} characters`, path);
     }
+    if (typeof schema.pattern === 'string' && !new RegExp(schema.pattern).test(value)) {
+      throw new SchemaError(
+        `${label(path)} must match ${schema.pattern}, got ${JSON.stringify(value)}`,
+        path,
+      );
+    }
   }
 
   if (Array.isArray(value)) {
@@ -459,6 +537,67 @@ export function validateDocument(input, schema = querySchema) {
   return { ok: true };
 }
 
+/**
+ * The one strict-argument helper for the digest tools (prd/99 §1).
+ *
+ * It is derived from the tool's **declared** schema, so there is one source of
+ * truth: an unknown key is `unknown_field` with the declared keys, a wrong
+ * type/pattern is `invalid_value`, and an omitted argument is left to the tool's
+ * documented default. `schema` must be the closed view; the loader gets the
+ * opened copy (`openForLoader`) so it cannot strip the key this helper rejects.
+ */
+export function validateArgs(input, schema, { tool, family } = {}) {
+  const properties = schema && schema.properties ? schema.properties : {};
+  const declared = Object.keys(properties);
+  const familyHint = family === 'sprint'
+    ? ' Sprint addresses: id (18568), label (S352), number (352), or state '
+      + '(active, next, previous, latest).'
+    : '';
+  const base = { ok: false, ...(tool ? { tool } : {}) };
+
+  if (input === undefined || input === null) return { ok: true, args: {} };
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    return {
+      ...base,
+      code: 'invalid_value',
+      error: `arguments must be an object with ${declared.join(', ') || '(no keys)'}`,
+      path: '',
+      valid: declared,
+      hint: 'The argument schema is closed: only the declared keys are accepted.'
+        + familyHint,
+    };
+  }
+  for (const key of Object.keys(input)) {
+    if (Object.prototype.hasOwnProperty.call(properties, key)) continue;
+    return {
+      ...base,
+      code: 'unknown_field',
+      error: `unknown argument ${JSON.stringify(key)}`,
+      path: key,
+      valid: declared,
+      hint: `Unknown keys are rejected, not ignored: a misspelled argument would `
+        + `otherwise silently use the default. Accepted here: ${declared.join(', ')}.`
+        + familyHint,
+    };
+  }
+  try {
+    validateValue(input, schema, '');
+  } catch (error) {
+    if (!(error instanceof SchemaError)) throw error;
+    return {
+      ...base,
+      code: 'invalid_value',
+      error: error.message,
+      path: error.path || '',
+      valid: error.valid || declared,
+      hint: error.hint
+        || `The value does not match the declared schema. Accepted keys: ${declared.join(', ')}.`
+          + familyHint,
+    };
+  }
+  return { ok: true, args: input };
+}
+
 /** `describe` has two conditional rules the schema cannot express. */
 export function validateDescribe(input) {
   const checked = validateDocument(input, describeSchema);
@@ -495,6 +634,44 @@ export function validateDescribe(input) {
     };
   }
   return { ok: true, what, name, offset };
+}
+
+/* ----------------------------------------------------------------- aliases */
+
+/**
+ * Documented aggregate aliases (prd/99 §3). Only a name that means exactly the
+ * same aggregate is an alias: `median` → `p50`, `avg` → `mean`. `mean` is not
+ * accepted for `p50` (they are different answers), so it is never rewritten.
+ */
+export const AGG_ALIASES = Object.freeze({ median: 'p50', avg: 'mean' });
+
+/**
+ * Replace aliases with their canonical aggregate and report each substitution
+ * as `accepted_aliases[path] = {from, to}`. The caller's document is not
+ * mutated. Canonical duplicates collapse, because they are the same answer.
+ */
+export function canonicalizeAggregates(input) {
+  const document = clone(input && typeof input === 'object' && !Array.isArray(input) ? input : {});
+  const accepted = {};
+  for (let metricIndex = 0; metricIndex < (document.metrics || []).length; metricIndex += 1) {
+    const metric = document.metrics[metricIndex];
+    if (!metric || !Array.isArray(metric.aggs)) continue;
+    const mapped = [];
+    const seen = new Set();
+    for (let aggIndex = 0; aggIndex < metric.aggs.length; aggIndex += 1) {
+      const value = metric.aggs[aggIndex];
+      const canonical = AGG_ALIASES[value] || value;
+      if (canonical !== value) {
+        accepted[`metrics[${metricIndex}].aggs[${aggIndex}]`] = { from: value, to: canonical };
+      }
+      if (!seen.has(canonical)) {
+        seen.add(canonical);
+        mapped.push(canonical);
+      }
+    }
+    metric.aggs = mapped;
+  }
+  return { document, accepted_aliases: accepted };
 }
 
 /* ------------------------------------------------------------------ summary */
@@ -982,9 +1159,14 @@ export function trimServerPayload(payload, cap = QUERY_WIRE_CAP) {
  * Returns `{payload, bytes, over}`; `over` means even an empty annotation set
  * and no tail rows could fit, which the caller reports as a `budget` failure.
  */
-export function assembleQueryResponse(serverPayload, { source, tenant, documentVersion } = {}) {
+export function assembleQueryResponse(serverPayload, {
+  source, tenant, documentVersion, acceptedAliases,
+} = {}) {
   const payload = clone(serverPayload && typeof serverPayload === 'object' ? serverPayload : {});
   trimServerPayload(payload, QUERY_WIRE_CAP);
+  if (acceptedAliases && Object.keys(acceptedAliases).length) {
+    payload.accepted_aliases = acceptedAliases;
+  }
 
   const state = titleState(source, tenant);
   const entries = [];
@@ -1138,6 +1320,7 @@ export function failurePayload(tool, result) {
   );
   if (body.path !== undefined) out.path = body.path;
   if (Array.isArray(body.valid)) out.valid = body.valid.slice(0, 20);
+  if (Array.isArray(body.candidates)) out.candidates = body.candidates.slice(0, 20);
   out.hint = typeof body.hint === 'string' && body.hint.trim()
     ? body.hint.trim()
     : defaultHint(code, status);
@@ -1201,7 +1384,8 @@ export function createProtocolTools({
       + 'titles state), metric (with name: one record with its dimensions, aggs, cohorts, window '
       + 'kinds, defaults and examples), dimensions, shapes (the five shapes and four capabilities), '
       + 'entity (with name: the allowlisted row fields), values (with name: person/sprint/annotation '
-      + 'ids, paginated with offset), or annotations. Every answer is ≤ 4 KB. Call this when `query` rejects a '
+      + 'ids, paginated with offset), annotations, or addresses (the id/label/number/state forms per '
+      + 'object family; optional name picks one family). Every answer is ≤ 4 KB. Call this when `query` rejects a '
       + 'name, field or value; two calls answer the whole corpus.',
     input: DESCRIBE_SCHEMA,
     options: { namespace: 'megaspeed', codemode: true },
@@ -1211,6 +1395,29 @@ export function createProtocolTools({
         const checked = validateDescribe(args);
         if (!checked.ok) return localFailure('describe', checked);
         const { what, name, offset } = checked;
+        if (what === 'addresses') {
+          // prd/99 §4: the address vocabulary is catalogue, not prose. It is
+          // generated here because this plugin owns the projection and the
+          // server's registry is closed to a new section in this unit.
+          const projection = addressesProjection(name);
+          if (!projection.ok) return localFailure('describe', projection);
+          const payload = { ok: true, what: 'addresses', families: projection.families };
+          const fitted = fitDescribe(payload);
+          if (fitted.over) {
+            const out = {
+              ok: false,
+              tool: 'describe',
+              code: 'budget',
+              error: `describe addresses is ${fitted.bytes} bytes, over the ${DESCRIBE_CAP}-byte cap`,
+              hint: 'Ask for one family: {"what":"addresses","name":"sprint"}.',
+            };
+            return { content: JSON.stringify(out), metadata: { tool: 'describe', ok: false, bytes: fitted.bytes } };
+          }
+          return {
+            content: JSON.stringify(fitted.payload),
+            metadata: { tool: 'describe', ok: true, status: 200, bytes: fitted.bytes, cached: true },
+          };
+        }
         const cacheKey = `${what}\u0000${name || ''}\u0000${offset ?? ''}`;
         let body = catalogCache.get(cacheKey);
         let status = 200;
@@ -1251,7 +1458,10 @@ export function createProtocolTools({
         const payload = clone(body);
         if (payload.ok === undefined) payload.ok = true;
         if (payload.what === undefined) payload.what = what;
-        if (what === 'index') payload.titles = describeTitles(titles, tenant);
+        if (what === 'index') {
+          payload.titles = describeTitles(titles, tenant);
+          payload.address_families = Object.keys(ADDRESS_FAMILIES);
+        }
         const fitted = fitDescribe(payload);
         if (fitted.over) {
           const out = {
@@ -1299,6 +1509,8 @@ export function createProtocolTools({
       + 'default; this tool adds only the configured tenant and the document version. '
       + 'Examples: {"shape":"aggregate","metrics":[{"name":"review_wait","aggs":["count","mean","p50","p85"]}],'
       + '"window":{"days":28},"group_by":[{"dim":"repo"}]} answers "median wait by repo, 28 d"; '
+      + '`median` and `avg` are documented aliases for `p50` and `mean`; the response echoes them '
+      + 'in `accepted_aliases`. '
       + '{"shape":"rows","entity":"pr","window":{"days":28},"where":{"waiting_hours":{"range":{"gte":40}}},'
       + '"fields":["pr","tickets","state","waiting_hours"],"order_by":["waiting_hours"],"limit":20} '
       + 'answers "PRs waiting > 40 h". Call `describe` when a name, field or value is rejected; never '
@@ -1310,7 +1522,8 @@ export function createProtocolTools({
         const args = input && typeof input === 'object' ? input : {};
         const checked = validateDocument(args);
         if (!checked.ok) return localFailure('query', checked);
-        const document = { ...args, v: version.document };
+        const canonical = canonicalizeAggregates(args);
+        const document = { ...canonical.document, v: version.document };
         const result = await postJson({
           base,
           path: '/api/query',
@@ -1348,6 +1561,7 @@ export function createProtocolTools({
           source: titles,
           tenant,
           documentVersion: version.document,
+          acceptedAliases: canonical.accepted_aliases,
         });
         if (assembled.over) {
           const out = {

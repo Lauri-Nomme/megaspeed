@@ -1071,7 +1071,7 @@ test('describe rejects a missing or forbidden name before the network', async (t
   }
   const unknown = parse(await call(tools, 'describe', { what: 'nope' }));
   assert.equal(unknown.ok, false);
-  assert.deepEqual(unknown.valid, ['index', 'metric', 'dimensions', 'shapes', 'entity', 'values', 'annotations']);
+  assert.deepEqual(unknown.valid, ['index', 'metric', 'dimensions', 'shapes', 'entity', 'values', 'annotations', 'addresses']);
   assert.equal(served.calls, 0, 'nothing invalid reaches the network');
 });
 
