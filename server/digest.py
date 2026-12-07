@@ -829,6 +829,292 @@ def epic(*, tenant: str, court, payload: dict, jira, key: str) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# sprint addresses (prd/99 §2) — one resolver for every sprint route
+# --------------------------------------------------------------------------- #
+#: The address forms a sprint accepts, in the order a failure should name them.
+SPRINT_ADDRESS_FORMS = ["id", "label", "number", "state"]
+
+#: The relative addresses, resolved against the sprint clock at the snapshot.
+SPRINT_STATE_WORDS = ("active", "next", "previous", "latest")
+
+_SPRINT_ADDRESS_HINT = (
+    "A sprint is addressable by id (e.g. 18568), label (e.g. S353), number "
+    "(e.g. 353), or state (active, next, previous, latest). A label and a "
+    "number are the same sprint; `active` is the sprint in flight at the snapshot."
+)
+
+
+class SprintAddressError(ValueError):
+    """A sprint address that names nothing, names several, or is malformed.
+
+    Carries the HTTP status and the envelope prd/99 §1 asks for, so the route
+    does not have to translate a resolver outcome into a second vocabulary.
+    """
+
+    def __init__(self, status: int, code: str, error: str, *, path: str = "address",
+                 valid: list[str] | None = None, hint: str | None = None,
+                 candidates: list[dict] | None = None) -> None:
+        super().__init__(error)
+        self.status = status
+        self.code = code
+        self.error = error
+        self.path = path
+        self.valid = list(valid) if valid else None
+        self.hint = hint
+        self.candidates = candidates
+
+    def payload(self, tenant: str | None = None) -> dict:
+        body: dict = {"ok": False}
+        if tenant is not None:
+            body["tenant"] = tenant
+        body.update({"code": self.code, "error": self.error, "path": self.path})
+        if self.valid:
+            body["valid"] = self.valid
+        if self.hint:
+            body["hint"] = self.hint
+        if self.candidates:
+            body["candidates"] = self.candidates
+        return body
+
+
+def _sprint_int(value) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _sprint_clock(value) -> datetime | None:
+    """A band timestamp as a naive UTC datetime (`None` when unparseable)."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        stamp = value
+    else:
+        try:
+            stamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if stamp.tzinfo is not None:
+        stamp = stamp.astimezone(timezone.utc).replace(tzinfo=None)
+    return stamp
+
+
+def _sprint_row(sprint: dict) -> dict:
+    """Normalize one SPRINT object or sprint-lens band to the resolver's shape."""
+    sid = _sprint_int(sprint.get("sprint_id", sprint.get("id")))
+    number = _sprint_int(sprint.get("sprint_no"))
+    return {
+        "id": sid,
+        "sprint_no": number,
+        "state": sprint.get("state"),
+        "start": _sprint_clock(sprint.get("start")),
+        "end": _sprint_clock(sprint.get("end")),
+        "open": sprint.get("open"),
+    }
+
+
+def _sprint_label(row: dict) -> str:
+    """`S352` when the store parsed the number, else `S<id>` (jira.sprint_label)."""
+    return jira_analysis.sprint_label({"id": row.get("id"), "sprint_no": row.get("sprint_no")})
+
+
+def _sprint_candidate(row: dict) -> dict:
+    start = row.get("start")
+    return {
+        "id": row.get("id"),
+        "label": _sprint_label(row),
+        "state": row.get("state"),
+        "start": start.isoformat() if start is not None else None,
+    }
+
+
+def _sprint_is_active(row: dict, snapshot: datetime | None) -> bool:
+    """The lens' own active rule, not "the newest row"."""
+    if row.get("state") == "active":
+        return True
+    if row.get("state"):
+        return False
+    start = row.get("start")
+    return (
+        row.get("end") is None
+        and row.get("open") is not False
+        and start is not None
+        and snapshot is not None
+        and start <= snapshot
+    )
+
+
+def _one_or_ambiguous(rows: list[dict], what: str, *, hint: str | None = None) -> dict:
+    if len(rows) == 1:
+        return rows[0]
+    candidates = [_sprint_candidate(row) for row in rows]
+    labels = ", ".join(candidate["label"] for candidate in candidates)
+    raise SprintAddressError(
+        409, "ambiguous",
+        f"{what} matches {len(rows)} sprints: {labels}",
+        valid=SPRINT_ADDRESS_FORMS,
+        hint=hint or "Use the numeric id (or an unambiguous label) to choose one of the candidates.",
+        candidates=candidates,
+    )
+
+
+def _resolve_relative(word: str, rows: list[dict], snapshot: datetime | None) -> dict:
+    """`active` / `next` / `previous` / `latest` against the sprint clock."""
+    if word == "active":
+        found = [row for row in rows if _sprint_is_active(row, snapshot)]
+        if not found:
+            raise SprintAddressError(
+                404, "unaddressable", "no sprint in flight",
+                valid=SPRINT_ADDRESS_FORMS, hint=_SPRINT_ADDRESS_HINT,
+            )
+        return _one_or_ambiguous(found, "active")
+
+    started = [row for row in rows if row.get("start") is not None]
+    if snapshot is not None:
+        past = [row for row in started if row["start"] <= snapshot]
+        future = [row for row in started if row["start"] > snapshot]
+    else:
+        past, future = [], started
+
+    if word == "latest":
+        if not past:
+            raise SprintAddressError(
+                404, "unaddressable", "no sprint has started at the snapshot",
+                valid=SPRINT_ADDRESS_FORMS, hint=_SPRINT_ADDRESS_HINT,
+            )
+        newest = max(row["start"] for row in past)
+        return _one_or_ambiguous(
+            [row for row in past if row["start"] == newest], "latest sprint",
+        )
+
+    if word == "next":
+        if not future:
+            raise SprintAddressError(
+                404, "unaddressable", "no sprint starts after the snapshot",
+                valid=SPRINT_ADDRESS_FORMS, hint=_SPRINT_ADDRESS_HINT,
+            )
+        soonest = min(row["start"] for row in future)
+        return _one_or_ambiguous(
+            [row for row in future if row["start"] == soonest], "next sprint",
+        )
+
+    # previous: the sprint immediately before the one the clock is in. With no
+    # active sprint, it is the sprint before the latest started one.
+    active = [row for row in rows if _sprint_is_active(row, snapshot)]
+    if active:
+        reference = _one_or_ambiguous(active, "active")
+    elif past:
+        newest = max(row["start"] for row in past)
+        reference = _one_or_ambiguous(
+            [row for row in past if row["start"] == newest], "latest sprint",
+        )
+    else:
+        reference = None
+    reference_start = reference.get("start") if reference else None
+    if reference_start is None:
+        raise SprintAddressError(
+            404, "unaddressable", "no sprint precedes the snapshot",
+            valid=SPRINT_ADDRESS_FORMS, hint=_SPRINT_ADDRESS_HINT,
+        )
+    earlier = [row for row in started if row["start"] < reference_start]
+    if not earlier:
+        raise SprintAddressError(
+            404, "unaddressable", "no sprint precedes the current one",
+            valid=SPRINT_ADDRESS_FORMS, hint=_SPRINT_ADDRESS_HINT,
+        )
+    latest_start = max(row["start"] for row in earlier)
+    return _one_or_ambiguous(
+        [row for row in earlier if row["start"] == latest_start], "previous sprint",
+    )
+
+
+def resolve_sprint_address(address, sprints, snapshot: datetime | None) -> dict:
+    """Resolve one sprint address against the store's sprint table (prd/99 §2).
+
+    ``sprints`` is the sprint lens' own band list (or SPRINT objects); the
+    resolver reads only ``sprint_id``/``id``, ``sprint_no``, ``state``, ``start``
+    and ``end``. It never re-derives a sprint's identity from its position in a
+    list: relative words are placed on the clock at ``snapshot``.
+
+    Returns ``{"id", "label", "form"}``. Raises :class:`SprintAddressError` for a
+    malformed form (400 ``invalid_value``), an address that names nothing (404
+    ``unaddressable``), or one that names several sprints (409 ``ambiguous``).
+    """
+    raw = str(address if address is not None else "").strip()
+    if not raw:
+        raise SprintAddressError(
+            400, "invalid_value", "a sprint address must not be empty",
+            valid=SPRINT_ADDRESS_FORMS, hint=_SPRINT_ADDRESS_HINT,
+        )
+    word = raw.lower()
+    rows = [row for row in (_sprint_row(sprint) for sprint in sprints)
+            if row["id"] is not None or row["sprint_no"] is not None]
+
+    if word in SPRINT_STATE_WORDS:
+        row = _resolve_relative(word, rows, snapshot)
+        return {"id": row["id"], "label": _sprint_label(row), "form": word}
+
+    if word.startswith("s") and word[1:].isdigit():
+        number = int(word[1:])
+        found = [
+            row for row in rows
+            if row["sprint_no"] == number
+            or (row["sprint_no"] is None and row["id"] == number)
+        ]
+        if not found:
+            raise SprintAddressError(
+                404, "unaddressable", f"unknown sprint {raw}",
+                valid=SPRINT_ADDRESS_FORMS, hint=_SPRINT_ADDRESS_HINT,
+            )
+        row = _one_or_ambiguous(found, f"sprint {raw}")
+        return {"id": row["id"], "label": _sprint_label(row), "form": "label"}
+
+    if raw.isdigit():
+        number = int(raw)
+        by_id = [row for row in rows if row["id"] == number]
+        by_number = [row for row in rows if row["sprint_no"] == number]
+        if by_id and by_number:
+            ids = {row["id"] for row in by_id}
+            numbers = {row["id"] for row in by_number}
+            if ids == numbers:
+                row = by_id[0]
+                return {"id": row["id"], "label": _sprint_label(row), "form": "id"}
+            seen: set[int] = set()
+            candidates = []
+            for row in [*by_id, *by_number]:
+                if row["id"] in seen:
+                    continue
+                seen.add(row["id"])
+                candidates.append(_sprint_candidate(row))
+            raise SprintAddressError(
+                409, "ambiguous",
+                f"sprint {raw} is both an id and a number for different sprints",
+                valid=SPRINT_ADDRESS_FORMS,
+                hint="Use the numeric id or the S-number label to choose one of the candidates.",
+                candidates=candidates,
+            )
+        if by_id:
+            row = by_id[0]
+            return {"id": row["id"], "label": _sprint_label(row), "form": "id"}
+        if by_number:
+            row = _one_or_ambiguous(by_number, f"sprint number {raw}")
+            return {"id": row["id"], "label": _sprint_label(row), "form": "number"}
+        raise SprintAddressError(
+            404, "unaddressable", f"unknown sprint {raw}",
+            valid=SPRINT_ADDRESS_FORMS, hint=_SPRINT_ADDRESS_HINT,
+        )
+
+    raise SprintAddressError(
+        400, "invalid_value",
+        f"sprint address {raw!r} is not an id, label, number or state",
+        valid=SPRINT_ADDRESS_FORMS, hint=_SPRINT_ADDRESS_HINT,
+    )
+
+
+# --------------------------------------------------------------------------- #
 # /api/digest/sprint/{id} — Q13, Q14, Q16
 # --------------------------------------------------------------------------- #
 def sprint(*, tenant: str, court, payload: dict, jira, days: float | None = None) -> dict:

@@ -17,7 +17,7 @@ import {
   DEFAULT_TIMEOUT_MS, DIGEST_CAP, RAW_CAP, byteLength, digestPath, failure, fitRows, getJson,
   serverFailure, validateBase,
 } from './client.js';
-import { createProtocolTools } from './query.js';
+import { createProtocolTools, failurePayload, openForLoader, validateArgs } from './query.js';
 import { createTitleSource } from './titles.js';
 import { whatNextTool } from './what_next.js';
 
@@ -54,6 +54,20 @@ const RAW_PATHS = [
 const envelopeHint =
   'Envelope: answer, kpis[{label,value,unit,n}], rows, rows_total, caveats, gaps. '
   + 'A `gaps` entry means the store cannot answer that field yet — say so, never fill it in.';
+
+/**
+ * A non-200 digest failure: the server's own sentence and hint, plus the
+ * structured `code`/`path`/`valid`/`candidates` prd/99 §1 asks for.
+ *
+ * The sentence is never replaced by "HTTP 404": a label the store does not hold
+ * (`unknown sprint S999`) and an ambiguous one (409 with candidates) must stay
+ * distinguishable to a model that only sees this answer.
+ */
+function digestFailure(tool, result) {
+  const structured = failurePayload(tool, result);
+  const explained = serverFailure(result);
+  return { ...structured, error: explained.error, hint: explained.hint };
+}
 
 /** The note that a configured tenant replaced an explicit `?tenant=` query. */
 function tenantMeta(result) {
@@ -210,15 +224,19 @@ const DIGESTS = [
     args: {
       id: {
         type: 'string',
-        pattern: '^[0-9]+$',
-        description: 'Numeric sprint id, e.g. 18568. Omit for the sprint in flight: an S-number such '
-          + 'as S353 is rejected by the server. The payload names the sprint number it answered for.',
+        minLength: 1,
+        maxLength: 32,
+        pattern: '^(?:[Ss]?[0-9]+|[Aa]ctive|[Nn]ext|[Pp]revious|[Ll]atest)$',
+        description: 'Any sprint address: the store id (18568), a label (S352), a number (352), '
+          + 'or a state word (active, next, previous, latest). Omit for the sprint in flight. '
+          + 'The payload echoes resolved {id, label, form}.',
       },
     },
+    family: 'sprint',
     description:
       'One sprint (default: active): the clock, committed vs adopted, done, the at-risk list, the '
-      + 'refusal when the store will not forecast, and carry-in/carry-out counts. Take its numeric id '
-      + 'from the payload, not from an S-number.',
+      + 'refusal when the store will not forecast, and carry-in/carry-out counts. Address it by id, '
+      + 'S-number label, number, or active/next/previous/latest; the response echoes `resolved`.',
     path: (input) => digestPath('sprint', input),
   },
   {
@@ -288,22 +306,26 @@ export function catalog(options = {}) {
     : (options.titles_csv ? createTitleSource({ path: options.titles_csv, fs: options.fs || fs }) : null);
 
   function digestTool(def) {
+    const closed = objectSchema(def.args, def.required || []);
     return {
       name: def.name,
       description: `${def.description} ${envelopeHint}`,
-      input: objectSchema(def.args, def.required || []),
+      input: openForLoader(closed),
       options: { namespace: NAMESPACE.name, codemode: true },
       async execute(input, context) {
         try {
-          const args = input && typeof input === 'object' ? input : {};
+          const checked = validateArgs(input, closed, { tool: def.name, family: def.family });
+          if (!checked.ok) {
+            return { content: JSON.stringify(checked), metadata: { tool: def.name, ok: false } };
+          }
+          const args = checked.args;
           const path = def.path(args);
           const result = await getJson({
             base, path, tenant, timeoutMs, signal: context && context.signal, fetchImpl,
           });
           if (!result.ok) {
-            const explained = serverFailure(result);
             return {
-              content: failure(def.name, explained.error, explained.hint),
+              content: JSON.stringify(digestFailure(def.name, result)),
               metadata: {
                 tool: def.name, ok: false, status: result.status,
                 ...tenantMeta(result),
@@ -338,27 +360,33 @@ export function catalog(options = {}) {
 
   const tools = DIGESTS.map(digestTool);
 
+  const rawInput = objectSchema({
+    path: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 512,
+      description: 'An /api/… GET path, e.g. /api/epics?days=28. Query strings are kept.',
+    },
+  }, ['path']);
+
   tools.push({
     name: 'raw',
     description:
       'Escape hatch when no digest covers a question: GET one allowlisted read-only /api/… path '
       + `(max ${Math.round(RAW_CAP / 1024)} KB). The result is labelled raw: true and is not a digest: `
       + 'no answer, no caveats, possibly large. Prefer a digest.',
-    input: objectSchema({
-      path: {
-        type: 'string',
-        minLength: 1,
-        maxLength: 512,
-        description: 'An /api/… GET path, e.g. /api/epics?days=28. Query strings are kept.',
-      },
-    }, ['path']),
+    input: openForLoader(rawInput),
     options: { namespace: NAMESPACE.name, codemode: true },
     async execute(input, context) {
       try {
-        const wanted = rawPath(input && input.path);
+        const checked = validateArgs(input, rawInput, { tool: 'raw' });
+        if (!checked.ok) {
+          return { content: JSON.stringify(checked), metadata: { tool: 'raw', ok: false } };
+        }
+        const wanted = rawPath(checked.args.path);
         if (!wanted) {
           return {
-            content: failure('raw', `path ${JSON.stringify(input && input.path)} is not an allowlisted GET /api/… path`,
+            content: failure('raw', `path ${JSON.stringify(checked.args.path)} is not an allowlisted GET /api/… path`,
               'Allowed: health, meta, events, objects, ticket, epic, epics, sprint, sprints, blocking, queues, '
               + 'delivery, aging, insights, verdict, pr-size, forecast, trend, annotations (GET), digest. '
               + 'Writes, eval, screenshot and simulate are never reachable.'),
@@ -369,9 +397,8 @@ export function catalog(options = {}) {
           base, path: wanted, tenant, timeoutMs, signal: context && context.signal, fetchImpl,
         });
         if (!result.ok) {
-          const explained = serverFailure(result);
           return {
-            content: failure('raw', explained.error, explained.hint),
+            content: JSON.stringify(digestFailure('raw', result)),
             metadata: {
               tool: 'raw', ok: false, status: result.status,
               ...tenantMeta(result),

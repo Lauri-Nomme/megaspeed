@@ -83,17 +83,15 @@ test('registration puts one namespace and fourteen tools on the editor', () => {
       'sprint', 'ticket', 'what_next', 'worklog',
     ],
   );
-  // The two protocol tools and `what_next` are open at the loader surface
-  // (additionalProperties: true) so an unknown key survives to the plugin's own
-  // closed validator. The plain digests have no such validator, so their
-  // surface stays closed (QA M11, QA M1).
-  const loaderOpen = new Set(['query', 'describe', 'what_next']);
+  // Every tool has a closed validator in the plugin, so every loader surface is
+  // open: otherwise the loader strips an unknown key before that validator can
+  // reject it (QA M11, QA M1, prd/99 §1).
   for (const tool of editor.tools) {
     assert.equal(tool.options.namespace, 'megaspeed');
     assert.equal(tool.options.codemode, true);
     assert.equal(tool.input.type, 'object');
-    assert.equal(tool.input.additionalProperties, loaderOpen.has(tool.name) ? true : false,
-      `${tool.name} ${loaderOpen.has(tool.name) ? 'keeps' : 'rejects'} unknown args at the loader`);
+    assert.equal(tool.input.additionalProperties, true,
+      `${tool.name} keeps an unknown arg so the plugin can reject it`);
     assert.equal(typeof tool.execute, 'function');
   }
   const ticket = editor.tools.find((tool) => tool.name === 'ticket');
@@ -152,10 +150,16 @@ test('the catalogue copy matches the payload the server actually returns', () =>
   assert.doesNotMatch(worklog.description, /per person|per-person/);
 
   const sprint = byName.get('sprint');
-  assert.equal(sprint.input.properties.id.pattern, '^[0-9]+$');
-  assert.doesNotMatch(sprint.input.properties.id.pattern, /A-Za-z/);
-  assert.match(sprint.input.properties.id.description, /sprint number/);
-  assert.match(sprint.description, /S-number/);
+  // prd/99 §2/§6: a human label is an address, not a rejection. The schema
+  // carries the forms; the copy must not claim the server refuses one.
+  assert.match(sprint.input.properties.id.pattern, /\[Ss\]\?\[0-9\]\+/);
+  assert.match(sprint.input.properties.id.pattern, /\[Aa\]ctive/);
+  assert.match(sprint.input.properties.id.description, /label \(S352\)/);
+  assert.match(sprint.input.properties.id.description, /resolved/);
+  assert.match(sprint.description, /label/);
+  assert.match(sprint.description, /resolved/);
+  assert.doesNotMatch(sprint.description, /rejected/);
+  assert.doesNotMatch(sprint.input.properties.id.description, /rejected/);
 });
 
 test('a digest call returns the envelope, adds the tenant, and stays in budget', async (t) => {
@@ -264,7 +268,7 @@ test('a 400 detail body is not discarded either', async (t) => {
   const served = await stub({ '*': { status: 400, body: { detail: 'days must be an integer' } } });
   t.after(() => served.close());
   const { tools } = catalog({ url: served.url, titles: null });
-  const body = parse(await call(tools, 'flow', { days: 0 }));
+  const body = parse(await call(tools, 'flow', { days: 7 }));
   assert.equal(body.ok, false);
   assert.match(body.error, /days must be an integer/);
 });

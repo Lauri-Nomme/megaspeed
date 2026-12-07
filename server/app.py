@@ -1170,12 +1170,19 @@ def epics_index(request: Request):
 # bars and the forecast — assembled from the **same** analysis bundle and cached
 # per ``(tenant, store + calendar version, sprint)`` exactly like the epic page.
 _sprint_lock = threading.Lock()
-_sprint_cache: dict[tuple, dict | None] = {}
+# (tenant, store + calendar version, address) -> (payload, resolved)
+_sprint_cache: dict[tuple, tuple[dict | None, dict]] = {}
 SPRINT_CACHE_SIZE = 128
 
 
-def _sprint_payload(con, tenant: str, path: Path, wanted: str) -> dict | None:
-    """One sprint's surface (``None`` when the store has no such sprint)."""
+def _sprint_payload(con, tenant: str, path: Path, wanted: str) -> tuple[dict | None, dict]:
+    """One sprint's surface and the address it resolved to (prd/85, prd/99 §2).
+
+    ``wanted`` is any sprint address: the store's id, an ``S352`` label, a
+    ``352`` number, or ``active``/``next``/``previous``/``latest``. Resolution
+    happens here, against the sprint lens' own bands, so the label and the id
+    reach the same payload and the response can echo ``resolved``.
+    """
     cache_key = (tenant, _file_stamp(path), _calendar_key(tenant), wanted)
     with _sprint_lock:
         if cache_key in _sprint_cache:
@@ -1184,8 +1191,12 @@ def _sprint_payload(con, tenant: str, path: Path, wanted: str) -> dict | None:
     court = bundle.court
     jira = bundle.jira(con)
     window = insights_rules.window_for(court, None, jira)
+    lens = jira_analysis.sprints(court, jira, window)
+    resolved = digest_view.resolve_sprint_address(
+        wanted, lens.get("sprints") or [], court.snapshot,
+    )
     payload = ticket_view.sprint_detail(
-        court, jira, wanted, benchmarks=bundle.benchmarks(con), window=window,
+        court, jira, resolved["id"], benchmarks=bundle.benchmarks(con), window=window,
     )
     if payload is not None:
         sid = payload["sprint"]["sprint_id"]
@@ -1237,45 +1248,34 @@ def _sprint_payload(con, tenant: str, path: Path, wanted: str) -> dict | None:
     with _sprint_lock:
         if len(_sprint_cache) >= SPRINT_CACHE_SIZE:
             _sprint_cache.clear()
-        _sprint_cache[cache_key] = payload
-        # `active` and the id it resolved to are one answer: cache the payload
-        # under both keys so the page's own navigation between them is free.
-        if payload is not None:
-            _sprint_cache[
-                (tenant, _file_stamp(path), _calendar_key(tenant),
-                 str(payload["sprint"]["sprint_id"]))
-            ] = payload
-    return payload
+        _sprint_cache[cache_key] = (payload, resolved)
+    return payload, resolved
 
 
 @app.get("/api/sprint/{sprint_id}")
 def sprint_surface(sprint_id: str, request: Request):
     """One sprint as a commitment (prd/85): scope, burn, risk, carry-over.
 
-    ``sprint_id`` is a numeric sprint id, or ``active`` for the sprint in
-    flight (so ``?view=sprint`` with no id is one request, not two). The answer
-    is the sprint lens' own band plus one row per member story, prd/52's
+    ``sprint_id`` is any sprint address (prd/99 §2): the numeric id, an ``S352``
+    label, a ``352`` number, or ``active``/``next``/``previous``/``latest``. The
+    answer is the sprint lens' own band plus one row per member story, prd/52's
     at-risk rows, the carry-over lists, the history bars and the forecast
-    endpoint's own answer. An id the store does not hold is a 404 that says so;
-    a malformed id is a 400.
+    endpoint's own answer. An address the store does not hold is a 404 that says
+    so; an ambiguous one is a 409 with its candidates; a malformed one is a 400.
     """
     unknown = _unknown_params(request, _params(()))
     if unknown is not None:
         return unknown
     wanted = str(sprint_id or "").strip().lower()
-    if wanted != "active" and not wanted.isdigit():
-        return _bad_request(
-            f"sprint id {sprint_id!r} is not a number",
-            valid=["a sprint id such as 18568 (the store's own id)",
-                   "or `active` for the sprint in flight"],
-        )
     try:
         tenant, path = _tenant_of(request)
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
         with store_conn(path) as con:
-            payload = _sprint_payload(con, tenant, path, wanted)
+            payload, resolved = _sprint_payload(con, tenant, path, wanted)
+    except digest_view.SprintAddressError as exc:
+        return JSONResponse(status_code=exc.status, content=exc.payload(tenant))
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
     if payload is None:
@@ -1292,6 +1292,7 @@ def sprint_surface(sprint_id: str, request: Request):
                         "`active` resolves the sprint in flight",
             },
         )
+    payload = {**payload, "resolved": resolved}
     return JSONResponse(payload, headers={"X-Tenant": tenant})
 
 
@@ -1461,23 +1462,21 @@ def digest_epic(key: str, request: Request):
 
 @app.get("/api/digest/sprint/{sprint_id}")
 def digest_sprint(sprint_id: str, request: Request):
-    """Q13/Q14/Q16: the sprint head, at-risk top N, carry counts and the forecast."""
+    """Q13/Q14/Q16: the sprint head, at-risk top N, carry counts and the forecast.
+
+    Accepts the same sprint addresses as ``/api/sprint/{address}`` (prd/99 §2).
+    """
     unknown = _unknown_params(request, _params())
     if unknown is not None:
         return unknown
     wanted = str(sprint_id or "").strip().lower()
-    if wanted != "active" and not wanted.isdigit():
-        return _bad_request(
-            f"sprint id {sprint_id!r} is not a number",
-            valid=["a sprint id such as 18568", "or `active` for the sprint in flight"],
-        )
     tenant, path, error = _digest_tenant(request)
     if error is not None:
         return error
     try:
         with store_conn(path) as con:
             bundle = _analysis_bundle(con, tenant, path)
-            payload = _sprint_payload(con, tenant, path, wanted)
+            payload, resolved = _sprint_payload(con, tenant, path, wanted)
             if payload is None:
                 return JSONResponse(
                     status_code=404,
@@ -1489,8 +1488,11 @@ def digest_sprint(sprint_id: str, request: Request):
                 tenant=tenant, court=bundle.court, payload=payload,
                 jira=bundle.jira(con),
             )
+    except digest_view.SprintAddressError as exc:
+        return JSONResponse(status_code=exc.status, content=exc.payload(tenant))
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
+    digest["resolved"] = resolved
     return JSONResponse(digest, headers={"X-Tenant": tenant})
 
 
