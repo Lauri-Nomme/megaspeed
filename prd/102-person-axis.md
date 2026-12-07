@@ -1,177 +1,213 @@
-# 102 — The person axis: one primitive, one brief view
+# 102 — The person axis: one direction, one clock, one population
 
-Status: **design, not implemented.** Answers the question "what is blocked on
-X?" — which today costs four calls, one of them `raw`, and still cannot be
-trusted when the answer is "nothing".
+Status: **design revision 2, post-review.** `docs/review-102.md` (commit
+`07a1ebe`) found two blocking errors in revision 1 — the proposed `turn_h` was
+the very clock it criticised, and a person brief is not a slice of the team's
+brief. Both are corrected below. Read-only review; nothing implemented.
 
 ## The question that broke the tools
 
 A lead asked for two names: *"what's blocked on LaNo atm? what about MaRa?"*
 
-The surface needed:
+Four calls, one of them `raw`, and the negative was not trustworthy:
 
-1. `people` — per-person review debt. **MaRa was not in it at all.** Absence in a
-   debt list is not the same as "no debt", and there is no row saying so.
-2. `what_next` — the team's ranked blockers. LaNo appeared (twice), MaRa did not.
-   But the brief is the **top N by score**, so a person's absence there means
-   "not urgent", not "not blocked".
-3. `raw /api/delivery` — the only rows that say who currently holds a PR.
-   Twenty rows, no person filter, and the payload's own `scope_note` explained
-   the semantics — invisible to anyone not reading the raw body.
-4. `raw /api/blocking?level=person` — 28-day aggregate hours, no direction on
-   the edges, and not about "now" at all.
+1. `people` — review debt per person. **MaRa was not in it at all.** Absence in a
+   debt list is not "no debt", and there is no row saying so.
+2. `what_next` — the team's ranked blockers. The brief emits **at most one
+   instance per kind**, so a person's absence means "not the best instance", not
+   "not blocked".
+3. `raw /api/delivery` — the only rows that say who holds a PR now. No person
+   filter; its `scope_note` (holder, not author) is invisible unless you read the
+   raw body.
+4. `raw /api/blocking?level=person` — 28-day aggregate hours, no direction in the
+   payload, not about "now".
 
-The answer was assembled by hand from four surfaces with three different clocks.
-Worse: `people` showed `oldest_h: 0` for a person whose most important PR had
-been open 40 hours, because the wait was counted from the last handover, not
-from when the item got stuck.
+And the number that misled: `people` reported `oldest_h: 0` for a person whose
+most important PR had been open 40 hours. That is `waiting_hours`: hours since
+the **last handover**, not since the reviewer was asked. Adding a reviewer
+resets it for everyone.
 
-## Would a person filter on `what_next` solve it?
+## Revision 1's two errors (what the review killed)
 
-Partly, and it is the right **front door** — but it cannot be the primitive, for
-three reasons:
-
-| attempt | what happens |
-|---|---|
-| filter the brief's rows after it picks the top N | a person outside the top N answers "nothing", which is false. The cut must happen **after** the filter, and the payload must say how many matched |
-| use the brief's taxonomy as the population | the brief scores *causes worth unblocking* (`blocked_review`, `no_reviewer`, …). "Waiting on X" also includes states the brief does not rank: a rebase conflict held by the author, a ready-to-merge PR whose reviewer never clicked approve, a CI red only the author can fix |
-| use it for both directions | the brief answers "who must act for the team to move", i.e. **what X owes others**. It does not answer "what is X waiting for", which is the other half of the same question and the one that explains a person's own stalled work |
-
-So: **one primitive that enumerates the person's work in both directions, and
-the brief as a ranked view over it** — not two definitions that drift.
+- **`turn_h` = time since the current holder got the ball** is
+  `delivery.waiting_hours` (`analysis/ballcourt.py:2547,2613-2615`) — the bug,
+  renamed. All pending reviewers share one `Interval.start`, so the number is
+  the PR's clock copied N times and it resets on any roster change.
+- **"2 of the team's 11 blockers"** cannot exist: the brief has at most six
+  kinds (`server/what_next.py:846`), and filtering its facts changes each kind's
+  *winner*. A filtered slice is a different brief, not a subset.
 
 ## Principles
 
-- **P1 — Two directions, always.** "Blocked on X" is `owes`; "X is blocked" is
-  `waits`. Every person answer carries both, even when one side is empty.
-- **P2 — Absence must be stated, not inferred.** A list that omits zeros cannot
-  answer a negative. Every person answer reports `n` and the population it came
-  from, and an unknown person is an error, never an empty list.
-- **P3 — Two clocks, two names.** `turn_h` is how long the current holder has had
-  the ball; `stuck_h` is how long the item has been in its current segment. A
-  bare "wait" is banned.
-- **P4 — Filter before rank.** A ranked, truncated list with a post-filter lies.
-  Filter first, then cut, then report `matched` and `of`.
-- **P5 — Direction is data.** An edge or row says which way it points in the
-  payload, not in a docstring; an aggregate says its window and that it is not
-  current.
-- **P6 — A flag must discriminate.** A boolean true for every row is decoration.
+- **P1 — Two directions, both always present.** `owes` (the person holds the
+  ball) and `waits` (someone else does). One side may be empty; it is never
+  omitted.
+- **P2 — Absence is stated, not inferred.** Every count carries `n` and the
+  population; a list that is capped says `rows_total`; an unknown person is an
+  error, an idle person is a zero.
+- **P3 — One clock per name, and the clock must be the person's.**
+  - `turn_h` — the person's **open episode**: business hours since *they* were
+    first asked, continuous across handovers (`rules.py:1286-1340`;
+    `query_facts.py:229-273`). `asked_since` is the episode's `run_start`.
+  - `phase_h` — business hours since the item entered its **current phase**
+    (walk the intervals back while `phase == phase_now`).
+  - `open_h` — since the item was created. Not `age_hours`: that name already
+    means "since open" on `/api/delivery` and "cumulative review-ball hours" on
+    `/api/aging` (`analysis/aging.py:614-629`), and this PRD will not add a third.
+- **P4 — Filter before rank, and say what was filtered.** A ranked, truncated
+  list with a post-filter answers "none" for real debt.
+- **P5 — Direction is data; aggregates say their window and that they are not
+  current.**
+- **P6 — A flag must discriminate; a taxonomy must not be duplicated.**
 
 ## Decisions
 
-### 1. The primitive: `GET /api/person/{pseudonym}` (digest `person`)
+### 1. The primitive is a direction on the holder point, not a new object
 
-One call, both directions, current state plus the person's own clock:
+`query` point `holder` already returns one row per PR with `holders`, `pending`,
+`approved`, `phase`, `waiting_since`, `has_reviewer`
+(`analysis/query_facts.py:1734-1741,1905-1933`) — that is `owes`, minus a
+direction. The missing rows are the *other* side.
+
+- Add `direction: owes|waits` to the holder point: person ∈ `holders` ⇒ `owes`;
+  person is the author/assignee and not in `holders` ⇒ `waits`.
+- Add the episode join (`turn_h`, `asked_since`) to the same rows.
+- Keep `delivery` as it is; add `person` + `direction` as **filters** there.
+- Do **not** add `/api/person/{pseudonym}` as a page-style route. If the one-call
+  answer is wanted, it is a **digest**: `/api/digest/person/{pseudonym}`, tool
+  `person`, matching `/api/digest/ticket/{key}` (`server/app.py:1529`) and
+  `/api/digest/sprint/{id}` (`:1463`) — 4 KB, prose answer, `caveats`/`gaps`.
+
+The single envelope has one flat `rows` list with `direction` on each row
+(`server/digest.py:210-243` has one `rows`, and `_fit` trims only that list).
+Per-direction counts are `kpis`. Every digest row carries `turn_h` **and**
+`phase_h`; a conditional second shape is not allowed.
 
 ```json
-{"ok": true, "as_of": "...", "person": "LaNo", "scope": {"population": "open PRs", "of": 20},
- "owes":  {"n": 2, "rows": [
-    {"pr": "demo/widget#11167", "tickets": ["DEMO-1"], "role": "reviewer",
-     "turn_h": 0.0, "stuck_h": 40.0, "state": "review", "cause": "reviewer_set_unfocused",
-     "reviewers_pending": 5, "reviewers_total": 5, "last_event": "..."}]},
- "waits": {"n": 5, "rows": [
-    {"pr": "demo/widget#11030", "role": "author", "turn_h": 0.0, "stuck_h": 128.0,
-     "state": "rebasing", "cause": "rebase_conflict", "blocked_on": []}]},
- "totals": {"turn_h": 0.0, "stuck_h": 128.0, "oldest_item_h": 136.0},
- "caveats": [...], "gaps": [...]}
+{"ok": true, "as_of": "...", "person": "AaAa", "person_kind": "human",
+ "scope": {"population": "open PRs", "of": 20},
+ "kpis": [{"label": "owes","value": 2,"unit":"PRs","n": 2},
+          {"label": "waits","value": 5,"unit":"PRs","n": 5},
+          {"label": "oldest item","value": 136,"unit":"h","n": 7}],
+ "rows": [{"pr": "demo/widget#11167", "direction": "owes", "role": "reviewer",
+           "turn_h": 40.0, "asked_since": "...", "phase_h": 40.0, "open_h": 40.0,
+           "state": "review", "kind": "blocked_review",
+           "reviewers_pending": 5, "reviewers_total": 5}]}
 ```
 
-Rules:
+### 2. `what_next(people: [...])` is a **person brief**, not a team slice
 
-- `owes` = the person is a current holder: a pending reviewer, the author whose
-  debt stands, an assignee of a task the team is waiting on.
-- `waits` = the person is not the holder: their item is in someone else's court
-  (named in `blocked_on`) or in a service court (CI, merge, verification).
-- Every row carries **both** clocks (P3) and a `cause` from a closed vocabulary
-  (`reviewer_set_unfocused`, `no_reviewer`, `rebase_conflict`, `ci_red`,
-  `approved_unmerged`, `done_ticket_pr_open`, `unassigned`, `review_rounds`, …).
-- `totals` are the maxima and the sums a lead acts on: the oldest item, the
-  longest turn, the total turn hours owed.
-- The same payload is what `people` should project (one row per person), so the
-  two views cannot disagree.
+Adopt option (1) from the review: run the brief's fact selection over that
+person's facts and report what was matched for them.
 
-### 2. The brief view: `what_next(people: [...])`
+- Payload gains `scope: {people: [...], population: "open PRs", of: 20}`,
+  `kinds_matched`, `instances_matched`, and `per_person`.
+- The sentence says *"For AaAa: 2 blockers (1 of the 6 kinds); AaAa is also
+  waiting on 5 PRs — see `person`."* It never says "2 of the team's 11".
+- The **team** brief is unchanged and named so in both payloads
+  (`scope: {people: [], population: "team"}`): two briefs, one tool, an explicit
+  scope field. A person with no instance is `matched: 0` over a stated
+  population — honest, not silent.
+- Filtering must not narrow the `people[]`/`idle` roster the brief already
+  guarantees for every active person (`what_next.py:38-42,673-705`); the person
+  scope is a *view*, the roster stays.
 
-- The filter is applied **server-side, before the top-N cut**, and the payload
-  gains `scope: {people: [...], matched: 2, of: 11}` and `per_person: {LaNo: 2,
-  MaRa: 0}`.
-- The leading sentence names the scope: *"For LaNo: 2 of the team's 11 blockers;
-  MaRa: none."* Never "no blockers" for a person whose status is unknown.
-- An unknown pseudonym is `404 unaddressable` with the valid person values
-  (prd/99's address contract), not an empty array.
-- `people` as a plural filter is legal (a lead's two reports); the answer keeps
-  per-person counts so a sum is never mistaken for a person's.
-- Ranking is unchanged: the brief still orders by its own score. The filter only
-  changes which rows enter the cut.
+### 3. Zeros, caps and the person value set
 
-### 3. The two clocks
+- `people` drops a person for two different reasons — zero debt
+  (`digest.py:1737-1738`) and the top-10 cap (`:1742`). Both become explicit:
+  `rows_total`, `capped: true`, and a zero row (`n: 0`) for a requested person.
+- The person value set is built from authors, interval holders/authors and
+  `story.actor` (`query_facts.py:2077-2094`), so a **story assignee** can be
+  missing. Validate against that set **plus** known sentinels and bots, return
+  `person_kind`, and reserve `404` for "not an actor in this store". Reuse the
+  shipped address error (`digest.py:851-881`).
+- Mixed-case pseudonyms are data: nothing may uppercase them (see §6).
 
-| name | meaning | source |
+### 4. The row families, and the gaps that are named
+
+| family | answered by | if absent |
 |---|---|---|
-| `turn_h` | business hours since the current holder got the ball | the ball-court interval |
-| `stuck_h` | business hours since the item entered its current segment | the segment's left boundary |
-| `age_h` | business hours since the item was created/opened | the object's created time |
+| review owed (pending reviewer) | holder point, `direction: owes` | — |
+| author waiting on review/service | holder point, `direction: waits` | — |
+| assignee-owned task with no PR | **only a count today** (`digest.py:1716-1723`) | ships as a named `gap`, not silence |
+| self-review | excluded from personal actions (`what_next.py:176-181`) | row carries `self_review: true`, not dropped |
+| bot / sentinel holders | in `waiting_on` (`ballcourt.py:2558-2596`), not in the value set | `person_kind: bot|sentinel`, excluded from human debt, counted |
+| service courts (`ready`, `ci`) | `waits` with `blocked_on: []` and the phase as the cause | — |
+| sprint scope | not a dimension (`what_next.py:44-46` ranks all open PRs) | a named gap; sprint filtering is prd/85's page |
 
-- A digest row shows `turn_h` **and** `stuck_h` whenever they differ by more than
-  a working day; a row that only has `turn_h` says so.
-- `people`'s `oldest_h`/`median_h` are renamed `turn_*` or redefined to
-  `stuck_*` — one name, one clock. Recommend: `oldest_stuck_h` for the alarm,
-  `median_turn_h` for the queue's own service level.
-- The `as_of` instant is stated in the answer's prose, not only the envelope.
+### 5. Flags and vocabulary
 
-### 4. Zeros and populations
+- `unobserved` stays. `unobserved_since` already ships
+  (`ballcourt.py:2684`) and the renderer already made the pill discriminate
+  (prd/63 F16, `app/tables.js:223-226`). Do not replace the boolean.
+- `stalled` is **new** (no movement), beside `stale` (old): derived from
+  `unobserved_since` over a threshold that is the segment's own median multiple
+  with an absolute floor (the `phase_benchmarks` pattern,
+  `ballcourt.py:2737-2741`).
+- `cause` does not become a fourth label. It **refines** the existing `kind`
+  (`what_next.py:378` already encodes "pending ≥ 2, no approval"), and a blocker
+  carries `action_kind: structural|personal` so "assigned to 5, none approved"
+  can say "narrow the reviewer set" while still giving the person their personal
+  `next` (which the brief guarantees, `what_next.py:211-220,616-665`).
+- `/api/blocking`: one sentence in the payload (`direction: waits_on`,
+  `window`, `current: false`), not a schema change — the fields already exist
+  (`ballcourt.py:1308,1435-1477`).
 
-- Every person-level count carries `n` **and** its population: `owes` over open
-  PRs, `waits` over the person's own open items, and the store-wide `of`.
-- An empty side is `{"n": 0, "rows": []}` plus a sentence, never an omitted key.
-- The list caps and pages like every other digest, but the **counts are
-  computed before the cap** and the payload says `rows_total`.
+### 6. The plugin is part of the contract
 
-### 5. Direction and observability
-
-- Edges in `/api/blocking` carry `direction` (`waits_on`) and `current: false`
-  for the aggregate; a `current` variant is a separate, explicitly-windowed
-  projection, or the graph says "28-day totals, not now".
-- `unobserved: bool` (true for **every** open PR, because every open PR has a
-  tail) is replaced by `unobserved_since` plus a thresholded `stalled: bool`
-  (> 1 business day without an event), so the flag discriminates.
-
-### 6. Causes, then actions
-
-- A cause names the structure, not a person: five pending reviewers with zero
-  approvals is `reviewer_set_unfocused`, and its action is "narrow the reviewer
-  set", not five "review this PR" pings.
-- `actions` are generated from the cause, so a structural cause cannot produce a
-  personal to-do list.
+- `person` is a digest tool with a **pseudonym address**: the plugin must not
+  uppercase it (`deploy/opencode-plugin/lib/client.js:54-59` uppercases
+  key-addressed digests and would corrupt mixed-case pseudonyms).
+- `what_next`'s closed tool schema must accept `people` (it rejects unknown args
+  before the network, prd/99 P1), or the server-side filter is unreachable from
+  the only caller that matters.
+- `describe what=addresses` gains the `person` family (prd/99 §2).
 
 ## Not in scope
 
-- No change to the ball-court state machine or the scoring function; this PRD is
-  a projection over what they already produce.
-- No UI work; the person page, if any, is a later PRD.
-- No new pseudonym resolution: the person value set is the existing one.
+- No change to the ball-court state machine, the episode definitions or the
+  scoring function. Every number is a projection of what ships.
+- No UI work; `people`'s `oldest_h` rename follows prd/100's alias rule and a
+  catalog/document version bump, not a silent rename.
+- No sprint dimension for blockers; that is a page question (prd/85).
 
 ## Acceptance
 
 | test | expectation |
 |---|---|
-| `person("LaNo")` | `owes` and `waits` both present; a 40 h-old review shows `turn_h ≈ 0`, `stuck_h ≈ 40` |
-| `person("MaRa")` with no debt | `owes.n == 0` **and** the population sentence, not an omitted key |
-| `person("Nobody")` | `404 unaddressable` with the valid values |
-| `what_next(people: ["LaNo"])` | filter applied before the cut; `scope.matched`/`of`; per-person counts |
-| `what_next(people: ["MaRa"])` | "none" with the population named, and `matched: 0` |
-| a PR assigned to 5 reviewers, 0 approvals | `cause: reviewer_set_unfocused`; the action is the reviewer set, not 5 pings |
-| every open PR | `stalled` is false for most; `unobserved_since` present |
-| regression | `what_next()` without a filter is byte-identical in meaning to today |
+| person asked 40 h ago, two handovers since | `turn_h ≈ 40` (episode), not `≈ 0` |
+| five pending reviewers | `owes` on each; `turn_h` is each reviewer's own episode, not the PR's clock copied |
+| `person("AaAa")` with no debt | `kpis` carry `owes: 0` over a stated population |
+| `person("Nobody")` | `404 unaddressable` with the valid person values |
+| story assignee with no PR, known to the store | answers, `person_kind`, and a `gap` for the missing rows |
+| `what_next(people: ["AaAa"])` | `kinds_matched`/`instances_matched`; the sentence never says "of the team's N" |
+| `what_next(people: ["MaRa"])` no instances | "none" over a stated population, roster unchanged |
+| digest envelope | one `rows` list, `direction` per row, route in `test_digests.ROUTES`, ≤ 4 KB |
+| `unobserved` consumers | unchanged; `stalled` added beside `stale` |
+| bot/sentinel holder | counted, `person_kind`, not human debt |
+| blocking edges | `direction` and `window` in the payload, `current: false` |
+| regression | team `what_next()` unchanged in meaning and rows |
+
+## Order of work (post-review)
+
+The review's cut, not revision 1's:
+
+1. **Clocks and zeros** — episode `turn_h`, `asked_since`, `phase_h`, `open_h`;
+   `people`'s zero rows and cap disclosure. `ballcourt.py`, `digest.py`,
+   `query_facts.py`; no new surface. This alone fixes the reported bug.
+2. **Direction and scope** — `direction` on the holder point, `person`/`direction`
+   filters on `delivery`, the `person` digest + tool (mixed-case safe, plugin
+   schema), `what_next(people)` as the person brief, catalog/document bump.
+3. **Vocabulary** — `stalled`, `action_kind`, the edge sentence, the assignee
+   gap. Deferrable; it is the product decision, not the answer.
 
 ## Open questions
 
-- Should `waits` include items in a *service* court (CI, merge queue) or only
-  person courts? Recommend both, with `blocked_on: []` for a service court and
-  `cause` naming it.
-- Is `stalled` a fixed threshold or a per-segment multiple of the segment's own
-  median (like `phase_benchmarks` already does)? Recommend the median multiple,
-  with an absolute floor.
-- Do leads want a *pair* view ("what is blocked between LaNo and MaRa")? That is
-  the edge list filtered by both endpoints — a later, cheap follow-up once the
-  primitive exists.
+- `waits` for a service court: `blocked_on: []` plus the phase as the cause, or
+  a separate `court` field? Recommend the phase, and one word for "nobody
+  personally owes this".
+- `stalled` threshold: segment median multiple with a floor (recommended), or a
+  flat number of business days?
+- A pair view ("what is blocked between AaAa and BbBb") is the edge list filtered
+  by both endpoints — deferred until the primitive exists.
