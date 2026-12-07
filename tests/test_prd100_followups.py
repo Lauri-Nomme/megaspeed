@@ -72,6 +72,8 @@ class SprintPortfolioDigestTests(SprintSurfaceCase):
         self.assertIn("S2", labels)
         self.assertIn("S3", labels)
         self.assertEqual(body["rows_total"], len(labels))
+        # a placeholder future sprint carries no work: not a row
+        self.assertNotIn("S7564", labels)
 
     def test_a_closed_row_carries_its_outcome_and_an_active_row_does_not(self):
         rows = {row["label"]: row for row in self.digest()["rows"]}
@@ -85,6 +87,10 @@ class SprintPortfolioDigestTests(SprintSurfaceCase):
         body = self.digest()
         self.assertRegex(str(body["clock"]["basis"]), r"close|snapshot")
         self.assertIn("cohorts", body)
+        # the cycle population is named, because the sprint digest's p50 is a
+        # different cohort (opened vs closed in the sprint)
+        self.assertIn("cycle", body["definitions"])
+        self.assertEqual(body["rows"][0]["cycle_basis"], "prs opened in the sprint")
         labels = kpis(body)
         self.assertIn("sprints", labels)
         self.assertIn("closed", labels)

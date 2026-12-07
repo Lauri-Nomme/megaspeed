@@ -1486,7 +1486,13 @@ def sprints(*, tenant: str, court, portfolio: dict, jira, days: float | None = N
     carries the same cohorts and clock the single-sprint digest uses; the
     columns are the portfolio's own, not redefined here.
     """
-    rows_in = [row for row in (portfolio.get("rows") or ()) if isinstance(row, dict)]
+    rows_in = [
+        row for row in (portfolio.get("rows") or ())
+        if isinstance(row, dict)
+        # a placeholder future sprint carries no work and no history: it is a
+        # board artefact, not a sprint that went anywhere
+        and not (row.get("state") == "future" and not row.get("in_sprint"))
+    ]
     rows_in.sort(key=lambda row: str(row.get("start") or ""))
     rows = [{
         "label": row.get("label"),
@@ -1503,6 +1509,9 @@ def sprints(*, tenant: str, court, portfolio: dict, jira, days: float | None = N
         "delivered": row.get("throughput_total"),
         "cycle_p50": _r(row.get("cycle_p50")),
         "cycle_p85": _r(row.get("cycle_p85")),
+        # the cycle columns are the PRs **opened** in the sprint (open→merged),
+        # not the sprint digest's closed-in cohort. Two populations, each named.
+        "cycle_basis": "prs opened in the sprint",
     } for row in rows_in]
     closed = [row for row in rows if row.get("state") == "closed"]
     latest = closed[-1] if closed else None
@@ -1530,6 +1539,8 @@ def sprints(*, tenant: str, court, portfolio: dict, jira, days: float | None = N
     caveats = [
         "rows are the sprint lens' own bands; a closed row's outcome columns are "
         "as of its close, the current row's are as of the snapshot",
+        "cycle columns are the PRs opened in the sprint (open→merged); the "
+        "single-sprint digest's p50 is the closed-in cohort",
     ]
     gaps = store_gaps(jira)
     gaps.insert(0, {
@@ -1542,6 +1553,10 @@ def sprints(*, tenant: str, court, portfolio: dict, jira, days: float | None = N
         extra={
             "clock": {"basis": portfolio.get("basis"), "as_of": iso(court.snapshot)},
             "cohorts": portfolio.get("cohorts"),
+            "definitions": {
+                "cycle": portfolio.get("cycle_definition"),
+                "throughput": portfolio.get("throughput_definition"),
+            },
         },
     )
 

@@ -73,6 +73,17 @@ write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
 
+## v0.50.1 — the portfolio names its cycle population
+
+- `GET /api/digest/sprints` labels each row's `cycle_p50`/`cycle_p85` with
+  `cycle_basis` ("PRs opened in the sprint, open→merged") and carries the
+  portfolio's `definitions` block, because the single-sprint digest's p50 is the
+  **closed-in** cohort — two legitimate populations that must not share a bare
+  name.
+- Placeholder future sprints (state `future`, nothing in sprint) are not rows;
+  they are board artefacts with no history.
+- 2,132 pytest / 533 subtests, 99 scrape, 97 plugin.
+
 ## v0.50.0 — the tool contract, cohorts and clocks, evidence
 
 Three PRDs from one sprint analysis and one ingest weekend.
