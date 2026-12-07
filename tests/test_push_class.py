@@ -25,6 +25,7 @@ label crossing the tgz, and ``--verify`` accepting all three values.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -802,6 +803,40 @@ class ScrapeWiringTests(unittest.TestCase):
             self.assertNotIn("lines_removed", attributes)
         finally:
             con.close()
+
+
+class RelativeStateDirTests(unittest.TestCase):
+    """A relative ``--state-dir`` must not nest the cache under itself.
+
+    ``_repo`` runs ``git -C <dir> init --bare <path>``. With a relative root
+    git resolves ``<path>`` *inside* ``<dir>``, so the cache landed at
+    ``<state>/git/<state>/git/<REPO>.git`` while every later config/fetch used
+    ``<state>/git/<REPO>.git`` -- a cache that never existed, and a
+    ``repo_unavailable`` label on every PR of the run.
+    """
+
+    def test_the_cache_is_created_at_the_root_not_one_level_deeper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = os.getcwd()
+            os.chdir(tmp)
+            try:
+                classifier = PushClassifier("bb-state/git", "http://bb.example:7990")
+                path = classifier._repo(PROJECT, REPO)
+
+                self.assertTrue((path / "HEAD").is_file(), f"no repo at {path}")
+                self.assertFalse(
+                    (Path("bb-state/git/bb-state")).exists(),
+                    "the state dir was resolved inside itself",
+                )
+                remote = subprocess.run(
+                    ["git", "-C", str(path), "config", "remote.origin.url"],
+                    check=True, capture_output=True, text=True,
+                    env={"PATH": os.environ.get("PATH", ""), "HOME": tmp,
+                         "GIT_TERMINAL_PROMPT": "0"},
+                ).stdout.strip()
+                self.assertEqual(remote, "http://bb.example:7990/scm/DEMO/demo.git")
+            finally:
+                os.chdir(previous)
 
 
 if __name__ == "__main__":

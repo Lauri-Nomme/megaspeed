@@ -223,7 +223,11 @@ class PushClassifier:
         filter_blobs: bool = True,
         mirror: str | Path | None = None,
     ):
-        self.root = Path(root)
+        # Absolute on purpose: ``_repo`` runs ``git -C <dir> init --bare <path>``,
+        # and a relative root would be resolved twice (once by ``-C``, once by
+        # git), creating ``<state>/git/<state>/git/<REPO>.git`` and leaving every
+        # later config/fetch pointing at a path that does not exist.
+        self.root = Path(root).expanduser().absolute()
         self.base_url = str(base_url or "").rstrip("/")
         self.url_template = url_template
         self.depth = max(1, int(depth))
@@ -630,7 +634,7 @@ class PushClassifier:
         path = self.root / f"{slug}.git"
         if not (path / "HEAD").exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            self._run(path.parent, ["init", "-q", "--bare", str(path)])
+            self._run(path.parent, ["init", "-q", "--bare", path.name])
             self._run(path, ["config", "gc.auto", "0"])
             self._run(path, ["config", "remote.origin.url", self.repo_url(project, repo)])
             # No default fetch refspec on purpose: a bare `git fetch origin` would

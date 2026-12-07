@@ -100,6 +100,8 @@ def main() -> int:
             objects_by_pr[(str(obj.get("repo")), int(obj.get("pr_id") or 0))].append(obj)
 
     failures: list[str] = []
+    pushes = 0
+    sized = 0
     for index, pr in enumerate(prs, 1):
         repo = str(pr.get("repo") or "")
         pr_id = int(pr.get("pr_id") or 0)
@@ -127,6 +129,7 @@ def main() -> int:
                 idx = int((event.get("attributes") or {}).get("push_index") or 0)
                 if idx in classes:
                     event.setdefault("attributes", {})["push_class"] = classes[idx]
+                    pushes += 1
             for obj in objects_by_pr.get((repo, pr_id), ()):
                 idx = int((obj.get("attributes") or {}).get("push_index") or 0)
                 if idx in classes:
@@ -137,18 +140,33 @@ def main() -> int:
             if isinstance(added, int) and isinstance(removed, int):
                 pr.setdefault("attributes", {})["lines_added"] = added
                 pr["attributes"]["lines_removed"] = removed
+                sized += 1
 
             if index % 10 == 0 or index == len(prs):
                 print(f"  {index}/{len(prs)} PRs", file=sys.stderr)
         except Exception as exc:  # one bad PR must not lose the rest
             failures.append(f"{repo}#{pr_id}: {exc}")
 
+    print(f"PRs processed: {len(prs) - len(failures)}/{len(prs)}")
+    print(f"push_class applied to {pushes} event(s), diff size measured for {sized} PR(s)")
+    if not pushes and not sized:
+        # A byte-identical bundle is worse than no bundle: importing it looks
+        # exactly like a successful correction. Say why and leave nothing behind.
+        reasons = classifier.report().get("reasons") or {}
+        detail_text = ", ".join(f"{k}={v}" for k, v in reasons.items()) or "no labels"
+        print(
+            f"nothing was corrected ({detail_text}); refusing to keep {out}\n"
+            f"check the git cache under {Path(args.state_dir) / 'git'} and the "
+            "remote URL/token, then rerun",
+            file=sys.stderr,
+        )
+        out.unlink(missing_ok=True)
+        return 3
     report = write_bundle(
         out, manifest=bundle.manifest, events=bundle.events,
         objects=bundle.objects, relations=bundle.relations,
     )
     print(f"wrote {report['path']} ({report['bytes']} bytes, {report['sha256']})")
-    print(f"PRs processed: {len(prs) - len(failures)}/{len(prs)}")
     if failures:
         print("failures:", file=sys.stderr)
         for failure in failures:

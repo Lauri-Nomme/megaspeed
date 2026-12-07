@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2094** (2,068 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **85** (`deploy/opencode-plugin`) green.
+Tests: **2096** (2,070 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **85** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,24 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.49.5 — a relative state dir broke the whole git cache
+
+- **Cause of `push_class`/`diff_size` = `repo_unavailable` on every PR:** the
+  classifier ran `git -C <state>/git init --bare <state>/git/<REPO>.git`. With a
+  **relative** `--state-dir` git resolved the second path inside the first, so
+  the bare repo landed at `<state>/git/<state>/git/<REPO>.git` while every later
+  `config`/`fetch` used `<state>/git/<REPO>.git` — a path that never existed. The
+  classifier swallowed the `GitError` and labelled every push `other`.
+- **Fix:** the cache root is resolved to an absolute path at construction, and
+  `init --bare` now names the repo (`path.name`) instead of repeating the path
+  git already changed into. Regression test builds a cache from a relative root
+  and asserts the remote URL is set there, with no nested state dir.
+- **`tools/fix_push_class.py`** now refuses to write a bundle that gained
+  nothing: it counts applied `push_class` labels and measured sizes, and on zero
+  exits 3, prints the classifier's reasons, and removes the output. A
+  byte-identical bundle looked exactly like a successful correction.
+- 2,070 pytest / 533 subtests, 99 scrape.
 
 ## v0.49.4 — the bundle corrector
 
