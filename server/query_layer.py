@@ -16,6 +16,12 @@ pinned pairs, ``histogram`` only for the page's versioned PR-size bins, and
 ``share_over`` with a top-level ``reference`` drawn from a named population.
 Series comparison stays out of scope.
 
+prd/100 adds the **cohort-qualified** dimension names (``sprint_member`` /
+``sprint_primary`` / ``sprint_current``, ``epic_member`` / ``epic_primary``,
+``state_now`` / ``state_at_close``): a value that describes a population names
+it, the bare names stay as deprecated aliases of the primary cohort, and every
+response that used one echoes the resolution in ``dimension_cohorts``.
+
 The module is pure with respect to transport: :mod:`server.app` owns the store,
 the cached bundle, the semaphore, the deadline and the log line.
 """
@@ -48,6 +54,139 @@ WIRE_BYTES = 3584
 #: bytes reserved for the envelope fields the app adds after execution
 #: (tenant, query_id, server_ms, bytes), so a series never crosses the cap.
 ENVELOPE_RESERVE = 320
+
+# --------------------------------------------------------------------------- #
+# prd/100 — cohort-qualified dimensions and the alias path
+# --------------------------------------------------------------------------- #
+#: A value that describes a **population** must name it. Three dimensions
+#: depend on *when* you ask, so each gains an explicit cohort name; the bare
+#: name keeps working as a deprecated alias of the primary cohort for one
+#: catalog version (prd/96 §9.1), and every response that used one echoes the
+#: resolved cohort in ``dimension_cohorts``.
+#:
+#: ``base`` is the registry dimension a name refines, ``values`` the sample
+#: field that carries its values, and ``cohort`` the population:
+#:
+#: * ``member`` — every value the sample was attached to during the window
+#:   (many-valued; grouped with ``fanout: explode`` and ``count_distinct``);
+#: * ``primary`` — the one value the store keeps for the sample (the story's
+#:   sprint field / the canonical ticket's epic);
+#: * ``current`` — the attachment that holds today (the last add not removed);
+#: * ``now`` — the state at the snapshot.
+COHORT_DIMENSIONS: dict[str, dict] = {
+    "sprint_member": {
+        "base": "sprint", "cohort": "member", "values": "sprints",
+        "label": (
+            "any sprint the story was attached to during its window; "
+            "many-valued, so a group needs count_distinct"
+        ),
+    },
+    "sprint_primary": {
+        "base": "sprint", "cohort": "primary", "values": "sprint",
+        "label": (
+            "the story's sprint field as the store keeps it (its primary, "
+            "committed sprint); one value per sample"
+        ),
+    },
+    "sprint_current": {
+        "base": "sprint", "cohort": "current", "values": "sprint_current",
+        "many": False, "membership_key": "current_sprint",
+        "label": (
+            "the sprint the story is attached to today (the last add not "
+            "removed afterwards); null once it is back in the backlog"
+        ),
+    },
+    "epic_member": {
+        "base": "epic", "cohort": "member", "values": "epics",
+        "label": (
+            "every epic the sample reaches through its tickets; many-valued, "
+            "so a group needs count_distinct"
+        ),
+    },
+    "epic_primary": {
+        "base": "epic", "cohort": "primary", "values": "epic",
+        "label": "the epic field today (the canonical ticket's epic)",
+    },
+    "state_now": {
+        "base": "state", "cohort": "now", "values": "state",
+        "label": "the ticket's state at the snapshot",
+    },
+    "state_at_close": {
+        "base": "state", "cohort": "at_close", "values": None,
+        "label": "the state when it was closed / when the sprint closed",
+        "available": False,
+        "why": (
+            "the store keeps each ticket's current state, not a per-ticket "
+            "state-at-close history; sprint outcome aggregates carry "
+            "'as of close' in the sprint digest (prd/100), and the per-ticket "
+            "timeline is prd/93"
+        ),
+    },
+}
+
+#: prd/100 §1: the bare names are aliases of the **primary** cohort for one
+#: catalog version, marked deprecated and echoed in every response that used
+#: one. A rename is a versioned move with an alias, never a silent
+#: redefinition (prd/96 P4).
+DIMENSION_ALIASES: dict[str, str] = {
+    "sprint": "sprint_primary",
+    "epic": "epic_primary",
+    "state": "state_now",
+}
+
+#: The cohort layer's own version: bumped whenever a cohort name, its base or
+#: its population changes. It travels in the catalog projection
+#: (:func:`catalog_cohort_dimensions`) so an old document can be told apart
+#: from one written against the renamed vocabulary.
+COHORT_VERSION = 1
+
+
+def resolve_dimension(name: str) -> tuple[str, dict | None]:
+    """The resolved cohort name and its record (``None`` = a plain dimension).
+
+    Never substitutes silently: the caller echoes the pair in the response, and
+    a bare name resolves to its deprecated alias.
+    """
+    meta = COHORT_DIMENSIONS.get(name)
+    if meta is not None:
+        return name, meta
+    alias = DIMENSION_ALIASES.get(name)
+    if alias is not None:
+        return alias, COHORT_DIMENSIONS[alias]
+    return name, None
+
+
+def dimension_valid() -> list[str]:
+    """Every dimension name a document may name, aliases included."""
+    return sorted(set(registry.DIMENSIONS) | set(COHORT_DIMENSIONS))
+
+
+def catalog_cohort_dimensions() -> dict:
+    """The catalog projection of the cohort dims and the alias table (prd/100).
+
+    ``analysis.query_registry`` publishes the catalog; this is the block it
+    needs to add: the new names with their cohort and base, the deprecated
+    aliases and the cohort-layer version. Exposed here so the registry change
+    is a copy, not a second definition.
+    """
+    return {
+        "cohort_version": COHORT_VERSION,
+        "dimensions": {
+            name: {
+                "base": meta["base"],
+                "cohort": meta["cohort"],
+                "deprecated": False,
+                "label": meta["label"],
+                "available": meta.get("available", True),
+                **({"reason": meta["why"]} if meta.get("why") else {}),
+            }
+            for name, meta in COHORT_DIMENSIONS.items()
+        },
+        "aliases": {
+            alias: {"resolves_to": target, "deprecated": True}
+            for alias, target in DIMENSION_ALIASES.items()
+        },
+    }
 
 TOP_LEVEL = {
     "shape", "metrics", "entity", "window", "at", "bucket", "group_by",
@@ -210,10 +349,21 @@ class Document:
     compare: dict | None = None
     #: S9: ``{metric, quantile, quantile_name, population}`` after validation
     reference: dict | None = None
+    #: prd/100: requested dimension name -> ``{resolved, cohort, deprecated}``
+    cohorts: dict = field(default_factory=dict)
 
     @property
     def exploded(self) -> list[str]:
         return [item["dim"] for item in self.fanout if item["policy"] == "explode"]
+
+    @property
+    def cohort_names(self) -> list[str]:
+        """The requested names that carry a cohort (group_by + filters)."""
+        return [
+            name for name in dict.fromkeys(
+                list(self.group_by) + list(self.filters)
+            ) if name in COHORT_DIMENSIONS
+        ]
 
 
 def _is_int(value) -> bool:
@@ -364,8 +514,9 @@ def validate_document(document: dict, *, snapshot: datetime) -> Document:
             path="reference", valid=["reference"],
         )
 
-    group_by, fanout = _validate_group_by(document.get("group_by"), metrics)
-    filters = _validate_filters(document.get("filters"), metrics)
+    group_by, fanout, cohorts = _validate_group_by(document.get("group_by"), metrics)
+    filters, filter_cohorts = _validate_filters(document.get("filters"), metrics)
+    cohorts.update(filter_cohorts)
     histograms = [metric for metric in metrics if _stat_name(metric) == "histogram"]
     if histograms:
         # The page draws one whole-window distribution; extra selections are
@@ -420,6 +571,7 @@ def validate_document(document: dict, *, snapshot: datetime) -> Document:
         version=version,
         clip=clip,
         reference=reference,
+        cohorts=cohorts,
     )
 
 
@@ -811,8 +963,9 @@ def _validate_compare_document(document: dict, snapshot: datetime) -> Document:
 
     metrics = _validate_metrics(document.get("metrics"), compare=True)
     _validate_clip(clip, "compare", metrics)
-    group_by, fanout = _validate_group_by(document.get("group_by"), metrics)
-    filters = _validate_filters(document.get("filters"), metrics)
+    group_by, fanout, cohorts = _validate_group_by(document.get("group_by"), metrics)
+    filters, filter_cohorts = _validate_filters(document.get("filters"), metrics)
+    cohorts.update(filter_cohorts)
     order_by = document.get("order_by", [])
     if not isinstance(order_by, list) or any(not isinstance(v, str) for v in order_by):
         raise QueryError("invalid_document", "order_by must be a list of names",
@@ -922,6 +1075,7 @@ def _validate_compare_document(document: dict, snapshot: datetime) -> Document:
         order_by=order_by,
         limit=limit,
         min_n=min_n,
+        cohorts=cohorts,
         raw=document,
         version=document.get("v", registry.DOCUMENT_VERSION),
         clip=clip,
@@ -1262,16 +1416,52 @@ def _validate_reference(raw, metrics: list[MetricRequest],
     }
 
 
-def _validate_group_by(raw, metrics: list[MetricRequest]) -> tuple[list[str], list[dict]]:
+def _cohort_echo(requested: str, resolved: str, meta: dict | None) -> dict | None:
+    if meta is None:
+        return None
+    return {
+        "resolved": resolved,
+        "cohort": meta["cohort"],
+        "deprecated": resolved != requested,
+    }
+
+
+def _group_multiplicity(name: str, meta: dict | None,
+                        metrics: list[MetricRequest]) -> dict[str, str]:
+    """Per metric: is this dimension many-valued for the metric's sample kind?
+
+    A **membership** cohort is many by definition (it is the population, not a
+    field), so every metric that carries its base is many. A cohort that is one
+    value by construction (``sprint_current``) says so. Otherwise the primary
+    cohort is exactly the registry dimension, multiplicity included (prd/96
+    §5.3).
+    """
+    if meta is not None and meta["cohort"] == "member":
+        return {metric.name: "many" for metric in metrics}
+    if meta is not None and meta.get("many") is False:
+        return {metric.name: "one" for metric in metrics}
+    base = meta["base"] if meta else name
+    return {
+        metric.name: registry.multiplicity(
+            base, registry.METRICS[metric.name]["sample"],
+        )
+        for metric in metrics
+    }
+
+
+def _validate_group_by(raw, metrics: list[MetricRequest],
+                       ) -> tuple[list[str], list[dict], dict]:
     if raw is None:
-        return [], []
+        return [], [], {}
     if not isinstance(raw, list):
         raise QueryError("invalid_document", "group_by must be a list", path="group_by")
     if len(raw) > MAX_GROUPS:
         raise QueryError("invalid_document", f"at most {MAX_GROUPS} group dimensions",
-                         path="group_by", valid=sorted(registry.DIMENSIONS))
+                         path="group_by", valid=dimension_valid())
     dims: list[str] = []
     fanout: list[dict] = []
+    cohorts: dict = {}
+    resolved_dims: list[str] = []
     for index, item in enumerate(raw):
         path = f"group_by[{index}]"
         if not isinstance(item, dict):
@@ -1279,28 +1469,56 @@ def _validate_group_by(raw, metrics: list[MetricRequest]) -> tuple[list[str], li
                              path=path)
         _reject_unknown(item, GROUP_KEYS, path)
         dim = item.get("dim")
-        if not isinstance(dim, str) or dim not in registry.DIMENSIONS:
+        if not isinstance(dim, str) or (
+            dim not in registry.DIMENSIONS and dim not in COHORT_DIMENSIONS
+        ):
             raise QueryError("unknown_dimension", f"unknown dimension {dim!r}",
-                             path=f"{path}.dim", valid=sorted(registry.DIMENSIONS))
+                             path=f"{path}.dim", valid=dimension_valid())
+        resolved, meta = resolve_dimension(dim)
+        if meta is not None and not meta.get("available", True):
+            raise QueryError(
+                "unsupported_cohort",
+                f"{dim!r} cannot be answered in this cohort: {meta.get('why')}",
+                path=f"{path}.dim",
+                valid=[
+                    name for name in dimension_valid()
+                    if (COHORT_DIMENSIONS.get(name) or {}).get("available", True)
+                ],
+            )
         if dim in dims:
             raise QueryError("invalid_document", f"duplicate dimension {dim!r}", path=path)
-        policy = item.get(
-            "fanout",
-            (registry.DIMENSIONS[dim]["join"] or {}).get("fanout") or "primary",
+        if resolved in resolved_dims:
+            raise QueryError(
+                "invalid_document",
+                f"{dim!r} and {dims[resolved_dims.index(resolved)]!r} name the "
+                "same cohort",
+                path=path,
+                hint="ask one cohort once",
+            )
+        member = meta is not None and meta["cohort"] == "member"
+        default_policy = (
+            "explode" if member
+            else (registry.DIMENSIONS[meta["base"] if meta else dim]["join"]
+                  or {}).get("fanout") or "primary"
         )
+        policy = item.get("fanout", default_policy)
         if policy not in {"primary", "explode"}:
             raise QueryError("invalid_document", "fanout must be primary or explode",
                              path=f"{path}.fanout", valid=["primary", "explode"])
-        _check_dimension(dim, metrics, path)
+        _check_dimension(dim, meta, metrics, path)
         # multiplicity is per dimension **and sample kind** (§5.3): the same
         # dimension may be many for a PR sample and one for a story sample.
-        mults = {
-            metric.name: registry.multiplicity(
-                dim, registry.METRICS[metric.name]["sample"],
-            )
-            for metric in metrics
-        }
+        mults = _group_multiplicity(dim, meta, metrics)
         many = [name for name, value in mults.items() if value == "many"]
+        if member and policy == "primary":
+            raise QueryError(
+                "fanout_not_allowed",
+                f"{dim} is the membership population; 'primary' would silently "
+                f"turn it into {meta['base']}_primary",
+                path=f"{path}.fanout", valid=["explode"],
+                hint=f"ask for {meta['base']}_primary, or group {dim} with "
+                     "count_distinct",
+            )
         if "fanout" in item and not many:
             raise QueryError(
                 "fanout_not_allowed",
@@ -1330,53 +1548,89 @@ def _validate_group_by(raw, metrics: list[MetricRequest]) -> tuple[list[str], li
                              "(and the dimensions)",
                     )
         dims.append(dim)
+        resolved_dims.append(resolved)
+        echo = _cohort_echo(dim, resolved, meta)
+        if echo is not None:
+            cohorts[dim] = echo
         fanout.append({
             "dim": dim,
             "policy": policy,
             "multiplicity": "many" if many else "one",
         })
-    return dims, fanout
+    return dims, fanout, cohorts
 
 
-def _check_dimension(dim: str, metrics: list[MetricRequest], path: str) -> None:
-    meta = registry.DIMENSIONS[dim]
-    if not meta["available"]:
-        if dim in registry.ABSENCE_DIMENSIONS:
-            _not_implemented(f"absence dimension {dim!r}", 2, path=path,
+def _check_dimension(dim: str, meta: dict | None,
+                     metrics: list[MetricRequest], path: str) -> None:
+    base = meta["base"] if meta else dim
+    registry_meta = registry.DIMENSIONS[base]
+    if not registry_meta["available"]:
+        if base in registry.ABSENCE_DIMENSIONS:
+            _not_implemented(f"absence dimension {base!r}", 2, path=path,
                              hint="boolean dimensions arrive with phase 2")
-        _not_implemented(f"joined dimension {dim!r}", 3, path=path,
+        _not_implemented(f"joined dimension {base!r}", 3, path=path,
                          hint="join/fan-out arrives with phase 3")
     for metric in metrics:
-        if dim not in registry.METRICS[metric.name]["dims"]:
+        if base not in registry.METRICS[metric.name]["dims"]:
             raise QueryError(
                 "unknown_dimension",
                 f"dimension {dim!r} is not available for metric {metric.name}",
                 path=path,
-                valid=list(registry.METRICS[metric.name]["dims"]),
+                valid=_metric_dimensions(metric),
             )
 
 
-def _validate_filters(raw, metrics: list[MetricRequest]) -> dict:
+def _metric_dimensions(metric: MetricRequest) -> list[str]:
+    """A metric's dimensions plus every cohort name that refines one of them."""
+    base = list(registry.METRICS[metric.name]["dims"])
+    extra = [
+        name for name, meta in COHORT_DIMENSIONS.items()
+        if meta["base"] in base and name not in base
+    ]
+    return list(dict.fromkeys(base + extra))
+
+
+def _validate_filters(raw, metrics: list[MetricRequest]) -> tuple[dict, dict]:
     if raw is None:
-        return {}
+        return {}, {}
     if not isinstance(raw, dict):
         raise QueryError("bad_filter", "filters must be an object", path="filters")
     out: dict = {}
+    cohorts: dict = {}
+    resolved_seen: dict[str, str] = {}
     for dim, spec in raw.items():
         path = f"filters.{dim}"
-        if dim not in registry.DIMENSIONS:
+        if dim not in registry.DIMENSIONS and dim not in COHORT_DIMENSIONS:
             raise QueryError("unknown_dimension", f"unknown dimension {dim!r}",
-                             path=path, valid=sorted(registry.DIMENSIONS))
-        meta = registry.DIMENSIONS[dim]
-        if not meta["available"]:
-            _not_implemented(f"dimension {dim!r}", meta["phase"], path=path)
+                             path=path, valid=dimension_valid())
+        resolved, meta = resolve_dimension(dim)
+        if meta is not None and not meta.get("available", True):
+            raise QueryError(
+                "unsupported_cohort",
+                f"{dim!r} cannot be answered in this cohort: {meta.get('why')}",
+                path=path, valid=sorted(
+                    name for name in dimension_valid()
+                    if (COHORT_DIMENSIONS.get(name) or {}).get("available", True)
+                ),
+            )
+        if resolved in resolved_seen:
+            raise QueryError(
+                "bad_filter",
+                f"{dim!r} and {resolved_seen[resolved]!r} name the same cohort",
+                path=path, hint="filter one cohort once",
+            )
+        resolved_seen[resolved] = dim
+        base = meta["base"] if meta else dim
+        registry_meta = registry.DIMENSIONS[base]
+        if not registry_meta["available"]:
+            _not_implemented(f"dimension {base!r}", registry_meta["phase"], path=path)
         for metric in metrics:
-            if dim not in registry.METRICS[metric.name]["dims"]:
+            if base not in registry.METRICS[metric.name]["dims"]:
                 raise QueryError(
                     "bad_filter",
                     f"dimension {dim!r} is not available for metric {metric.name}",
                     path=path,
-                    valid=list(registry.METRICS[metric.name]["dims"]),
+                    valid=_metric_dimensions(metric),
                 )
         if not isinstance(spec, dict):
             raise QueryError("bad_filter", "a filter must be an object", path=path)
@@ -1396,7 +1650,7 @@ def _validate_filters(raw, metrics: list[MetricRequest]) -> dict:
         elif operator == "in":
             if not isinstance(value, list) or not value:
                 raise QueryError("bad_filter", "in must be a non-empty list", path=path)
-            if meta["type"] == "boolean" and any(
+            if registry_meta["type"] == "boolean" and any(
                 not isinstance(item, bool) for item in value
             ):
                 raise QueryError("bad_filter",
@@ -1413,21 +1667,38 @@ def _validate_filters(raw, metrics: list[MetricRequest]) -> dict:
         elif operator == "eq":
             if isinstance(value, (dict, list)):
                 raise QueryError("bad_filter", "eq takes a scalar", path=path)
-            if meta["type"] == "boolean" and not isinstance(value, bool):
+            if registry_meta["type"] == "boolean" and not isinstance(value, bool):
                 raise QueryError(
                     "bad_filter",
                     f"{dim} is a boolean dimension; eq takes true or false",
                     path=path,
                 )
         out[dim] = dict(spec)
-    return out
+        echo = _cohort_echo(dim, resolved, meta)
+        if echo is not None:
+            cohorts[dim] = echo
+    return out, cohorts
 
 
 # --------------------------------------------------------------------------- #
 # filters and aggregation
 # --------------------------------------------------------------------------- #
 def _matches(sample: query_facts.Sample, dim: str, spec: dict) -> bool:
-    value = sample.dims.get(dim)
+    meta = COHORT_DIMENSIONS.get(dim)
+    if meta is not None and meta["cohort"] == "member":
+        # a membership cohort is a set, not a field: "in sprint 352" means
+        # *any* of its sprints, and the whole set answers ``exists``.
+        return _matches_any(list(sample.dims.get(meta["values"]) or ()), spec)
+    return _matches_value(sample.dims.get(dim), spec)
+
+
+def _matches_any(values: list, spec: dict) -> bool:
+    if "exists" in spec:
+        return bool(values) == bool(spec["exists"])
+    return any(_matches_value(value, spec) for value in values)
+
+
+def _matches_value(value, spec: dict) -> bool:
     if "exists" in spec:
         return (value is not None) == bool(spec["exists"])
     if "eq" in spec:
@@ -1783,6 +2054,20 @@ def execute(document: dict, *, court, data, snapshot: datetime, tenant: str,
         }
         if reference is not None:
             envelope["reference"] = reference
+    if doc.cohorts:
+        # prd/100 §1: a response that used a cohort-qualified (or deprecated
+        # alias) name says which population it resolved to, and which version
+        # of the naming layer it was written against.
+        envelope["dimension_cohorts"] = doc.cohorts
+        envelope["cohort_version"] = COHORT_VERSION
+        for name, echo in doc.cohorts.items():
+            if not echo.get("deprecated"):
+                continue
+            envelope["caveats"].append(
+                f"dimension {name!r} is deprecated; it resolved to cohort "
+                f"{echo['resolved']!r} (population={echo['cohort']}). Name the "
+                "cohort explicitly to keep the answer stable."
+            )
     if tenant_source == "default":
         envelope["caveats"].append(
             f"tenant defaulted to {tenant!r}; pass ?tenant= to be explicit"
@@ -2019,6 +2304,7 @@ def _compare_side(doc: Document, metric: MetricRequest, record: dict,
         query_facts.enrich_sprint(samples, record["sample"], ctx)
     if wanted & registry.ABSENCE_DIMENSIONS:
         query_facts.attach_absence(samples, record["sample"], ctx)
+    _attach_cohort_dims(samples, doc.cohort_names, ctx)
     samples = _filtered(result, metric)
     straddling = _straddling(samples, window, metric.window_kind)
     total = len(samples)
@@ -2469,6 +2755,7 @@ def _execute_metrics(doc: Document, court, data, deadline, *,
                     query_facts.attach_absence(
                         collection, record["sample"], ctx,
                     )
+                _attach_cohort_dims(collection, doc.cohort_names, ctx)
             samples = _filtered_samples(result.samples, metric)
             eligible = _filtered_samples(result.eligible, metric)
             actual_basis = _actual_basis(record, court)
@@ -2522,6 +2809,7 @@ def _execute_metrics(doc: Document, court, data, deadline, *,
             query_facts.enrich_sprint(result.samples, record["sample"], ctx)
         if wanted & registry.ABSENCE_DIMENSIONS:
             query_facts.attach_absence(result.samples, record["sample"], ctx)
+        _attach_cohort_dims(result.samples, doc.cohort_names, ctx)
 
         samples = _filtered(result, metric)
         straddling = _straddling(samples, doc.window, metric.window_kind)
@@ -2554,10 +2842,46 @@ def _execute_metrics(doc: Document, court, data, deadline, *,
 
 
 def _used_dimensions(metric: MetricRequest, doc: Document) -> set[str]:
-    return {
-        dim for dim in set(metric.filters) | set(doc.group_by)
-        if dim in registry.DIMENSIONS
-    }
+    """The **registry** dimensions the metric needs enriched.
+
+    A cohort name is a refinement of a registry dimension, so the joiner is
+    asked for the base: ``sprint_member`` needs the sprint history exactly like
+    ``sprint`` did.
+    """
+    used: set[str] = set()
+    for dim in set(metric.filters) | set(doc.group_by):
+        resolved, meta = resolve_dimension(dim)
+        name = meta["base"] if meta is not None else resolved
+        if name in registry.DIMENSIONS:
+            used.add(name)
+    return used
+
+
+def _attach_cohort_dims(samples: list, names: list[str], ctx=None) -> None:
+    """Materialise the primary/current/now cohort names on every sample.
+
+    A **membership** cohort keeps no single value: it is matched as a set by
+    filters and exploded from its ``values`` list when grouped, so it is
+    deliberately not attached here. ``sprint_current`` is the store's own
+    "still attached" fact, read from the shared membership map.
+    """
+    wanted = [
+        name for name in names
+        if name in COHORT_DIMENSIONS
+        and COHORT_DIMENSIONS[name]["cohort"] != "member"
+    ]
+    if not wanted:
+        return
+    memberships = getattr(ctx, "memberships", {}) or {}
+    for sample in samples:
+        for name in wanted:
+            meta = COHORT_DIMENSIONS[name]
+            key = meta.get("membership_key")
+            if key:
+                ticket = sample.dims.get("ticket")
+                sample.dims[name] = (memberships.get(ticket) or {}).get(key)
+            else:
+                sample.dims[name] = sample.dims.get(meta["values"])
 
 
 def _explode(samples: list, dim: str, ctx) -> list:
@@ -2567,17 +2891,26 @@ def _explode(samples: list, dim: str, ctx) -> list:
     count the distinct samples behind the join, not the repeated rows (which is
     why only it is legal here). A sample with no value keeps one row, so the
     "no epic"/"no sprint" group is stated rather than silently dropped.
+
+    prd/100: a membership cohort (``sprint_member``/``epic_member``) explodes
+    its own history list, so the group is the *population*, not the field.
     """
+    meta = COHORT_DIMENSIONS.get(dim)
+    base = meta["base"] if meta is not None else dim
+    values_key = (
+        meta["values"] if meta is not None and meta["cohort"] == "member"
+        else f"{base}s"
+    )
     out: list = []
     for sample in samples:
-        values = sample.dims.get(f"{dim}s") or ()
+        values = sample.dims.get(values_key) or ()
         if not values:
             out.append(sample)
             continue
         for value in values:
             dims = dict(sample.dims)
             dims[dim] = value
-            if dim == "epic":
+            if base == "epic":
                 dims["epic_state"] = (
                     (ctx.epic_objects.get(value) or {}).get("state") or "missing"
                 )
@@ -2912,6 +3245,15 @@ def _straddling(samples: list, window: Window, kind: str) -> int | None:
     )
 
 
+def _epic_group_name(dims: list[str]) -> str | None:
+    """The grouped name whose population is an epic (``epic`` or a cohort)."""
+    for name in dims:
+        resolved, meta = resolve_dimension(name)
+        if (meta["base"] if meta is not None else resolved) == "epic":
+            return name
+    return None
+
+
 def _epic_state(samples: list) -> str:
     for sample in samples:
         value = sample.dims.get("epic_state")
@@ -2948,8 +3290,9 @@ def _aggregate_block(doc: Document, metric: MetricRequest, record: dict,
         block["straddling_n"] = straddling
     min_n = block["min_n"]
     columns = _columns(doc.group_by, metric.aggs, doc.group_by)
-    if "epic" in doc.group_by:
-        columns.insert(columns.index("epic") + 1, "epic_state")
+    epic_group = _epic_group_name(doc.group_by)
+    if epic_group is not None:
+        columns.insert(columns.index(epic_group) + 1, "epic_state")
 
     groups: dict[tuple, list] = {}
     if doc.group_by:
@@ -2968,7 +3311,7 @@ def _aggregate_block(doc: Document, metric: MetricRequest, record: dict,
         row: dict = {}
         for dim, value in zip(doc.group_by, key):
             row[dim] = value
-        if "epic" in doc.group_by:
+        if epic_group is not None:
             row["epic_state"] = _epic_state(group)
         row.update({k: v for k, v in values.items() if k not in row})
         if suppressed:
@@ -3015,6 +3358,7 @@ def _series_block(doc: Document, metric: MetricRequest, record: dict,
         block["straddling_n"] = straddling
     min_n = block["min_n"]
     columns = _columns(doc.group_by, metric.aggs, doc.group_by)
+    epic_group = _epic_group_name(doc.group_by)
     _validate_order_by(doc.order_by, columns, "order_by")
     buckets = _buckets(doc.window, doc.bucket, court, data)
     if not buckets:
@@ -3071,7 +3415,7 @@ def _series_block(doc: Document, metric: MetricRequest, record: dict,
                 point["partial"] = True
             points.append(point)
         group_row = {dim: value for dim, value in zip(doc.group_by, key)}
-        if "epic" in doc.group_by:
+        if epic_group is not None:
             group_row["epic_state"] = _epic_state(group)
         series.append({
             "group": group_row,
