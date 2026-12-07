@@ -19,7 +19,7 @@ import { catalog } from '../lib/tools.js';
 const CATALOG = {
   ok: true,
   catalog_version: '2026-12-05.1',
-  document_version: 1,
+  document_version: 2,
   as_of: '2026-12-05T05:00:44Z',
   limits: { metrics: 3, group_by: 2, limit: 25, points_per_series: 60, window_days: 3650 },
   snapshots: { as_of: '2026-12-05T05:00:44Z' },
@@ -115,7 +115,7 @@ function queryResponse(overrides = {}) {
     ok: true,
     shape: 'aggregate',
     catalog_version: '2026-12-05.1',
-    document_version: 1,
+    document_version: 2,
     as_of: '2026-12-05T05:00:44Z',
     tenant: 'demo',
     tenant_source: 'configured',
@@ -348,7 +348,7 @@ test('every shape forwards exactly the documented fields, adds v, and sends the 
     assert.equal(sent.pathname, '/api/query');
     assert.equal(sent.query.tenant, 'demo', 'the configured tenant is the boundary');
     assert.equal(sent.headers['content-type'], 'application/json');
-    assert.deepEqual(sent.body, { ...input, v: 1 }, `${input.shape} adds only v`);
+    assert.deepEqual(sent.body, { ...input, v: 2 }, `${input.shape} adds only v`);
   }
 });
 
@@ -679,7 +679,7 @@ test('gap is in the query schema and a zero series answers with zero points', as
     ok: true,
     shape: 'series',
     catalog_version: '2026-12-05.1',
-    document_version: 1,
+    document_version: 2,
     blocks: [{
       metric: 'review_wait', shape: 'series', unit: 'h', bucket: 'week', gap: 'zero',
       series: [{
@@ -1033,7 +1033,7 @@ test('describe forwards the section and name, and defaults to index', async (t) 
   assert.equal(index.ok, true);
   assert.equal(index.what, 'index');
   assert.equal(index.catalog_version, '2026-12-05.1');
-  assert.equal(index.document_version, 1);
+  assert.equal(index.document_version, 2);
   assert.equal(served.requests[0].pathname, '/api/query/catalog');
   assert.equal(served.requests[0].query.section, 'index');
   assert.equal(served.requests[0].query.tenant, 'demo');

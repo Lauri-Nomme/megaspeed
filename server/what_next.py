@@ -271,7 +271,7 @@ def _best(items: list[dict]) -> dict | None:
     return best
 
 
-def _blockers(facts: list[dict], tickets: dict[str, dict]) -> tuple[list[dict], int]:
+def _blockers(facts: list[dict], tickets: dict[str, dict]) -> tuple[list[dict], list[dict]]:
     """One candidate per kind that fired, best instance, prd/98 §B4.
 
     Which tickets are duplicates is the ``ticket`` entity row's own
@@ -281,13 +281,16 @@ def _blockers(facts: list[dict], tickets: dict[str, dict]) -> tuple[list[dict], 
     and every later kind excludes the PRs and tickets already covered, so
     duplicate+stacked can never return the same PR set twice (QA M8).
 
-    The second return value is the number of blocker **instances** behind the
-    returned kinds (``blocker_instances_total``), not the number of kinds.
+    Returns ``(candidates, instances)``: ``candidates`` is the best instance
+    per kind (``blocker_total`` counts them) and ``instances`` is **every**
+    instance behind them. prd/102 §2 selects from the instances, so a person's
+    non-best debt is still visible and a selected row keeps the team's kind,
+    role and action — filtering never re-derives the winner.
     """
     candidates: list[dict] = []
+    instances: list[dict] = []
     covered: set[str] = set()
     covered_tickets: set[str] = set()
-    instances = 0
 
     # duplicate_ticket — one ticket, >= 2 open PRs. The deciding people are the
     # PR **authors**; the pending reviewers cannot decide and are reported as
@@ -328,7 +331,7 @@ def _blockers(facts: list[dict], tickets: dict[str, dict]) -> tuple[list[dict], 
             extra={"open_prs": len(group), "approved_prs": approved_prs},
             waiting=waiting,
         ))
-    instances += len(duplicate_items)
+    instances.extend(duplicate_items)
     best = _best(duplicate_items)
     if best is not None:
         candidates.append(best)
@@ -356,7 +359,7 @@ def _blockers(facts: list[dict], tickets: dict[str, dict]) -> tuple[list[dict], 
             score=score, age_h=fact["age_h"], pending=fact["pending_n"],
             why=why,
         ))
-    instances += len(stale_items)
+    instances.extend(stale_items)
     best = _best(stale_items)
     if best is not None:
         candidates.append(best)
@@ -391,7 +394,7 @@ def _blockers(facts: list[dict], tickets: dict[str, dict]) -> tuple[list[dict], 
             people=list(fact["pending"]), score=score, age_h=fact["age_h"],
             pending=fact["pending_n"], why=why,
         ))
-    instances += len(blocked_items)
+    instances.extend(blocked_items)
     best = _best(blocked_items)
     if best is not None:
         candidates.append(best)
@@ -430,7 +433,7 @@ def _blockers(facts: list[dict], tickets: dict[str, dict]) -> tuple[list[dict], 
             why=f"{len(group)} open PRs on one ticket",
             extra={"open_prs": len(group)}, waiting=waiting,
         ))
-    instances += len(stacked_items)
+    instances.extend(stacked_items)
     best = _best(stacked_items)
     if best is not None:
         candidates.append(best)
@@ -460,7 +463,7 @@ def _blockers(facts: list[dict], tickets: dict[str, dict]) -> tuple[list[dict], 
             kind="no_reviewer", tickets=fact_tickets, prs=[fact["pr"]],
             people=owner, score=score, age_h=age, pending=0, why=why,
         ))
-    instances += len(no_reviewer_items)
+    instances.extend(no_reviewer_items)
     best = _best(no_reviewer_items)
     if best is not None:
         candidates.append(best)
@@ -480,13 +483,14 @@ def _blockers(facts: list[dict], tickets: dict[str, dict]) -> tuple[list[dict], 
         )[0]
         age = fact["age_h"]
         owner = [fact["author"]] if fact["author_human"] else []
-        instances += 1
-        candidates.append(_item(
+        oldest = _item(
             kind="oldest_open", tickets=_tickets_of(fact), prs=[fact["pr"]],
             people=owner,
             score=50 + age / SCORE_DAY_HOURS, age_h=age, pending=fact["pending_n"],
             why=f"the oldest open PR no other blocker covers; {_fmt(age)} h old",
-        ))
+        )
+        instances.append(oldest)
+        candidates.append(oldest)
 
     candidates.sort(key=lambda item: (
         -item["score"], -(item["age_h"] or 0.0), item["_key"],
@@ -788,16 +792,52 @@ def _fit(payload: dict, budget: int = BUDGET_BYTES) -> dict:
 # --------------------------------------------------------------------------- #
 # the digest
 # --------------------------------------------------------------------------- #
+def _instance_people(item: dict) -> set[str]:
+    """Every person an instance names: the deciders and the waiting reviewers."""
+    names = {person for person in (item.get("people") or ()) if person}
+    names.update(
+        entry.get("person") for entry in (item.get("waiting") or ())
+        if entry.get("person")
+    )
+    return names
+
+
+def _per_person(rows: list[dict]) -> list[dict]:
+    """How many returned blockers name each person (reconciles with the rows)."""
+    counts: dict[str, int] = defaultdict(int)
+    for item in rows:
+        for person in _instance_people(item):
+            counts[person] += 1
+    return [
+        {"person": person, "blockers": count}
+        for person, count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+    ]
+
+
 def build(*, tenant: str, court, jira, days: float = DAYS_DEFAULT,
           blockers: int = BLOCKER_DEFAULT, include_idle: bool = False,
+          people: list[str] | None = None,
           now: datetime | None = None) -> dict:
-    """The morning brief for one store snapshot (prd/98 Part B)."""
+    """The morning brief for one store snapshot (prd/98 Part B).
+
+    ``people`` (prd/102 §2) **selects** from the team's candidates; it never
+    re-derives them. ``_blockers`` is always run on the unfiltered facts, so a
+    selected row keeps the team's ``kind``, role and action — a duplicate group
+    stays a duplicate even when only one of its reviewers is named, instead of
+    turning into "review this PR". The roster (``people[]``/``idle``) is
+    unfiltered either way.
+    """
     if not BLOCKER_MIN <= int(blockers) <= BLOCKER_MAX:
         raise ValueError(
             f"blockers must be between {BLOCKER_MIN} and {BLOCKER_MAX}"
         )
     if not DAYS_MIN <= float(days) <= DAYS_MAX:
         raise ValueError(f"days must be between {DAYS_MIN} and {DAYS_MAX}")
+    wanted = [str(person) for person in (people or ()) if str(person or "")]
+    for person in wanted:
+        # prd/102 §3: the same address validation as the person digest, so an
+        # unknown name is never a silent "nothing blocked" brief.
+        digest_view.resolve_person(court, jira, person)
 
     moment = now or _now()
     age_hours = max(
@@ -817,9 +857,9 @@ def build(*, tenant: str, court, jira, days: float = DAYS_DEFAULT,
         )
     }
     ranked, instances = (
-        _blockers(facts, tickets) if facts else ([], 0)
+        _blockers(facts, tickets) if facts else ([], [])
     )
-    people, idle = _people(court, jira, facts, include_idle=include_idle)
+    people_rows, idle = _people(court, jira, facts, include_idle=include_idle)
 
     caveats: list[str] = []
     if not fresh:
@@ -832,6 +872,57 @@ def build(*, tenant: str, court, jira, days: float = DAYS_DEFAULT,
             "personal actions"
         )
 
+    if wanted:
+        # prd/102 §2: selection, not a fresh ranking. Instances are sorted by
+        # the team's own score and re-ranked within the person's answer; a PR
+        # keeps exactly one diagnosis (the highest-scoring instance that names
+        # the person), so the same PR cannot be told two things.
+        named = set(wanted)
+        matched = [
+            item for item in instances if _instance_people(item) & named
+        ]
+        matched.sort(
+            key=lambda item: (
+                -item["score"], -(item["age_h"] or 0.0), min(item["prs"] or ["~"]),
+            )
+        )
+        selected: list[dict] = []
+        seen_prs: set[str] = set()
+        for item in matched:
+            prs = set(item["prs"] or ())
+            if prs & seen_prs:
+                continue
+            seen_prs.update(prs)
+            selected.append(item)
+        for index, item in enumerate(selected, start=1):
+            item["rank"] = index
+            item.pop("_key", None)
+        rows = selected
+        scope = {
+            "kind": "person",
+            "people": wanted,
+            "population": "open PRs",
+            "of": len(facts),
+        }
+        blocker_total = len({item["kind"] for item in rows})
+        instance_total = len(rows)
+        if not rows:
+            caveats.append(
+                f"no team blocker names {', '.join(wanted)}: this answers the "
+                "team's candidate list only; the person digest lists every "
+                "direction"
+            )
+    else:
+        rows = ranked[:int(blockers)]
+        scope = {
+            "kind": "team",
+            "people": [],
+            "population": "open PRs",
+            "of": len(facts),
+        }
+        blocker_total = len(ranked)
+        instance_total = len(instances)
+
     payload = {
         "ok": True,
         "as_of": iso(court.snapshot),
@@ -840,11 +931,17 @@ def build(*, tenant: str, court, jira, days: float = DAYS_DEFAULT,
         "fresh": fresh,
         "window": _window(days),
         "blockers_requested": int(blockers),
-        "blockers": ranked[:int(blockers)],
-        "people": people,
+        "blockers": rows,
+        "people": people_rows,
         "idle": idle,
-        "blocker_total": len(ranked),
-        "blocker_instances_total": instances,
+        "blocker_total": blocker_total,
+        "blocker_instances_total": instance_total,
+        # prd/102 §2: the two counts reconcile with the rows returned, and the
+        # scope names the population both payloads measure.
+        "instances_matched": len(rows),
+        "kinds_matched": len({item["kind"] for item in rows}),
+        "per_person": _per_person(rows),
+        "scope": scope,
         "caveats": caveats,
         "gaps": _gaps(jira),
     }

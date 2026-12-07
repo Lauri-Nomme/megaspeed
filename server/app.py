@@ -1601,6 +1601,43 @@ def digest_people(request: Request):
     return JSONResponse(digest, headers={"X-Tenant": tenant})
 
 
+@app.get("/api/digest/person/{pseudonym}")
+def digest_person(pseudonym: str, request: Request):
+    """prd/102: one person, both directions, in one ≤ 4 KB payload.
+
+    ``owes`` rows carry the person's own charge (``turn_h``/``asked_since``/
+    ``charged``); ``waits`` rows carry ``blocked_by_h`` and never a ``turn_h``.
+    A pseudonym is addressed exactly as the store writes it — mixed case is
+    data and nothing uppercases it. ``404`` is reserved for "not an actor in
+    this store"; a person with no debt is a real zero with its population.
+    """
+    unknown = _unknown_params(request, _params(DIGEST_DAYS))
+    if unknown is not None:
+        return unknown
+    try:
+        days = _num_param(request, "days", minimum=0, maximum=3650)
+    except ValueError as exc:
+        return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
+    tenant, path, error = _digest_tenant(request)
+    if error is not None:
+        return error
+    try:
+        with store_conn(path) as con:
+            bundle = _analysis_bundle(con, tenant, path)
+            court = bundle.court
+            jira = bundle.jira(con)
+            delivery = _delivery_payload(con, tenant, path, days, None)
+            digest = digest_view.person(
+                tenant=tenant, court=court, delivery=delivery, jira=jira,
+                person=pseudonym, days=days,
+            )
+    except digest_view.PersonAddressError as exc:
+        return JSONResponse(status_code=exc.status, content=exc.payload(tenant))
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    return JSONResponse(digest, headers={"X-Tenant": tenant})
+
+
 @app.get("/api/digest/reviews")
 def digest_reviews(request: Request):
     """Q19–Q21: first review, rounds, size caps and the oversize PRs' cost."""
@@ -1687,7 +1724,8 @@ def digest_hygiene(request: Request):
 
 
 #: prd/98 §B2: the brief's own parameters (the tenant selector is added).
-DIGEST_WHAT_NEXT = ("days", "blockers", "include_idle")
+#: prd/102 §2 adds ``people`` — a selection over the team's candidates.
+DIGEST_WHAT_NEXT = ("days", "blockers", "include_idle", "people")
 
 
 @app.get("/api/digest/what-next")
@@ -1701,6 +1739,11 @@ def digest_what_next(request: Request):
     (prd/98 §B3), and a brief that cannot fit raises ``budget_exceeded`` rather
     than dropping an active person. Read-only, same tenant/origin rules as every
     digest.
+
+    ``people`` (repeatable or comma-separated, prd/102 §2) **selects** the
+    team's candidates that name a person; it does not re-rank them, keeps the
+    roster unfiltered, and returns every matched instance so
+    ``instances_matched == len(blockers)``.
     """
     unknown = _unknown_params(request, _params(DIGEST_WHAT_NEXT))
     if unknown is not None:
@@ -1718,6 +1761,12 @@ def digest_what_next(request: Request):
         include_idle = _bool_param(request, "include_idle", default=False)
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(DIGEST_WHAT_NEXT)))
+    people: list[str] = []
+    for raw in request.query_params.getlist("people"):
+        for piece in str(raw).split(","):
+            name = piece.strip()
+            if name and name not in people:
+                people.append(name)
     tenant, path, error = _digest_tenant(request)
     if error is not None:
         return error
@@ -1732,7 +1781,10 @@ def digest_what_next(request: Request):
                     if blockers is None else blockers
                 ),
                 include_idle=include_idle,
+                people=people or None,
             )
+    except digest_view.PersonAddressError as exc:
+        return JSONResponse(status_code=exc.status, content=exc.payload(tenant))
     except what_next_view.BudgetExceeded as exc:
         # prd/98 §B3: a readable budget failure beats dropping an active person.
         return JSONResponse(
@@ -1960,7 +2012,7 @@ def _insight_level(level: str) -> str:
 ANALYSIS_PARAMS = {
     "blocking": ("level", "days", "repo"),
     "queues": ("level", "days", "bucket_hours", "repo"),
-    "delivery": ("days", "repo"),
+    "delivery": ("days", "repo", "person", "direction"),
     "aging": ("kind", "stage", "only", "days", "repo", "limit", "thresholds"),
     "insights": ("level", "days", "size_commits", "size_lines", "repo"),
     "verdict": ("days", "repo"),
@@ -2102,21 +2154,30 @@ def queues(request: Request):
         return _store_error(exc)
 
 
-def _delivery_payload(con, tenant: str, path: Path, days, repo: str | None) -> dict:
+def _delivery_payload(con, tenant: str, path: Path, days, repo: str | None,
+                      person: str | None = None,
+                      direction: str = "owes") -> dict:
     """The triage list for one (store, calendar, window, repo).
 
     Extracted from ``/api/delivery`` so ``/api/digest/people`` and
     ``/api/digest/hygiene`` read the page's own rows. Raises ``ValueError`` for
-    an unknown repo (the route maps it to a 400).
+    an unknown repo (the route maps it to a 400). ``person``/``direction``
+    (prd/102 §1) narrow the rows to one person's side of the ball; an unknown
+    person raises :class:`server.digest.PersonAddressError` (a 404 there).
     """
     bundle = _analysis_bundle(con, tenant, path)
     # prd/34 §5: "ticket Done but PR open" needs the ticket layer's end
     # state; the bundle caches it, so this costs one load per version.
     jira = bundle.jira(con)
     court, jira = _repo_scope(bundle.court, jira, repo)
+    if person:
+        # prd/102 §3: validate against the store's actors, never a pasted set.
+        digest_view.resolve_person(court, jira, person)
     window = analyse.window_from_events(court, _days(days))
     done = jira_analysis.done_keys(jira)
-    payload = analyse.delivery_list(court, window, done_tickets=done)
+    payload = analyse.delivery_list(
+        court, window, done_tickets=done, person=person, direction=direction,
+    )
     # prd/42 M4: a first-class list of Done-in-Jira tickets with an
     # open PR, with who owes each — the QA run had to reconstruct it.
     payload["done_open"] = ticket_view.done_but_open(court, jira, payload)
@@ -2144,12 +2205,23 @@ def delivery(request: Request):
     reviewer's objection stands, the author), ``doubly_blocked`` says both
     dimensions are open, and ``ready_since`` is set when every reviewer has
     answered and only the merge click remains.
+
+    prd/102 §1: ``person`` narrows the list to one person's side of the ball
+    (``direction=owes`` — the default — is "X is a holder"; ``direction=waits``
+    is "X authored an item they are not holding"), and ``person_filter`` states
+    the population that was filtered away.
     """
     unknown = _unknown_params(request, _params(ANALYSIS_PARAMS["delivery"]))
     if unknown is not None:
         return unknown
     try:
         days = _num_param(request, "days", minimum=0, maximum=3650)
+        person = (request.query_params.get("person") or "").strip() or None
+        direction = (request.query_params.get("direction") or "").strip().lower()
+        if direction and direction not in ("owes", "waits"):
+            raise ValueError("direction must be 'owes' or 'waits'")
+        if direction and not person:
+            raise ValueError("direction needs a person: it names one person's side")
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["delivery"])))
     try:
@@ -2162,8 +2234,13 @@ def delivery(request: Request):
                 repo = _repo_param(request, _analysis_bundle(con, tenant, path).court)
             except ValueError as exc:
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["delivery"])))
-            payload = _delivery_payload(con, tenant, path, days, repo)
+            payload = _delivery_payload(
+                con, tenant, path, days, repo, person=person,
+                direction=direction or "owes",
+            )
             return payload
+    except digest_view.PersonAddressError as exc:
+        return JSONResponse(status_code=exc.status, content=exc.payload(tenant))
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
 

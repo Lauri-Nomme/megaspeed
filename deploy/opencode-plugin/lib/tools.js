@@ -1,8 +1,8 @@
 /* The megaspeed tool catalogue (prd/95, prd/96).
  *
- * Fourteen tools, one envelope: twelve digests (prd/95, plus prd/98's
- * `what_next`) and the two closed query-protocol tools (`describe`, `query`,
- * prd/96). The names and arguments
+ * Fifteen tools, one envelope: thirteen digests (prd/95, prd/98's `what_next`
+ * and prd/102's `person`) and the two closed query-protocol tools (`describe`,
+ * `query`, prd/96). The names and arguments
  * were chosen from the 24-question benchmark in the PRD, not from the endpoint
  * list: a model should ask "what's the constraint", not "which of thirty
  * routes holds cycle time".
@@ -265,9 +265,33 @@ const DIGESTS = [
     description:
       'Per person (pseudonyms only, bots excluded): PRs owed, oldest and median wait, stories in '
       + 'flight and the mean concurrent WIP each carries — a mean, not a live open-PR count. Use for '
-      + '"who owes reviews" and "who is carrying the most WIP".',
+      + '"who owes reviews" and "who is carrying the most WIP". For one named person, use `person`.',
     days: true,
     path: (input) => digestPath('people', input),
+  },
+  {
+    name: 'person',
+    args: {
+      pseudonym: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 64,
+        description: 'A person pseudonym exactly as the store writes it — mixed case is data '
+          + '(AaAa). It is never upper-cased: an upper-cased copy names nobody. List the valid '
+          + 'ones with describe {what:"values", name:"person"}.',
+      },
+      days: daysSchema,
+    },
+    required: ['pseudonym'],
+    family: 'person',
+    description:
+      'One person, both directions: what they **owe** (items where they hold the ball, with their '
+      + 'own turn_h and asked_since since the current charge opened) and what they **wait** on '
+      + '(blocked_by_h, blocked_on, or a service court ready|ci). One flat rows list with row_type, '
+      + 'per-direction kpis carrying their population, person_kind, caveats and gaps. A person with '
+      + 'no debt is a stated zero; an unknown pseudonym is a 404 naming the address forms. Use for '
+      + '"what is blocked on X".',
+    path: (input) => digestPath('person', { key: input.pseudonym, days: input.days }),
   },
   {
     name: 'reviews',

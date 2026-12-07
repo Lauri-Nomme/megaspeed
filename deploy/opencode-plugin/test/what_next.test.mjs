@@ -115,7 +115,7 @@ function padDigest(bytes) {
 
 test('what_next is catalogued, with an open loader schema and closed validator', () => {
   const { tools } = catalog({ url: 'http://127.0.0.1:9', titles: null });
-  assert.equal(tools.length, 15);
+  assert.equal(tools.length, 16);
   const tool = tools.find((entry) => entry.name === 'what_next');
   assert.ok(tool);
   assert.match(tool.description, /deterministic morning brief/);
@@ -130,12 +130,14 @@ test('what_next is catalogued, with an open loader schema and closed validator',
   assert.equal(tool.input.additionalProperties, true);
   assert.equal(validateWhatNextArgs({ foo: 1 }).ok, false, 'the validator is closed');
   assert.equal(tool.input.required, undefined, 'every argument is optional');
-  assert.deepEqual(Object.keys(tool.input.properties).sort(), ['blockers', 'days', 'include_idle']);
+  assert.deepEqual(Object.keys(tool.input.properties).sort(), ['blockers', 'days', 'include_idle', 'people']);
   assert.equal(tool.input.properties.days.minimum, 1);
   assert.equal(tool.input.properties.days.maximum, 3650);
   assert.equal(tool.input.properties.blockers.minimum, 1);
   assert.equal(tool.input.properties.blockers.maximum, 10);
   assert.equal(tool.input.properties.include_idle.type, 'boolean');
+  assert.equal(tool.input.properties.people.type, 'array');
+  assert.deepEqual(tool.input.properties.people.items.type, 'string');
   assert.equal(tool.options.namespace, 'megaspeed');
   assert.equal(tool.options.codemode, true);
 });
@@ -451,4 +453,43 @@ test('an unreachable server is a readable failure, never a throw', async () => {
   assert.equal(body.code, 'unreachable');
   assert.ok(body.hint);
   assert.equal(result.metadata.ok, false);
+});
+
+/* ------------------------------------------------- people selection (prd/102) */
+
+test('what_next forwards people as a selection over the team brief', async (t) => {
+  const served = await stub({ '*': { body: DIGEST } });
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, tenant: 'demo', titles: null });
+
+  await call(tools, 'what_next', { people: ['AaAa', 'BbBb'] });
+  const sent = new URL(`http://stub${served.requests[0]}`);
+  assert.equal(sent.searchParams.get('people'), 'AaAa,BbBb');
+  assert.equal(sent.searchParams.get('blockers'), '3');
+  assert.equal(sent.searchParams.get('tenant'), 'demo');
+
+  // a single name stays mixed case — the server owns resolution (prd/99 P3)
+  await call(tools, 'what_next', { people: ['MaRa'] });
+  assert.match(served.requests[1], /people=MaRa/);
+  assert.doesNotMatch(served.requests[1], /MARA/);
+});
+
+test('the closed validator accepts people and rejects a bad shape', async (t) => {
+  const served = await stub({ '*': { body: DIGEST } });
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, tenant: 'demo', titles: null });
+
+  for (const input of [
+    { people: 'AaAa' },
+    { people: [] },
+    { people: [''] },
+    { people: [1] },
+  ]) {
+    const body = parse(await call(tools, 'what_next', input));
+    assert.equal(body.ok, false, JSON.stringify(input));
+    assert.equal(body.code, 'invalid_document');
+    assert.equal(body.path, 'people');
+    assert.ok(body.valid.includes('people [pseudonym, …]'));
+  }
+  assert.equal(served.requests.length, 0, 'nothing reached the network');
 });

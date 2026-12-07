@@ -66,7 +66,7 @@ function parse(result) {
   return JSON.parse(result.content);
 }
 
-test('registration puts one namespace and fifteen tools on the editor', () => {
+test('registration puts one namespace and sixteen tools on the editor', () => {
   const editor = {
     namespaceValue: null,
     tools: [],
@@ -75,12 +75,12 @@ test('registration puts one namespace and fifteen tools on the editor', () => {
   };
   const built = register(editor, { url: 'http://127.0.0.1:9', fetch: async () => { throw new Error('not called'); } });
   assert.equal(editor.namespaceValue.name, 'megaspeed');
-  assert.equal(editor.tools.length, 15);
+  assert.equal(editor.tools.length, 16);
   assert.deepEqual(
     editor.tools.map((tool) => tool.name).sort(),
     [
-      'describe', 'epic', 'epics', 'flow', 'hygiene', 'overview', 'people', 'query', 'raw', 'reviews',
-      'sprint', 'sprints', 'ticket', 'what_next', 'worklog',
+      'describe', 'epic', 'epics', 'flow', 'hygiene', 'overview', 'people', 'person', 'query', 'raw',
+      'reviews', 'sprint', 'sprints', 'ticket', 'what_next', 'worklog',
     ],
   );
   // Every tool has a closed validator in the plugin, so every loader surface is
@@ -482,4 +482,64 @@ test('raw over the cap is refused before it enters context', async (t) => {
   const { tools } = catalog({ url: served.url, titles: null });
   const result = await call(tools, 'raw', { path: '/api/insights' });
   assert.ok(byteLength(result.content) < 1024, 'the refusal is small');
+});
+
+/* ------------------------------------------------------- person (prd/102) */
+
+test('the person tool has its own path and never upper-cases a pseudonym', async (t) => {
+  const served = await stub({ '*': { body: { ...ENVELOPE, person: 'AaAa', person_kind: 'human' } } });
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, tenant: 'demo', titles: null });
+  const tool = tools.find((entry) => entry.name === 'person');
+  assert.ok(tool);
+  assert.deepEqual(tool.input.required, ['pseudonym']);
+  assert.equal(tool.input.additionalProperties, true, 'the loader schema stays open (prd/99)');
+
+  const body = parse(await call(tools, 'person', { pseudonym: 'AaAa' }));
+  assert.equal(body.ok, true);
+  assert.equal(body.person_kind, 'human');
+  // prd/102 §6: the key-addressed digests are upper-cased; a person is not.
+  assert.equal(served.requests[0], '/api/digest/person/AaAa?tenant=demo');
+  assert.doesNotMatch(served.requests[0], /AAAA/);
+
+  // the day window forwards like every digest's
+  await call(tools, 'person', { pseudonym: 'BbBb', days: 28 });
+  assert.equal(served.requests[1], '/api/digest/person/BbBb?days=28&tenant=demo');
+});
+
+test('the person tool rejects an unknown argument with the person family hint', async (t) => {
+  const served = await stub({ '*': { body: ENVELOPE } });
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, tenant: 'demo', titles: null });
+  const body = parse(await call(tools, 'person', { person: 'AaAa' }));
+  assert.equal(body.ok, false);
+  assert.equal(body.code, 'unknown_field');
+  assert.equal(body.path, 'person');
+  assert.deepEqual(body.valid, ['pseudonym', 'days']);
+  assert.match(body.hint, /mixed case/);
+  assert.match(body.hint, /never upper-cased/);
+  assert.equal(served.requests.length, 0, 'nothing reached the network');
+});
+
+test('an unknown person is the server sentence plus the address-hint, never HTTP 404', async (t) => {
+  const served = await stub({
+    '*': {
+      status: 404,
+      body: {
+        ok: false,
+        code: 'unaddressable',
+        error: "unknown person 'Nobody': not an actor in this store",
+        path: 'person',
+        valid: ['pseudonym'],
+        hint: 'A person is addressed by their pseudonym exactly as the store writes it.',
+      },
+    },
+  });
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, tenant: 'demo', titles: null });
+  const body = parse(await call(tools, 'person', { pseudonym: 'Nobody' }));
+  assert.equal(body.ok, false);
+  assert.equal(body.code, 'unaddressable');
+  assert.match(body.error, /not an actor in this store/);
+  assert.match(body.hint, /pseudonym/);
 });

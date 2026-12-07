@@ -927,6 +927,15 @@ def _validate_point_filters(raw, entity: str) -> dict:
                 path=path, valid=["eq", "in", "exists"],
             )
         operator, value = keys[0], spec[keys[0]]
+        if dim == "direction":
+            # prd/102 §1: two directions, both always available; `owes` is the
+            # default (a document that omits the filter is unchanged).
+            if operator != "eq" or value not in registry.POINT_DIRECTIONS:
+                raise QueryError(
+                    "bad_filter",
+                    f"direction must be one of {', '.join(registry.POINT_DIRECTIONS)}",
+                    path=path, valid=list(registry.POINT_DIRECTIONS),
+                )
         if operator == "exists":
             if not isinstance(value, bool):
                 raise QueryError("bad_filter", "exists must be a boolean", path=path)

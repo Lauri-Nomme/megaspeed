@@ -388,6 +388,9 @@ ROUTES = [
     ("/api/digest/sprints", {"days": 28}),
     ("/api/digest/ticket/DEMO-20", {}),
     ("/api/digest/people", {"days": 28}),
+    # prd/102: the person answer is a digest route like ticket/sprint, so it
+    # inherits the envelope, the 4 KB budget and the determinism checks.
+    ("/api/digest/person/AaAa", {"days": 28}),
     ("/api/digest/reviews", {"days": 28}),
     ("/api/digest/worklog", {"days": 28}),
     ("/api/digest/hygiene", {"days": 28}),
@@ -483,7 +486,16 @@ class DigestApiTests(unittest.TestCase):
                 self.assertTrue(body["answer"])
                 self.assertIsInstance(body["kpis"], list)
                 for kpi in body["kpis"]:
-                    self.assertEqual({"label", "value", "unit", "n"}, set(kpi))
+                    # prd/102 §1: a direction kpi also states its own
+                    # population (`of`); every other kpi does not.
+                    required = {"label", "value", "unit", "n"}
+                    self.assertTrue(required <= set(kpi), kpi)
+                    if path.startswith("/api/digest/person/") and kpi["label"] in (
+                        "owes", "waits",
+                    ):
+                        self.assertIn("of", kpi)
+                    else:
+                        self.assertEqual(required, set(kpi))
                     self.assertIsInstance(kpi["n"], int)
                 self.assertIsInstance(body["rows"], list)
                 self.assertIsInstance(body["rows_total"], int)

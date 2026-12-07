@@ -26,7 +26,8 @@ from datetime import timedelta
 from urllib.parse import urlencode
 
 from ingest.store import iso
-from tests.query_support import AS_OF, Fixture
+from tests.query_support import AS_OF, REPO, Fixture
+from server import what_next as what_next_view
 from tests.test_query_api import ApiCase, call
 
 HOUR = timedelta(hours=1)
@@ -75,8 +76,17 @@ def axis_fixture() -> Fixture:
     fx.pr(104, "EeEe", AS_OF - 30 * HOUR, tickets=("DEMO-104",))
     fx.event(104, "reviewer_changed", "EeEe", 1, people=("ReVw",), change="added")
     fx.event(104, "pr_needs_work", "ReVw", 2)
+    # PR 105 — every reviewer answered: the merge click is a service court.
+    fx.pr(105, "GgGg", AS_OF - 10 * HOUR, tickets=("DEMO-105",))
+    fx.event(105, "reviewer_changed", "GgGg", 1, people=("HhHh",), change="added")
+    fx.event(105, "pr_approved", "HhHh", 2)
+    # PR 106 — a build is running and nobody holds a ball: the CI court.
+    fx.pr(106, "IiIi", AS_OF - 8 * HOUR, tickets=("DEMO-106",))
+    fx.event(106, "build_status", "CiBo", 1, result="running")
     # a human with no debt at all: the person digest's zero (not a 404)
     fx.story("DEMO-110", AS_OF - 30 * HOUR, actor="ZzZz")
+    # a declared bot: addressable, kind: bot, never a human debt
+    fx.person("BoTt", kind="bot")
     return fx
 
 
@@ -205,3 +215,444 @@ class ClockTests(AxisCase):
         # not the reviewer's 40 h charge — three clocks, three names.
         other = self.delivery_row(100)
         self.assertEqual(other["phase_h"], 20)
+
+
+# --------------------------------------------------------------------------- #
+# unit 2 — direction and scope
+# --------------------------------------------------------------------------- #
+#: prd/102 §1: every row carries these; a type adds only its own allowlist.
+ROW_BASE = {"row_type", "direction", "pr", "role", "phase", "phase_h", "open_h"}
+ROW_FIELDS = {
+    "review_owed": ROW_BASE | {
+        "turn_h", "asked_since", "charged", "reviewers_pending",
+        "reviewers_total", "self_review", "kind",
+    },
+    "author_waiting": ROW_BASE | {"blocked_by_h", "blocked_on", "kind"},
+    "service_wait": ROW_BASE | {"court", "kind"},
+}
+
+
+class PersonDigestTests(AxisCase):
+    def reply(self, person: str, **query):
+        return call(
+            f"/api/digest/person/{person}",
+            query=urlencode({"tenant": "axis", **query}),
+        )
+
+    def digest(self, person: str, **query) -> dict:
+        reply = self.reply(person, **query)
+        assert reply.status == 200, reply.text
+        return reply.json()
+
+    def test_the_digest_is_one_flat_rows_list_with_typed_rows(self):
+        body = self.digest("ReVw", days=28)
+        self.assertEqual(body["person"], "ReVw")
+        self.assertEqual(body["person_kind"], "human")
+        self.assertEqual(
+            body["scope"],
+            {"kind": "person", "population": "open PRs", "of": 7},
+        )
+        self.assertIsInstance(body["rows"], list)
+        self.assertGreater(len(body["rows"]), 0)
+        self.assertTrue(all(row["direction"] in ("owes", "waits")
+                            for row in body["rows"]))
+        for row in body["rows"]:
+            self.assertIn(row["row_type"], ROW_FIELDS)
+            self.assertTrue(set(row) <= ROW_FIELDS[row["row_type"]], row)
+
+    def test_a_reviewer_owes_with_their_own_clock(self):
+        body = self.digest("ReVw")
+        rows = {row["pr"]: row for row in body["rows"]}
+        row = rows[f"{REPO}#100"]
+        self.assertEqual(row["row_type"], "review_owed")
+        self.assertEqual(row["direction"], "owes")
+        self.assertEqual(row["role"], "reviewer")
+        self.assertEqual(row["turn_h"], 40)
+        self.assertEqual(row["asked_since"], iso(AS_OF - 40 * HOUR))
+        self.assertTrue(row["charged"])
+        self.assertEqual(row["open_h"], 60)
+        self.assertEqual(row["phase_h"], 20)
+        self.assertFalse(row["self_review"])
+        self.assertEqual(row["reviewers_pending"], 1)
+        self.assertEqual(row["reviewers_total"], 1)
+        self.assertEqual(row["kind"], "review")
+
+    def test_an_author_waiting_carries_blocked_by_h_and_never_turn_h(self):
+        """acceptance: author waiting — blocked_by_h set, no turn_h field."""
+        body = self.digest("AaAa")
+        rows = {row["pr"]: row for row in body["rows"]}
+        first = rows[f"{REPO}#100"]
+        self.assertEqual(first["row_type"], "author_waiting")
+        self.assertEqual(first["direction"], "waits")
+        self.assertEqual(first["blocked_by_h"], 40)      # ReVw's own charge
+        self.assertEqual(first["blocked_on"], ["ReVw"])
+        self.assertNotIn("turn_h", first)
+        self.assertNotIn("asked_since", first)
+        # five pending reviewers on someone else's PR: the longest pending
+        # charge, not a sum, and still no turn_h
+        five = {
+            row["pr"]: row for row in self.digest("BbBb")["rows"]
+        }[f"{REPO}#101"]
+        self.assertEqual(five["blocked_by_h"], 45)
+        self.assertEqual(
+            five["blocked_on"], ["Fv01", "Fv02", "Fv03", "Fv04", "Fv05"],
+        )
+        self.assertNotIn("turn_h", five)
+
+    def test_a_ready_or_ci_item_is_a_service_wait_with_a_court(self):
+        ready = self.digest("GgGg")["rows"]
+        self.assertEqual(len(ready), 1)
+        self.assertEqual(ready[0]["row_type"], "service_wait")
+        self.assertEqual(ready[0]["court"], "ready")
+        self.assertIsNone(ready[0]["kind"])
+        self.assertNotIn("turn_h", ready[0])
+        ci = self.digest("IiIi")["rows"]
+        self.assertEqual(ci[0]["row_type"], "service_wait")
+        self.assertEqual(ci[0]["court"], "ci")
+        self.assertNotIn("turn_h", ci[0])
+
+    def test_a_gated_sentinel_owes_with_no_clock_and_says_why(self):
+        body = self.digest("SnTl")
+        rows = {row["pr"]: row for row in body["rows"]}
+        row = rows[f"{REPO}#102"]
+        self.assertEqual(row["row_type"], "review_owed")
+        self.assertEqual(row["direction"], "owes")
+        self.assertFalse(row["charged"])
+        self.assertIsNone(row["asked_since"])
+        self.assertIsNone(row["turn_h"])
+        self.assertEqual(row["role"], "sentinel")
+        self.assertTrue(any("gate" in caveat for caveat in body["caveats"]))
+
+    def test_a_person_with_no_debt_is_a_zero_over_a_stated_population(self):
+        """acceptance: person with no debt — owes 0 over a stated population."""
+        body = self.digest("ZzZz")
+        kpis = {kpi["label"]: kpi for kpi in body["kpis"]}
+        self.assertEqual(kpis["owes"]["value"], 0)
+        self.assertEqual(kpis["owes"]["of"], 7)
+        self.assertEqual(kpis["waits"]["value"], 0)
+        self.assertEqual(kpis["waits"]["of"], 0)
+        self.assertEqual(body["rows"], [])
+        self.assertEqual(body["rows_total"], 0)
+        self.assertIn("nothing is blocked on them", body["answer"])
+
+    def test_an_unknown_person_is_a_404_with_the_address_forms(self):
+        """acceptance: person('Nobody') — 404 with prd/99's forms in the hint."""
+        reply = self.reply("Nobody")
+        self.assertEqual(reply.status, 404)
+        body = reply.json()
+        self.assertEqual(body["code"], "unaddressable")
+        self.assertEqual(body["path"], "person")
+        self.assertEqual(body["valid"], ["pseudonym"])
+        # the forms are named, never a pasted value set
+        self.assertIn("pseudonym", body["hint"])
+        self.assertIn("values", body["hint"])
+        self.assertIn("/api/delivery", body["hint"])
+        # nothing uppercases a pseudonym: case is data both ways
+        self.assertEqual(self.reply("aAaA").status, 404)
+        self.assertEqual(self.reply("AaAa").status, 200)
+
+    def test_a_bot_is_addressable_but_holds_no_human_debt(self):
+        body = self.digest("BoTt")
+        self.assertEqual(body["person_kind"], "bot")
+        self.assertEqual(body["rows"], [])
+        self.assertTrue(any("bot" in caveat for caveat in body["caveats"]))
+
+    def test_the_digest_fits_the_digest_envelope_and_the_4_kb_line(self):
+        reply = self.reply("AaAa", days=28)
+        self.assertEqual(reply.status, 200)
+        self.assertLessEqual(len(reply.body), 4096)
+        body = reply.json()
+        for key in (
+            "ok", "as_of", "tenant", "window", "hours_mode", "answer", "kpis",
+            "rows", "rows_total", "caveats", "gaps",
+        ):
+            self.assertIn(key, body)
+        self.assertEqual(body["tenant"], "axis")
+
+    def test_owes_never_carries_a_zero_clock_without_an_explanation(self):
+        for person in ("ReVw", "SnTl", "Fv01"):
+            with self.subTest(person=person):
+                for row in self.digest(person)["rows"]:
+                    if row["row_type"] != "review_owed":
+                        continue
+                    if row["turn_h"] == 0:
+                        self.assertIsNotNone(row["asked_since"])
+                    if row["turn_h"] is None:
+                        self.assertFalse(row["charged"])
+
+
+def brief_fixture() -> Fixture:
+    """prd/102 §2: a duplicate group and two blocked reviews ReVw is named in.
+
+    * DEMO-1 — two open PRs (#300, #301) with ReVw/ErRr pending: the team's
+      ``duplicate_ticket``, and its reviewers are ``waiting`` (they cannot
+      decide the canonical PR);
+    * DEMO-2 — #302, 96 h, ReVw + DdDd pending, no approval: the *best*
+      ``blocked_review`` instance;
+    * DEMO-3 — #303, 80 h, ReVw + FfFf pending: a blocked-review **instance**
+      that is not the kind's best (the person brief must still see it);
+    * DEMO-4 — #304, 60 h, no reviewer, authored by ReVw: ``no_reviewer``.
+    """
+    fx = Fixture()
+    fx.epic("DEMO-100")
+    for key in ("DEMO-1", "DEMO-2", "DEMO-3", "DEMO-4"):
+        fx.story(key, AS_OF - 500 * HOUR, epic="DEMO-100")
+
+    def pr(number: int, author: str, age_h: float, ticket: str,
+           reviewers: tuple[str, ...] = ()) -> None:
+        fx.pr(number, author, AS_OF - age_h * HOUR, tickets=(ticket,))
+        for person in reviewers:
+            fx.event(number, "reviewer_changed", author, 0.5,
+                     people=(person,), change="added")
+
+    pr(300, "AaAa", 30, "DEMO-1", ("ReVw",))
+    pr(301, "BbBb", 20, "DEMO-1", ("ErRr",))
+    pr(302, "CcCc", 96, "DEMO-2", ("ReVw", "DdDd"))
+    pr(303, "EeEe", 80, "DEMO-3", ("ReVw", "FfFf"))
+    pr(304, "ReVw", 60, "DEMO-4")
+    # an idle human: an actor the team brief never names
+    fx.story("DEMO-5", AS_OF - 400 * HOUR, epic="DEMO-100", actor="ZzZz")
+    return fx
+
+
+def many_debtors_fixture() -> Fixture:
+    """Eleven authors and eleven reviewers: more people than the top-10 cap."""
+    fx = Fixture()
+    for index in range(11):
+        number = 500 + index
+        author = f"Aa{index:02d}"
+        fx.pr(number, author, AS_OF - (20 + index) * HOUR,
+              tickets=(f"DEMO-{number}",))
+        fx.event(number, "reviewer_changed", author, 0.5,
+                 people=(f"Rv{index:02d}",), change="added")
+    return fx
+
+
+class BriefCase(ApiCase):
+    def build(self) -> dict[str, Fixture]:
+        return {"axis": axis_fixture(), "brief": brief_fixture(),
+                "many": many_debtors_fixture()}
+
+    def brief(self, **params) -> dict:
+        if isinstance(params.get("people"), (list, tuple)):
+            params["people"] = ",".join(params["people"])
+        reply = call(
+            "/api/digest/what-next", query=urlencode({"tenant": "brief", **params}),
+        )
+        assert reply.status == 200, reply.text
+        return reply.json()
+
+
+class WhatNextSelectionTests(BriefCase):
+    def test_the_team_brief_names_its_scope_and_reconciles_its_counts(self):
+        """acceptance: team what_next() — rows, meaning and roster untouched."""
+        team = self.brief()
+        self.assertEqual(
+            team["scope"],
+            {"kind": "team", "people": [], "population": "open PRs", "of": 5},
+        )
+        self.assertEqual(team["instances_matched"], len(team["blockers"]))
+        self.assertEqual(team["kinds_matched"], 3)
+        self.assertEqual(
+            team["blocker_total"], 4,  # duplicate, blocked, no_reviewer, oldest
+        )
+        self.assertEqual(team["blocker_instances_total"], 5)
+        self.assertEqual(
+            [row["kind"] for row in team["blockers"]],
+            ["duplicate_ticket", "blocked_review", "no_reviewer"],
+        )
+
+    def test_a_person_brief_keeps_the_team_kind_on_a_duplicated_pr(self):
+        """acceptance: duplicated PR — same kind as the team, never contradicting."""
+        team = self.brief(blockers=10)
+        team_row = next(
+            row for row in team["blockers"] if row["kind"] == "duplicate_ticket"
+        )
+        person = self.brief(people=["ErRr"], blockers=1)
+        self.assertEqual(person["scope"]["kind"], "person")
+        self.assertEqual(person["scope"]["people"], ["ErRr"])
+        rows = [row for row in person["blockers"] if "DEMO/widget#301" in row["prs"]]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["kind"], team_row["kind"])
+        # the reviewer is `waiting` — the team's own action — not told to review
+        self.assertIn(
+            {"person": "ErRr", "action": what_next_view.WAITING_ACTION},
+            rows[0]["waiting"],
+        )
+        self.assertNotEqual(rows[0]["kind"], "blocked_review")
+        self.assertNotIn("review this PR", [a["action"] for a in rows[0]["actions"]])
+
+    def test_instances_matched_is_exactly_the_rows_and_kinds_is_their_span(self):
+        """acceptance: instances_matched == len(rows), kinds_matched ≤ that."""
+        person = self.brief(people=["ReVw"], blockers=1)
+        self.assertEqual(person["instances_matched"], len(person["blockers"]))
+        self.assertEqual(person["instances_matched"], 4)
+        self.assertEqual(person["kinds_matched"], 3)
+        self.assertLessEqual(person["kinds_matched"], person["instances_matched"])
+        self.assertEqual(
+            {row["kind"] for row in person["blockers"]},
+            {"duplicate_ticket", "blocked_review", "no_reviewer"},
+        )
+        # the non-best blocked-review instance is still visible
+        self.assertEqual(
+            [row["rank"] for row in person["blockers"]], [1, 2, 3, 4],
+        )
+        self.assertEqual(
+            person["per_person"][0], {"person": "ReVw", "blockers": 4},
+        )
+
+    def test_the_roster_and_the_roster_counts_are_not_filtered(self):
+        team = self.brief()
+        person = self.brief(people=["ReVw"])
+        self.assertEqual(person["people"], team["people"])
+        self.assertEqual(person["idle"], team["idle"])
+        self.assertEqual(person["blockers_requested"], 3)
+
+    def test_a_person_the_team_list_does_not_name_is_stated_not_silent(self):
+        person = self.brief(people=["AaAa"])
+        # AaAa decides the duplicate, so this one is named; GgGg is a story
+        # actor with no blocker at all.
+        self.assertGreaterEqual(person["instances_matched"], 1)
+        empty = self.brief(people=["ZzZz"])
+        self.assertEqual(empty["instances_matched"], 0)
+        self.assertEqual(empty["blockers"], [])
+        self.assertTrue(any("team blocker names" in c for c in empty["caveats"]))
+        self.assertEqual(empty["people"], self.brief()["people"])
+
+    def test_an_unknown_person_is_a_404_not_an_empty_brief(self):
+        reply = call(
+            "/api/digest/what-next",
+            query=urlencode({"tenant": "brief", "people": "Nobody"}),
+        )
+        self.assertEqual(reply.status, 404)
+        self.assertEqual(reply.json()["code"], "unaddressable")
+        self.assertIn("pseudonym", reply.json()["hint"])
+
+
+class PeopleCapTests(BriefCase):
+    def test_the_top_ten_cap_is_stated_with_the_population(self):
+        body = call(
+            "/api/digest/people", query=urlencode({"tenant": "many", "days": 28}),
+        ).json()
+        self.assertEqual(len(body["rows"]), 10)
+        # eleven reviewers owe; the tenth row is the cap, and the population
+        # is stated instead of silently short
+        self.assertEqual(body["rows_total"], 11)
+        self.assertTrue(body["capped"])
+
+
+class DeliveryFilterTests(AxisCase):
+    def query(self, **params) -> dict:
+        reply = call("/api/delivery", query=urlencode({"tenant": "axis", **params}))
+        return reply.json(), reply.status
+
+    def test_no_filter_keeps_the_whole_list(self):
+        body, status = self.query(days=28)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["person_filter"], None)
+        self.assertEqual(len(body["rows"]), 7)
+
+    def test_person_and_direction_filter_the_rows_and_state_the_population(self):
+        owes, status = self.query(person="ReVw")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            body_scope := owes["person_filter"],
+            {"person": "ReVw", "direction": "owes", "population": "open PRs",
+             "rows": 1, "of": 7},
+        )
+        self.assertEqual({row["number"] for row in owes["rows"]}, {100})
+        self.assertEqual(owes["counts"]["open"], 1)
+        waits, _ = self.query(person="AaAa", direction="waits")
+        self.assertEqual({row["number"] for row in waits["rows"]}, {100})
+        for row in waits["rows"]:
+            self.assertEqual(row["author"], "AaAa")
+            self.assertNotIn("AaAa", row["waiting_on"])
+        other, _ = self.query(person="BbBb", direction="waits")
+        self.assertEqual({row["number"] for row in other["rows"]}, {101})
+
+    def test_direction_needs_a_person_and_only_two_values(self):
+        body, status = self.query(direction="waits")
+        self.assertEqual(status, 400)
+        body, status = self.query(person="AaAa", direction="sideways")
+        self.assertEqual(status, 400)
+        self.assertIn("owes", body["error"])
+        self.assertIn("waits", body["error"])
+
+    def test_an_unknown_person_is_a_404_not_an_empty_list(self):
+        body, status = self.query(person="Nobody")
+        self.assertEqual(status, 404)
+        self.assertEqual(body["code"], "unaddressable")
+        self.assertIn("pseudonym", body["hint"])
+
+
+class HolderDirectionTests(AxisCase):
+    def holder(self, **document) -> dict:
+        document.setdefault("shape", "point")
+        document.setdefault("entity", "holder")
+        return self.post(document, tenant="axis").json()
+
+    def test_no_direction_is_owes_and_returns_todays_rows(self):
+        plain = self.holder(filters={"person": {"eq": "ReVw"}})
+        explicit = self.holder(filters={"person": {"eq": "ReVw"},
+                                        "direction": {"eq": "owes"}})
+        self.assertEqual(plain["blocks"][0]["rows"], explicit["blocks"][0]["rows"])
+        row = plain["blocks"][0]["rows"][0]
+        self.assertEqual(row["direction"], "owes")
+
+    def test_owes_carries_the_named_persons_own_clock(self):
+        block = self.holder(filters={"pr": {"eq": f"{REPO}#100"},
+                                     "person": {"eq": "ReVw"}})["blocks"][0]
+        row = block["rows"][0]
+        self.assertEqual(row["turn_h"], 40)
+        self.assertEqual(row["asked_since"], iso(AS_OF - 40 * HOUR))
+        self.assertTrue(row["charged"])
+        self.assertEqual(row["phase_h"], 20)
+        self.assertEqual(row["open_h"], 60)
+        # no person named: there is no one clock to quote
+        unnamed = self.holder(
+            filters={"pr": {"eq": f"{REPO}#100"}},
+        )["blocks"][0]["rows"][0]
+        self.assertIsNone(unnamed["turn_h"])
+        self.assertIsNone(unnamed["asked_since"])
+        self.assertIsNone(unnamed["charged"])
+
+    def test_waits_finds_the_author_awaiting_reviewers(self):
+        block = self.holder(filters={"person": {"eq": "AaAa"},
+                                     "direction": {"eq": "waits"}})["blocks"][0]
+        rows = {row["pr"]: row for row in block["rows"]}
+        self.assertEqual(set(rows), {f"{REPO}#100"})
+        for row in rows.values():
+            self.assertEqual(row["direction"], "waits")
+            self.assertEqual(row["author"], "AaAa")
+            self.assertNotIn("AaAa", row["holders"])
+            self.assertIsNone(row["turn_h"])
+
+    def test_direction_waits_without_a_person_is_still_a_direction(self):
+        block = self.holder(
+            filters={"direction": {"eq": "waits"}},
+            fields=["pr", "author", "holders", "direction"],
+        )["blocks"][0]
+        rows = {row["pr"]: row for row in block["rows"]}
+        # PR 104's author holds the ball (needs-work), so it is not a wait
+        self.assertNotIn(f"{REPO}#104", rows)
+        self.assertIn(f"{REPO}#100", rows)
+        self.assertIn(f"{REPO}#105", rows)          # the merge-click court
+        for row in rows.values():
+            self.assertNotIn(row["author"], row["holders"])
+            self.assertEqual(row["direction"], "waits")
+
+    def test_direction_is_validated_by_name(self):
+        reply = self.post({
+            "shape": "point", "entity": "holder",
+            "filters": {"direction": {"eq": "sideways"}},
+        }, tenant="axis")
+        self.assertEqual(reply.status, 400)
+        self.assertEqual(reply.json()["code"], "bad_filter")
+
+    def test_the_catalog_publishes_the_new_field_and_dimension(self):
+        catalog = self.get("entity", "holder", tenant="axis").json()
+        names = {field["name"] for field in catalog["fields"]}
+        self.assertIn("direction", names)
+        self.assertIn("turn_h", names)
+        self.assertIn("open_h", names)
+        self.assertIn("direction", catalog["filter_dims"])

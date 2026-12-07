@@ -1717,7 +1717,24 @@ def _point_value_matches(value, spec: dict) -> bool:
     return True
 
 
+def _point_direction(filters: dict) -> str:
+    """The requested direction — ``owes`` unless asked otherwise (prd/102 §1).
+
+    ``owes`` is the shipped meaning of ``filters.person`` on the holder point
+    ("X is a holder"), so the default leaves today's documents unchanged.
+    """
+    spec = filters.get("direction") or {}
+    wanted = spec.get("eq") if isinstance(spec, dict) else None
+    return wanted if wanted in registry.POINT_DIRECTIONS else "owes"
+
+
 def _holder_filters_match(interval, row: dict, filters: dict) -> bool:
+    direction = _point_direction(filters)
+    if direction == "waits":
+        # prd/102 §1: a waits row never has the author holding the ball; a
+        # service court (ready/ci) has an empty holder set, so it stays.
+        if row.get("author") in (row.get("holders") or ()):
+            return False
     for dim, spec in filters.items():
         if dim in {"pr", "repo", "ticket"}:
             value = row.get(dim)
@@ -1732,6 +1749,19 @@ def _holder_filters_match(interval, row: dict, filters: dict) -> bool:
             if not _point_value_matches(value, spec):
                 return False
         elif dim == "person":
+            if direction == "waits":
+                # prd/102 §1: ``waits`` is the author/assignee of an item they
+                # are not holding — awaiting reviewers or a service court.
+                author = row.get("author")
+                if "eq" in spec and spec["eq"] != author:
+                    return False
+                if "in" in spec and author not in spec["in"]:
+                    return False
+                if "exists" in spec and bool(author) != bool(spec["exists"]):
+                    return False
+                if author in (row.get("holders") or ()):
+                    return False
+                continue
             people = row.get("holders") or []
             if "eq" in spec and spec["eq"] not in people:
                 return False
@@ -1802,6 +1832,28 @@ def _pr_live_at(pr: dict, at: datetime) -> bool:
     return True
 
 
+def _derived_phases(intervals) -> list[str]:
+    """Every interval's derived phase, in order (the walk's own input)."""
+    derived: list[str] = []
+    measured = None
+    for interval in intervals:
+        derived.append(ballcourt.phase_of(interval, measured))
+        if interval.measured:
+            measured = interval
+    return derived
+
+
+def _phase_hours_upto(intervals, derived: list[str], index: int) -> tuple[str, float]:
+    """The derived phase at ``index`` and the run's hours up to that interval."""
+    phase = derived[index]
+    hours = 0.0
+    for position in range(index, -1, -1):
+        if derived[position] != phase:
+            break
+        hours += intervals[position].hours
+    return phase, round(hours, 2)
+
+
 def point_holder(court, data, at: datetime, *, filters: dict,
                  ctx: FactContext | None = None,
                  ) -> tuple[list[dict], int, str | None]:
@@ -1825,6 +1877,13 @@ def point_holder(court, data, at: datetime, *, filters: dict,
     # no stale reasons to quote (``null``, never a fabricated []).
     current = at >= court.snapshot
     delivery = _delivery_rows(court, data, ctx) if current else {}
+    direction = _point_direction(filters)
+    person_spec = filters.get("person") or {}
+    wanted_person = person_spec.get("eq") if isinstance(person_spec, dict) else None
+    # prd/102 §1: the person's own open charge is a *current* clock; a past
+    # point has no charge to join, and says so with nulls rather than reusing
+    # today's run for yesterday's instant.
+    charges = ballcourt.open_charges(court) if current else {}
     by_pr: dict[str, list] = {}
     for interval in court.intervals:
         by_pr.setdefault(interval.object_id, []).append(interval)
@@ -1847,6 +1906,7 @@ def point_holder(court, data, at: datetime, *, filters: dict,
             (interval for interval in intervals if interval.measured),
             key=lambda row: (row.end, row.start), default=None,
         )
+        derived = _derived_phases(intervals)
         containing = [
             interval for interval in intervals
             if _point_contains(interval, at, court.snapshot)
@@ -1883,6 +1943,23 @@ def point_holder(court, data, at: datetime, *, filters: dict,
             pending_count = len(pending)
             approved_count = len(approved)
             total = len(interval.roster)
+        index = intervals.index(interval)
+        phase_h = _phase_hours_upto(intervals, derived, index)[1]
+        charge_fields = {"turn_h": None, "asked_since": None, "charged": None}
+        if direction == "owes" and wanted_person:
+            charge = ballcourt.charge_for(
+                charges, pr["object_id"], wanted_person,
+                role=(
+                    "author" if wanted_person == pr.get("actor")
+                    else ("sentinel" if wanted_person in court.sentinels
+                          else "reviewer")
+                ),
+            )
+            charge_fields = {
+                "turn_h": charge.hours,
+                "asked_since": _iso(charge.asked_since),
+                "charged": charge.charged,
+            }
         row = {
             "pr": f"{pr['repo']}#{pr['pr_id']}",
             "tickets": tickets,
@@ -1906,6 +1983,14 @@ def point_holder(court, data, at: datetime, *, filters: dict,
                 list(page.get("stale_reasons") or ()) if page is not None
                 else ([] if current else None)
             ),
+            # prd/102 §1: the direction this row answers, and — when the caller
+            # named the person — that person's own open charge. The fields are
+            # null when no person is named (a row has several holders and no
+            # one clock) and on a waits row (the author has no charge).
+            "direction": direction,
+            **charge_fields,
+            "phase_h": phase_h,
+            "open_h": _hours(court, None, pr.get("created_ts"), at),
         }
         row.update(_ticket_state_fields(ctx, tickets, canonical))
         if stale:

@@ -2621,6 +2621,8 @@ def delivery_list(
     window: tuple[datetime, datetime] | None = None,
     stale_business_days: float = STALE_BUSINESS_DAYS,
     done_tickets: set[str] | None = None,
+    person: str | None = None,
+    direction: str = "owes",
 ) -> dict:
     """The triage list: open PRs ranked by what waiting on them costs.
 
@@ -2881,8 +2883,24 @@ def delivery_list(
             "in_window": bool(tail and tail.start < end and tail.end > start),
         })
 
-    rows.sort(key=lambda r: (-r["blocked"], -r["impact_hours"], -r["waiting_hours"]))
-    # prd/57: every row's wait is read against the window cohort's median.
+    # prd/102 §1: filter before rank. When a person is named, only the rows in
+    # the requested direction stay, and the cohort/counts below are recomputed
+    # over them; the unfiltered population travels as ``of``.
+    open_total = len(rows)
+    if person:
+        if direction == "waits":
+            # the author/assignee of an item they are not holding
+            rows = [
+                row for row in rows
+                if row.get("author") == person
+                and person not in (row.get("waiting_on") or ())
+            ]
+        else:
+            rows = [
+                row for row in rows
+                if person in (row.get("waiting_on") or ())
+            ]
+    rows.sort(key=lambda r: (-r["blocked"], -r["impact_hours"], -r["waiting_hours"]))    # prd/57: every row's wait is read against the window cohort's median.
     wait_cohort = [
         row["waiting_hours"] for row in rows
         if row.get("in_window") and row.get("waiting_hours") is not None
@@ -2927,6 +2945,14 @@ def delivery_list(
             "row matches when X is one of its holders (pending reviewer or the "
             "author whose debt stands), not when X authored it"
         ),
+        # prd/102 §1: a filtered list states what it left out.
+        "person_filter": None if not person else {
+            "person": person,
+            "direction": direction,
+            "population": "open PRs",
+            "rows": len(rows),
+            "of": open_total,
+        },
         # prd/102 P3: three clocks, three names — never one number reused.
         "clock_note": (
             "charges is one entry per person who owes: turn_h is that person's "
