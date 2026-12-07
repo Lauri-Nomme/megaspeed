@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2076** (2,050 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **85** (`deploy/opencode-plugin`) green.
+Tests: **2084** (2,058 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **85** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,25 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.49.2 — a bad resume can no longer lose checkpointed rows
+
+- **The failure:** a 144-PR live run checkpointed, hibernated, and resumed into
+  an 11-PR bundle. The checkpoint had advanced `watermark` + `prs.json`, but the
+  rows lived only in `<out>.parts/`; when the spool was unreadable the code reset
+  it and started from the advanced cursor. The PRs were "seen", their events were
+  gone, and the final bundle could not contain them.
+- **The fix:** checkpoint order is now marker (`complete:false` + chain) →
+  identity → spool → `prs.json` → advanced cursors. A run records its
+  `started_watermark`, per-repo start cursors and the run ids whose rows are only
+  in the spool. On a missing/torn spool it **rewinds** that chain, drops only
+  those `prs` entries, quarantines the spool as `.lost-<ts>` (never deletes it),
+  and reprocesses; with no chain recorded it aborts loudly instead of skipping.
+  `--full` says it is dropping staged rows.
+- **Tests:** 8 new cases, including the exact shape (24-PR run, >10 checkpointed,
+  spool deleted → staged − bundle = ∅) and a marker-only crash before the first
+  row. 2,058 pytest / 533 subtests, 99 scrape, 957 node, 85 plugin.
+- `ingest/scrape_jira.py` has the same shape; the port is the next unit.
 
 ## v0.49.1 — the what_next QA correctness pass
 
