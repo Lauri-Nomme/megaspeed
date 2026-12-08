@@ -86,6 +86,23 @@ export const ADDRESS_FAMILIES = Object.freeze({
     ],
     routes: ['query shape=rows/point with entity=pr'],
   },
+  person: {
+    family: 'person',
+    forms: [
+      {
+        form: 'pseudonym',
+        pattern: '^[A-Za-z0-9_.-]+$',
+        example: 'AaAa',
+        note: 'Case is data: a pseudonym is never upper-cased. PR authors, review holders, story '
+          + 'actors, declared bots and derived sentinels are all addressable.',
+      },
+    ],
+    routes: [
+      '/api/digest/person/{pseudonym}',
+      '/api/delivery?person={pseudonym}&direction=owes|waits',
+      'POST /api/query {"shape":"point","entity":"holder"} with filters.person',
+    ],
+  },
 });
 
 /** `describe what=addresses`: every family, or one named family. */
@@ -553,7 +570,11 @@ export function validateArgs(input, schema, { tool, family } = {}) {
   const familyHint = family === 'sprint'
     ? ' Sprint addresses: id (18568), label (S352), number (352), or state '
       + '(active, next, previous, latest).'
-    : '';
+    : family === 'person'
+      ? ' Address a person by their pseudonym exactly as the store writes it '
+        + '(mixed case, e.g. AaAa) — it is never upper-cased. describe '
+        + '{what:"values", name:"person"} lists the valid ones.'
+      : '';
   const base = { ok: false, ...(tool ? { tool } : {}) };
 
   if (input === undefined || input === null) return { ok: true, args: {} };
@@ -1358,9 +1379,12 @@ export function createProtocolTools({
   base, tenant, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = fetch, titles = null, documentVersion,
 } = {}) {
   const version = {
+    // prd/102 §1: the wire document version moved to 2 (the holder point's
+    // `direction` default). A plugin with no catalog yet must still send it, or
+    // its first query is an `unknown_version`; a response/catalog overrides it.
     document: Number.isFinite(Number(documentVersion)) && Number(documentVersion) >= 1
       ? Number(documentVersion)
-      : 1,
+      : 2,
     catalog: null,
   };
   const catalogCache = new Map();

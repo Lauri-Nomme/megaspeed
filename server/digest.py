@@ -38,6 +38,8 @@ import json
 from datetime import datetime, timezone
 
 from analysis import jira as jira_analysis
+from analysis import ballcourt
+from analysis import query_facts as query_view
 from analysis import rules as insights_rules
 from analysis import stability as stability_view
 from analysis import verdict as verdict_analysis
@@ -881,6 +883,73 @@ class SprintAddressError(ValueError):
         return body
 
 
+# --------------------------------------------------------------------------- #
+# person addresses (prd/102 §3) — the forms, never a pasted set
+# --------------------------------------------------------------------------- #
+#: The address forms a person accepts, in the order a failure should name them.
+#: A pseudonym is one form (the store writes it), whatever kind of actor it is.
+PERSON_ADDRESS_FORMS = ["pseudonym"]
+
+_PERSON_ADDRESS_HINT = (
+    "A person is addressed by their pseudonym exactly as the store writes it — "
+    "mixed case is data (AaAa), never upper-cased. The actors in this store are "
+    "PR authors, review holders and story actors, plus declared bots and derived "
+    "sentinels; list them with describe {what:'values', name:'person'} or GET "
+    "/api/delivery. This route answers a person only: a PR is addressed "
+    "repo#number and a ticket by its key."
+)
+
+
+class PersonAddressError(SprintAddressError):
+    """A pseudonym that is not an actor in this store (prd/102 §3, prd/99 §1).
+
+    ``404`` is reserved for "not an actor in this store": a person with zero
+    debt is a real answer (the digest's zero row), not a 404. The hint names the
+    address **forms**, not a pasted value set.
+    """
+
+    def __init__(self, person: str) -> None:
+        super().__init__(
+            404, "unaddressable",
+            f"unknown person {person!r}: not an actor in this store",
+            path="person", valid=PERSON_ADDRESS_FORMS,
+            hint=_PERSON_ADDRESS_HINT,
+        )
+
+
+def store_actors(court, jira) -> set[str]:
+    """Every pseudonym this store can address: humans, bots and sentinels.
+
+    The human set is the query layer's own ``values person`` (PR authors,
+    interval holders/authors, story actors), so the two surfaces cannot drift;
+    bots and derived sentinels are added because they hold balls even though
+    ``values person`` excludes them from *human* filters.
+    """
+    people: set[str] = set(getattr(court, "bots", ()) or ())
+    people.update(getattr(court, "sentinels", ()) or ())
+    offset = 0
+    while True:
+        page = query_view.describe_values("person", court, jira, offset=offset)
+        people.update(page.get("values") or ())
+        if not page.get("has_more"):
+            break
+        offset = int(page.get("next_offset") or 0)
+    return people
+
+
+def resolve_person_kind(court, jira, person: str) -> str:
+    """``person_kind`` for an addressable pseudonym, or a 404.
+
+    ``person_kind`` needs no new state (prd/102 §3): it reads ``court.bots`` and
+    the sentinels derived at load. The comparison is exact — nothing uppercases
+    a pseudonym.
+    """
+    wanted = str(person or "")
+    if not wanted or wanted not in store_actors(court, jira):
+        raise PersonAddressError(wanted)
+    return query_view._person_kind(court, wanted)
+
+
 def _sprint_int(value) -> int | None:
     if isinstance(value, bool) or value is None:
         return None
@@ -1695,15 +1764,18 @@ def people(*, tenant: str, court, delivery: dict, queues: dict, aging: dict,
            jira, days: float | None) -> dict:
     """Per person: PRs owed + oldest/median wait, WIP, stories in flight."""
     bots = set(court.bots or ())
-    owed: dict[str, list[float]] = {}
+    # prd/102 P3: the person's **own** open charge, not the PR's last handover.
+    # ``waiting_hours`` resets for every holder whenever anyone joins, so
+    # copying it onto each pending reviewer said ``oldest_h: 0`` for a reviewer
+    # who had been asked 40 h earlier. ``charges`` is one entry per person who
+    # owes, each with their own episode (``turn_h``/``asked_since``/``charged``).
+    owed: dict[str, list[float | None]] = {}
     for row in delivery.get("rows") or ():
-        hours = row.get("waiting_hours")
-        for person in row.get("waiting_on") or ():
+        for charge in row.get("charges") or ():
+            person = charge.get("person")
             if not person or person in bots:
                 continue
-            owed.setdefault(person, [])
-            if hours is not None:
-                owed[person].append(float(hours))
+            owed.setdefault(person, []).append(charge.get("turn_h"))
     wip: dict[str, dict] = {}
     for stream in queues.get("streams") or ():
         if stream.get("role") == "synthetic" or stream.get("id") in bots:
@@ -1725,10 +1797,11 @@ def people(*, tenant: str, court, delivery: dict, queues: dict, aging: dict,
     people_ids = set(owed) | set(wip) | set(stories)
     rows = []
     for person in people_ids:
-        waits = owed.get(person) or []
+        slots_for = owed.get(person) or []
+        waits = [float(hours) for hours in slots_for if hours is not None]
         row = {
             "person": person,
-            "reviews": len(waits),
+            "reviews": len(slots_for),
             "oldest_h": _r(max(waits)) if waits else None,
             "median_h": _r(_median(waits)) if waits else None,
             "wip": _r((wip.get(person) or {}).get("wip")),
@@ -1796,13 +1869,332 @@ def people(*, tenant: str, court, delivery: dict, queues: dict, aging: dict,
         answer = "No human holds an open PR in this window."
     caveats = [
         "bots excluded from every queue and count",
-        "concurrent holders share the same wait; person-hours are never summed "
-        "across people",
+        "oldest_h and median_h are each person's own open charge (business "
+        "hours since their current enlistment or the sentinel gate), never the "
+        "PR's waiting_hours — a handover around them does not reset it",
     ]
     return _envelope(
         tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
         rows=visible, rows_total=len(rows), caveats=caveats,
         gaps=store_gaps(jira),
+        # prd/102 §3: a capped list says so; `rows_total` above is the
+        # population, never the page.
+        extra={"capped": len(rows) > len(visible)},
+    )
+
+
+# --------------------------------------------------------------------------- #
+# /api/digest/person/{pseudonym} — prd/102: the one-call person answer
+# --------------------------------------------------------------------------- #
+#: prd/102 P1: the team diagnoses that name the **author** as the actor, so the
+#: author's item is an ``owes`` row here with the brief's own kind and action.
+AUTHOR_DECIDES = frozenset({
+    "duplicate_ticket", "stacked_ticket", "stale_done_pr", "no_reviewer",
+})
+
+#: prd/102 §1/P9: the typed field allowlist of the one flat ``rows`` list.
+#: ``person()`` asserts every row against it, so the contract lives beside the
+#: builder instead of only in a test.
+_ROW_BASE = frozenset({
+    "row_type", "direction", "pr", "role", "phase", "phase_h", "open_h",
+    "action",
+})
+PERSON_ROW_FIELDS: dict[str, frozenset[str]] = {
+    "review_owed": _ROW_BASE | frozenset({
+        "turn_h", "asked_since", "charged", "reviewers_pending",
+        "reviewers_total", "author_owed", "kind",
+    }),
+    "author_waiting": _ROW_BASE | frozenset({"blocked_by_h", "blocked_on", "kind"}),
+    "service_wait": _ROW_BASE | frozenset({"court", "kind"}),
+}
+
+
+def _fallback_kind(row: dict, person: str) -> str:
+    """The kind when the brief has no item for this PR (a rare catch-all)."""
+    if row.get("author") == person:
+        return "author_action"
+    if (row.get("reviewers_pending") or 0) >= 2 and not (
+        row.get("reviewers_approved") or 0
+    ):
+        return "blocked_review"
+    return "review"
+
+
+def _review_owed_row(row: dict, person: str, charge: dict | None, *,
+                     kind: str | None = None,
+                     action: str | None = None) -> dict:
+    """A row where the person holds the ball (prd/102 §1's ``owes``).
+
+    ``kind`` is the team brief's own diagnosis for this PR (P1): the digest is
+    an answer about the person, never a second opinion about the PR.
+    """
+    return {
+        "row_type": "review_owed",
+        "direction": "owes",
+        "pr": f"{row.get('repo')}#{row.get('number')}",
+        "role": (charge or {}).get("role") or (
+            "author" if row.get("author") == person else "reviewer"
+        ),
+        "phase": row.get("phase"),
+        "turn_h": (charge or {}).get("turn_h"),
+        "asked_since": (charge or {}).get("asked_since"),
+        "charged": bool((charge or {}).get("charged")),
+        "phase_h": row.get("phase_h"),
+        "open_h": row.get("open_h"),
+        "kind": kind or _fallback_kind(row, person),
+        "action": action,
+        "reviewers_pending": row.get("reviewers_pending"),
+        "reviewers_total": row.get("reviewers_total"),
+        # the author's own debt (P4): a reviewer can never be the author
+        # (``enlist()`` skips them), so this is not "self-review"
+        "author_owed": bool(row.get("author") == person),
+    }
+
+
+def _wait_row(row: dict, person: str, bots: set[str], *,
+              kind: str | None = None,
+              action: str | None = None) -> dict:
+    """A row where someone else holds the ball (prd/102 §1's ``waits``).
+
+    ``waits`` rows never carry ``turn_h``: the author has no charge of their
+    own, so the clock is the longest pending reviewer's, named
+    ``blocked_by_h`` (P3: one clock per name, and it must be the person's).
+    """
+    base = {
+        "direction": "waits",
+        "pr": f"{row.get('repo')}#{row.get('number')}",
+        "role": "author",
+        "phase": row.get("phase"),
+        "phase_h": row.get("phase_h"),
+        "open_h": row.get("open_h"),
+        "action": action,
+    }
+    pending = [
+        name for name in (row.get("waiting_on") or ())
+        if name != person
+        and name not in bots
+        and name not in ballcourt.SYNTHETIC
+    ]
+    if pending:
+        charges = {
+            charge.get("person"): charge for charge in (row.get("charges") or ())
+        }
+        turns = [
+            charges[name].get("turn_h") for name in pending
+            if name in charges and charges[name].get("turn_h") is not None
+        ]
+        return {
+            **base,
+            "row_type": "author_waiting",
+            "blocked_by_h": max(turns) if turns else None,
+            "blocked_on": sorted(pending),
+            "kind": kind or row.get("ball") or row.get("phase"),
+        }
+    if row.get("ball") == "ready":
+        # nobody personally owes this: the merge click is a service court
+        return {**base, "row_type": "service_wait", "court": "ready",
+                "kind": None, "action": None}
+    if row.get("ci"):
+        return {**base, "row_type": "service_wait", "court": "ci",
+                "kind": None, "action": None}
+    # no reviewer asked and no service court: the review queue itself
+    return {
+        **base,
+        "row_type": "author_waiting",
+        "blocked_by_h": None,
+        "blocked_on": [],
+        "kind": kind or row.get("ball") or row.get("phase"),
+    }
+
+
+def person(*, tenant: str, court, delivery: dict, jira, person: str,
+           days: float | None = None) -> dict:
+    """One person, both directions, in one ≤ 4 KB payload (prd/102).
+
+    ``owes`` is the person in the delivery row's holders (pending reviewer, or
+    the author whose debt stands); ``waits`` is the author/assignee of an item
+    they are not holding — a review ball or a service court. One flat ``rows``
+    list with ``direction`` on every row and a typed ``row_type`` allowlist, so
+    the two families do not have to share a shape (F3/N7). The clocks never
+    cross: ``turn_h`` is ``owes`` only, ``waits`` carries ``blocked_by_h``.
+
+    Every row's ``kind``/``action`` is the **team brief's own diagnosis** for
+    that PR (prd/102 P1, ``what_next.diagnoses``): the digest cannot call a
+    duplicate ``review`` or an un-reviewed PR ``author_waiting``. A service
+    court (``ready``/``ci``) keeps its own row family, since nobody personally
+    owes it.
+    """
+    # Local import: server.what_next imports this module, so the diagnosis is
+    # shared without a module-level cycle.
+    from server import what_next as what_next_view
+
+    kind = resolve_person_kind(court, jira, person)
+    bots = set(getattr(court, "bots", ()) or ())
+    rows_in = list(delivery.get("rows") or ())
+    diagnosis = what_next_view.diagnoses(court, jira) if kind != "bot" else {}
+    owed: list[dict] = []
+    waits: list[dict] = []
+
+    def service_court(row: dict) -> bool:
+        pending = [
+            name for name in (row.get("waiting_on") or ())
+            if name not in bots and name not in ballcourt.SYNTHETIC
+        ]
+        return not pending and (row.get("ball") == "ready" or bool(row.get("ci")))
+
+    if kind != "bot":
+        for row in rows_in:
+            waiting = list(row.get("waiting_on") or ())
+            charge = next(
+                (entry for entry in row.get("charges") or ()
+                 if entry.get("person") == person),
+                None,
+            )
+            pr_id = f"{row.get('repo')}#{row.get('number')}"
+            item = diagnosis.get(pr_id)
+            brief_kind = (item or {}).get("kind")
+            brief_action = what_next_view.action_for(item, person)
+            if person in waiting:
+                owed.append(_review_owed_row(
+                    row, person, charge, kind=brief_kind, action=brief_action,
+                ))
+            elif row.get("author") == person:
+                if service_court(row):
+                    # the merge click / a running build is a service court
+                    waits.append(_wait_row(row, person, bots))
+                elif (
+                    item is not None
+                    and brief_kind in AUTHOR_DECIDES
+                    and person in (item.get("people") or ())
+                ):
+                    # the brief names the author as the actor (no_reviewer,
+                    # duplicate, stacked, Done): the action is theirs, so the
+                    # row is `owes` with the brief's kind — never a bare
+                    # `author_waiting` with nobody to wait on (P1).
+                    owed.append(_review_owed_row(
+                        row, person, charge,
+                        kind=brief_kind, action=brief_action,
+                    ))
+                else:
+                    waits.append(_wait_row(
+                        row, person, bots,
+                        kind=brief_kind, action=brief_action,
+                    ))
+
+    def order(rows: list[dict], *, owed_rows: bool) -> list[dict]:
+        if owed_rows:
+            return sorted(
+                rows,
+                key=lambda item: (-(item.get("turn_h") or 0.0), item["pr"]),
+            )
+        return sorted(
+            rows,
+            key=lambda item: (
+                -(item.get("blocked_by_h") or item.get("open_h") or 0.0),
+                item["pr"],
+            ),
+        )
+
+    rows = order(owed, owed_rows=True) + order(waits, owed_rows=False)
+    for row in rows:
+        allowed = PERSON_ROW_FIELDS.get(row["row_type"])
+        if allowed is None or not set(row) <= allowed:
+            raise ValueError(
+                f"person row {row['row_type']} carries unlisted field(s): "
+                f"{sorted(set(row) - set(allowed or ())) }"
+            )
+    open_total = len(rows_in)
+    own_items = sum(1 for row in rows_in if row.get("author") == person)
+    oldest = max(
+        (row.get("open_h") for row in rows if row.get("open_h") is not None),
+        default=None,
+    )
+    kpis = [
+        {**_k("owes", len(owed), "PRs", len(owed)), "of": open_total},
+        {**_k("waits", len(waits), "PRs", len(waits)), "of": own_items},
+        _k("oldest item", _r(oldest), "h", len(rows)),
+    ]
+    if rows:
+        answer = (
+            f"{person} owes {_fmt(len(owed))} of {_fmt(open_total)} open PRs and "
+            f"waits on {_fmt(len(waits))} of {_fmt(own_items)} of their own; the "
+            f"oldest item is {_fmt(_r(oldest))} h old."
+        )
+    else:
+        answer = (
+            f"{person} owes {_fmt(len(owed))} of {_fmt(open_total)} open PRs and "
+            f"waits on {_fmt(len(waits))} of {_fmt(own_items)} of their own; "
+            "nothing is blocked on them."
+        )
+    caveats = [
+        "turn_h is the person's own open charge (business hours since the "
+        "current enlistment or the sentinel gate), never the PR's last handover",
+        "waits rows carry blocked_by_h (the longest pending reviewer's own "
+        "charge) and never a turn_h: the author has no charge of their own",
+        "open_h is since the item was created; phase_h is the current derived "
+        "phase's run",
+        "kind and action are the team brief's own diagnosis for that PR; a "
+        "service court (ready/ci) keeps its own row because nobody owes it",
+    ]
+    if any(row.get("row_type") == "review_owed"
+           and row.get("charged") is False for row in rows):
+        caveats.append(
+            "charged:false with no clock means nobody is charged on the item "
+            "yet: a gated sentinel before its peers answer, or an author-owned "
+            "item with no reviewer (the review queue holds it)"
+        )
+    if kind == "bot":
+        caveats.append(
+            "this pseudonym is a bot: bots hold no human debt and are excluded "
+            "from every wait-hour projection"
+        )
+    elif kind == "sentinel":
+        caveats.append(
+            "this pseudonym is a sentinel: it is counted and its charge opens at "
+            "the gate (every peer answered), never before"
+        )
+    gaps = store_gaps(jira) + [
+        {
+            "field": "sprint",
+            "why": "sprint scope is not a dimension of the person answer "
+                   "(prd/85 owns the sprint surface)",
+        },
+    ]
+    # prd/102 §5: assignee-owned work with no PR is only a count today, so it
+    # ships as a named gap rather than as silence on the `waits` side.
+    open_keys = {
+        str(key)
+        for row in rows_in
+        for key in (row.get("tickets") or ())
+    }
+    unlinked = [
+        story for story in (getattr(jira, "stories", ()) or ())
+        if (story.assignee or story.actor) == person
+        and (story.state or "open") == "open"
+        and str(story.key) not in open_keys
+    ]
+    if unlinked:
+        gaps.append({
+            "field": "assignee_work",
+            "why": (
+                f"{len(unlinked)} open story{'ies' if len(unlinked) != 1 else ''} "
+                "this person owns name no open PR; the store keeps no per-story "
+                "hours or cause for them (the people digest counts them only) "
+                "and cannot always split assignee from reporter"
+            ),
+        })
+    return _envelope(
+        tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
+        rows=rows, rows_total=len(rows), caveats=caveats, gaps=gaps,
+        extra={
+            "person": person,
+            "person_kind": kind,
+            "scope": {
+                "kind": "person",
+                "population": "open PRs",
+                "of": open_total,
+            },
+        },
     )
 
 

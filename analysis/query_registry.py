@@ -38,7 +38,7 @@ from __future__ import annotations
 
 #: A grammar/definition change bumps this. The result cache keys on it, so a
 #: stale answer can never be served across a definition change (§9.6).
-CATALOG_VERSION = "2026-12-07.1"
+CATALOG_VERSION = "2026-12-08.1"
 
 #: The wire/document grammar version the server accepts. It is sent as ``v``
 #: in a query body and echoed as ``document_version`` in every response.
@@ -48,7 +48,18 @@ CATALOG_VERSION = "2026-12-07.1"
 #: aggregate *names* and ``reference`` was already a reserved top-level key
 #: (§6.2), so a v1 document never becomes invalid and no plugin upgrade is
 #: forced. A new shape or a changed key would bump this.
-DOCUMENT_VERSION = 1
+#:
+#: prd/102 §1 **bumps it to 2**: the holder point gains ``direction``
+#: (``owes``|``waits``, defaulting to ``owes``) and the open-charge fields. A
+#: ``filters.person`` on the holder point still means "is a holder" unless
+#: ``direction: waits`` is asked for, so the default keeps today's rows
+#: identical; the version says a caller knows the new default.
+#:
+#: The move is **additive**, so v1 documents stay valid (prd/102 P3): the
+#: server accepts every version in :data:`ACCEPTED_DOCUMENT_VERSIONS` and echoes
+#: the current one. Only a new shape or a changed key may retire a version.
+DOCUMENT_VERSION = 2
+ACCEPTED_DOCUMENT_VERSIONS = (1, DOCUMENT_VERSION)
 
 #: The aggregates the executor understands. The S9 statistics are aggregate
 #: names, not shapes, so adding them is additive (§5.6).
@@ -300,6 +311,9 @@ ENTITY_FIELDS: dict[str, tuple[tuple, ...]] = {
         ("stale", "boolean", None),
         ("stale_reasons", "string[]", None),
         ("unobserved", "boolean", None),
+        # prd/102 §5: `stalled` (no movement) sits beside `stale` (old); the
+        # two flags discriminate, so a row can be one without the other.
+        ("stalled", "boolean", None),
         ("blocked", "boolean", None),
         ("ci", "boolean", None),
         ("rebasing", "boolean", None),
@@ -601,6 +615,16 @@ POINT_FIELDS: dict[str, tuple[tuple, ...]] = {
         ("reviewers_total", "integer", None),
         ("reviewers_pending", "integer", None),
         ("reviewers_approved", "integer", None),
+        # prd/102 §1: the two directions and the open-charge join. ``direction``
+        # defaults to ``owes`` (person ∈ holders); ``turn_h``/``asked_since``
+        # are that person's own episode, never the PR's last handover. A waits
+        # row carries no turn_h (the author has no charge of their own).
+        ("direction", "string", None),
+        ("turn_h", "number", "h"),
+        ("asked_since", "timestamp", None),
+        ("charged", "boolean", None),
+        ("phase_h", "number", "h"),
+        ("open_h", "number", "h"),
     ),
     "wip": (
         ("person", "string", None),
@@ -610,13 +634,22 @@ POINT_FIELDS: dict[str, tuple[tuple, ...]] = {
 }
 
 #: The dimensions a point filter may name. A holder is filtered by the PR it
-#: belongs to (``pr``/``repo``/``ticket``) or the person holding it; a wip slice
-#: by the person (and the person kind). These are the same identifiers the
-#: metric dimensions use, so a point and an aggregate cannot drift.
+#: belongs to (``pr``/``repo``/``ticket``), the person holding it, or the
+#: direction that person has on it; a wip slice by the person (and the person
+#: kind). These are the same identifiers the metric dimensions use, so a point
+#: and an aggregate cannot drift.
 POINT_FILTER_DIMS: dict[str, tuple[str, ...]] = {
-    "holder": ("pr", "repo", "ticket", "person"),
+    "holder": ("pr", "repo", "ticket", "person", "direction"),
     "wip": ("person", "person_kind"),
 }
+
+#: prd/102 §1: the two directions a holder point can ask for. ``owes`` is the
+#: default, so a document that never mentions direction returns today's rows.
+POINT_DIRECTIONS = ("owes", "waits")
+
+#: Filter dimensions that only a point accepts (they are not metric dimensions):
+#: ``direction`` is a property of the person-on-item pair, not of a sample.
+POINT_ONLY_DIMS = frozenset({"direction"})
 
 
 def point_fields(name: str) -> dict[str, dict]:
@@ -1203,7 +1236,7 @@ def validate_registry() -> None:
             }:
                 raise ValueError(f"{entity}.{field}: unknown point field type")
         for dim in POINT_FILTER_DIMS[entity]:
-            if dim not in DIMENSIONS:
+            if dim not in DIMENSIONS and dim not in POINT_ONLY_DIMS:
                 raise ValueError(f"{entity}: point filter {dim!r} is not a dimension")
 
 
@@ -1504,6 +1537,9 @@ def catalog(section: str = "index", name: str | None = None) -> dict:
                     for field, spec in point_fields(name).items()
                 ],
                 "field_count": len(POINT_FIELDS[name]),
+                # prd/102 §1: the filter dimensions a point accepts, so a model
+                # learns `direction` from the catalogue and not from a 400.
+                "filter_dims": list(POINT_FILTER_DIMS[name]),
             }
         if name not in ENTITY_FIELDS:
             raise KeyError(name)

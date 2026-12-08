@@ -226,45 +226,32 @@ def _episode_result(court, data, window, window_kind, *, kind: str) -> EmitResul
     # answerable ("elapsed so far"), so add a censored sample from the run that
     # reaches the snapshot. It is a second *cohort view* of the same wait, not
     # a second sample in the completed cohort.
-    seen_open: set[tuple[str, str]] = set()
+    #
+    # prd/102 P6: the open charge is one walker, ``ballcourt.open_charges`` —
+    # the same one the person digest and the delivery ``charges`` read. This
+    # cohort is a projection of it, so the two can never price one run
+    # differently.
+    by_object: dict[str, dict[str, ballcourt.Charge]] = {}
+    for (object_id, person), charge in ballcourt.open_charges(court).items():
+        by_object.setdefault(object_id, {})[person] = charge
     for state in court.prs:
         pr = state.pr
         if pr.get("closed_ts") is not None or not state.intervals:
             continue
-        intervals = sorted(state.intervals, key=lambda i: i.start)
-        tail = intervals[-1]
-        if kind == "review":
-            people = [p for p in tail.person_holders if p != state.pr["actor"]]
-        else:
-            people = [tail.author] if tail.author_open else []
-            if tail.author in court.bots:
-                people = []
-        for person in people:
-            if (person, pr["object_id"]) in seen_open:
+        for person, charge in sorted(by_object.get(pr["object_id"], {}).items()):
+            if kind == "review" and charge.role == "author":
                 continue
-            run = []
-            for interval in reversed(intervals):
-                if kind == "review":
-                    holds = person in interval.person_holders and person != interval.author
-                else:
-                    holds = interval.author_open and interval.author == person
-                if not holds:
-                    break
-                run.append(interval)
-            if not run:
+            if kind == "author" and charge.role != "author":
                 continue
-            run_start = min(interval.start for interval in run)
-            hours = sum(interval.hours_for(person) for interval in run)
             dims = _pr_dims(
                 court, pr, maps, person=person,
                 role="reviewer" if kind == "review" else "author",
             )
             dims["required"] = True
-            seen_open.add((person, pr["object_id"]))
             samples.append(Sample(
                 sample_id=f"{person}|{pr['object_id']}|open",
-                value=float(hours),
-                start=run_start,
+                value=float(charge.hours),
+                start=charge.asked_since,
                 end=court.snapshot,
                 sample_time=court.snapshot,
                 cohort="open",
@@ -1272,6 +1259,7 @@ def _closed_pr_fields(court, state) -> dict:
         "has_reviewer": bool(_human_pending(last)),
         "approved": sorted(last.approved) if last is not None else [],
         "unobserved": False,
+        "stalled": False,
         "blocked": False,
         "ci": False,
         "rebasing": False,
@@ -1328,6 +1316,7 @@ def _open_pr_fallback(court, state) -> dict:
         "has_reviewer": bool(_human_pending(last)),
         "approved": sorted(last.approved) if last is not None else [],
         "unobserved": bool(last is not None and last.phase == ballcourt.SNAPSHOT_PHASE),
+        "stalled": False,
         "blocked": False,
         "ci": bool(last.ci) if last is not None else False,
         "rebasing": bool(last is not None and last.phase == "rebasing"),
@@ -1382,6 +1371,7 @@ def _rows_pr(court, data, ctx: FactContext) -> list[dict]:
                 "has_reviewer": bool(live.get("reviewers_pending")),
                 "approved": sorted(live.get("approved") or ()),
                 "unobserved": bool(live.get("unobserved")),
+                "stalled": bool(live.get("stalled")),
                 "blocked": bool(live.get("blocked")),
                 "ci": bool(live.get("ci")),
                 "rebasing": bool(live.get("rebasing")),
@@ -1717,7 +1707,24 @@ def _point_value_matches(value, spec: dict) -> bool:
     return True
 
 
+def _point_direction(filters: dict) -> str:
+    """The requested direction — ``owes`` unless asked otherwise (prd/102 §1).
+
+    ``owes`` is the shipped meaning of ``filters.person`` on the holder point
+    ("X is a holder"), so the default leaves today's documents unchanged.
+    """
+    spec = filters.get("direction") or {}
+    wanted = spec.get("eq") if isinstance(spec, dict) else None
+    return wanted if wanted in registry.POINT_DIRECTIONS else "owes"
+
+
 def _holder_filters_match(interval, row: dict, filters: dict) -> bool:
+    direction = _point_direction(filters)
+    if direction == "waits":
+        # prd/102 §1: a waits row never has the author holding the ball; a
+        # service court (ready/ci) has an empty holder set, so it stays.
+        if row.get("author") in (row.get("holders") or ()):
+            return False
     for dim, spec in filters.items():
         if dim in {"pr", "repo", "ticket"}:
             value = row.get(dim)
@@ -1732,6 +1739,19 @@ def _holder_filters_match(interval, row: dict, filters: dict) -> bool:
             if not _point_value_matches(value, spec):
                 return False
         elif dim == "person":
+            if direction == "waits":
+                # prd/102 §1: ``waits`` is the author/assignee of an item they
+                # are not holding — awaiting reviewers or a service court.
+                author = row.get("author")
+                if "eq" in spec and spec["eq"] != author:
+                    return False
+                if "in" in spec and author not in spec["in"]:
+                    return False
+                if "exists" in spec and bool(author) != bool(spec["exists"]):
+                    return False
+                if author in (row.get("holders") or ()):
+                    return False
+                continue
             people = row.get("holders") or []
             if "eq" in spec and spec["eq"] not in people:
                 return False
@@ -1777,32 +1797,13 @@ def _holder_pr_matches(pr: dict, filters: dict) -> bool:
 
 
 def _point_phase(interval, last_measured=None) -> str:
-    """The row's phase at ``at``: the measured phase, or the page's current one.
+    """The row's phase at ``at`` — the one shared derivation (prd/102 P3).
 
-    The interval ending at the snapshot is ``unobserved`` by construction (no
-    event since); the pages label its phase from the ball that is still held
-    (``delivery_list``'s ``phase_now``), so a point at the snapshot must not
-    answer "unobserved" for a PR two reviewers are sitting on. The fallback is
-    the **last measured** phase (that is what the page prints for a review
-    ball nobody is pending on: ``rebasing`` for a PR last seen rebasing).
+    Deliberately a thin delegate: ``ballcourt.phase_of`` is the same function
+    the delivery page's ``phase_now`` and the phase run use, so a point and the
+    page cannot label the same PR differently.
     """
-    if interval.phase != ballcourt.SNAPSHOT_PHASE:
-        return interval.phase
-    if interval.pending_all:
-        return "review"
-    if interval.ci and not interval.author_open:
-        return "ci"
-    if interval.author_open or interval.ball == "author":
-        if last_measured is not None and last_measured.phase in (
-            "active", "rebasing",
-        ):
-            return last_measured.phase
-        return "active"
-    if last_measured is not None:
-        return last_measured.phase
-    if interval.ball in (ballcourt.READY, ballcourt.REVIEW):
-        return "review"
-    return interval.phase
+    return ballcourt.phase_of(interval, last_measured)
 
 
 def _pr_live_at(pr: dict, at: datetime) -> bool:
@@ -1844,6 +1845,14 @@ def point_holder(court, data, at: datetime, *, filters: dict,
     # no stale reasons to quote (``null``, never a fabricated []).
     current = at >= court.snapshot
     delivery = _delivery_rows(court, data, ctx) if current else {}
+    direction = _point_direction(filters)
+    person_spec = filters.get("person") or {}
+    wanted_person = person_spec.get("eq") if isinstance(person_spec, dict) else None
+    # prd/102 §1/P7: the person's own open charge is a *current* clock and the
+    # delivery row already carries it (``charges``), so a point request does not
+    # walk every interval a second time. A past point has no charge to join and
+    # says so with nulls rather than reusing today's run for yesterday's
+    # instant.
     by_pr: dict[str, list] = {}
     for interval in court.intervals:
         by_pr.setdefault(interval.object_id, []).append(interval)
@@ -1902,6 +1911,20 @@ def point_holder(court, data, at: datetime, *, filters: dict,
             pending_count = len(pending)
             approved_count = len(approved)
             total = len(interval.roster)
+        index = intervals.index(interval)
+        phase_h = ballcourt.phase_run(intervals, index)
+        charge = None
+        if current and wanted_person:
+            charge = next(
+                (entry for entry in (page or {}).get("charges") or ()
+                 if entry.get("person") == wanted_person),
+                None,
+            )
+        charge_fields = {
+            "turn_h": (charge or {}).get("turn_h"),
+            "asked_since": (charge or {}).get("asked_since"),
+            "charged": (charge or {}).get("charged"),
+        }
         row = {
             "pr": f"{pr['repo']}#{pr['pr_id']}",
             "tickets": tickets,
@@ -1925,6 +1948,14 @@ def point_holder(court, data, at: datetime, *, filters: dict,
                 list(page.get("stale_reasons") or ()) if page is not None
                 else ([] if current else None)
             ),
+            # prd/102 §1: the direction this row answers, and — when the caller
+            # named the person — that person's own open charge. The fields are
+            # null when no person is named (a row has several holders and no
+            # one clock) and on a waits row (the author has no charge).
+            "direction": direction,
+            **charge_fields,
+            "phase_h": phase_h,
+            "open_h": _hours(court, None, pr.get("created_ts"), at),
         }
         row.update(_ticket_state_fields(ctx, tickets, canonical))
         if stale:

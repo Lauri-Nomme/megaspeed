@@ -54,9 +54,13 @@ export function validateBase(value) {
 export function digestPath(name, { days, id, key } = {}) {
   const path = name === 'sprint'
     ? `/api/digest/sprint/${encodeURIComponent(id || 'active')}`
-    : name === 'epic' || name === 'ticket'
-      ? `/api/digest/${name}/${encodeURIComponent(String(key || '').toUpperCase())}`
-      : `/api/digest/${name}`;
+    // prd/102 §6: a pseudonym is mixed-case data — its own branch, never
+    // upper-cased like the key-addressed digests below.
+    : name === 'person'
+      ? `/api/digest/person/${encodeURIComponent(String(key || ''))}`
+      : name === 'epic' || name === 'ticket'
+        ? `/api/digest/${name}/${encodeURIComponent(String(key || '').toUpperCase())}`
+        : `/api/digest/${name}`;
   if (days === undefined || days === null) return path;
   return `${path}?days=${encodeURIComponent(String(days))}`;
 }

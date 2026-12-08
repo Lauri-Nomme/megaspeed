@@ -77,7 +77,7 @@ const AGGREGATE = {
   ok: true,
   shape: 'aggregate',
   catalog_version: '2026-12-06.1',
-  document_version: 1,
+  document_version: 2,
   as_of: '2026-12-05T05:00:44Z',
   tenant: 'demo',
   tenant_source: 'configured',
@@ -275,7 +275,7 @@ test('describe what=addresses returns one entry per family, without the network'
   const body = parse(await call(tools, 'describe', { what: 'addresses' }));
   assert.equal(body.ok, true);
   assert.equal(body.what, 'addresses');
-  assert.deepEqual(body.families.map((family) => family.family), ['sprint', 'epic', 'ticket', 'pr']);
+  assert.deepEqual(body.families.map((family) => family.family), ['sprint', 'epic', 'ticket', 'pr', 'person']);
   const sprint = body.families[0];
   assert.deepEqual(sprint.forms.map((form) => form.form), ['id', 'label', 'number', 'state']);
   assert.equal(sprint.forms[0].example, '18568');
@@ -304,7 +304,7 @@ test('describe what=addresses accepts one family and rejects an unknown one', as
   assert.equal(missing.ok, false);
   assert.equal(missing.code, 'invalid_describe');
   assert.equal(missing.path, 'name');
-  assert.deepEqual(missing.valid, ['sprint', 'epic', 'ticket', 'pr']);
+  assert.deepEqual(missing.valid, ['sprint', 'epic', 'ticket', 'pr', 'person']);
   assert.equal(served.calls, 0);
 });
 
@@ -314,7 +314,7 @@ test('describe index names the address families', async (t) => {
   const { tools } = catalog({ url: served.url, tenant: 'demo', titles: null });
 
   const body = parse(await call(tools, 'describe', {}));
-  assert.deepEqual(body.address_families, ['sprint', 'epic', 'ticket', 'pr']);
+  assert.deepEqual(body.address_families, ['sprint', 'epic', 'ticket', 'pr', 'person']);
 });
 
 /* ------------------------------------------------------------------ copy */

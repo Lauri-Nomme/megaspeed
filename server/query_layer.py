@@ -405,13 +405,16 @@ def validate_document(document: dict, *, snapshot: datetime) -> Document:
     version = document.get("v", registry.DOCUMENT_VERSION)
     if not _is_int(version):
         raise QueryError("invalid_document", "v must be an integer", path="v")
-    if version != registry.DOCUMENT_VERSION:
+    # prd/102 P3: the move to 2 was **additive** — `direction` defaults to
+    # `owes` and the point's new fields are extra — so a saved v1 document is
+    # still valid and is answered under the current grammar (echoed as 2).
+    if version not in registry.ACCEPTED_DOCUMENT_VERSIONS:
         raise QueryError(
             "unknown_version",
             f"unsupported document version {version}",
             path="v",
-            valid=[registry.DOCUMENT_VERSION],
-            hint="the plugin sends the current document_version",
+            valid=list(registry.ACCEPTED_DOCUMENT_VERSIONS),
+            hint="the plugin sends the current document_version; v1 stays valid",
         )
 
     shape = document.get("shape")
@@ -927,6 +930,15 @@ def _validate_point_filters(raw, entity: str) -> dict:
                 path=path, valid=["eq", "in", "exists"],
             )
         operator, value = keys[0], spec[keys[0]]
+        if dim == "direction":
+            # prd/102 §1: two directions, both always available; `owes` is the
+            # default (a document that omits the filter is unchanged).
+            if operator != "eq" or value not in registry.POINT_DIRECTIONS:
+                raise QueryError(
+                    "bad_filter",
+                    f"direction must be one of {', '.join(registry.POINT_DIRECTIONS)}",
+                    path=path, valid=list(registry.POINT_DIRECTIONS),
+                )
         if operator == "exists":
             if not isinstance(value, bool):
                 raise QueryError("bad_filter", "exists must be a boolean", path=path)

@@ -388,6 +388,9 @@ ROUTES = [
     ("/api/digest/sprints", {"days": 28}),
     ("/api/digest/ticket/DEMO-20", {}),
     ("/api/digest/people", {"days": 28}),
+    # prd/102: the person answer is a digest route like ticket/sprint, so it
+    # inherits the envelope, the 4 KB budget and the determinism checks.
+    ("/api/digest/person/AaAa", {"days": 28}),
     ("/api/digest/reviews", {"days": 28}),
     ("/api/digest/worklog", {"days": 28}),
     ("/api/digest/hygiene", {"days": 28}),
@@ -483,7 +486,16 @@ class DigestApiTests(unittest.TestCase):
                 self.assertTrue(body["answer"])
                 self.assertIsInstance(body["kpis"], list)
                 for kpi in body["kpis"]:
-                    self.assertEqual({"label", "value", "unit", "n"}, set(kpi))
+                    # prd/102 §1: a direction kpi also states its own
+                    # population (`of`); every other kpi does not.
+                    required = {"label", "value", "unit", "n"}
+                    self.assertTrue(required <= set(kpi), kpi)
+                    if path.startswith("/api/digest/person/") and kpi["label"] in (
+                        "owes", "waits",
+                    ):
+                        self.assertIn("of", kpi)
+                    else:
+                        self.assertEqual(required, set(kpi))
                     self.assertIsInstance(kpi["n"], int)
                 self.assertIsInstance(body["rows"], list)
                 self.assertIsInstance(body["rows_total"], int)
@@ -662,23 +674,31 @@ class DigestApiTests(unittest.TestCase):
                     only="live").json()
         kpis = {kpi["label"]: kpi for kpi in digest["kpis"]}
         bots = set(delivery.get("bots_excluded") or ())
+        # prd/102 P3: a person's hours are their own open charge, not the
+        # PR's last handover (`waiting_hours`). The row carries one entry per
+        # person who owes, with that person's own turn_h.
         owed: dict[str, list[float]] = {}
         owed_prs = 0
         for row in delivery["rows"]:
-            holders = [p for p in row.get("waiting_on") or () if p and p not in bots]
-            if holders:
+            charges = [
+                charge for charge in row.get("charges") or ()
+                if charge.get("person") and charge["person"] not in bots
+            ]
+            if charges:
                 owed_prs += 1
-            for person in holders:
-                owed.setdefault(person, [])
-                if row.get("waiting_hours") is not None:
-                    owed[person].append(row["waiting_hours"])
+            for charge in charges:
+                owed.setdefault(charge["person"], [])
+                if charge.get("turn_h") is not None:
+                    owed[charge["person"]].append(charge["turn_h"])
         self.assertEqual(kpis["PRs owed"]["value"], owed_prs)
         self.assertEqual(kpis["review slots"]["value"],
                          sum(len(v) for v in owed.values()))
         rows = {row["person"]: row for row in digest["rows"]}
         for person, waits in owed.items():
             self.assertEqual(rows[person]["reviews"], len(waits))
-            self.assertEqual(rows[person]["oldest_h"], round(max(waits), 2))
+            self.assertEqual(
+                rows[person]["oldest_h"], round(max(waits), 2) if waits else None,
+            )
         # WIP is the queue page's own per-person mean
         streams = {s["id"]: s for s in queues["streams"]}
         for person, row in rows.items():

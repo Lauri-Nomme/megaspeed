@@ -34,11 +34,12 @@ export const WHAT_NEXT_LIMITS = Object.freeze({
 });
 
 const WHAT_NEXT_PATH = '/api/digest/what-next';
-const ARG_NAMES = ['days', 'blockers', 'include_idle'];
-const VALID_ARGS = ['days 1–3650', 'blockers 1–10', 'include_idle true|false'];
+export const ARG_NAMES = ['days', 'blockers', 'include_idle', 'people'];
+const VALID_ARGS = ['days 1–3650', 'blockers 1–10', 'include_idle true|false',
+  'people [pseudonym, …]'];
 const CLOSED_HINT = 'The argument schema is closed: days is an integer 1–3650, blockers an integer '
-  + '1–10, include_idle true|false. Unknown keys are rejected, not ignored: a misspelled `blocker` '
-  + 'would otherwise silently use the default of 3.';
+  + '1–10, include_idle true|false, people an array of store pseudonyms. Unknown keys are rejected, '
+  + 'not ignored: a misspelled `blocker` would otherwise silently use the default of 3.';
 
 /*
  * Two views of the same arguments, the same pattern as `query`/`describe`
@@ -71,6 +72,17 @@ const whatNextSchema = {
       type: 'boolean',
       description: 'List people with no current debt instead of only counting them; omitted, false.',
     },
+    people: {
+      type: 'array',
+      items: { type: 'string', minLength: 1, maxLength: 64 },
+      minItems: 1,
+      maxItems: 16,
+      description: 'prd/102: **select** the team’s blockers that name these people instead of '
+        + 'returning the team’s top N. The kinds, roles and actions stay the team’s own (a duplicate '
+        + 'stays a duplicate), the roster is not filtered, and every matched instance is returned '
+        + '(instances_matched == len(blockers)). Pseudonyms are mixed case (AaAa), never upper-cased. '
+        + 'For the full answer use the `person` tool.',
+    },
   },
   additionalProperties: false,
 };
@@ -84,7 +96,9 @@ export const WHAT_NEXT_DESCRIPTION =
   + 'that quotes only the numbers the item carries; titles are attached from the operator’s file when '
   + 'configured, and the brief is never shortened to make room for one (it is allowed 8 KB because '
   + 'every active person must appear). `days` defaults to 28 (1–3650) '
-  + 'and sets the stated window; `include_idle` lists people with no debt instead of only counting them.';
+  + 'and sets the stated window; `include_idle` lists people with no debt instead of only counting them. '
+  + '`people` (an array of pseudonyms) selects the blockers that name those people, keeping the team’s '
+  + 'kinds and actions; for one person’s full answer use `person`.';
 
 /**
  * The GET path, with every documented default resolved only when its argument
@@ -102,6 +116,11 @@ export function whatNextPath(args = {}) {
     blockers: String(blockers),
     include_idle: includeIdle ? 'true' : 'false',
   });
+  if (Array.isArray(args.people) && args.people.length) {
+    // prd/102 §2: one repeatable `people` parameter; the server splits on
+    // commas too, so a model that sends an array reaches the same filter.
+    query.set('people', args.people.join(','));
+  }
   return `${WHAT_NEXT_PATH}?${query.toString()}`;
 }
 
@@ -150,7 +169,15 @@ export function validateWhatNextArgs(input) {
   if (typeof includeIdle !== 'boolean') {
     return refuse('include_idle', 'include_idle must be true or false');
   }
-  return { ok: true, args: { days, blockers, include_idle: includeIdle } };
+  let people;
+  if (args.people !== undefined) {
+    if (!Array.isArray(args.people) || !args.people.length
+      || args.people.some((name) => typeof name !== 'string' || !name.trim())) {
+      return refuse('people', 'people must be a non-empty array of pseudonyms');
+    }
+    people = args.people.map((name) => name.trim());
+  }
+  return { ok: true, args: { days, blockers, include_idle: includeIdle, people } };
 }
 
 /* ------------------------------------------------------------------- titles */

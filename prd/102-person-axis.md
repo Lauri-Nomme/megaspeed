@@ -80,12 +80,16 @@ shape:
 
 | `row_type` | direction | fields that may appear |
 |---|---|---|
-| `review_owed` | owes | `turn_h`, `asked_since`, `charged`, `reviewers_pending/total`, `self_review`, `kind` |
-| `author_waiting` | waits | `blocked_by_h`, `blocked_on[]`, `phase_h`, `kind` |
-| `service_wait` | waits | `phase_h`, `court: ready\|ci`, `kind: null` |
+| `review_owed` | owes | `turn_h`, `asked_since`, `charged`, `reviewers_pending/total`, `author_owed`, `kind`, `action` |
+| `author_waiting` | waits | `blocked_by_h`, `blocked_on[]`, `phase_h`, `kind`, `action` |
+| `service_wait` | waits | `phase_h`, `court: ready\|ci`, `kind: null`, `action: null` |
 
 Every row carries `open_h` and `phase_h`; `turn_h` is `owes` only and a `waits`
-row that shows it is a bug. `phase` names the phase (`state` is the PR's
+row that shows it is a bug. `kind` and `action` are the **team brief's own
+diagnosis** for that PR (`what_next(people)` in §2), never re-derived here:
+a duplicate stays `duplicate_ticket` and an un-reviewed PR stays `no_reviewer`.
+`author_owed` marks the author's own debt (the only case it can be true: a
+pending reviewer cannot be the author, so "self-review" is not a family). `phase` names the phase (`state` is the PR's
 lifecycle state and stays that); per-direction counts are `kpis`.
 
 ```json
@@ -149,7 +153,7 @@ own open items for `waits`.
 | author waiting on review | `author_waiting`, `blocked_by_h`, `blocked_on[]` | — |
 | service court (`ready`, `ci`) | `service_wait`, `court` | — |
 | assignee-owned task with no PR | **only a count today** | ships as a named `gap` |
-| self-review | `review_owed` with `self_review: true` | never silently dropped |
+| the author's own debt | `review_owed` with `author_owed: true` | never silently dropped |
 | bot / sentinel holders | `person_kind`, `charged` | counted, excluded from human debt |
 | sprint scope | not a dimension | a named gap (prd/85 owns it) |
 

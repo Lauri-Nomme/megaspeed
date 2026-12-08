@@ -121,28 +121,6 @@ def _pr_states(court: ballcourt.BallCourt | None, key: str) -> list:
     ]
 
 
-def _ball_phase(latest) -> str:
-    """The PR's current phase label, derived from the ball (prd/55 §4).
-
-    ``latest.phase`` names the interval that just *ended*; it can be ``active``
-    because the author pushed last while the reviewers have held the ball ever
-    since. The state vector is the truth: pending reviewers make it ``review``
-    (``ready`` is a state, not a phase — concepts.md §5), and only an author
-    with no reviewer pending is ``active``.
-    """
-    if latest is None:
-        return "no events"
-    if latest.ci and not latest.author_open and not latest.pending_all:
-        return "ci"
-    if latest.pending_all:
-        return "review"
-    if latest.author_open or latest.ball == "author":
-        return "active"
-    if latest.ball == ballcourt.READY or latest.ready:
-        return "review"
-    return latest.phase
-
-
 def _approved_unmerged(court: ballcourt.BallCourt, state,
                        latest) -> dict | None:
     """A PR every reviewer approved and that closed without a merge (prd/51).
@@ -240,6 +218,13 @@ def _pr_rows(court: ballcourt.BallCourt, states: list,
         # the PR's last event, so "waiting on author / CI / rebasing" is never a
         # dash when the store knows the answer.
         latest = state.intervals[-1] if state.intervals else None
+        # prd/102 P5: the ticket page is the fourth consumer of the one phase
+        # derivation, so it cannot disagree with Delivery, the holder point or
+        # the phase run about one PR.
+        last_measured = max(
+            (interval for interval in state.intervals if interval.measured),
+            key=lambda interval: (interval.end, interval.start), default=None,
+        )
         pending = sorted(
             set(latest.pending_all if latest is not None else ())
             | (
@@ -354,11 +339,10 @@ def _pr_rows(court: ballcourt.BallCourt, states: list,
             "author_open": bool(latest.author_open if latest is not None else False),
             "ci": bool(latest.ci if latest is not None else False),
             "phase": latest.phase if latest is not None else "no events",
-            # prd/55 §4: the phase comes from the ball, not from whatever the
-            # last measured interval happened to end with. A PR whose pending
-            # reviewers hold the ball is `review`, never `active` just because
-            # the author's last push opened the interval.
-            "phase_now": _ball_phase(latest),
+            # prd/55 §4 / prd/102 P5: the phase comes from the ball, not from
+            # whatever the last measured interval happened to end with — one
+            # shared derivation (`ballcourt.phase_of`), never a fourth copy.
+            "phase_now": ballcourt.phase_of(latest, last_measured),
             "phase_hours": phase_hours,
             "phase_total_hours": round(sum(phase_hours.values()), 2),
             "last_event": _iso(last_event["_ts"]) if last_event is not None else None,

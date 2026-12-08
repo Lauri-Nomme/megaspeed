@@ -187,6 +187,16 @@ SENTINEL_WAIT_DEFINITION = (
 #: card, the row pill, the list header and the footer all read this number.
 WAITING_WEEK_HOURS = 5.0 * BUSINESS_HOURS_PER_DAY
 
+#: prd/102 §5: ``stalled`` is *no movement*, beside ``stale`` (old). It is the
+#: hours since ``unobserved_since`` against the item's own phase median, with an
+#: absolute floor so a fast phase cannot make a one-hour silence "stalled".
+STALLED_MULTIPLE = 3.0
+STALLED_FLOOR_HOURS = WAITING_WEEK_HOURS
+STALLED_BASIS = (
+    "3× the median hours in this PR phase over merged PRs, floored at one "
+    "business week (40 h)"
+)
+
 
 def _hours(seconds: float) -> float:
     return round(max(0.0, seconds) / 3600.0, 2)
@@ -1447,6 +1457,16 @@ def blocking_graph(bc: BallCourt, level: str = "queue", window: tuple[datetime, 
             "queue counts one wait per PR, however many reviewers were asked"
         ),
         "hours_kind": "person-hours" if level == "person" else "wait-hours",
+        # prd/102 §5: the edge meaning and its tense, in data. An edge is
+        # `from -> to` = "from waited on to for N hours" over the window; it is
+        # an aggregate, never who holds the ball now (the holder point answers
+        # that, per person and per direction).
+        "direction": "waits_on",
+        "current": False,
+        "direction_note": (
+            "every edge is from -> to = 'from waited on to for N hours' over "
+            "the window; this is an aggregate, not who holds the ball now"
+        ),
         "level": level,
         "bots_excluded": sorted(bc.bots),
         # prd/41 P4: the two person-level figures are different questions and
@@ -2468,11 +2488,177 @@ def holder_attribution(
     }
 
 
+# --------------------------------------------------------------------------- #
+# the person's clock (prd/102 P3): one derived phase, one open charge
+# --------------------------------------------------------------------------- #
+def phase_of(interval: "Interval | None", last_measured: "Interval | None" = None) -> str:
+    """The interval's **derived** phase — the measured one, or the page's now.
+
+    The interval ending at the snapshot is ``unobserved`` by construction (no
+    event since); the pages label its phase from the ball that is still held
+    (``delivery_list``'s ``phase_now``), so a point at the snapshot must not
+    answer "unobserved" for a PR two reviewers are sitting on. The fallback is
+    the **last measured** phase (that is what the page prints for a review
+    ball nobody is pending on: ``rebasing`` for a PR last seen rebasing).
+
+    One function for ``phase_now``, the holder point, the phase run and the
+    ticket page (prd/102 P3/P5): a raw comparison would stop at the first step
+    on every open item, because its tail is literally ``unobserved``.
+
+    An author-held tail is ``active`` **only** with commit evidence in the last
+    measured span — a rebase stays ``rebasing``. Absence of evidence is
+    ``waiting`` (prd/40's line: "no commits is ``waiting``"), never an invented
+    ``active`` on an unobserved span.
+    """
+    if interval is None:
+        return "no events"
+    if interval.phase != SNAPSHOT_PHASE:
+        return interval.phase
+    if interval.pending_all:
+        return "review"
+    if interval.ci and not interval.author_open:
+        return "ci"
+    if interval.author_open or interval.ball == "author":
+        if last_measured is not None:
+            if last_measured.phase == "rebasing":
+                return "rebasing"
+            if last_measured.phase == "active" and last_measured.commits > 0:
+                return "active"
+        return "waiting"
+    if last_measured is not None:
+        return last_measured.phase
+    if interval.ball in (READY, REVIEW):
+        return "review"
+    return interval.phase
+
+
+def derived_phases(intervals) -> list[str]:
+    """Every interval's derived phase, in order — the one phase walk (P6).
+
+    ``phase_of`` needs the last **measured** interval *before* each one, so the
+    walk carries it forward instead of re-deriving it per interval.
+    """
+    ordered = sorted(intervals or (), key=lambda row: (row.start, row.end))
+    derived: list[str] = []
+    measured: Interval | None = None
+    for interval in ordered:
+        derived.append(phase_of(interval, measured))
+        if interval.measured:
+            measured = interval
+    return derived
+
+
+def phase_run(intervals, upto: int | None = None) -> float | None:
+    """Business hours in the derived phase at ``upto`` (default: the tail).
+
+    Every interval is priced through :func:`derived_phases` (never its raw
+    phase), then the run is walked back from ``upto`` while the derived phase is
+    unchanged. An item with no intervals states ``null`` rather than zero.
+    """
+    ordered = sorted(intervals or (), key=lambda row: (row.start, row.end))
+    if not ordered:
+        return None
+    derived = derived_phases(ordered)
+    index = len(ordered) - 1 if upto is None else upto
+    phase = derived[index]
+    hours = 0.0
+    for position in range(index, -1, -1):
+        if derived[position] != phase:
+            break
+        hours += ordered[position].hours
+    return round(hours, 2)
+
+
+@dataclass(slots=True)
+class Charge:
+    """One person's open charge on one item (prd/102 P3).
+
+    ``asked_since`` is when the **current** charge opened — the reviewer's
+    enlistment, or the sentinel's gate opening (prd/40) — and ``hours`` is the
+    business hours in that run on the person's own calendar. It is continuous
+    across handovers around them and restarts on removal/re-add; a person the
+    delivery row already names as pending while the gate has not opened carries
+    ``charged: false`` and no clock, never a zero.
+    """
+
+    person: str
+    object_id: str
+    role: str                       # author | reviewer | sentinel
+    asked_since: datetime | None
+    hours: float | None
+    charged: bool
+
+    def fields(self) -> dict:
+        return {
+            "person": self.person,
+            "role": self.role,
+            "asked_since": iso(self.asked_since),
+            "turn_h": self.hours,
+            "charged": self.charged,
+        }
+
+
+def open_charges(bc: "BallCourt") -> dict[tuple[str, str], Charge]:
+    """``(object_id, person) -> Charge`` for everyone holding a ball now.
+
+    The run is the person's consecutive intervals as a holder — pending
+    reviewer, or the author while their debt stands — priced per interval on
+    *their* calendar (``Interval.hours_for``). It is the same shape as the
+    open episode cohort (``rules._episodes``), so ``people`` and the query
+    layer price one clock, not the PR's last handover.
+    """
+    out: dict[tuple[str, str], Charge] = {}
+
+    def holds(interval: Interval, person: str) -> bool:
+        return not interval.abandoned and person in interval.person_holders
+
+    for state in bc.prs:
+        intervals = sorted(state.intervals, key=lambda row: (row.start, row.end))
+        if not intervals:
+            continue
+        author = state.pr["actor"]
+        for person in intervals[-1].person_holders:
+            run: list[Interval] = []
+            for interval in reversed(intervals):
+                if not holds(interval, person):
+                    break
+                run.append(interval)
+            if not run:
+                continue
+            role = (
+                "author" if person == author
+                else ("sentinel" if person in bc.sentinels else "reviewer")
+            )
+            out[(state.pr["object_id"], person)] = Charge(
+                person=person,
+                object_id=state.pr["object_id"],
+                role=role,
+                asked_since=min(interval.start for interval in run),
+                hours=round(sum(interval.hours_for(person) for interval in run), 2),
+                charged=True,
+            )
+    return out
+
+
+def charge_for(charges: dict[tuple[str, str], Charge], object_id: str,
+               person: str, role: str = "reviewer") -> Charge:
+    """The person's charge, or an explicit uncharged one (the sentinel gate)."""
+    found = charges.get((object_id, person))
+    if found is not None:
+        return found
+    return Charge(
+        person=person, object_id=object_id, role=role,
+        asked_since=None, hours=None, charged=False,
+    )
+
+
 def delivery_list(
     bc: BallCourt,
     window: tuple[datetime, datetime] | None = None,
     stale_business_days: float = STALE_BUSINESS_DAYS,
     done_tickets: set[str] | None = None,
+    person: str | None = None,
+    direction: str = "owes",
 ) -> dict:
     """The triage list: open PRs ranked by what waiting on them costs.
 
@@ -2487,7 +2673,9 @@ def delivery_list(
     (``done_tickets``) while the PR is still open. ``unobserved`` marks a PR
     whose tail has no events since the snapshot: the ball-court excludes that
     tail from the blocking graph, so this list is where the stuck tail stays
-    visible.
+    visible. prd/102 §5 adds ``stalled`` — the same unobserved tail, but only
+    when it has run past the item's own phase median (with a one-week floor) —
+    so ``stale`` (old) and ``stalled`` (no movement) discriminate.
     """
     start, end = window or (bc.snapshot - timedelta(days=90), bc.snapshot)
     done_tickets = done_tickets or set()
@@ -2537,6 +2725,8 @@ def delivery_list(
             if key not in parent_keys:
                 open_tickets[key].add(object_id)
 
+    # prd/102 P3: the person's own open charge, built once for the snapshot.
+    charges = open_charges(bc)
     rows = []
     for object_id, pr in prs.items():
         if pr["closed_ts"] is not None:
@@ -2643,19 +2833,22 @@ def delivery_list(
         # that just ended. #53's last measured phase was `active` (the author's
         # final push) while two reviewers held the ball for 21 days; the list
         # called it active and "waiting on author: no" on the same row.
+        # prd/102 P3: one shared derivation (`phase_of`), so the page, the
+        # holder point and the phase run cannot disagree.
         latest = tail if tail is not None else current
-        if latest is not None and latest.pending_all:
-            phase_now = "review"
-        elif latest is not None and latest.ci and not latest.author_open:
-            phase_now = "ci"
-        elif latest is not None and (latest.author_open or latest.ball == "author"):
-            phase_now = latest.phase if latest.phase in ("active", "rebasing") else (
-                current.phase if current is not None else "active"
-            )
-        elif latest is not None and latest.ball == READY:
-            phase_now = "review"
-        else:
-            phase_now = current.phase if current else "no events"
+        phase_now = phase_of(latest, current)
+        phase_h = phase_run(states[object_id].intervals)
+        row_charges = [
+            charge_for(
+                charges, object_id, person,
+                role=(
+                    "author" if person == pr["actor"] and author_open
+                    else ("sentinel" if person in bc.sentinels else "reviewer")
+                ),
+            ).fields()
+            for person in waiting_on
+            if person not in bc.bots and person not in SYNTHETIC
+        ]
         rows.append({
             "object_id": object_id,
             "id": f"{pr['repo'].split('/')[-1]}#{pr['pr_id']}",
@@ -2682,6 +2875,13 @@ def delivery_list(
             "age_business_days": age_business_days,
             "unobserved": unobserved,
             "unobserved_since": iso(tail.start) if unobserved else None,
+            # prd/102 §5: `stalled` is no movement — hours since the
+            # unobserved tail began — beside `stale` (old). `unobserved` and
+            # `unobserved_since` are untouched for existing consumers.
+            "stalled_h": (
+                _hours(bc.business_hours(None, tail.start, bc.snapshot) * 3600.0)
+                if unobserved and tail is not None else None
+            ),
             "author_open": author_open,
             "doubly_blocked": bool(author_open and pending),
             "ready_since": iso(waiting_since) if ball == READY else None,
@@ -2709,6 +2909,11 @@ def delivery_list(
             "waiting_since": iso(waiting_since),
             "waiting_hours": waiting_hours,
             "age_hours": age_hours,
+            # prd/102 P3: the person's own clock (not the PR's last handover),
+            # the current phase's run and the item's age under its own name.
+            "charges": row_charges,
+            "phase_h": phase_h,
+            "open_h": age_hours,
             "blocked": ball != READY and kind in (
                 "pr_needs_work", "pr_unapproved", "needs_work", "blocker_comment", "unapproved"
             ),
@@ -2723,6 +2928,23 @@ def delivery_list(
             "in_window": bool(tail and tail.start < end and tail.end > start),
         })
 
+    # prd/102 §1: filter before rank. When a person is named, only the rows in
+    # the requested direction stay, and the cohort/counts below are recomputed
+    # over them; the unfiltered population travels as ``of``.
+    open_total = len(rows)
+    if person:
+        if direction == "waits":
+            # the author/assignee of an item they are not holding
+            rows = [
+                row for row in rows
+                if row.get("author") == person
+                and person not in (row.get("waiting_on") or ())
+            ]
+        else:
+            rows = [
+                row for row in rows
+                if person in (row.get("waiting_on") or ())
+            ]
     rows.sort(key=lambda r: (-r["blocked"], -r["impact_hours"], -r["waiting_hours"]))
     # prd/57: every row's wait is read against the window cohort's median.
     wait_cohort = [
@@ -2739,6 +2961,20 @@ def delivery_list(
                                       basis=PHASE_BENCHMARK_BASIS)
             for phase, hours in (row.get("phase_hours") or {}).items()
         }
+        # prd/102 §5: `stalled` — no movement past the item's own phase median
+        # (the `phase_benchmarks` pattern), never below the absolute floor.
+        bench = (row["phase_benchmarks"].get(row.get("phase")) or {})
+        threshold = STALLED_FLOOR_HOURS
+        if bench.get("available") and bench.get("median"):
+            threshold = max(
+                STALLED_FLOOR_HOURS, STALLED_MULTIPLE * float(bench["median"]),
+            )
+        row["stalled_threshold_h"] = round(threshold, 2)
+        row["stalled"] = bool(
+            row["unobserved"]
+            and row.get("stalled_h") is not None
+            and row["stalled_h"] >= row["stalled_threshold_h"]
+        )
     blocked = [r for r in rows if r["blocked"]]
     # prd/41 B3: one threshold — a working week is 40 business hours
     # (concepts.md §1) — behind every "waiting over a week" label.
@@ -2769,10 +3005,34 @@ def delivery_list(
             "row matches when X is one of its holders (pending reviewer or the "
             "author whose debt stands), not when X authored it"
         ),
+        # prd/102 §1: a filtered list states what it left out.
+        "person_filter": None if not person else {
+            "person": person,
+            "direction": direction,
+            "population": "open PRs",
+            "rows": len(rows),
+            "of": open_total,
+        },
+        # prd/102 P3: three clocks, three names — never one number reused.
+        "clock_note": (
+            "charges is one entry per person who owes: turn_h is that person's "
+            "own open charge (business hours since the current enlistment, or "
+            "the sentinel gate opening) and asked_since is that instant; a "
+            "gated sentinel is charged:false with no clock. open_h is since "
+            "created, phase_h is the business hours in the item's current "
+            "derived phase, and waiting_hours stays the PR's last handover."
+        ),
         "stale_note": (
             f"stale = open longer than "
             f"{human_hours(stale_business_days * BUSINESS_HOURS_PER_DAY)} "
             "or a ticket that is Done in Jira while its PR is still open"
+        ),
+        # prd/102 §5: `stalled` beside `stale`; the two flags discriminate.
+        "stalled_note": (
+            "stalled = no event since unobserved_since for at least the "
+            f"greater of {human_hours(STALLED_FLOOR_HOURS)} (one business "
+            f"week) and {STALLED_MULTIPLE:g}× the median of this PR's own "
+            "phase; stalled_threshold_h states the one that applied"
         ),
         "unobserved_note": (
             "unobserved = no events since the snapshot: the blocking graph "
@@ -2802,6 +3062,8 @@ def delivery_list(
             ),
             "stale": len([r for r in rows if r["stale"]]),
             "unobserved": len([r for r in rows if r["unobserved"]]),
+            # prd/102 §5: `stalled` is its own count, never folding stale in.
+            "stalled": len([r for r in rows if r["stalled"]]),
         },
         "rows": rows,
     }
