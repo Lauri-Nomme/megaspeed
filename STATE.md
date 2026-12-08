@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2132** (2,106 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **97** (`deploy/opencode-plugin`) green.
+Tests: **2180** (2,154 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **103** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,39 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.51.0 — the person axis
+
+- **Direction on the holder point.** `direction: owes|waits`, defaulting to
+  `owes` so an undirected document returns today's rows; `document_version` 2
+  accepts 1 and echoes 2 (additive, the registry's promise holds);
+  `CATALOG_VERSION` bumped. `person` + `direction` narrow `/api/delivery` before
+  rank, with `of` carrying the unfiltered population.
+- **The charge clock.** `turn_h` is the person's open episode — hours since
+  *their* charge opened (enlistment, or a sentinel's gate), continuous across
+  handovers, restarting on remove/re-add; `asked_since`, `charged: false` for a
+  gated sentinel. `phase_h` walks the shared `phase_of` (now also the ticket
+  page's `_ball_phase`, deleting the fourth derivation); `open_h` never reuses
+  `age_hours`. `people`'s `oldest_h`/`median_h` consume the episode and the
+  false "concurrent holders share the same wait" caveat is gone.
+- **`GET /api/digest/person/{pseudonym}`** (tool `person`): one flat `rows` list
+  with `row_type` (`review_owed`, `author_waiting`, `service_wait`) and an
+  exported field allowlist, both directions in every answer, `person_kind`, a
+  stated zero for no debt, and a 404 with prd/99's address forms for a non-actor.
+  A PR the brief diagnoses (`no_reviewer`, `duplicate_ticket`, `stale_done_pr`)
+  keeps the brief's kind and action here too (one `diagnose`).
+- **`what_next(people=[…])`** *selects* the person's instances from the team's
+  candidates built on unfiltered facts, so it cannot contradict the brief;
+  `instances_matched`, `kinds_matched`, `per_person`, `scope {kind, people,
+  population, of}`; the roster stays unfiltered. `people` reports `capped`.
+- **Vocabulary.** `stalled` (no movement past 3× the phase median with a 40
+  business-hour floor) beside `stale`; `cause` refines `kind`; `structural_action`
+  sits beside the per-person `actions`; `court: ready|ci` for service waits;
+  blocking edges name direction, window and tense; assignee work with no PR is a
+  named gap.
+- Reviewed twice (`docs/review-102.md`, `docs/review-102-impl.md`); the code
+  review's P1–P10 are closed in `d1b2e91`. Tests: 2,180 pytest / 533 subtests,
+  99 scrape, 957 node, 103 plugin.
 
 ## v0.50.1 — the portfolio names its cycle population
 

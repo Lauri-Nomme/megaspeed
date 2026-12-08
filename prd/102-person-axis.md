@@ -1,6 +1,6 @@
 # 102 — The person axis: two directions, two clocks, one population
 
-Status: **design revision 3, post-re-review.** `docs/review-102.md` (`07a1ebe`,
+Status: **implemented (v0.51.0), post-review and re-review.** `docs/review-102.md` (`07a1ebe`,
 `011ab32`) killed revision 1's `turn_h` (it was the bug renamed) and revision 2's
 two new blockers: `turn_h` has no source on a `waits` row, and a person brief that
 re-derives the team's candidates can tell the same PR two opposite things. Both
