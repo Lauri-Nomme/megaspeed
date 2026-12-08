@@ -2172,7 +2172,7 @@ def _delivery_payload(con, tenant: str, path: Path, days, repo: str | None,
     court, jira = _repo_scope(bundle.court, jira, repo)
     if person:
         # prd/102 §3: validate against the store's actors, never a pasted set.
-        digest_view.resolve_person(court, jira, person)
+        digest_view.resolve_person_kind(court, jira, person)
     window = analyse.window_from_events(court, _days(days))
     done = jira_analysis.done_keys(jira)
     payload = analyse.delivery_list(

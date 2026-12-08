@@ -2501,9 +2501,14 @@ def phase_of(interval: "Interval | None", last_measured: "Interval | None" = Non
     the **last measured** phase (that is what the page prints for a review
     ball nobody is pending on: ``rebasing`` for a PR last seen rebasing).
 
-    One function for ``phase_now``, the holder point and the phase run
-    (prd/102 P3): a raw comparison would stop at the first step on every open
-    item, because its tail is literally ``unobserved``.
+    One function for ``phase_now``, the holder point, the phase run and the
+    ticket page (prd/102 P3/P5): a raw comparison would stop at the first step
+    on every open item, because its tail is literally ``unobserved``.
+
+    An author-held tail is ``active`` **only** with commit evidence in the last
+    measured span — a rebase stays ``rebasing``. Absence of evidence is
+    ``waiting`` (prd/40's line: "no commits is ``waiting``"), never an invented
+    ``active`` on an unobserved span.
     """
     if interval is None:
         return "no events"
@@ -2514,11 +2519,12 @@ def phase_of(interval: "Interval | None", last_measured: "Interval | None" = Non
     if interval.ci and not interval.author_open:
         return "ci"
     if interval.author_open or interval.ball == "author":
-        if last_measured is not None and last_measured.phase in (
-            "active", "rebasing",
-        ):
-            return last_measured.phase
-        return "active"
+        if last_measured is not None:
+            if last_measured.phase == "rebasing":
+                return "rebasing"
+            if last_measured.phase == "active" and last_measured.commits > 0:
+                return "active"
+        return "waiting"
     if last_measured is not None:
         return last_measured.phase
     if interval.ball in (READY, REVIEW):
@@ -2526,31 +2532,41 @@ def phase_of(interval: "Interval | None", last_measured: "Interval | None" = Non
     return interval.phase
 
 
-def phase_run(intervals) -> dict:
-    """The item's current derived phase and the business hours spent in it.
+def derived_phases(intervals) -> list[str]:
+    """Every interval's derived phase, in order — the one phase walk (P6).
 
-    Every interval is priced through :func:`phase_of` (never its raw phase),
-    then the run is walked back from the tail while the derived phase is
-    unchanged. An item with no intervals states ``null`` rather than zero.
+    ``phase_of`` needs the last **measured** interval *before* each one, so the
+    walk carries it forward instead of re-deriving it per interval.
     """
     ordered = sorted(intervals or (), key=lambda row: (row.start, row.end))
-    if not ordered:
-        return {"phase": None, "phase_h": None, "phase_since": None}
     derived: list[str] = []
     measured: Interval | None = None
     for interval in ordered:
         derived.append(phase_of(interval, measured))
         if interval.measured:
             measured = interval
-    phase = derived[-1]
+    return derived
+
+
+def phase_run(intervals, upto: int | None = None) -> float | None:
+    """Business hours in the derived phase at ``upto`` (default: the tail).
+
+    Every interval is priced through :func:`derived_phases` (never its raw
+    phase), then the run is walked back from ``upto`` while the derived phase is
+    unchanged. An item with no intervals states ``null`` rather than zero.
+    """
+    ordered = sorted(intervals or (), key=lambda row: (row.start, row.end))
+    if not ordered:
+        return None
+    derived = derived_phases(ordered)
+    index = len(ordered) - 1 if upto is None else upto
+    phase = derived[index]
     hours = 0.0
-    since = ordered[-1].start
-    for index in range(len(ordered) - 1, -1, -1):
-        if derived[index] != phase:
+    for position in range(index, -1, -1):
+        if derived[position] != phase:
             break
-        hours += ordered[index].hours
-        since = ordered[index].start
-    return {"phase": phase, "phase_h": round(hours, 2), "phase_since": since}
+        hours += ordered[position].hours
+    return round(hours, 2)
 
 
 @dataclass(slots=True)
@@ -2821,7 +2837,7 @@ def delivery_list(
         # holder point and the phase run cannot disagree.
         latest = tail if tail is not None else current
         phase_now = phase_of(latest, current)
-        run = phase_run(states[object_id].intervals)
+        phase_h = phase_run(states[object_id].intervals)
         row_charges = [
             charge_for(
                 charges, object_id, person,
@@ -2896,7 +2912,7 @@ def delivery_list(
             # prd/102 P3: the person's own clock (not the PR's last handover),
             # the current phase's run and the item's age under its own name.
             "charges": row_charges,
-            "phase_h": run["phase_h"],
+            "phase_h": phase_h,
             "open_h": age_hours,
             "blocked": ball != READY and kind in (
                 "pr_needs_work", "pr_unapproved", "needs_work", "blocker_comment", "unapproved"
@@ -2929,7 +2945,8 @@ def delivery_list(
                 row for row in rows
                 if person in (row.get("waiting_on") or ())
             ]
-    rows.sort(key=lambda r: (-r["blocked"], -r["impact_hours"], -r["waiting_hours"]))    # prd/57: every row's wait is read against the window cohort's median.
+    rows.sort(key=lambda r: (-r["blocked"], -r["impact_hours"], -r["waiting_hours"]))
+    # prd/57: every row's wait is read against the window cohort's median.
     wait_cohort = [
         row["waiting_hours"] for row in rows
         if row.get("in_window") and row.get("waiting_hours") is not None
@@ -3012,10 +3029,10 @@ def delivery_list(
         ),
         # prd/102 §5: `stalled` beside `stale`; the two flags discriminate.
         "stalled_note": (
-            "stalled = no event since unobserved_since for at least "
-            f"{human_hours(STALLED_FLOOR_HOURS)} (one business week) or "
-            f"{STALLED_MULTIPLE:g}× the median of this PR's own phase; "
-            "stalled_threshold_h states which applied"
+            "stalled = no event since unobserved_since for at least the "
+            f"greater of {human_hours(STALLED_FLOOR_HOURS)} (one business "
+            f"week) and {STALLED_MULTIPLE:g}× the median of this PR's own "
+            "phase; stalled_threshold_h states the one that applied"
         ),
         "unobserved_note": (
             "unobserved = no events since the snapshot: the blocking graph "

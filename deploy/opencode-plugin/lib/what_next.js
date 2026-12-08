@@ -34,7 +34,7 @@ export const WHAT_NEXT_LIMITS = Object.freeze({
 });
 
 const WHAT_NEXT_PATH = '/api/digest/what-next';
-const ARG_NAMES = ['days', 'blockers', 'include_idle', 'people'];
+export const ARG_NAMES = ['days', 'blockers', 'include_idle', 'people'];
 const VALID_ARGS = ['days 1–3650', 'blockers 1–10', 'include_idle true|false',
   'people [pseudonym, …]'];
 const CLOSED_HINT = 'The argument schema is closed: days is an integer 1–3650, blockers an integer '
@@ -96,7 +96,7 @@ export const WHAT_NEXT_DESCRIPTION =
   + 'that quotes only the numbers the item carries; titles are attached from the operator’s file when '
   + 'configured, and the brief is never shortened to make room for one (it is allowed 8 KB because '
   + 'every active person must appear). `days` defaults to 28 (1–3650) '
-  'and sets the stated window; `include_idle` lists people with no debt instead of only counting them. '
+  + 'and sets the stated window; `include_idle` lists people with no debt instead of only counting them. '
   + '`people` (an array of pseudonyms) selects the blockers that name those people, keeping the team’s '
   + 'kinds and actions; for one person’s full answer use `person`.';
 

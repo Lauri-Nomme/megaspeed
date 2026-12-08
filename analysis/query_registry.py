@@ -54,7 +54,12 @@ CATALOG_VERSION = "2026-12-08.1"
 #: ``filters.person`` on the holder point still means "is a holder" unless
 #: ``direction: waits`` is asked for, so the default keeps today's rows
 #: identical; the version says a caller knows the new default.
+#:
+#: The move is **additive**, so v1 documents stay valid (prd/102 P3): the
+#: server accepts every version in :data:`ACCEPTED_DOCUMENT_VERSIONS` and echoes
+#: the current one. Only a new shape or a changed key may retire a version.
 DOCUMENT_VERSION = 2
+ACCEPTED_DOCUMENT_VERSIONS = (1, DOCUMENT_VERSION)
 
 #: The aggregates the executor understands. The S9 statistics are aggregate
 #: names, not shapes, so adding them is additive (§5.6).

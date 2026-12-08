@@ -493,3 +493,13 @@ test('the closed validator accepts people and rejects a bad shape', async (t) =>
   }
   assert.equal(served.requests.length, 0, 'nothing reached the network');
 });
+
+test('every declared argument is documented in the exported description (prd/99 §4)', async () => {
+  const { ARG_NAMES, WHAT_NEXT_DESCRIPTION } = await import('../lib/what_next.js');
+  assert.ok(WHAT_NEXT_DESCRIPTION.length > 600, 'the description is not truncated by ASI');
+  for (const arg of ARG_NAMES) {
+    assert.ok(WHAT_NEXT_DESCRIPTION.includes(arg), `${arg} appears in the description`);
+  }
+  assert.match(WHAT_NEXT_DESCRIPTION, /include_idle/);
+  assert.match(WHAT_NEXT_DESCRIPTION, /people/);
+});

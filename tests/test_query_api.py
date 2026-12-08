@@ -836,12 +836,20 @@ class ProtocolTests(ApiCase):
         self.assertEqual(body["rows"][0]["n"], 1)
 
     def test_version_and_closed_grammar(self):
-        version = self.post({
+        # prd/102 P3: the move to 2 is additive, so a saved v1 document still
+        # answers — under the current grammar, which the response echoes.
+        v1 = self.post({
             "shape": "aggregate", "metrics": [{"name": "review_wait"}],
             "window": {"days": 28}, "v": 1,
+        })
+        self.assertEqual(v1.status, 200, v1.body)
+        self.assertEqual(v1.json()["document_version"], 2)
+        version = self.post({
+            "shape": "aggregate", "metrics": [{"name": "review_wait"}],
+            "window": {"days": 28}, "v": 3,
         }).json()
         self.assertEqual(version["code"], "unknown_version")
-        self.assertEqual(version["valid"], [2])
+        self.assertEqual(version["valid"], [1, 2])
         unknown = self.post({
             "shape": "aggregate", "metrics": [{"name": "review_wait"}],
             "window": {"days": 28}, "sql": "select 1",

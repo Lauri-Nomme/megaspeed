@@ -25,8 +25,11 @@ import unittest
 from datetime import timedelta
 from urllib.parse import urlencode
 
+from analysis import ballcourt
+from analysis import query_facts
 from ingest.store import iso
-from tests.query_support import AS_OF, REPO, Fixture
+from tests.query_support import AS_OF, REPO, Fixture, temp_store
+from server import digest as digest_view
 from server import what_next as what_next_view
 from tests.test_query_api import ApiCase, call
 
@@ -199,9 +202,10 @@ class ClockTests(AxisCase):
                 self.assertEqual(
                     block["rows"][0]["phase"], delivery[number]["phase"],
                 )
-        # the author's debt is `active` on both (the interval before the
-        # needs-work was a review interval; the ball is with the author now)
-        self.assertEqual(delivery[104]["phase"], "active")
+        # the author's debt is `waiting` on both: the ball is with the author,
+        # but no committed work is evidence of it (prd/40), and the last
+        # measured interval was a review one — never an invented `active`
+        self.assertEqual(delivery[104]["phase"], "waiting")
 
     def test_phase_h_walks_the_derived_phase_through_the_unobserved_tail(self):
         """A raw comparison would stop at the tail's literal `unobserved`."""
@@ -217,19 +221,87 @@ class ClockTests(AxisCase):
         self.assertEqual(other["phase_h"], 20)
 
 
+def _interval(phase: str, *, author_open: bool = False, commits: int = 0,
+              pending: tuple[str, ...] = (), ci: bool = False,
+              ball: str = "author", hours: float = 5.0):
+    """One hand-built interval, so a phase test states only what it varies."""
+    return ballcourt.Interval(
+        object_id="PR:DEMO/widget#1", repo="DEMO/widget", number=1,
+        tickets=(), author="AaAa", start=AS_OF - timedelta(hours=hours),
+        end=AS_OF, phase=phase, ball=ball, ball_person=None, by="AaAa",
+        kind="test", evidence="none", commits=commits, open=True,
+        pending_all=pending, author_open=author_open, ci=ci,
+    )
+
+
+class PhaseOfTests(unittest.TestCase):
+    """prd/102 P5: the author branch is evidence, never an invented `active`."""
+
+    def test_an_author_held_tail_is_active_only_with_commit_evidence(self):
+        tail = _interval("unobserved", author_open=True)
+        for phase in ("review", "waiting", "ci"):
+            with self.subTest(last=phase):
+                self.assertEqual(
+                    ballcourt.phase_of(
+                        tail, _interval(phase, author_open=True),
+                    ),
+                    "waiting",
+                )
+        self.assertEqual(
+            ballcourt.phase_of(tail, _interval("active", commits=0)), "waiting",
+        )
+        self.assertEqual(
+            ballcourt.phase_of(tail, _interval("active", commits=2)), "active",
+        )
+        self.assertEqual(
+            ballcourt.phase_of(tail, _interval("rebasing")), "rebasing",
+        )
+        self.assertEqual(ballcourt.phase_of(tail, None), "waiting")
+
+    def test_the_other_branches_are_unchanged(self):
+        tail = _interval("unobserved")
+        self.assertEqual(
+            ballcourt.phase_of(_interval("unobserved", pending=("RrRr",))),
+            "review",
+        )
+        self.assertEqual(
+            ballcourt.phase_of(_interval("unobserved", ci=True)), "ci",
+        )
+        self.assertEqual(
+            ballcourt.phase_of(_interval("unobserved", ball="ready")), "review",
+        )
+        self.assertEqual(ballcourt.phase_of(_interval("review")), "review")
+        self.assertEqual(ballcourt.phase_of(None), "no events")
+
+
+class EpisodePinningTests(unittest.TestCase):
+    """prd/102 P6: the open charge and the open cohort are one walker."""
+
+    def test_the_open_charge_equals_the_open_review_wait_sample(self):
+        fx = axis_fixture()
+        tmp, path = temp_store(fx)
+        self.addCleanup(tmp.cleanup)
+        court, data = fx.load(path)
+        charges = ballcourt.open_charges(court)
+        window = (AS_OF - timedelta(hours=400), AS_OF)
+        samples = {
+            sample.sample_id: sample
+            for sample in query_facts.emit_review_wait(court, data, window).samples
+            if sample.cohort == "open"
+        }
+        object_id = "PR:DEMO/widget#100"
+        sample = samples[f"ReVw|{object_id}|open"]
+        charge = charges[(object_id, "ReVw")]
+        self.assertEqual(charge.hours, sample.value)
+        self.assertEqual(charge.asked_since, sample.start)
+        self.assertEqual(charge.hours, 40)
+
+
 # --------------------------------------------------------------------------- #
 # unit 2 — direction and scope
 # --------------------------------------------------------------------------- #
-#: prd/102 §1: every row carries these; a type adds only its own allowlist.
-ROW_BASE = {"row_type", "direction", "pr", "role", "phase", "phase_h", "open_h"}
-ROW_FIELDS = {
-    "review_owed": ROW_BASE | {
-        "turn_h", "asked_since", "charged", "reviewers_pending",
-        "reviewers_total", "self_review", "kind",
-    },
-    "author_waiting": ROW_BASE | {"blocked_by_h", "blocked_on", "kind"},
-    "service_wait": ROW_BASE | {"court", "kind"},
-}
+#: prd/102 §1: the typed row allowlist is exported by the builder (P9).
+ROW_FIELDS = digest_view.PERSON_ROW_FIELDS
 
 
 class PersonDigestTests(AxisCase):
@@ -272,10 +344,12 @@ class PersonDigestTests(AxisCase):
         self.assertTrue(row["charged"])
         self.assertEqual(row["open_h"], 60)
         self.assertEqual(row["phase_h"], 20)
-        self.assertFalse(row["self_review"])
+        self.assertFalse(row["author_owed"])
         self.assertEqual(row["reviewers_pending"], 1)
         self.assertEqual(row["reviewers_total"], 1)
-        self.assertEqual(row["kind"], "review")
+        # the kind is the brief's own diagnosis for the PR, never a second
+        # opinion re-derived here (prd/102 P1)
+        self.assertIn(row["kind"], {"oldest_open", "blocked_review", "review"})
 
     def test_an_author_waiting_carries_blocked_by_h_and_never_turn_h(self):
         """acceptance: author waiting — blocked_by_h set, no turn_h field."""
@@ -298,6 +372,22 @@ class PersonDigestTests(AxisCase):
             five["blocked_on"], ["Fv01", "Fv02", "Fv03", "Fv04", "Fv05"],
         )
         self.assertNotIn("turn_h", five)
+
+    def test_the_authors_own_debt_is_their_own_charge(self):
+        """the author_open run: 28 h since the reviewer's needs-work."""
+        body = self.digest("EeEe")
+        rows = {row["pr"]: row for row in body["rows"]}
+        row = rows[f"{REPO}#104"]
+        self.assertEqual(row["row_type"], "review_owed")
+        self.assertEqual(row["direction"], "owes")
+        self.assertTrue(row["author_owed"])
+        self.assertEqual(row["role"], "author")
+        self.assertEqual(row["turn_h"], 28)      # needs-work at +2 h of a 30 h PR
+        self.assertEqual(row["asked_since"], iso(AS_OF - 28 * HOUR))
+        self.assertTrue(row["charged"])
+        # the brief's own diagnosis, not a re-derived one (P1)
+        self.assertEqual(row["kind"], "no_reviewer")
+        self.assertEqual(row["action"], "assign a reviewer")
 
     def test_a_ready_or_ci_item_is_a_service_wait_with_a_court(self):
         ready = self.digest("GgGg")["rows"]
@@ -371,8 +461,13 @@ class PersonDigestTests(AxisCase):
 
     def test_owes_never_carries_a_zero_clock_without_an_explanation(self):
         for person in ("ReVw", "SnTl", "Fv01"):
+            reply = self.reply(person)
+            # outside the subTest: a 404 must fail the test, not just a subtest
+            self.assertEqual(reply.status, 200, reply.text)
+            body = reply.json()
+            self.assertIsInstance(body.get("rows"), list)
             with self.subTest(person=person):
-                for row in self.digest(person)["rows"]:
+                for row in body["rows"]:
                     if row["row_type"] != "review_owed":
                         continue
                     if row["turn_h"] == 0:
@@ -429,11 +524,11 @@ def many_debtors_fixture() -> Fixture:
 
 
 def stalled_fixture() -> Fixture:
-    """prd/102 §5: ten merged PRs give the `review` phase a 21 h median.
+    """prd/102 §5: ten merged PRs give the `review` phase a 22 h median.
 
-    * the cohort: ten merged PRs whose review phase is 21 h (1 h from enlistment
-      to answer, then the post-answer review stretch), so the threshold is
-      ``3 × 21 = 63 h`` — above the 40 h floor;
+    * the cohort: ten merged PRs whose review phase is 22 h (the 1 h before
+      enlistment and the 20 h until the reviewer answered are both review
+      intervals), so the threshold is ``3 × 22 = 66 h`` — above the 40 h floor;
     * PR 600, 90 h old with one pending reviewer: 89 h stopped, ``stalled``;
     * PR 601, 20 h old with one pending reviewer: 19 h stopped, not stalled;
     * PR 602, 100 h old with no events at all: no phase median to quote, so the
@@ -577,6 +672,54 @@ class WhatNextSelectionTests(BriefCase):
         self.assertIn("pseudonym", reply.json()["hint"])
 
 
+class PersonBriefAgreementTests(BriefCase):
+    """prd/102 P1: the person answer carries the brief's diagnosis, never its own."""
+
+    def _check(self, tenant: str, persons: list[str]) -> int:
+        brief = call(
+            "/api/digest/what-next",
+            query=urlencode({"tenant": tenant, "blockers": 10}),
+        )
+        self.assertEqual(brief.status, 200, brief.text)
+        by_pr: dict[str, dict] = {}
+        for item in brief.json()["blockers"]:
+            for pr in item["prs"]:
+                by_pr[pr] = item
+        checked = 0
+        for person in persons:
+            reply = call(
+                f"/api/digest/person/{person}",
+                query=urlencode({"tenant": tenant}),
+            )
+            self.assertEqual(reply.status, 200, reply.text)
+            for row in reply.json()["rows"]:
+                if row["row_type"] == "service_wait":
+                    # the service court is the person answer's own family
+                    continue
+                item = by_pr.get(row["pr"])
+                if item is None:
+                    continue
+                self.assertEqual(
+                    row["kind"], item["kind"], (person, row["pr"]),
+                )
+                self.assertEqual(
+                    row["action"], what_next_view.action_for(item, person),
+                    (person, row["pr"]),
+                )
+                checked += 1
+        return checked
+
+    def test_the_axis_fixture_agrees_with_the_brief(self):
+        checked = self._check(
+            "axis", ["AaAa", "BbBb", "ReVw", "EeEe", "IiIi", "SnTl"],
+        )
+        self.assertGreaterEqual(checked, 3)
+
+    def test_the_brief_fixture_agrees_with_the_brief(self):
+        checked = self._check("brief", ["AaAa", "ErRr", "ReVw"])
+        self.assertGreaterEqual(checked, 5)
+
+
 class VocabularyTests(BriefCase):
     def test_stalled_is_no_movement_past_the_phases_own_median(self):
         """acceptance: `stalled` beside `stale`; unobserved consumers unchanged."""
@@ -628,9 +771,19 @@ class VocabularyTests(BriefCase):
         self.assertEqual(blocker["kind"], "blocked_review")
         self.assertEqual(blocker["cause"], "reviewer_set_unfocused")
         self.assertEqual(blocker["action_kind"], "structural")
+        # prd/102 P8: `actions` stays per-person (prd/98's shape); the
+        # structural fix rides beside it
         self.assertEqual(
             blocker["actions"],
-            [{"person": None, "action": "narrow the reviewer set"}],
+            [
+                {"person": "Rr01", "action": "review this PR"},
+                {"person": "Rr02", "action": "review this PR"},
+                {"person": "Rr03", "action": "review this PR"},
+            ],
+        )
+        self.assertEqual(
+            blocker["structural_action"],
+            {"action": "narrow the reviewer set"},
         )
         self.assertEqual(blocker["pending"], 3)
         # the personal next the brief guarantees is still there for each reviewer
@@ -758,6 +911,21 @@ class DeliveryFilterTests(AxisCase):
         self.assertIn("pseudonym", body["hint"])
 
 
+#: The holder-point fields that shipped before prd/102 (the additive claim).
+HOLDER_BASE_FIELDS = {
+    "pr", "tickets", "author", "holders", "pending", "approved", "phase",
+    "ball", "waiting_since", "age_hours", "stale_interval", "ticket_states",
+    "ticket_states_more", "primary_ticket_state", "stale_reasons",
+    "has_reviewer", "reviewers_total", "reviewers_pending",
+    "reviewers_approved",
+    # present only when the instant falls in a gap (shipped by prd/96)
+    "gap_since",
+}
+HOLDER_ADDED_FIELDS = {
+    "direction", "turn_h", "asked_since", "charged", "phase_h", "open_h",
+}
+
+
 class HolderDirectionTests(AxisCase):
     def holder(self, **document) -> dict:
         document.setdefault("shape", "point")
@@ -821,6 +989,12 @@ class HolderDirectionTests(AxisCase):
         }, tenant="axis")
         self.assertEqual(reply.status, 400)
         self.assertEqual(reply.json()["code"], "bad_filter")
+
+    def test_a_holder_row_adds_exactly_the_documented_fields(self):
+        """acceptance: a holder row without `direction` is today's row + 6."""
+        row = self.holder(filters={"pr": {"eq": f"{REPO}#100"}})["blocks"][0]["rows"][0]
+        self.assertEqual(set(row) - HOLDER_ADDED_FIELDS, HOLDER_BASE_FIELDS)
+        self.assertEqual(HOLDER_ADDED_FIELDS - set(row), set())
 
     def test_the_catalog_publishes_the_new_field_and_dimension(self):
         catalog = self.get("entity", "holder", tenant="axis").json()

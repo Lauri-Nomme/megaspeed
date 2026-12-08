@@ -252,7 +252,7 @@ def _item(*, kind: str, tickets: list[str], prs: list[str],
           waiting: list[str] | None = None,
           cause: str | None = None,
           action_kind: str | None = None,
-          actions: list[dict] | None = None) -> dict:
+          structural_action: dict | None = None) -> dict:
     item = {
         "kind": kind,
         # prd/102 §5: `cause` refines `kind` (never a fourth label) and
@@ -266,8 +266,12 @@ def _item(*, kind: str, tickets: list[str], prs: list[str],
         "age_h": age_h,
         "pending": pending,
         "why": why,
-        "actions": _actions(kind, people) if actions is None else actions,
+        # prd/98's `actions` stays per-person (prd/102 P8); a structural fix
+        # rides **beside** it so no consumer meets a `person: null` entry.
+        "actions": _actions(kind, people),
     }
+    if structural_action is not None:
+        item["structural_action"] = structural_action
     if waiting is not None:
         item["waiting"] = _waiting(waiting)
     if extra:
@@ -426,9 +430,8 @@ def _blockers(facts: list[dict], tickets: dict[str, dict]) -> tuple[list[dict], 
             pending=fact["pending_n"], why=why,
             cause="reviewer_set_unfocused" if unfocused else None,
             action_kind="structural" if unfocused else "personal",
-            actions=(
-                [{"person": None, "action": STRUCTURAL_ACTION}]
-                if unfocused else None
+            structural_action=(
+                {"action": STRUCTURAL_ACTION} if unfocused else None
             ),
         ))
     instances.extend(blocked_items)
@@ -543,6 +546,54 @@ def _tickets_of(fact: dict) -> list[str]:
     if fact["ticket"]:
         return [fact["ticket"]]
     return list(fact["tickets"])
+
+
+# --------------------------------------------------------------------------- #
+# the shared diagnosis (prd/102 P1): the brief's own answer per PR
+# --------------------------------------------------------------------------- #
+def action_for(item: dict | None, person: str | None) -> str | None:
+    """What the team brief tells ``person`` to do about one diagnosed item.
+
+    ``waiting`` wins over ``actions``: a reviewer who cannot decide a duplicate
+    is told to hold, not to review (prd/98 post-QA amendment 3).
+    """
+    if not item or not person:
+        return None
+    for entry in item.get("waiting") or ():
+        if entry.get("person") == person:
+            return entry.get("action")
+    for entry in item.get("actions") or ():
+        if entry.get("person") == person:
+            return entry.get("action")
+    return None
+
+
+def diagnoses(court, jira, ctx=None) -> dict[str, dict]:
+    """``pr -> the team's diagnosis item`` — the brief's one answer per PR.
+
+    Built from the **same** ``_pr_facts``/``_blockers`` the brief uses, so a
+    person answer cannot re-label a PR the team calls ``no_reviewer``,
+    ``duplicate_ticket`` or ``stale_done_pr`` (prd/102 P1/N2). The brief's
+    returned candidates win for their PRs (that is the kind a reader sees in
+    the brief); a PR only present as a non-best instance keeps that instance's
+    kind, so nobody's debt goes invisible.
+    """
+    ctx = ctx or query_facts.context(court, jira)
+    facts, _self_review = _pr_facts(court, jira, ctx)
+    if not facts:
+        return {}
+    tickets = {
+        row.get("key"): row
+        for row in query_facts.entity_rows(
+            "ticket", court, jira, window=None, ctx=ctx,
+        )
+    }
+    ranked, instances = _blockers(facts, tickets)
+    out: dict[str, dict] = {}
+    for item in [*ranked, *instances]:
+        for pr in item["prs"]:
+            out.setdefault(pr, item)
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -874,7 +925,7 @@ def build(*, tenant: str, court, jira, days: float = DAYS_DEFAULT,
     for person in wanted:
         # prd/102 §3: the same address validation as the person digest, so an
         # unknown name is never a silent "nothing blocked" brief.
-        digest_view.resolve_person(court, jira, person)
+        digest_view.resolve_person_kind(court, jira, person)
 
     moment = now or _now()
     age_hours = max(

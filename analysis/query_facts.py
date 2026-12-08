@@ -226,45 +226,32 @@ def _episode_result(court, data, window, window_kind, *, kind: str) -> EmitResul
     # answerable ("elapsed so far"), so add a censored sample from the run that
     # reaches the snapshot. It is a second *cohort view* of the same wait, not
     # a second sample in the completed cohort.
-    seen_open: set[tuple[str, str]] = set()
+    #
+    # prd/102 P6: the open charge is one walker, ``ballcourt.open_charges`` —
+    # the same one the person digest and the delivery ``charges`` read. This
+    # cohort is a projection of it, so the two can never price one run
+    # differently.
+    by_object: dict[str, dict[str, ballcourt.Charge]] = {}
+    for (object_id, person), charge in ballcourt.open_charges(court).items():
+        by_object.setdefault(object_id, {})[person] = charge
     for state in court.prs:
         pr = state.pr
         if pr.get("closed_ts") is not None or not state.intervals:
             continue
-        intervals = sorted(state.intervals, key=lambda i: i.start)
-        tail = intervals[-1]
-        if kind == "review":
-            people = [p for p in tail.person_holders if p != state.pr["actor"]]
-        else:
-            people = [tail.author] if tail.author_open else []
-            if tail.author in court.bots:
-                people = []
-        for person in people:
-            if (person, pr["object_id"]) in seen_open:
+        for person, charge in sorted(by_object.get(pr["object_id"], {}).items()):
+            if kind == "review" and charge.role == "author":
                 continue
-            run = []
-            for interval in reversed(intervals):
-                if kind == "review":
-                    holds = person in interval.person_holders and person != interval.author
-                else:
-                    holds = interval.author_open and interval.author == person
-                if not holds:
-                    break
-                run.append(interval)
-            if not run:
+            if kind == "author" and charge.role != "author":
                 continue
-            run_start = min(interval.start for interval in run)
-            hours = sum(interval.hours_for(person) for interval in run)
             dims = _pr_dims(
                 court, pr, maps, person=person,
                 role="reviewer" if kind == "review" else "author",
             )
             dims["required"] = True
-            seen_open.add((person, pr["object_id"]))
             samples.append(Sample(
                 sample_id=f"{person}|{pr['object_id']}|open",
-                value=float(hours),
-                start=run_start,
+                value=float(charge.hours),
+                start=charge.asked_since,
                 end=court.snapshot,
                 sample_time=court.snapshot,
                 cohort="open",
@@ -1835,28 +1822,6 @@ def _pr_live_at(pr: dict, at: datetime) -> bool:
     return True
 
 
-def _derived_phases(intervals) -> list[str]:
-    """Every interval's derived phase, in order (the walk's own input)."""
-    derived: list[str] = []
-    measured = None
-    for interval in intervals:
-        derived.append(ballcourt.phase_of(interval, measured))
-        if interval.measured:
-            measured = interval
-    return derived
-
-
-def _phase_hours_upto(intervals, derived: list[str], index: int) -> tuple[str, float]:
-    """The derived phase at ``index`` and the run's hours up to that interval."""
-    phase = derived[index]
-    hours = 0.0
-    for position in range(index, -1, -1):
-        if derived[position] != phase:
-            break
-        hours += intervals[position].hours
-    return phase, round(hours, 2)
-
-
 def point_holder(court, data, at: datetime, *, filters: dict,
                  ctx: FactContext | None = None,
                  ) -> tuple[list[dict], int, str | None]:
@@ -1883,10 +1848,11 @@ def point_holder(court, data, at: datetime, *, filters: dict,
     direction = _point_direction(filters)
     person_spec = filters.get("person") or {}
     wanted_person = person_spec.get("eq") if isinstance(person_spec, dict) else None
-    # prd/102 §1: the person's own open charge is a *current* clock; a past
-    # point has no charge to join, and says so with nulls rather than reusing
-    # today's run for yesterday's instant.
-    charges = ballcourt.open_charges(court) if current else {}
+    # prd/102 §1/P7: the person's own open charge is a *current* clock and the
+    # delivery row already carries it (``charges``), so a point request does not
+    # walk every interval a second time. A past point has no charge to join and
+    # says so with nulls rather than reusing today's run for yesterday's
+    # instant.
     by_pr: dict[str, list] = {}
     for interval in court.intervals:
         by_pr.setdefault(interval.object_id, []).append(interval)
@@ -1909,7 +1875,6 @@ def point_holder(court, data, at: datetime, *, filters: dict,
             (interval for interval in intervals if interval.measured),
             key=lambda row: (row.end, row.start), default=None,
         )
-        derived = _derived_phases(intervals)
         containing = [
             interval for interval in intervals
             if _point_contains(interval, at, court.snapshot)
@@ -1947,22 +1912,19 @@ def point_holder(court, data, at: datetime, *, filters: dict,
             approved_count = len(approved)
             total = len(interval.roster)
         index = intervals.index(interval)
-        phase_h = _phase_hours_upto(intervals, derived, index)[1]
-        charge_fields = {"turn_h": None, "asked_since": None, "charged": None}
-        if direction == "owes" and wanted_person:
-            charge = ballcourt.charge_for(
-                charges, pr["object_id"], wanted_person,
-                role=(
-                    "author" if wanted_person == pr.get("actor")
-                    else ("sentinel" if wanted_person in court.sentinels
-                          else "reviewer")
-                ),
+        phase_h = ballcourt.phase_run(intervals, index)
+        charge = None
+        if current and wanted_person:
+            charge = next(
+                (entry for entry in (page or {}).get("charges") or ()
+                 if entry.get("person") == wanted_person),
+                None,
             )
-            charge_fields = {
-                "turn_h": charge.hours,
-                "asked_since": _iso(charge.asked_since),
-                "charged": charge.charged,
-            }
+        charge_fields = {
+            "turn_h": (charge or {}).get("turn_h"),
+            "asked_since": (charge or {}).get("asked_since"),
+            "charged": (charge or {}).get("charged"),
+        }
         row = {
             "pr": f"{pr['repo']}#{pr['pr_id']}",
             "tickets": tickets,
