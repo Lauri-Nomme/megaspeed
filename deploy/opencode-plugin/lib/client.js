@@ -15,7 +15,7 @@
  */
 
 export const DEFAULT_BASE = 'http://127.0.0.1:8766';
-export const DIGEST_CAP = 4096;
+export const DIGEST_CAP = 16 * 1024;
 export const RAW_CAP = 64 * 1024;
 /* 15 s, not 5: the first call for a new window runs the analysis layer, and
  * the server's own cold timings are 4.8 s at days=400, 5.6 s at 500 and 7.0 s

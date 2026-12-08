@@ -605,6 +605,22 @@ class WhatNextSelectionTests(BriefCase):
             ["duplicate_ticket", "blocked_review", "no_reviewer"],
         )
 
+    def test_a_person_scope_counts_only_the_named_people(self):
+        """`per_person` must not name the other reviewers a structural row names."""
+        team = self.brief(blockers=10)
+        structural = next(
+            row for row in team["blockers"] if row["kind"] == "blocked_review"
+        )
+        self.assertGreater(len(structural["people"]), 1)
+        named = structural["people"][0]
+        person = self.brief(people=[named], blockers=10)
+        self.assertEqual(person["scope"]["people"], [named])
+        self.assertEqual([row["person"] for row in person["per_person"]], [named])
+        self.assertTrue(
+            any("ranked blockers only" in caveat for caveat in person["caveats"]),
+            person["caveats"],
+        )
+
     def test_a_person_brief_keeps_the_team_kind_on_a_duplicated_pr(self):
         """acceptance: duplicated PR — same kind as the team, never contradicting."""
         team = self.brief(blockers=10)

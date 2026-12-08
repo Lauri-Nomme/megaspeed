@@ -22,10 +22,10 @@ import {
 import { TITLE_CAP, normalizeTitleKey, parseTitlesFilename } from './titles.js';
 
 /** prd/96 §6.5/§8.3: the wire cap, the title allowance and the tool cap. */
-export const QUERY_WIRE_CAP = 3584;
+export const QUERY_WIRE_CAP = 8 * 1024;
 export const TITLE_ALLOWANCE = 512;
 export const QUERY_CAP = QUERY_WIRE_CAP + TITLE_ALLOWANCE;
-export const DESCRIBE_CAP = 4096;
+export const DESCRIBE_CAP = 16 * 1024;
 
 /** `describe`'s pagination: one projection per `what`. */
 export const DESCRIBE_WHATS = [

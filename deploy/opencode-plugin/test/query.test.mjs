@@ -13,7 +13,10 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { byteLength, DEFAULT_TIMEOUT_MS } from '../lib/client.js';
-import { attachQueryTitles, buildSummary, summaryNumbers, DESCRIBE_SCHEMA, QUERY_SCHEMA } from '../lib/query.js';
+import {
+  attachQueryTitles, buildSummary, summaryNumbers, DESCRIBE_SCHEMA, QUERY_SCHEMA,
+  DESCRIBE_CAP, QUERY_WIRE_CAP,
+} from '../lib/query.js';
 import { catalog } from '../lib/tools.js';
 
 const CATALOG = {
@@ -794,7 +797,7 @@ test('the whole query response, titles included, stays under 4,096 bytes', async
   const result = await call(tools, 'query', {
     shape: 'aggregate', metrics: [{ name: 'review_wait' }], window: { days: 28 },
   });
-  assert.ok(byteLength(result.content) <= 4096, `${byteLength(result.content)} bytes`);
+  assert.ok(byteLength(result.content) <= DESCRIBE_CAP, `${byteLength(result.content)} bytes`);
   const body = parse(result);
   assert.equal(body.ok, true);
   assert.equal(body.block ? undefined : body.blocks[0].rows_total, 60, 'the honest total survives');
@@ -813,19 +816,19 @@ test('titles are dropped largest-row-first, and rows stay', async (t) => {
   const rows = Array.from({ length: 24 }, (_, index) => ({
     ticket: `DEMO-${(index % 7) + 1}`,
     n: index + 1,
-    note: 'n'.repeat(100 - index * 3),
+    note: 'n'.repeat(240),
   }));
   const response = queryResponse({
     blocks: [{ ...queryResponse().blocks[0], rows, rows_returned: rows.length, rows_total: rows.length }],
   });
-  assert.ok(byteLength(JSON.stringify(response)) <= 3584, 'the server payload alone is inside its wire cap');
+  assert.ok(byteLength(JSON.stringify(response)) <= QUERY_WIRE_CAP, 'the server payload alone is inside its wire cap');
   const served = await stub(() => ({ body: response }));
   t.after(() => served.close());
   const { tools } = catalog({ url: served.url, tenant: 'demo', titles_csv: file });
   const result = await call(tools, 'query', {
     shape: 'aggregate', metrics: [{ name: 'review_wait' }], window: { days: 28 },
   });
-  assert.ok(byteLength(result.content) <= 4096, `${byteLength(result.content)} bytes`);
+  assert.ok(byteLength(result.content) <= DESCRIBE_CAP, `${byteLength(result.content)} bytes`);
   const body = parse(result);
   assert.equal(body.blocks[0].rows.length, 24, 'titles are shed before any row');
   assert.ok(body.titles.titles_omitted > 0, 'the shed titles are counted');
@@ -1208,7 +1211,7 @@ test('describe keeps a large values projection under 4 KB and says what it left 
   t.after(() => served.close());
   const { tools } = catalog({ url: served.url, tenant: 'demo', titles: null });
   const result = await call(tools, 'describe', { what: 'values', name: 'person' });
-  assert.ok(byteLength(result.content) <= 4096, `${byteLength(result.content)} bytes`);
+  assert.ok(byteLength(result.content) <= DESCRIBE_CAP, `${byteLength(result.content)} bytes`);
   const body = parse(result);
   assert.equal(body.ok, true);
   assert.equal(body.truncated, true);

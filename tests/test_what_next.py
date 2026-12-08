@@ -456,14 +456,17 @@ class BlockerRankingTests(WhatNextCase):
                 missing = numbers(blocker["why"]) - allowed_numbers(blocker)
                 self.assertFalse(missing, (blocker["why"], missing))
 
-    def test_payload_is_under_eight_kilobytes(self):
+    def test_payload_is_inside_the_shared_tool_budget(self):
         for tenant in ("demo", "people", "active", "stacked"):
             reply = self.brief(tenant=tenant, blockers=10, include_idle="true")
             self.assertEqual(reply.status, 200, reply.body)
-            self.assertLessEqual(len(reply.body), 8192, tenant)
-        # The 8 KB rule is the exception; the shared digest budget is still 4 KB.
-        self.assertEqual(what_next_view.BUDGET_BYTES, 8192)
-        self.assertEqual(app_module.digest_view.BUDGET_BYTES, 4096)
+            self.assertLessEqual(len(reply.body), 16 * 1024, tenant)
+            # the soft line: growing past 8 KB should be a deliberate act, not
+            # something the higher ceiling invites
+            self.assertLessEqual(len(reply.body), 8 * 1024, tenant)
+        # one budget for every tool surface: the brief, the digests and describe
+        self.assertEqual(what_next_view.BUDGET_BYTES, 16 * 1024)
+        self.assertEqual(app_module.digest_view.BUDGET_BYTES, 16 * 1024)
 
     def test_budget_failure_never_drops_an_active_person(self):
         payload = {

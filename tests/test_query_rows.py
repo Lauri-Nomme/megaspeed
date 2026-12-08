@@ -345,7 +345,7 @@ class EntityRowsTests(RowsCase):
                        "handover"):
             reply = self.get("entity", entity)
             self.assertEqual(reply.status, 200, entity)
-            self.assertLessEqual(len(reply.body), 4096, entity)
+            self.assertLessEqual(len(reply.body), 8192, entity)
             body = reply.json()
             self.assertEqual(body["entity"], entity)
             self.assertEqual(body["field_count"], len(body["fields"]))
@@ -353,7 +353,7 @@ class EntityRowsTests(RowsCase):
         for name in ("person", "sprint"):
             reply = self.get("values", name)
             self.assertEqual(reply.status, 200, name)
-            self.assertLessEqual(len(reply.body), 4096, name)
+            self.assertLessEqual(len(reply.body), 8192, name)
             self.assertIn("values", reply.json())
         sprints = self.get("values", "sprint").json()["values"]
         self.assertTrue(all("start" in row and "end" in row for row in sprints))
@@ -510,7 +510,7 @@ class ValuesTests(RowsCase):
         self.assertEqual(len(body["values"]), 60)
         self.assertFalse(body["has_more"])
         self.assertIn("Pp59", body["values"])  # the old 50-cap hid the tail
-        self.assertLessEqual(len(reply.body), 4096)
+        self.assertLessEqual(len(reply.body), 8192)
         self.assertEqual(body["order"], "name ascending")
 
     def test_sprints_are_active_first_then_newest(self):

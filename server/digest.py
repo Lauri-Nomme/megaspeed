@@ -48,7 +48,7 @@ from ingest.store import iso
 
 #: prd/95: every digest is ≤ 4 KB — the plugin's own response cap is the same
 #: number, so a digest that passed here cannot be silently truncated there.
-BUDGET_BYTES = 4096
+BUDGET_BYTES = 16 * 1024
 
 #: The previous-window delta needs this many merged PRs before it is quoted.
 #: Below it the digest states the population and the minimum instead of a
@@ -267,7 +267,8 @@ def _fit(payload: dict, budget: int = BUDGET_BYTES) -> dict:
         rows.pop()
     if len(rows) < offered:
         payload["caveats"].append(
-            f"rows truncated to the top {len(rows)} of {total} for the 4 KB budget"
+            f"rows truncated to the top {len(rows)} of {total} for the "
+            f"{budget // 1024} KB budget"
         )
     # The answer and kpis are protected; caveats/gaps are prose and can shrink.
     while size(payload) > budget and len(payload["caveats"]) > 1:

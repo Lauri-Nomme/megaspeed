@@ -116,7 +116,7 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(projection["field_count"], len(fields))
             self.assertIn(projection["key"], names)
             self.assertLessEqual(
-                len(json.dumps(projection).encode()), 4096, entity,
+                len(json.dumps(projection).encode()), 8192, entity,
             )
             for field in projection["fields"]:
                 self.assertIn(field["type"], {
@@ -155,17 +155,17 @@ class RegistryTests(unittest.TestCase):
         # the wire is compact JSON (the server's own ``json_bytes``), so the
         # 4 KB cap is measured the same way the response is written
         self.assertLessEqual(
-            len(json.dumps(index, separators=(",", ":")).encode()), 4096,
+            len(json.dumps(index, separators=(",", ":")).encode()), 8192,
         )
 
         metric = query_registry.catalog("metric", "review_wait")["metric"]
         self.assertEqual(metric["name"], "review_wait")
         self.assertEqual(metric["computes"], "rules.reviewer_responsiveness")
-        self.assertLessEqual(len(json.dumps(metric).encode()), 4096)
+        self.assertLessEqual(len(json.dumps(metric).encode()), 8192)
 
         dims = query_registry.catalog("dimensions")["dimensions"]
         self.assertEqual(len(dims), len(query_registry.DIMENSIONS))
-        self.assertLessEqual(len(json.dumps({"dimensions": dims}).encode()), 4096)
+        self.assertLessEqual(len(json.dumps({"dimensions": dims}).encode()), 8192)
 
         shapes = query_registry.catalog("shapes")
         self.assertEqual(
@@ -198,7 +198,7 @@ class RegistryTests(unittest.TestCase):
         self.assertIn("corr", shapes["aggregates"])
         self.assertIn("share_over", shapes["aggregates"])
         # the S9 definitions ride the shapes catalog, inside the 4 KB describe
-        self.assertLessEqual(len(json.dumps(shapes).encode()), 4096)
+        self.assertLessEqual(len(json.dumps(shapes).encode()), 8192)
         # the records name the pairs they anchor, in the metric projection
         rounds = query_registry.catalog("metric", "rounds")["metric"]
         self.assertEqual([pair["id"] for pair in rounds["pairs"]], ["rounds_cycle"])

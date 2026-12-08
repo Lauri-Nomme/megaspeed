@@ -421,7 +421,7 @@ class StatisticBudgetTests(CohortCase):
         }, tenant="cohort")
         if reply.status == 200:
             body = reply.json()
-            self.assertLessEqual(body["bytes"], 3584)
+            self.assertLessEqual(body["bytes"], 8192)
             self.assertEqual(len(body["blocks"]), 3)
             return
         self.assertEqual(reply.status, 400)

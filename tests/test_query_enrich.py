@@ -223,7 +223,7 @@ class PrTicketContextTests(EnrichCase):
     def test_context_rows_fit_the_wire_budget(self):
         reply = self.rows("pr", CONTEXT_FIELDS, tenant="join", limit=25)
         self.assertEqual(reply.status, 200, reply.text)
-        self.assertLessEqual(len(reply.body), 4096)
+        self.assertLessEqual(len(reply.body), 8192)
         for row in reply.json()["blocks"][0]["rows"]:
             self.assertEqual(set(row), set(CONTEXT_FIELDS))
 
@@ -323,7 +323,7 @@ class TicketEntityTests(EnrichCase):
     def test_describe_ticket_fits_the_budget(self):
         reply = self.get("entity", "ticket")
         self.assertEqual(reply.status, 200)
-        self.assertLessEqual(len(reply.body), 4096)
+        self.assertLessEqual(len(reply.body), 8192)
 
 
 # --------------------------------------------------------------------------- #
@@ -472,7 +472,7 @@ class CatalogEntityTests(EnrichCase):
         )
         self.assertEqual(body["limits"]["limit"], 25)
         self.assertEqual(body["limits"]["offset"], 0)
-        self.assertLessEqual(len(reply.body), 4096)
+        self.assertLessEqual(len(reply.body), 8192)
 
     def test_holder_and_wip_describe(self):
         for entity, key in (("holder", "pr"), ("wip", "person")):

@@ -25,7 +25,7 @@ import { byteLength, getJson } from './client.js';
 import { annotateObject, failurePayload, openForLoader, titleState } from './query.js';
 
 /** prd/98 §B3: the digest's explicit 8 KB budget, an exception to the 4 KB rule. */
-export const WHAT_NEXT_CAP = 8 * 1024;
+export const WHAT_NEXT_CAP = 16 * 1024;
 
 /** prd/98 §B2: the documented defaults and bounds. */
 export const WHAT_NEXT_DEFAULTS = Object.freeze({ days: 28, blockers: 3, include_idle: false });
@@ -94,7 +94,7 @@ export const WHAT_NEXT_DESCRIPTION =
   + '— `blockers` defaults to 3 and accepts 1–10) and each person’s next action. Call it for "what '
   + 'should we do next" or "who is blocking whom". Results are key-shaped: PRs, tickets and a `why` '
   + 'that quotes only the numbers the item carries; titles are attached from the operator’s file when '
-  + 'configured, and the brief is never shortened to make room for one (it is allowed 8 KB because '
+  + 'configured, and the brief is never shortened to make room for one (it is allowed the full 16 KB tool budget because '
   + 'every active person must appear). `days` defaults to 28 (1–3650) '
   + 'and sets the stated window; `include_idle` lists people with no debt instead of only counting them. '
   + '`people` (an array of pseudonyms) selects the blockers that name those people, keeping the team’s '

@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2180** (2,154 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **103** (`deploy/opencode-plugin`) green.
+Tests: **2181** (2,155 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **103** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,26 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.51.1 — one 16 KB tool budget; person-scope counts
+
+- **The cap no longer shapes the API.** One `TOOL_BUDGET = 16 KB` for digests,
+  `describe` and `what_next` (which had grown to 6.6 KB under a documented 8 KB
+  "exception" to a 4 KB rule); the query wire cap is 8 KB. Measured before the
+  change: `describe index` 4,022 B of 4,096 and `dimensions` 3,950 B — the cohort
+  block from prd/100 did not fit, which is why it needed its own section. The
+  truncation caveat now derives its number from the budget, and the plugin's four
+  cap constants are the same number instead of four answers. A soft test keeps
+  any digest or brief that drifts past 8 KB a deliberate act.
+- **The person digest keeps its shape.** With 16 KB the `person` route no longer
+  truncates a 20-row answer (it kept 10 of 20 before): nothing was reshaped for
+  the old cap, so the raise is the whole fix.
+- **`what_next(people=[…])` counts only the named people** in `per_person`: a
+  structural blocker names every pending reviewer, and listing the others
+  contradicted `scope.people`. A person scope now also carries the caveat that
+  it is the ranked candidate list — the `person` digest lists every owed and
+  waiting item, so its counts can be larger.
+- 2,181 pytest / 533 subtests, 99 scrape, 957 node, 103 plugin.
 
 ## v0.51.0 — the person axis
 

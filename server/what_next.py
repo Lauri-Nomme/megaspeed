@@ -35,7 +35,7 @@ nothing in the builder assumes three. ``blocker_total`` is the number of blocker
 them (a second Done-ticket PR is an instance even when only the best one is
 returned).
 
-The payload is trimmed to **8192 bytes** (prd/98 §B3's explicit exception to the
+The payload is trimmed to **16 KB** (prd/98 §B3's explicit exception to the
 digest budget) in this order: idle list → alternates → authored details → ``why``
 prose. Every **active** person and their ``next`` are mandatory — a brief that
 still cannot fit raises a readable budget failure instead of losing one. A
@@ -86,7 +86,7 @@ MAX_IDLE_PEOPLE = 100
 
 #: prd/98 §B3: the brief's own **8 KB** budget (an explicit exception to the
 #: 4 KB digest rule — every active person is mandatory).
-BUDGET_BYTES = 8 * 1024
+BUDGET_BYTES = 16 * 1024
 
 #: The only gaps this digest owns (prd/98 §B3): an owner, a target, a link.
 #: ``titles`` is not listed because the digest never carries a title.
@@ -890,12 +890,18 @@ def _instance_people(item: dict) -> set[str]:
     return names
 
 
-def _per_person(rows: list[dict]) -> list[dict]:
-    """How many returned blockers name each person (reconciles with the rows)."""
+def _per_person(rows: list[dict], only: set[str] | None = None) -> list[dict]:
+    """How many returned blockers name each person (reconciles with the rows).
+
+    ``only`` narrows the tally to the people the request named: in a person
+    scope, a structural blocker names every pending reviewer, and reporting the
+    others would contradict ``scope.people``.
+    """
     counts: dict[str, int] = defaultdict(int)
     for item in rows:
         for person in _instance_people(item):
-            counts[person] += 1
+            if only is None or person in only:
+                counts[person] += 1
     return [
         {"person": person, "blockers": count}
         for person, count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
@@ -1000,6 +1006,11 @@ def build(*, tenant: str, court, jira, days: float = DAYS_DEFAULT,
                 "team's candidate list only; the person digest lists every "
                 "direction"
             )
+        else:
+            caveats.append(
+                "ranked blockers only: the person digest lists every item the "
+                "person owes or waits on, so its counts can be larger"
+            )
     else:
         rows = ranked[:int(blockers)]
         scope = {
@@ -1028,7 +1039,7 @@ def build(*, tenant: str, court, jira, days: float = DAYS_DEFAULT,
         # scope names the population both payloads measure.
         "instances_matched": len(rows),
         "kinds_matched": len({item["kind"] for item in rows}),
-        "per_person": _per_person(rows),
+        "per_person": _per_person(rows, only=set(wanted) if wanted else None),
         "scope": scope,
         "caveats": caveats,
         "gaps": _gaps(jira),

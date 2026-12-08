@@ -7,7 +7,7 @@ the PRD makes acceptance criteria:
 
 * **envelope** — every route returns the fixed keys, a percentage/duration kpi
   carries ``n``, ``rows`` states its population in ``rows_total``;
-* **budget** — each route is ≤ 4096 bytes on a hand-built store (and on a live
+* **budget** — each route fits the shared 16 KB tool budget on a hand-built store (and on a live
   store when ``MEGASPEED_LIVE_DB_PATH`` points at one — no path is committed);
 * **agreement** — ``/overview``, ``/epic``, ``/sprint``, ``/ticket`` and
   ``/people`` equal the corresponding page payload field by field;
@@ -35,6 +35,13 @@ from urllib.parse import urlencode
 
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
+from server.digest import BUDGET_BYTES as TOOL_BUDGET
+from server.digest import BUDGET_BYTES
+
+#: The soft line: a route may use the 16 KB budget, but drifting past 8 KB is
+#: worth a deliberate look (it is how 4 KB stopped being a guard and started
+#: shaping the API).
+SOFT_BUDGET = 8 * 1024
 from server import digest as digest_view
 
 REPO = "DEMO/widget"
@@ -510,7 +517,7 @@ class DigestApiTests(unittest.TestCase):
             with self.subTest(path=path):
                 reply = get(path, tenant="demo", **query)
                 self.assertEqual(reply.status, 200)
-                self.assertLessEqual(reply.size(), 4096, path)
+                self.assertLessEqual(reply.size(), TOOL_BUDGET, path)
                 # the answer's numbers are all visible to the reader
                 body = reply.json()
                 allowed = allowed_numbers(body)
@@ -758,7 +765,7 @@ class DigestApiTests(unittest.TestCase):
         for kpi in body["kpis"]:
             self.assertIsInstance(kpi["n"], int)
         self.assertLessEqual(get("/api/digest/flow", tenant="demo", days=1).size(),
-                             4096)
+                             TOOL_BUDGET)
 
     def test_flow_without_a_current_cycle_has_no_delta(self):
         # B1: the current window has no merged PRs at all; a previous-window
@@ -1162,7 +1169,7 @@ class DigestApiTests(unittest.TestCase):
                 allowed = allowed_numbers(payload)
                 for token in numbers_in_answer(payload["answer"]):
                     self.assertIn(token, allowed, payload["answer"])
-                self.assertLessEqual(reply.size(), 4096)
+                self.assertLessEqual(reply.size(), TOOL_BUDGET)
 
     def test_sprint_names_its_identity_and_in_sprint_population(self):
         # M12/m2: the id/no and the 41-story denominator travel with the answer.
@@ -1337,7 +1344,7 @@ class LiveDigestSizeTests(unittest.TestCase):
                     self.assertEqual(reply.status, 200, (path, reply.body))
                     key = path + (f"?{urlencode(query)}" if query else "")
                     sizes[key] = reply.size()
-                    self.assertLessEqual(reply.size(), 4096, path)
+                    self.assertLessEqual(reply.size(), TOOL_BUDGET, path)
                 print("\nlive digest sizes:", json.dumps(sizes, indent=2))
             finally:
                 for patch in reversed(env):

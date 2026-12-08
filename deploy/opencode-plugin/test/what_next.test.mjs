@@ -123,7 +123,7 @@ test('what_next is catalogued, with an open loader schema and closed validator',
   assert.match(tool.description, /1–10/);
   assert.match(tool.description, /key-shaped/);
   assert.match(tool.description, /never shortened/);
-  assert.match(tool.description, /8 KB/);
+  assert.match(tool.description, /16 KB/);
   assert.equal(tool.input.type, 'object');
   // The loader must keep an unknown key so the plugin's validator can reject it
   // (QA M1, prd/98 Post-QA amendment 7); the validator itself stays closed.
@@ -253,7 +253,7 @@ test('a missing titles file is metadata only; the brief still answers', async (t
   assert.equal(body.titles.omitted, 0);
 });
 
-test('the 8 KB brief keeps a ~4 KB payload and its titles (the old 4 KB cap lost them)', async (t) => {
+test('the 16 KB brief keeps a ~4 KB payload and its titles (the old 4 KB cap lost them)', async (t) => {
   const long = 'T'.repeat(120);
   const file = titlesFile(t, 'megaspeed-titles-demo-20261206.csv', [
     `DEMO-1,${long},story`,
@@ -271,13 +271,13 @@ test('the 8 KB brief keeps a ~4 KB payload and its titles (the old 4 KB cap lost
   const body = parse(await call(tools, 'what_next', { blockers: 3 }));
   const bytes = byteLength(JSON.stringify(body));
   assert.ok(bytes <= WHAT_NEXT_CAP, `${bytes} bytes`);
-  assert.ok(bytes > 4096, 'the brief uses the 8 KB budget rather than the 4 KB one');
+  assert.ok(bytes > 4096, 'the brief uses the 16 KB budget rather than the 4 KB one');
   assert.equal(body.blockers[0].tickets_titles['DEMO-1'], long, 'titles attach at 4 KB under the 8 KB cap');
   assert.equal(body.titles.attached, 4);
   assert.equal(body.titles.omitted, 0);
 });
 
-test('a brief near the 8 KB cap omits titles, never a blocker, person or number', async (t) => {
+test('a brief near the 16 KB cap omits titles, never a blocker, person or number', async (t) => {
   const long = 'T'.repeat(120);
   const file = titlesFile(t, 'megaspeed-titles-demo-20261206.csv', [
     `DEMO-1,${long},story`,
@@ -285,8 +285,8 @@ test('a brief near the 8 KB cap omits titles, never a blocker, person or number'
     `DEMO-3,${long},story`,
     `DEMO-4,${long},story`,
   ]);
-  const digest = padDigest(8100);
-  assert.ok(byteLength(JSON.stringify(digest)) >= 8080);
+  const digest = padDigest(16200);
+  assert.ok(byteLength(JSON.stringify(digest)) >= 16180);
   assert.ok(byteLength(JSON.stringify(digest)) <= WHAT_NEXT_CAP);
   const served = await stub({ '*': { body: digest } });
   t.after(() => served.close());
@@ -332,7 +332,7 @@ test('titles.attached and titles.omitted count unique titles, not placements (m4
   assert.equal(attached.titles.rows, 2);
 
   // Now the same five placements near the cap: nothing fits, one key omitted once.
-  const tight = await stub({ '*': { body: padDigest(8100) } });
+  const tight = await stub({ '*': { body: padDigest(16200) } });
   t.after(() => tight.close());
   const { tools: tightTools } = catalog({ url: tight.url, tenant: 'demo', titles_csv: file });
   const omitted = parse(await call(tightTools, 'what_next', {}));
