@@ -38,7 +38,7 @@ from __future__ import annotations
 
 #: A grammar/definition change bumps this. The result cache keys on it, so a
 #: stale answer can never be served across a definition change (§9.6).
-CATALOG_VERSION = "2026-12-08.1"
+CATALOG_VERSION = "2026-12-11.1"
 
 #: The wire/document grammar version the server accepts. It is sent as ``v``
 #: in a query body and echoed as ``document_version`` in every response.
@@ -88,7 +88,15 @@ WINDOW_KINDS = ("created", "overlapped", "closed_in", "sampled")
 COHORTS = ("all", "completed", "open", "gauge_day", "snapshot")
 N_BASES = ("samples", "joined_rows", "buckets")
 SHAPES = ("aggregate", "series", "rows", "point", "compare")
-BUCKETS = ("day", "week", "sprint", "month")
+#: Series axes. ``day``/``week``/``sprint``/``month`` are **contiguous** time
+#: intervals; ``monthday``/``monthweek`` are **folded** positions (prd/103):
+#: one point per recurring position, many disjoint month-long intervals
+#: collapsed onto one axis.
+BUCKETS = ("day", "week", "sprint", "month", "monthday", "monthweek")
+#: A folded axis and the most positions it may emit. ``monthday`` is the
+#: calendar day (1..31); ``monthweek`` is ``1 + (day-1)//7``, declared at six
+#: positions even though that formula puts days 1..31 in weeks 1..5.
+FOLDED_BUCKETS = {"monthday": 31, "monthweek": 6}
 
 
 # --------------------------------------------------------------------------- #
@@ -1429,6 +1437,21 @@ def limits() -> dict:
     }
 
 
+def buckets_projection() -> list:
+    """The bucket catalogue: contiguous names and folded positions.
+
+    ``kind: folded`` (prd/103) names an axis that is **not** time: a point is a
+    recurring position ("the 1st", "week 2"), its block carries
+    ``bucket_axis``, and the sum of a folded series is still the window. The
+    contiguous axes stay plain names so the 4 KB index has room for the two
+    folded records and their bounds.
+    """
+    rows: list = ["day", "week", "sprint", "month"]
+    for name, positions in FOLDED_BUCKETS.items():
+        rows.append({"name": name, "kind": "folded", "positions": positions})
+    return rows
+
+
 def shapes_projection() -> dict:
     """The five shapes and the four capabilities, with one example each."""
     return {
@@ -1441,7 +1464,9 @@ def shapes_projection() -> dict:
             {"name": "series", "status": "available",
              "example": {"shape": "series",
                          "metrics": [{"name": "review_wait", "aggs": ["p50", "p85"]}],
-                         "window": {"days": 90}, "bucket": "week"}},
+                         "window": {"days": 90}, "bucket": "week"},
+             "note": ("folded buckets add block.bucket_axis; points carry the "
+                      "position, days and months, no start/end")},
             {"name": "rows", "status": "available",
              "example": {"shape": "rows", "entity": "pr",
                          "where": {"waiting_hours": {"range": {"gte": 40}}},
@@ -1502,6 +1527,7 @@ def shapes_projection() -> dict:
              )},
         ],
         "aggregates": [name for name in AGGREGATES],
+        "buckets": buckets_projection(),
     }
 
 
@@ -1570,6 +1596,7 @@ def catalog(section: str = "index", name: str | None = None) -> dict:
         ],
         "values": list(VALUE_SETS),
         "shapes": list(SHAPES),
+        "buckets": buckets_projection(),
         "limits": limits(),
         "window_kinds": list(WINDOW_KINDS),
         "document_version": DOCUMENT_VERSION,

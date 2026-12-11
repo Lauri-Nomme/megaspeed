@@ -672,6 +672,44 @@ def wip_fixture() -> Fixture:
     return fx
 
 
+def month_ramp_fixture() -> Fixture:
+    """prd/103: a known within-month ramp, repeated in every month of Q1 2026.
+
+    A folded axis exists to see a *recurring* shape that a day-by-day series
+    hides. Every week of the month carries a PR, opened at 09:00 UTC with a
+    review wait of ``100 - 3*(day-1)`` hours — high at the start of a month
+    (days 1–5: 100…88 h), low at its end (days 25–31: 28…10 h) — so both
+    ``monthday`` and ``monthweek`` show a monotone ramp. Because the same ramp
+    repeats in January, February and March, ``monthday`` position 1 aggregates
+    three observations (one per month) while a ``day`` series carries one point
+    per date with no fold.
+
+    A second repo, ``DEMO/aisle``, has one PR on the 1st and one on the 2nd of
+    each month (wait 40 h): the ``group_by`` counter-case. Snapshot 2026-04-01
+    12:00, so an explicit window over Q1 is whole and the 1st/31st day counts
+    are the real ones (February 2026 has 28 days).
+    """
+    fx = Fixture(as_of=datetime(2026, 4, 1, 12, 0))
+    number = 100
+    for month in (1, 2, 3):
+        for day in (*range(1, 6), *range(8, 11), *range(15, 18),
+                    *range(22, 32)):
+            try:
+                opened = datetime(2026, month, day, 9, 0)
+            except ValueError:
+                continue  # February has no 29th-31st
+            fx.pr(number, "AaAa", opened, tickets=(f"DEMO-{number}",))
+            fx.review_comment(number, "RrRr", 100 - 3 * (day - 1))
+            number += 1
+        for day in (1, 2):
+            opened = datetime(2026, month, day, 9, 0)
+            fx.pr(number, "BbBb", opened, tickets=(f"DEMO-{number}",),
+                  repo="DEMO/aisle")
+            fx.review_comment(number, "RrRr", 40)
+            number += 1
+    return fx
+
+
 def values_fixture() -> Fixture:
     """prd/96 describe.values (M7): 60 people and 61 sprints.
 
