@@ -155,3 +155,4 @@ Draft. Iterating in committed slices. **No implementation yet.**
 | `100-cohorts-and-clocks.md` | One fact, one population, one clock: cohort-qualified dimensions, as-of contracts, sprint outcome vs now — v0.50.0 |
 | `101-operations-that-prove-their-effect.md` | A transform reports its delta or fails; validators name their scope; paths resolve once; commands announce provenance — v0.50.0 |
 | `102-person-axis.md` | The person axis: direction on the holder point, the person's own charge clock, typed row families, `what_next(people)` as selection over the team's candidates — v0.51.0 |
+| `103-folded-buckets.md` | Folded buckets: `monthday` / `monthweek` series axes (day-of-month distribution across months) |
