@@ -1,6 +1,6 @@
 # 103 — Folded buckets: `monthday` and `monthweek`
 
-Status: **design, not implemented.** Extends prd/96's series grammar with two
+Status: **implemented (v0.52.0).** Extends prd/96's series grammar with two
 **folded** axes. Answers the question that produced it: "does the team slow down
 towards the end of each month?"
 
@@ -45,8 +45,9 @@ the series still sums to the metric's window total, and `n` reconciles.
 `bucket` gains two values:
 
 - `monthday` — calendar day of month, 1..31.
-- `monthweek` — week of month, 1..6 (a 31-day month can begin on a Saturday and
-  need a sixth week; the axis is `1 + (day-1)//7`, so week 6 exists but is short).
+- `monthweek` — week of month, 1..5, `1 + (day-1)//7`. Day 29 starts week 5 and
+  no month reaches day 36, so five positions cover every real month; the axis
+  declares five, not six.
 
 Both are legal only for `shape: "series"`, like the existing buckets. Nothing
 else in the grammar changes (`gap`, `group_by`, `window`, cohorts, `window_kind`,
@@ -98,8 +99,15 @@ block and uses folded points:
 
 ### 4. Caps and versions
 
-- `monthday` ≤ 31 points, `monthweek` ≤ 6, so the 60-point cap can never trip;
+- `monthday` ≤ 31 points, `monthweek` ≤ 5, so the 60-point cap can never trip;
   the budget error stays for the contiguous axes.
+- **Folded series are exempt from the 3,584 B wire *guidance*.** Measured: a
+  10-year `monthday` count returns 3,630 B through the API, and count+mean with
+  many groups 4,123 B — a 31-position fold has nowhere to trim without dropping
+  positions the axis exists to show. The server returns it whole; the plugin's
+  8 KB wire cap and the 16 KB tool budget (v0.51.1) are the backstop. A
+  contiguous series still gets the refusal it always had; that path is pinned by
+  a test.
 - Adding an enum value is additive: `document_version` stays **2**; old documents
   remain valid and never see a folded block. `CATALOG_VERSION` is bumped because
   `bucket` is catalogue metadata.

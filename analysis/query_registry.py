@@ -94,9 +94,10 @@ SHAPES = ("aggregate", "series", "rows", "point", "compare")
 #: collapsed onto one axis.
 BUCKETS = ("day", "week", "sprint", "month", "monthday", "monthweek")
 #: A folded axis and the most positions it may emit. ``monthday`` is the
-#: calendar day (1..31); ``monthweek`` is ``1 + (day-1)//7``, declared at six
-#: positions even though that formula puts days 1..31 in weeks 1..5.
-FOLDED_BUCKETS = {"monthday": 31, "monthweek": 6}
+#: calendar day (1..31); ``monthweek`` is ``1 + (day-1)//7``, which puts the
+#: days of any real month in weeks 1..5 (day 29 starts week 5, and no month
+#: reaches day 36).
+FOLDED_BUCKETS = {"monthday": 31, "monthweek": 5}
 
 
 # --------------------------------------------------------------------------- #

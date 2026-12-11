@@ -110,7 +110,7 @@ class GrammarTests(FoldedCase):
         self.assertEqual(folded["monthday"]["kind"], "folded")
         self.assertEqual(folded["monthday"]["positions"], 31)
         self.assertEqual(folded["monthweek"]["kind"], "folded")
-        self.assertEqual(folded["monthweek"]["positions"], 6)
+        self.assertEqual(folded["monthweek"]["positions"], 5)
 
         shapes = self.get("shapes")
         self.assertLessEqual(len(shapes.body), 4096, "shapes still fits 4 KB")
@@ -214,7 +214,7 @@ class FoldedSeriesTests(FoldedCase):
         self.assertEqual(reply.status, 200, reply.body)
         block = reply.json()["blocks"][0]
         self.assertEqual(block["bucket_axis"], {
-            "kind": "folded", "unit": "monthweek", "positions": 6,
+            "kind": "folded", "unit": "monthweek", "positions": 5,
             "folded_over": "month", "business_days": True,
             "calendar": "weekdays",
         })

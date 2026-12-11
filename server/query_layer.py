@@ -1945,8 +1945,8 @@ def position_of(bucket: str, stamp: datetime) -> int:
     """The recurring position of one timestamp on a folded axis (§3).
 
     ``monthday`` is the calendar day (1..31). ``monthweek`` is
-    ``1 + (day-1)//7``: the axis declares six positions, and that formula puts
-    the days of any real month in positions 1..5. One predicate, no intervals:
+    ``1 + (day-1)//7``, which puts the days of any real month in positions 1..5.
+    One predicate, no intervals:
     every sample with a stamp lands in exactly one position, so a folded series
     still sums to the window.
     """

@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2181** (2,155 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **103** (`deploy/opencode-plugin`) green.
+Tests: **2200** (2,174 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **104** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,27 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.52.0 — folded series buckets (`monthday`, `monthweek`)
+
+- **A folded axis** joins the four contiguous ones: many disjoint intervals (one
+  per month) collapse onto one recurring position, so "the 1st" or "week 2" is a
+  point. `monthday` is 1..31, `monthweek` is `1 + (day-1)//7` (five positions —
+  day 29 starts week 5). Every sample lands in exactly one position, so the
+  points still sum to the window total.
+- **The point says what the fold held**: `monthday`/`monthweek`, `label`, `days`
+  (calendar days carrying the position), `business_days` (weekdays), `months`,
+  `n` and the aggregates — and no `start`/`end`/`partial`, because a fold has no
+  interval. The block carries `bucket_axis {kind:"folded", unit, positions,
+  folded_over:"month", business_days:true, calendar:"weekdays"}`.
+- `gap`, `group_by`, cohorts, `window_kind`, `min_n`, `explode` and `order_by`
+  behave as on a contiguous axis; `order_by` may name the position key. The
+  grammar is additive (`document_version` 2, `CATALOG_VERSION` bumped); an old
+  `bucket:"month"` document answers byte-identically (golden test).
+- Folded series are exempt from the 3,584 B wire guidance (a 31-position fold
+  cannot be trimmed without dropping positions); the plugin's 8 KB wire cap and
+  the 16 KB tool budget are the backstop. Contiguous series keep the refusal.
+- 2,200 pytest / 533 subtests, 99 scrape, 957 node, 104 plugin.
 
 ## v0.51.1 — one 16 KB tool budget; person-scope counts
 
