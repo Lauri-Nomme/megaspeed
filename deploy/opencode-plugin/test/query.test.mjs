@@ -305,6 +305,15 @@ test('every shape forwards exactly the documented fields, adds v, and sends the 
     },
     {
       input: {
+        shape: 'series',
+        metrics: [{ name: 'review_wait', aggs: ['count'] }],
+        window: { days: 90 },
+        bucket: 'monthday',
+        gap: 'drop',
+      },
+    },
+    {
+      input: {
         shape: 'rows',
         entity: 'pr',
         window: { days: 28 },
@@ -717,6 +726,67 @@ test('gap is in the query schema and a zero series answers with zero points', as
   assert.equal(rejected.path, 'gap');
   assert.deepEqual(rejected.valid, ['null', 'zero', 'drop']);
   assert.equal(served.calls, 1, 'an unknown gap policy never reaches the network');
+});
+
+test('prd/103: the folded buckets are accepted, a misspelling lists them, and bucket_axis passes through', async (t) => {
+  const folded = {
+    ok: true,
+    shape: 'series',
+    catalog_version: '2026-12-11.1',
+    document_version: 2,
+    blocks: [{
+      metric: 'review_wait', shape: 'series', unit: 'h', bucket: 'monthday',
+      gap: 'drop', page_equal: false, min_n: 5,
+      bucket_axis: {
+        kind: 'folded', unit: 'monthday', positions: 31, folded_over: 'month',
+        business_days: true, calendar: 'weekdays',
+      },
+      points_total: 31,
+      points_returned: 31,
+      series: [{
+        group: {},
+        points_total: 31,
+        points_returned: 31,
+        points: [
+          { monthday: 1, label: 'day 1', days: 3, business_days: 1, months: 3, n: 27 },
+          { monthday: 2, label: 'day 2', days: 3, business_days: 3, months: 3, n: 21 },
+        ],
+      }],
+    }],
+    caveats: [], gaps: [], truncated: false,
+  };
+  const served = await stub((request) => (
+    request.pathname === '/api/query' ? { body: folded } : catalogReply(request)
+  ));
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, tenant: 'demo', titles: null });
+
+  const body = parse(await call(tools, 'query', {
+    shape: 'series', metrics: [{ name: 'review_wait' }], window: { days: 90 }, bucket: 'monthday', gap: 'drop',
+  }));
+  assert.equal(body.ok, true);
+  assert.equal(served.requests[0].body.bucket, 'monthday', 'the folded bucket forwards');
+  assert.deepEqual(body.blocks[0].bucket_axis, folded.blocks[0].bucket_axis);
+  assert.equal(body.blocks[0].series[0].points[0].monthday, 1, 'the position key survives');
+  assert.match(body.summary, /31 folded points \(monthday\)/);
+  assert.doesNotMatch(body.summary, /of 31 points/, 'a fold is not a time series');
+
+  for (const bucket of ['monthweek', 'day', 'week', 'sprint', 'month']) {
+    const accepted = parse(await call(tools, 'query', {
+      shape: 'series', metrics: [{ name: 'review_wait' }], window: { days: 90 }, bucket,
+    }));
+    assert.equal(accepted.ok, true, `${bucket} is accepted`);
+  }
+  const before = served.calls;
+  const rejected = parse(await call(tools, 'query', {
+    shape: 'series', metrics: [{ name: 'review_wait' }], window: { days: 90 }, bucket: 'monthDay',
+  }));
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.code, 'invalid_document');
+  assert.equal(rejected.path, 'bucket');
+  assert.ok(rejected.valid.includes('monthday'), 'the valid list names the folded axis');
+  assert.ok(rejected.valid.includes('monthweek'));
+  assert.equal(served.calls, before, 'a misspelling never reaches the network');
 });
 
 test('row_limit is declared so it reaches the plugin, then rejected with a hint to limit', async (t) => {

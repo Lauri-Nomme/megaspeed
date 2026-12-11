@@ -190,7 +190,13 @@ const querySchema = {
       description: 'Either {"days": N} (1..3650, anchored at the snapshot) or {"start","end"}.',
     },
     at: { type: 'string', description: 'ISO instant or "snapshot" (point shape).' },
-    bucket: { enum: ['day', 'week', 'sprint', 'month'] },
+    bucket: {
+      enum: ['day', 'week', 'sprint', 'month', 'monthday', 'monthweek'],
+      description: 'Series only. day/week/sprint/month are contiguous intervals; '
+        + 'monthday (1..31) and monthweek (1..6) are **folded** positions — one point '
+        + 'per day of month / week of month, carrying days/business_days/months instead '
+        + 'of start/end.',
+    },
     group_by: {
       type: 'array',
       maxItems: 2,
@@ -925,6 +931,13 @@ export function buildSummary(envelope) {
       : (typeof first.points_returned === 'number' ? first.points_returned : null);
     const total = typeof block.points_total === 'number' ? block.points_total
       : (typeof first.points_total === 'number' ? first.points_total : null);
+    // A folded axis is not time (prd/103): one point per position, so the
+    // sentence says how many positions the fold returned, never "x of y points".
+    const axis = block.bucket_axis;
+    if (shown !== null && axis && axis.kind === 'folded') {
+      const unit = typeof axis.unit === 'string' ? axis.unit : block.bucket;
+      return `${name} series: ${num(shown)} folded points (${unit}).`;
+    }
     if (shown !== null && total !== null) {
       const bucket = typeof block.bucket === 'string' ? ` ${block.bucket}` : '';
       return `${name}${bucket} series: ${num(shown)} of ${num(total)} points.`;

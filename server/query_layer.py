@@ -1938,6 +1938,73 @@ def _coarser(bucket: str) -> str | None:
     return {"day": "week", "week": "month", "sprint": "month", "month": None}[bucket]
 
 
+# --------------------------------------------------------------------------- #
+# folded axes (prd/103) — one position per sample, no interval list
+# --------------------------------------------------------------------------- #
+def position_of(bucket: str, stamp: datetime) -> int:
+    """The recurring position of one timestamp on a folded axis (§3).
+
+    ``monthday`` is the calendar day (1..31). ``monthweek`` is
+    ``1 + (day-1)//7``: the axis declares six positions, and that formula puts
+    the days of any real month in positions 1..5. One predicate, no intervals:
+    every sample with a stamp lands in exactly one position, so a folded series
+    still sums to the window.
+    """
+    if bucket == "monthday":
+        return stamp.day
+    if bucket == "monthweek":
+        return 1 + (stamp.day - 1) // 7
+    raise ValueError(bucket)
+
+
+def folded_label(bucket: str, position: int) -> str:
+    """Human text for one position: ``day 1`` / ``week 2``."""
+    prefix = {"monthday": "day ", "monthweek": "week "}[bucket]
+    return prefix + str(position)
+
+
+def _folded_buckets(window: Window, bucket: str) -> list[dict]:
+    """One row per position the window **actually contains**, ascending.
+
+    ``days`` is how many calendar days in the window carry that position — the
+    honest denominator for a per-day rate — and ``business_days`` is the same
+    count, weekdays only. Holidays are not subtracted; ``bucket_axis`` says
+    ``calendar: "weekdays"`` so nobody mistakes it for the team calendar.
+    ``months`` is how many distinct months contributed, so a reader can see
+    that a position rests on 3 observations rather than 30.
+    """
+    span = registry.FOLDED_BUCKETS[bucket]
+    days = {position: 0 for position in range(1, span + 1)}
+    business = dict.fromkeys(days, 0)
+    months: dict[int, set] = {position: set() for position in days}
+    cursor = _floor_day(window.start)
+    last = _floor_day(window.end)
+    while cursor <= last:
+        position = position_of(bucket, cursor)
+        days[position] += 1
+        if cursor.weekday() < 5:
+            business[position] += 1
+        months[position].add((cursor.year, cursor.month))
+        cursor += timedelta(days=1)
+    return [
+        {"position": position, "days": days[position],
+         "business_days": business[position], "months": len(months[position])}
+        for position in sorted(days) if days[position] > 0
+    ]
+
+
+def _bucket_axis(bucket: str) -> dict:
+    """The folded axis block: a client branches on this, never on point keys."""
+    return {
+        "kind": "folded",
+        "unit": bucket,
+        "positions": registry.FOLDED_BUCKETS[bucket],
+        "folded_over": "month",
+        "business_days": True,
+        "calendar": "weekdays",
+    }
+
+
 def _budget_points(bucket: str, points: int) -> QueryError:
     suggest = _coarser(bucket)
     hint = (
@@ -3363,6 +3430,13 @@ def _series_block(doc: Document, metric: MetricRequest, record: dict,
                   samples: list, court, data, basis: str,
                   *, straddling: int | None = None,
                   explode: list | tuple = ()) -> dict:
+    if doc.bucket in registry.FOLDED_BUCKETS:
+        # A folded axis is not a time bucket: positions, not intervals, and it
+        # can never reach the 60-point cap, so the budget path is not entered.
+        return _folded_series_block(
+            doc, metric, record, samples, basis,
+            straddling=straddling, explode=explode,
+        )
     block = _base_block(metric, record, doc, basis, explode=explode)
     block["bucket"] = doc.bucket
     block["gap"] = doc.gap
@@ -3436,20 +3510,9 @@ def _series_block(doc: Document, metric: MetricRequest, record: dict,
             "points": points,
         })
 
-    order = doc.order_by or []
-    if order:
-        for series_row in series:
-            key = tuple(series_row["group"].get(d) for d in doc.group_by)
-            totals = _aggregate(
-                groups[key] if doc.group_by else groups[()],
-                metric.aggs, min_n, metric.window_kind,
-            )[0]
-            series_row["_order"] = {**series_row["group"], **totals}
-        series.sort(key=lambda r: _series_order(r["_order"], order, doc.group_by))
-        for row in series:
-            row.pop("_order", None)
-    else:
-        series.sort(key=lambda r: tuple(str(r["group"].get(d) or "") for d in doc.group_by))
+    _order_series_groups(
+        series, groups, doc, metric, min_n, doc.order_by or [],
+    )
 
     series_total = len(series)
     series = series[:doc.limit]
@@ -3464,6 +3527,121 @@ def _series_block(doc: Document, metric: MetricRequest, record: dict,
     block["points_total"] = sum(row["points_total"] for row in series)
     block["points_returned"] = sum(row["points_returned"] for row in series)
     return block
+
+
+def _folded_series_block(doc: Document, metric: MetricRequest, record: dict,
+                         samples: list, basis: str,
+                         *, straddling: int | None = None,
+                         explode: list | tuple = ()) -> dict:
+    """prd/103: one point per recurring position, no interval list.
+
+    A sample enters position ``p`` iff its ``window_kind`` timestamp falls
+    inside the window and ``position_of(stamp) == p`` — one predicate, one
+    pass. Every such sample lands in exactly one position, so the folded ``n``
+    sums to the metric's window total. Points carry ``monthday`` /
+    ``monthweek``, ``label``, ``days``, ``business_days``, ``months`` and the
+    aggregates, and **never** ``start``/``end`` or ``partial``: a fold has no
+    single interval to draw as time.
+    """
+    unit = doc.bucket
+    block = _base_block(metric, record, doc, basis, explode=explode)
+    block["bucket"] = unit
+    block["gap"] = doc.gap
+    if straddling is not None:
+        block["straddling_n"] = straddling
+    block["bucket_axis"] = _bucket_axis(unit)
+    min_n = block["min_n"]
+    columns = _columns(doc.group_by, metric.aggs, doc.group_by)
+    epic_group = _epic_group_name(doc.group_by)
+    # `order_by` may name the position key: it orders the points (ascending,
+    # the only meaningful order for a fold) and the groups stay ordered by
+    # their own totals. The default is position order, never "bucket start".
+    group_order = [name for name in doc.order_by if name != unit]
+    _validate_order_by(doc.order_by, [*columns, unit], "order_by")
+
+    positions = _folded_buckets(doc.window, unit)
+
+    groups: dict[tuple, list] = {}
+    if doc.group_by:
+        for sample in samples:
+            groups.setdefault(_group_key(sample, doc.group_by), []).append(sample)
+    else:
+        groups[()] = list(samples)
+
+    series: list[dict] = []
+    for key, group in groups.items():
+        by_position: dict[int, list] = {}
+        for sample in group:
+            stamp = sample.timestamp_for(metric.window_kind)
+            if stamp is None:
+                continue
+            if stamp < doc.window.start or stamp > doc.window.end:
+                continue
+            by_position.setdefault(position_of(unit, stamp), []).append(sample)
+        points: list[dict] = []
+        for row in positions:
+            selected = by_position.get(row["position"], [])
+            values, _suppressed, _has_numbers = _aggregate(
+                selected, metric.aggs, min_n, metric.window_kind,
+            )
+            empty = not selected
+            if empty and doc.gap == "drop":
+                continue
+            point = {
+                unit: row["position"],
+                "label": folded_label(unit, row["position"]),
+                "days": row["days"],
+                "business_days": row["business_days"],
+                "months": row["months"],
+                "n": values.get("n", 0),
+            }
+            for agg in metric.aggs:
+                if agg == "count":
+                    continue
+                point[agg] = 0.0 if (empty and doc.gap == "zero") else values.get(agg)
+            points.append(point)
+        group_row = {dim: value for dim, value in zip(doc.group_by, key)}
+        if epic_group is not None:
+            group_row["epic_state"] = _epic_state(group)
+        series.append({
+            "group": group_row,
+            "points_total": len(points),
+            "points_returned": len(points),
+            "points": points,
+        })
+
+    _order_series_groups(series, groups, doc, metric, min_n, group_order)
+
+    series_total = len(series)
+    series = series[:doc.limit]
+    block.update({
+        "series_total": series_total,
+        "series_returned": len(series),
+        "series": series,
+    })
+    block["truncated"] = series_total > len(series)
+    block["points_total"] = sum(row["points_total"] for row in series)
+    block["points_returned"] = sum(row["points_returned"] for row in series)
+    return block
+
+
+def _order_series_groups(series: list[dict], groups: dict, doc: Document,
+                         metric: MetricRequest, min_n: int,
+                         order_by: list[str]) -> None:
+    """Order the series rows by a group's own totals, ties on the group key."""
+    if order_by:
+        for series_row in series:
+            key = tuple(series_row["group"].get(d) for d in doc.group_by)
+            totals = _aggregate(
+                groups[key] if doc.group_by else groups[()],
+                metric.aggs, min_n, metric.window_kind,
+            )[0]
+            series_row["_order"] = {**series_row["group"], **totals}
+        series.sort(key=lambda r: _series_order(r["_order"], order_by, doc.group_by))
+        for row in series:
+            row.pop("_order", None)
+    else:
+        series.sort(key=lambda r: tuple(str(r["group"].get(d) or "") for d in doc.group_by))
 
 
 def _series_order(values: dict, order_by: list[str], group_by: list[str]) -> tuple:
@@ -3484,6 +3662,15 @@ def _bucket_partial(bucket: dict, window: Window) -> bool:
     if bucket.get("exclusive", True):
         return bucket["end"] > window.end
     return bucket["end"] > window.end
+
+
+def _folded_axis(envelope: dict) -> bool:
+    """True when every series block of the envelope is a folded axis."""
+    blocks = envelope.get("blocks") or []
+    return bool(blocks) and all(
+        (block.get("bucket_axis") or {}).get("kind") == "folded"
+        for block in blocks
+    )
 
 
 def _check_deadline(deadline: float | None, stage: str) -> None:
@@ -3573,9 +3760,15 @@ def trim_to_budget(envelope: dict, max_bytes: int = WIRE_BYTES) -> dict:
     updates ``rows_returned``/``truncated`` until it fits. An S9 statistic
     block is never trimmed: its single row *is* the answer, so an over-budget
     multi-statistic envelope is refused with a hint that says how many fit.
+
+    prd/103: a **folded** series (`monthday`/`monthweek`) is never refused for
+    its point count — the axis is bounded to ≤31/≤6 positions, which is the
+    failure the budget error exists to prevent — so it is returned whole. A
+    long fold with many groups can therefore travel above the wire *guidance*;
+    the plugin's own wire cap and tool budget are the backstop for that shape.
     """
     if envelope.get("shape") == "series":
-        if json_bytes(envelope) > max_bytes:
+        if json_bytes(envelope) > max_bytes and not _folded_axis(envelope):
             raise QueryError(
                 "budget",
                 "the complete series does not fit the wire budget",
