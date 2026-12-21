@@ -1,0 +1,51 @@
+# Copy this file to a path OUTSIDE the repo (e.g. D:/wrk/megaspeed/airgap.toml)
+# and fill in the real values. It holds a credential: never commit the real one.
+#
+#   python tools/airgap.py check -c D:/wrk/megaspeed/airgap.toml --hans D:/wrk/hans/capture
+#   python tools/airgap.py run   -c D:/wrk/megaspeed/airgap.toml --hans D:/wrk/hans/capture
+#
+# Forward slashes work on Windows and avoid TOML backslash escaping.
+
+[paths]
+# Where relative paths below start. Omit to use the megaspeed checkout root.
+# base = "D:/wrk/megaspeed"
+export_dir = "export"
+# The Jira cursor and the raw-zone identity map (kept on the laptop only).
+state_dir = "export/demo.state"
+identity = "export/demo.state/identity.json"
+hans_state_dir = "export/demo-hans.state"
+
+[jira]
+base_url = "https://your-site.atlassian.net"
+# PAT (Bearer). Or use token_env = "JIRA_TOKEN" to keep it out of this file, or
+# user + api_token for Basic auth.
+token = ""
+project = "DEMO"
+# The key prefixes the store knows — what the pseudonymisation contract accepts.
+ticket_projects = "DEMO"
+# The Atlassian Teams field value to scope to: the team's id, not its display
+# name (a name is resolved by autocomplete and can pick the wrong team).
+team = ""
+# The Teams field id (customfield_NNNNN). Leave empty to let the scrape discover
+# the field by name.
+team_field = ""
+# Optional target/dependency fields; empty = the scrape defaults.
+target_start_field = ""
+target_end_field = "duedate"
+link_classes = ""
+checkpoint_every = 10
+overlap_hours = 72
+
+[hans]
+# The capture directory. --hans DIR on the command line overrides this.
+# capture = "D:/wrk/hans/capture"
+# Keep only PRs whose ticket keys are in the Jira scope (needs a Jira run first,
+# or paths.keys_file / --keys-file).
+keys_only = true
+# true re-emits every PR from the capture, ignoring the hans state cursor.
+full = false
+# repo = "DEMO/widget"   # normally read from the capture's index.json
+
+[transfer]
+# Destination prefix for the printed scp line (not used by the script itself).
+# target = "user@host:/data/personal/work/megaspeed/imports"

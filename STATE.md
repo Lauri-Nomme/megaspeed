@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2200** (2,174 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **104** (`deploy/opencode-plugin`) green.
+Tests: **2208** (2,182 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **104** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,27 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.53.0 — the repeatable airgap loop (`tools/airgap.py`)
+
+- **`check` / `run` (laptop) / `apply` (server)** replace the hand-typed
+  PowerShell env ritual. One local `airgap.toml` (never committed; example in
+  `tools/airgap.example.toml`) holds the Jira URL, credential, project, team id
+  + field, target/link fields and paths. The child scrape gets a **clean
+  environment** — every inherited `MEGASPEED_*` variable is stripped — so a
+  stale value from an earlier attempt cannot change the scope.
+- **`run`** executes the incremental Jira scrape, derives the `--keys-only` key
+  file from the Jira bundle's declared ticket-key scope (so the hans capture
+  keeps exactly the team's PRs), runs the offline hans scrape from the capture
+  directory, then writes `manifest.json` + `SHA256SUMS` next to the bundles and
+  prints the `scp` and `apply` lines. `--dry-run` prints redacted commands.
+- **`apply`** verifies bundle sizes and sha256 before touching anything, stops
+  the service (optional), backs up the store, imports in manifest order, runs
+  `--verify` against the manifest's ticket projects, and restarts; on any
+  failure it restores the backup (or removes a store it created) and restarts.
+- Tests: `tests/test_airgap_tool.py` drives the real script against a synthetic
+  hans capture: check, dry-run redaction, a real run → manifest, apply → store
+  verified, tampered bundle refused before import. 2,208 pytest / 533 subtests.
 
 ## v0.52.0 — folded series buckets (`monthday`, `monthweek`)
 
