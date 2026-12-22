@@ -3095,22 +3095,26 @@ def _sprint_bands_in_window(bands: list[dict], window) -> list[dict]:
     """The bands that belong to ``window``, with the portfolio's own rule.
 
     A band belongs when it overlaps the window: it had started by the window's
-    end and had not ended before its start. A band with no dates cannot be placed
-    on any axis and is kept (the page groups it as "dates unknown"), and a future
-    sprint that carries no work has not run in any window, so it is not counted —
-    which is exactly what ``/api/digest/sprints`` counts, so the two routes can
-    no longer answer the same question with 14 and 136.
+    end and had not ended before its start. A **dateless** band belongs to no
+    window at all — it has no start, so it can neither overlap nor be placed —
+    which is what `/api/digest/sprints` has always counted and why the two
+    routes used to answer 3 and 32 for the same 28 days (29 of the 32 were
+    unresolved references with no dates and no number). They are kept in the
+    unbounded answer, marked ``dateless: true``, and counted in ``gaps``.
+    A future sprint that carries no work has not run in any window either, and
+    the digest never counted it.
     """
     start, end = window
     kept: list[dict] = []
     for band in bands:
+        if band.get("dateless") or band.get("start") is None:
+            continue
         if (band.get("state") or "") == "future" and not (
             band.get("story_count") or band.get("stories")
         ):
             continue
         began = digest_view.sprint_stamp(band.get("start"))
         if began is None:
-            kept.append(band)  # undated: no window can exclude it
             continue
         finished = digest_view.sprint_stamp(band.get("band_end"))
         if began > end or (finished is not None and finished < start):
