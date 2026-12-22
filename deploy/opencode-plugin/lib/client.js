@@ -48,7 +48,14 @@ export function byteLength(text) {
  */
 export function retryAfterMs(json, headers) {
   const body = json && typeof json === 'object' ? json : null;
-  const fromBody = body ? Number(body.retry_after_ms) : NaN;
+  // `Number(null)` and `Number('')` are 0, so an absent body hint read as
+  // "retry immediately" and shadowed the header: a 429 whose body carried no
+  // wait told the model to come back in 0 ms while `Retry-After: 1` sat in the
+  // headers. Only a number, or a non-empty numeric string, is the server
+  // speaking.
+  const raw = body ? body.retry_after_ms : undefined;
+  const fromBody = typeof raw === 'number' ? raw
+    : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
   if (Number.isFinite(fromBody) && fromBody >= 0) return Math.round(fromBody);
   const header = headers && typeof headers.get === 'function'
     ? headers.get('retry-after')
@@ -56,7 +63,13 @@ export function retryAfterMs(json, headers) {
   if (header === null || header === undefined || header === '') return null;
   const seconds = Number(header);
   if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
-  const at = Date.parse(String(header));  // Retry-After may be an HTTP date
+  // Retry-After may be an HTTP date, and every RFC 7231 form carries a weekday
+  // and a month name. A header `Number` refused is not thereby a date:
+  // `Date.parse('-5')` is a date in 2001 and `Date.parse('12345')` a year, so a
+  // malformed header came back as "the wait has already elapsed" — the same
+  // plausible wrong value as "retry now".
+  if (!/[A-Za-z]/.test(String(header))) return null;
+  const at = Date.parse(String(header));
   if (Number.isFinite(at)) return Math.max(0, at - Date.now());
   return null;
 }
@@ -219,6 +232,28 @@ async function requestJson({
     // A browser hides a manual redirect behind an opaque response; Node hands
     // back the 3xx itself. Both are the same fact and the same refusal.
     const status = Number(response.status) || 0;
+    // A 304 is not a redirect. It carries no body and no target; it says that a
+    // cache answered a conditional request, and this client sends no validator.
+    // Reading it as a 3xx made the tool answer "the url points at a proxy or the
+    // wrong scheme/port" — a confident diagnosis of a fault that did not happen.
+    if (status === 304) {
+      return {
+        ok: false,
+        status,
+        bytes: 0,
+        redirected: false,
+        notModified: true,
+        text: '',
+        json: null,
+        timedOut: false,
+        tenantOverride,
+        url: `${url.pathname}${url.search}`,
+        error: 'the server answered 304 Not Modified and sent no body',
+        hint: 'Nothing was fetched: this client sends no cache validator, so a proxy or a cache '
+          + 'answered instead of the server. Check the url and any cache in front of it rather '
+          + 'than retrying the call.',
+      };
+    }
     const redirected = response.type === 'opaqueredirect'
       || (status >= 300 && status < 400);
     if (redirected) {
@@ -265,7 +300,12 @@ async function requestJson({
     try {
       json = JSON.parse(text);
     } catch {
-      parseError = 'response is not JSON';
+      // An empty body is its own fact: a 204 (or a 200 with nothing in it) did
+      // not answer with malformed JSON, it answered with nothing, and the two
+      // send an operator to different places.
+      parseError = text.trim() === ''
+        ? `the server answered HTTP ${status} with no body`
+        : 'response is not JSON';
     }
     return {
       ok: response.ok && !parseError,
@@ -287,6 +327,8 @@ async function requestJson({
       ok: false,
       status: 0,
       bytes: 0,
+      text: '',
+      json: null,
       error: message,
       timedOut,
       // A timeout is not a dead server: the wide/cold window is the cost.

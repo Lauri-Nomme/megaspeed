@@ -6,7 +6,7 @@
  * are mono/tabular, state is a tinted pill, and zero is never red.
  */
 
-import { fmtAbsolute, fmtHours, esc, whoLabel, BUSINESS_HOURS_PER_DAY } from './format.js';
+import { fmtAbsolute, fmtHours, esc, mdCell, whoLabel, BUSINESS_HOURS_PER_DAY } from './format.js';
 import { benchmarkInline, benchmarkText } from './benchmark.js';
 import { isTicketKey, rowTicket, ticketHref, ticketLink } from './tickets.js';
 import { streamIsQueue, repoLabel } from './scope.js';
@@ -219,27 +219,42 @@ function blockedReason(row) {
 }
 
 /**
- * Impact is an estimate: dependents × current wait, marked with ≈.
+ * The impact cell's words, shared by the HTML cell and its Markdown twin.
  *
  * UI-8 (2026-11-29 QA §3.5/§3.7): the live store sent `dependents: 0` on seven
  * of eight rows and the cell printed `–`, which reads as "unknown" and turns
  * the column into a dash column. Zero dependents is a measured fact — no other
  * open PR shares the ticket — so it says so, and the one row with a dependent
  * carries its formula on hover.
+ *
+ * The copy was left behind: `deliveryMarkdown` still printed the retired em
+ * dash, so the export said "impact unknown" for 19 of the 20 live rows while
+ * the screen beside it said "none". One classifier, two renderings, the same
+ * rule `rowStateOf` follows.
  */
-export function impactCell(row) {
-  const dependents = Number(row.dependents) || 0;
-  if (!dependents) {
-    return '<span class="muted" title="impact = other open PRs on the same story ticket × current wait; no other open PR shares this ticket">none</span>';
-  }
+export function impactText(row) {
+  const dependents = Number(row && row.dependents) || 0;
+  if (!dependents) return 'none';
   // An estimate whose factor is missing is not an estimate: "≈— × 3 dependents"
   // would put a dash where the column promises a number (UI-7).
   if (row.impact_hours === null || row.impact_hours === undefined
       || !Number.isFinite(Number(row.impact_hours))) {
+    return 'unknown';
+  }
+  return `≈${fmtHours(row.impact_hours)}`;
+}
+
+export function impactCell(row) {
+  const text = impactText(row);
+  if (text === 'none') {
+    return '<span class="muted" title="impact = other open PRs on the same story ticket × current wait; no other open PR shares this ticket">none</span>';
+  }
+  if (text === 'unknown') {
     return '<span class="muted" title="impact = other open PRs on the same story ticket × current wait; the current wait is not measured, so there is no estimate">unknown</span>';
   }
+  const dependents = Number(row.dependents) || 0;
   return `<span class="num" title="${esc(`≈${fmtHours(row.impact_hours)} = ${dependents} other open PR${dependents === 1 ? '' : 's'} sharing the ticket × ${fmtHours(row.waiting_hours)} current wait`)}">`
-    + `≈${esc(fmtHours(row.impact_hours))}</span>`;
+    + `${esc(text)}</span>`;
 }
 
 export function deliveryTable(data, tab, {
@@ -399,10 +414,25 @@ export function deliveryMarkdown(rows, meta, base = '', { tab = null, counts = n
     '| status | ticket / PR | waiting on | since | waiting | impact |',
     '| --- | --- | --- | --- | --- | --- |',
   ];
+  // Every cell goes through `mdCell`: a pipe or a line break in a name used to
+  // split the copied row (see format.js), and the impact cell shares its words
+  // with the screen so the export cannot say "unknown" where the table says
+  // "none".
   const body = rows.map((row) => {
     const key = rowTicket(row);
     const ticket = key ? `[${key}](${ticketHref(key, base)})` : '—';
-    return `| ${rowStateText(row)} | ${ticket} #${row.number} ${row.repo_short} | ${waitingLabel(row)} | ${fmtAbsolute(Date.parse(row.waiting_since))} | ${fmtHours(row.waiting_hours)}${benchmarkText(row.wait_benchmark) ? ` (${benchmarkText(row.wait_benchmark)})` : ''} | ${row.dependents ? `≈${fmtHours(row.impact_hours)}` : '—'} |`;
+    const benchmark = benchmarkText(row.wait_benchmark);
+    const cells = [
+      rowStateText(row),
+      // `?? ''` matches the screen: `esc(null)` renders nothing, so an absent
+      // field must not copy as the four letters "null".
+      `${ticket} #${row.number ?? ''} ${row.repo_short ?? ''}`,
+      waitingLabel(row),
+      fmtAbsolute(Date.parse(row.waiting_since)),
+      `${fmtHours(row.waiting_hours)}${benchmark ? ` (${benchmark})` : ''}`,
+      impactText(row),
+    ];
+    return `| ${cells.map(mdCell).join(' | ')} |`;
   });
   return [...header, ...body].join('\n');
 }
