@@ -483,6 +483,33 @@ class FidelityTests(unittest.TestCase):
         self.assertEqual(entries["demo/widget#101"]["head"], HEAD_101)
         self.assertEqual(entries["demo/widget#103"]["head"], HEADS_103[1])
 
+    def test_a_settled_pr_is_done_when_its_head_did_not_move(self):
+        # ``done`` is the per-PR cursor's "history is final" flag: a settled PR
+        # that was *pushed after the last read* must not carry it, or the run
+        # that would have read that push skips the PR forever (§4.2).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "done.state"
+            seed_pepper(state_dir)
+            _seed_state(state_dir, {"demo/widget#101": HEAD_101})
+            _scrape(root, state=state_dir.name, out="done.tgz")
+            entry = json.loads((state_dir / "prs.json").read_text())["sources"]["github"]["demo/widget#101"]
+        self.assertEqual(entry["head"], HEAD_101)
+        self.assertTrue(entry["done"], "the head is the one we recorded: nothing is pending")
+
+    def test_a_settled_pr_whose_head_moved_is_not_done(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "moved.state"
+            seed_pepper(state_dir)
+            # A recorded head that is not the corpus's: a push arrived between
+            # the two runs, so #101's history is *not* final.
+            _seed_state(state_dir, {"demo/widget#101": "0" * 40})
+            _scrape(root, state=state_dir.name, out="moved.tgz")
+            entry = json.loads((state_dir / "prs.json").read_text())["sources"]["github"]["demo/widget#101"]
+        self.assertEqual(entry["head"], HEAD_101)
+        self.assertFalse(entry["done"], "a push arrived after the last read")
+
     def test_a_force_push_appears_exactly_once_with_observed_timeline(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -711,6 +738,27 @@ class CostTests(unittest.TestCase):
         self.assertEqual(report["github"]["since_skipped"], 6)
         self.assertEqual(report["requests_by_kind"]["detail"], 1)
 
+    def test_a_limit_reads_exactly_that_many_prs(self):
+        # ``--limit`` is a bound, not a hint: one row past it is a PR the
+        # operator did not ask for (and a detail call they did not pay for).
+        with tempfile.TemporaryDirectory() as tmp:
+            report = _scrape(Path(tmp), limit=3)
+        self.assertEqual(report["prs_seen"], 3)
+        self.assertLessEqual(report["prs_kept"], 3)
+
+    def test_the_cursor_identity_is_checked_in_both_directions(self):
+        # seen == kept + dropped + skipped + failed. Over-counting invents
+        # work; under-counting has *lost* a listed PR -- which is the silent
+        # gap this guard exists for, so both are errors.
+        from ingest.github import GithubError, _reconciled
+
+        _reconciled(label="demo/widget", seen=4, kept=2, dropped=1, skipped=1, failed=0)
+        with self.assertRaises(GithubError) as caught:
+            _reconciled(label="demo/widget", seen=5, kept=2, dropped=1, skipped=1, failed=0)
+        self.assertIn("counters do not reconcile", str(caught.exception))
+        with self.assertRaises(GithubError):
+            _reconciled(label="demo/widget", seen=1, kept=2, dropped=0, skipped=0, failed=0)
+
 
 # --------------------------------------------------------------------------- #
 # rate limits, resume, and the client
@@ -915,6 +963,33 @@ class SnapshotRuleTests(unittest.TestCase):
         self.assertEqual(len(pushes), 1)
         self.assertEqual(pushes[0].payload["observed"], "timeline")
 
+    def test_a_push_exactly_at_the_cursor_is_still_emitted(self):
+        # The cutoff suppresses what the cursor already accounted for. A push
+        # *at* the cursor instant is ambiguous (ties are common), and the
+        # natural id is content-addressed, so emitting it upserts harmlessly
+        # while dropping it could lose the event (§8.2).
+        H1, H2 = "1" * 40, "2" * 40
+        payloads = {
+            "node": {"number": 7, "createdAt": "2026-10-01T00:00:00Z",
+                     "headRefOid": H2},
+            "timeline": [{
+                "__typename": "HeadRefForcePushedEvent", "id": "fp1",
+                "createdAt": "2026-10-02T00:00:00Z",
+                "beforeCommit": {"oid": H1}, "afterCommit": {"oid": H2},
+            }],
+            "reviews": [], "review_threads": [], "review_comments": [],
+            "issue_comments": [], "checks": [], "statuses": [],
+            "observed_at": OBSERVED,
+        }
+        at_cursor = forge.github_activities(
+            {"head": H1, "cutoff": "2026-10-02T00:00:00Z"}, payloads
+        )
+        after = forge.github_activities(
+            {"head": H1, "cutoff": "2026-10-02T00:00:01Z"}, payloads
+        )
+        self.assertEqual([a.kind for a in at_cursor], ["opened", "pushed"])
+        self.assertEqual([a.kind for a in after], ["opened"])
+
 
 class CacheRecoveryTests(unittest.TestCase):
     """A cached page may only be skipped for PRs this store actually read (F2)."""
@@ -1019,9 +1094,148 @@ class PaginationTests(unittest.TestCase):
         self.assertTrue(truncated)
         self.assertGreaterEqual(len(nodes), MAX_CONNECTION)
 
+    def test_a_connection_at_exactly_the_cap_is_cut_without_asking_again(self):
+        from ingest.github import MAX_CONNECTION, _paginate
+
+        class _Never:
+            """Asking for another page here would exceed the cap: it must not."""
+
+            def __init__(self):
+                self.calls = 0
+
+            def graphql(self, query, variables=None):
+                self.calls += 1
+                raise AssertionError("asked for a page past MAX_CONNECTION")
+
+        node = {"timelineItems": {
+            "nodes": [{"__typename": "ClosedEvent", "id": f"n{i}"}
+                      for i in range(MAX_CONNECTION)],
+            "pageInfo": {"hasNextPage": True, "endCursor": "x"},
+        }}
+        client = _Never()
+        nodes, truncated = _paginate(client, "demo", "widget", 1, node, "timelineItems")
+        self.assertEqual(len(nodes), MAX_CONNECTION)
+        self.assertTrue(truncated)
+        self.assertEqual(client.calls, 0)
+
+    def test_a_rejected_follow_up_page_is_an_error_not_an_empty_page(self):
+        # A refused second page looks exactly like "the connection ended" if it
+        # is read as no nodes -- and the missing half is then stored as final.
+        from ingest.github import GithubError, _paginate
+
+        class _Rejecting:
+            def graphql(self, query, variables=None):
+                return {"errors": [{"message": "Field 'timelineItems' is expensive"}]}
+
+        node = {"timelineItems": {"nodes": [], "pageInfo": {"hasNextPage": True,
+                                                            "endCursor": "c1"}}}
+        client = _Rejecting()
+        with self.assertRaises(GithubError) as caught:
+            _paginate(client, "demo", "widget", 1, node, "timelineItems")
+        self.assertIn("expensive", str(caught.exception))
+
+
+class BuildResultTests(unittest.TestCase):
+    """A check run's conclusion lands in the reducer's closed set (§8.5)."""
+
+    def _results(self, **ci):
+        payloads = {
+            "node": {"number": 7, "createdAt": "2026-10-01T00:00:00Z",
+                     "headRefOid": "b" * 40},
+            "timeline": [], "reviews": [], "review_threads": [], "review_comments": [],
+            "issue_comments": [], "checks": [], "statuses": [],
+            "observed_at": OBSERVED,
+        }
+        payloads.update(ci)
+        return [a.payload["result"]
+                for a in forge.github_activities({"head": "b" * 40}, payloads)
+                if a.kind == "build"]
+
+    def test_a_failing_check_run_is_failed_not_other(self):
+        # The corpus carries SUCCESS/CANCELLED/pending only; a red build is the
+        # case every CI metric is about, so it is pinned here rather than left
+        # to a conclusion the fixtures never spell.
+        self.assertEqual(
+            self._results(checks=[
+                {"id": 1, "conclusion": "FAILURE", "completed_at": "2026-10-02T00:00:00Z"},
+                {"id": 2, "conclusion": "TIMED_OUT", "completed_at": "2026-10-02T00:00:00Z"},
+                {"id": 3, "conclusion": "ACTION_REQUIRED",
+                 "completed_at": "2026-10-02T00:00:00Z"},
+                {"id": 4, "conclusion": "CANCELLED", "completed_at": "2026-10-02T00:00:00Z"},
+            ]),
+            ["failed", "failed", "failed", "other"],
+        )
+
+    def test_a_failing_legacy_status_is_failed(self):
+        self.assertEqual(
+            self._results(statuses=[
+                {"id": 1, "state": "failure", "updated_at": "2026-10-02T00:00:00Z"},
+                {"id": 2, "state": "error", "updated_at": "2026-10-02T00:00:00Z"},
+            ]),
+            ["failed", "failed"],
+        )
+
+
+class CloseEventTests(unittest.TestCase):
+    """A close is only a decline when it is not a merge (§2, §8.3)."""
+
+    def test_a_close_for_a_merge_outside_the_read_is_still_not_a_decline(self):
+        # ``stateReason: COMPLETED`` says the close happened because the PR was
+        # merged -- the merge event itself can be past the cursor or past the
+        # timeline window, and a close without one is not a decline.
+        payloads = {
+            "node": {"number": 7, "createdAt": "2026-10-01T00:00:00Z",
+                     "headRefOid": "b" * 40},
+            "timeline": [{"__typename": "ClosedEvent", "id": "c1",
+                          "createdAt": "2026-10-02T00:00:00Z",
+                          "stateReason": "COMPLETED"}],
+            "reviews": [], "review_threads": [], "review_comments": [],
+            "issue_comments": [], "checks": [], "statuses": [],
+            "observed_at": OBSERVED,
+        }
+        kinds = [a.kind for a in forge.github_activities({"head": "b" * 40}, payloads)]
+        self.assertNotIn("declined", kinds)
+
+    def test_a_close_after_a_merge_event_is_not_a_decline(self):
+        payloads = {
+            "node": {"number": 7, "createdAt": "2026-10-01T00:00:00Z",
+                     "headRefOid": "b" * 40},
+            "timeline": [
+                {"__typename": "MergedEvent", "id": "m1",
+                 "createdAt": "2026-10-02T00:00:00Z",
+                 "commit": {"oid": "c" * 40}},
+                {"__typename": "ClosedEvent", "id": "c1",
+                 "createdAt": "2026-10-02T00:00:00Z"},
+            ],
+            "reviews": [], "review_threads": [], "review_comments": [],
+            "issue_comments": [], "checks": [], "statuses": [],
+            "observed_at": OBSERVED,
+        }
+        kinds = [a.kind for a in forge.github_activities({"head": "b" * 40}, payloads)]
+        self.assertIn("merged", kinds)
+        self.assertNotIn("declined", kinds)
+
 
 class FieldErrorTests(unittest.TestCase):
     """A half-read PR is a failure, not a read (review F6)."""
+
+    def test_a_pathless_error_does_not_discard_the_aliases_that_came_back(self):
+        # ``errors[]`` without a ``path`` blames the *query*, but a batch that
+        # also returned its aliases has data worth keeping: only a response
+        # with no nodes at all is a refused query.
+        from ingest.github import detail_batch
+
+        transport = _StubTransport([
+            _StubResponse(200, {}, {
+                "data": {"repository": {"p101": {"number": 101}}},
+                "errors": [{"message": "partial data: one field was throttled"}],
+            }),
+        ])
+        client = GithubClient(transport, base_url=API_ROOT)
+        nodes, missing, _reasons = detail_batch(client, "demo", "widget", [101])
+        self.assertEqual(sorted(nodes), [101])
+        self.assertEqual(missing, [])
+
 
     def test_a_null_connection_on_a_present_alias_fails_the_pr(self):
         from ingest.github import GithubError, detail_batch
@@ -1237,6 +1451,85 @@ class ClientTests(unittest.TestCase):
         self.assertEqual([page.unchanged for page in second], [True, True])
         self.assertEqual(sent, ['W/"one"', 'W/"two"'])
         self.assertEqual(len(saved), 2)
+
+    def test_a_429_is_a_secondary_limit_too(self):
+        # GitHub answers a secondary limit with 429 as well as 403; both carry
+        # ``retry-after`` and both mean "wait, do not fail".
+        slept: list[float] = []
+        transport = _StubTransport([
+            _StubResponse(429, {"retry-after": "3"}),
+            _StubResponse(200, {}, {"ok": True}),
+        ])
+        client = GithubClient(transport, base_url=API_ROOT, sleep=slept.append)
+        self.assertTrue(client.get("/repos/demo/widget/pulls").ok)
+        self.assertEqual(slept, [3.0])
+        self.assertEqual(client.requests, 2)
+
+    def test_a_limit_that_repeats_is_waited_through_every_retry(self):
+        # One wait is not the policy: a burst of limits is retried up to
+        # ``max_retries``, and every wait is reported.
+        slept: list[float] = []
+        transport = _StubTransport([
+            _StubResponse(429, {"retry-after": "1"}),
+            _StubResponse(429, {"retry-after": "2"}),
+            _StubResponse(429, {"retry-after": "3"}),
+            _StubResponse(200, {}, {"ok": True}),
+        ])
+        client = GithubClient(transport, base_url=API_ROOT, sleep=slept.append,
+                              max_retries=3)
+        self.assertTrue(client.get("/repos/demo/widget/pulls").ok)
+        self.assertEqual(slept, [1.0, 2.0, 3.0])
+        self.assertEqual(client.requests, 4)
+
+    def test_a_reset_far_in_the_future_is_capped(self):
+        # A nightly run must not sleep for the whole reset window: the wait is
+        # bounded, and the bound is the polite answer (a later retry, not a
+        # process that looks hung).
+        from ingest.github import MAX_WAIT_SECONDS
+
+        slept: list[float] = []
+        reset = str(int(datetime(2099, 1, 1).timestamp()))
+        transport = _StubTransport([
+            _StubResponse(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": reset}),
+            _StubResponse(200, {}, {"ok": True}),
+        ])
+        client = GithubClient(transport, base_url=API_ROOT, sleep=slept.append)
+        self.assertTrue(client.get("/repos/demo/widget/pulls").ok)
+        self.assertEqual(slept, [MAX_WAIT_SECONDS])
+
+    def test_the_list_request_asks_for_a_hundred_rows_a_page(self):
+        # ``per_page`` is the walk's whole budget: one page per 100 PRs, not one
+        # per row.
+        seen: list[tuple[str, dict]] = []
+
+        class _Recording:
+            def get(self, path, params=None, headers=None):
+                seen.append((path, dict(params or {})))
+                return _StubResponse(200, {}, [])
+
+            def post(self, path, body=None, headers=None):
+                raise AssertionError("no POST in a list walk")
+
+        client = GithubClient(_Recording(), base_url=API_ROOT)
+        list(client.iter_pulls("demo", "widget"))
+        params = seen[0][1]
+        self.assertEqual(params["per_page"], 100)
+        self.assertEqual((params["state"], params["sort"], params["direction"]),
+                         ("all", "updated", "desc"))
+
+    def test_a_missing_list_page_ends_the_walk_instead_of_failing_it(self):
+        # A repo with one 404 page (a PR deleted between pages) is not an
+        # error: the walk stops and the rows it already has stand.
+        transport = _StubTransport([_StubResponse(404, {}, {"message": "Not Found"})])
+        client = GithubClient(transport, base_url=API_ROOT)
+        self.assertEqual(list(client.iter_pages("/repos/demo/widget/pulls")), [])
+        # A 403 is still an error: refusing to read is not "nothing to read".
+        from ingest.github import GithubError
+
+        transport = _StubTransport([_StubResponse(403, {}, {"message": "Forbidden"})])
+        client = GithubClient(transport, base_url=API_ROOT, max_retries=0)
+        with self.assertRaises(GithubError):
+            list(client.iter_pages("/repos/demo/widget/pulls"))
 
 
 class _FlakyReplay(GithubReplay):
