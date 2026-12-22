@@ -122,8 +122,18 @@ class ETagCache:
     def get(self, url: str) -> dict:
         return dict(self.entries.get(url) or {})
 
-    def record(self, url: str, *, etag: str | None, count: int, next_url: str | None) -> None:
-        entry = {"etag": etag or "", "count": int(count), "next": next_url or ""}
+    def record(self, url: str, *, etag: str | None, count: int, next_url: str | None,
+               numbers: Sequence[int] = ()) -> None:
+        entry = {
+            "etag": etag or "",
+            "count": int(count),
+            "next": next_url or "",
+            # Which PRs the page held. A ``304`` carries no body, so the only
+            # way to tell "this page needs nothing" from "this page was never
+            # read" is to remember the numbers and check them against the
+            # per-PR state (prd/104 phase-1 review F2). A number is not prose.
+            "numbers": sorted(int(number) for number in numbers),
+        }
         if self.entries.get(url) != entry:
             self.entries[url] = entry
             self.dirty = True
@@ -158,6 +168,7 @@ class Page:
     next_url: str | None
     unchanged: bool = False
     count: int = 0
+    numbers: tuple[int, ...] = ()
 
 
 class GithubClient:
@@ -196,6 +207,8 @@ class GithubClient:
         self.waits: list[float] = []
         self.graphql_batches = 0
         self.graphql_points: float = 0.0
+        #: The server's answer to "how much of the hourly budget is left".
+        self.rate_remaining: float | None = None
         self._last = 0.0
         self._lock = threading.Lock()
 
@@ -305,8 +318,21 @@ class GithubClient:
                 return
             response = self.get(target, kind=kind)
 
-    def iter_pulls(self, owner: str, repo: str) -> Iterator[Page]:
-        """The repo's PR list, newest-updated first, with the conditional rules."""
+    def iter_pulls(self, owner: str, repo: str, *, conditional: bool = True,
+                   known: Any = None) -> Iterator[Page]:
+        """The repo's PR list, newest-updated first, with the conditional rules.
+
+        ``conditional=False`` is what ``--full`` means: no ``If-None-Match`` is
+        sent, so a run that is documented as re-reading everything cannot be
+        answered from a cached tag (review F3).
+
+        A ``304`` says "this page is exactly what you read last time", and that
+        is only true if every PR on it was actually *kept* — a page cached by a
+        run that read nothing would otherwise be skipped forever. ``known`` is
+        the predicate that answers "does this PR have state?"; when any number
+        on the page has none, the page is re-requested without the conditional
+        header and read for real (review F2).
+        """
         path = f"/repos/{owner}/{repo}/pulls"
         params: dict[str, Any] | None = {
             "state": "all",
@@ -317,24 +343,34 @@ class GithubClient:
         target: str | None = None
         while True:
             response = self.get(target or path, None if target else params,
-                                kind="list", conditional=True)
+                                kind="list", conditional=conditional)
             url = self._url(target or path, None if target else params)
             if response.status == 304:
                 cached = self.etags.get(url) if self.etags is not None else {}
-                yield Page(url, None, cached.get("next") or None, unchanged=True,
-                           count=int(cached.get("count") or 0))
-                target = cached.get("next") or None
-                if not target:
-                    return
-                continue
+                numbers = tuple(int(number) for number in cached.get("numbers") or ())
+                if known is not None and not all(known(number) for number in numbers):
+                    # The tag is from a run whose rows this store does not have:
+                    # read the page instead of trusting it.
+                    response = self.get(target or path, None if target else params,
+                                        kind="list", conditional=False)
+                else:
+                    yield Page(url, None, cached.get("next") or None, unchanged=True,
+                               count=int(cached.get("count") or 0), numbers=numbers)
+                    target = cached.get("next") or None
+                    if not target:
+                        return
+                    continue
             if not response.ok:
                 raise GithubError(f"HTTP {response.status} for {response.url}")
             rows = response.json() or []
             next_url = response.next_url
+            numbers = tuple(
+                int(row["number"]) for row in rows if isinstance(row.get("number"), int)
+            )
             if self.etags is not None:
                 self.etags.record(url, etag=response.header("etag"),
-                                  count=len(rows), next_url=next_url)
-            yield Page(url, list(rows), next_url, count=len(rows))
+                                  count=len(rows), next_url=next_url, numbers=numbers)
+            yield Page(url, list(rows), next_url, count=len(rows), numbers=numbers)
             if not next_url:
                 return
             target = next_url
@@ -352,9 +388,17 @@ class GithubClient:
         payload = response.json() or {}
         with self._lock:
             self.graphql_batches += 1
-            cost = ((payload.get("extensions") or {}).get("rateLimit") or {}).get("cost")
+            # ``data.rateLimit.cost`` is the measured price of *this* query; the
+            # extension carries the same number when the server sends it. Either
+            # way the report says what was paid, never what was expected.
+            cost = ((payload.get("data") or {}).get("rateLimit") or {}).get("cost")
+            if not isinstance(cost, (int, float)):
+                cost = ((payload.get("extensions") or {}).get("rateLimit") or {}).get("cost")
             if isinstance(cost, (int, float)):
                 self.graphql_points += float(cost)
+            remaining = ((payload.get("data") or {}).get("rateLimit") or {}).get("remaining")
+            if isinstance(remaining, (int, float)):
+                self.rate_remaining = float(remaining)
         return payload
 
 
@@ -363,7 +407,116 @@ class GithubClient:
 # --------------------------------------------------------------------------- #
 #: The PR node's fields. ``headRefOid`` is the head (§8.5: never ``commits[-1]``,
 #: which is wrong the moment the commit list is truncated).
-PR_FIELDS = """
+#: One page of every connection: GitHub caps ``first:`` at 100.
+PAGE_SIZE = 100
+#: The hard cap per connection. A connection past it is reported as truncated
+#: rather than fetched without bound: a PR with 10k comments is not a read, it
+#: is a different cost model (prd/104 §8.9).
+MAX_CONNECTION = 1_000
+
+# ``Actor`` is an interface with a ``login`` and **no** ``databaseId`` (live
+# introspection); the numeric id is on ``User``, so it is selected inside a type
+# condition. Selecting it on the interface is a schema error, and a schema error
+# returns no nodes at all for the whole batch.
+_ACTOR = "login ... on User { databaseId }"
+
+_REVIEW_NODE = (
+    "databaseId state submittedAt body author { " + _ACTOR + " } commit { oid }"
+)
+_THREAD_COMMENT_NODE = (
+    "id body path createdAt author { " + _ACTOR + " } replyTo { id }"
+)
+_THREAD_NODE = (
+    "id isResolved isOutdated path line comments(first: 100) {"
+    " totalCount pageInfo { hasNextPage endCursor }"
+    " nodes { " + _THREAD_COMMENT_NODE + " } }"
+)
+_COMMENT_NODE = "id databaseId body createdAt author { " + _ACTOR + " }"
+_TIMELINE_NODE = """
+      __typename
+      ... on ReviewRequestedEvent {
+        id
+        createdAt
+        actor { @ACTOR@ }
+        requestedReviewer {
+          __typename
+          ... on User { login databaseId }
+          ... on Team { slug name }
+        }
+      }
+      ... on ReviewRequestRemovedEvent {
+        id
+        createdAt
+        actor { @ACTOR@ }
+        requestedReviewer {
+          __typename
+          ... on User { login databaseId }
+          ... on Team { slug name }
+        }
+      }
+      ... on ReviewDismissedEvent {
+        id
+        createdAt
+        actor { @ACTOR@ }
+        databaseId
+        previousReviewState
+        dismissalMessage
+        review { databaseId }
+        # The commit that caused the dismissal: equal to the head means a push
+        # dismissed it, different means it was dismissed by hand (prd/104 §8.7).
+        pullRequestCommit { commit { oid } }
+      }
+      ... on MergedEvent {
+        id
+        createdAt
+        actor { @ACTOR@ }
+        commit { oid }
+        mergeRefName
+      }
+      ... on ClosedEvent {
+        id
+        createdAt
+        actor { @ACTOR@ }
+        stateReason
+      }
+      ... on ReopenedEvent {
+        id
+        createdAt
+        actor { @ACTOR@ }
+      }
+      ... on ReadyForReviewEvent {
+        id
+        createdAt
+        actor { @ACTOR@ }
+      }
+      ... on ConvertToDraftEvent {
+        id
+        createdAt
+        actor { @ACTOR@ }
+      }
+      ... on HeadRefForcePushedEvent {
+        id
+        createdAt
+        actor { @ACTOR@ }
+        # Both heads: ``beforeCommit`` is the old head the REST event omits, so
+        # a force push is exact in *both* directions (phase-2 introspection).
+        beforeCommit { oid }
+        afterCommit { oid }
+        ref { name }
+      }
+      ... on HeadRefDeletedEvent {
+        id
+        createdAt
+        actor { @ACTOR@ }
+      }
+      ... on HeadRefRestoredEvent {
+        id
+        createdAt
+        actor { @ACTOR@ }
+      }
+"""
+
+_PR_FIELDS = """
   number
   title
   body
@@ -374,7 +527,7 @@ PR_FIELDS = """
   closedAt
   mergedAt
   merged
-  mergedBy { login databaseId }
+  mergedBy { @ACTOR@ }
   mergeCommit { oid }
   additions
   deletions
@@ -382,50 +535,22 @@ PR_FIELDS = """
   baseRefName
   headRefName
   headRefOid
-  author { login databaseId }
+  author { @ACTOR@ }
   reviewDecision
   reviews(first: 100) {
     totalCount
-    nodes {
-      databaseId
-      state
-      submittedAt
-      body
-      author { login databaseId }
-      commit { oid }
-    }
+    pageInfo { hasNextPage endCursor }
+    nodes { @REVIEW@ }
   }
   reviewThreads(first: 100) {
     totalCount
     pageInfo { hasNextPage endCursor }
-    nodes {
-      id
-      isResolved
-      isOutdated
-      path
-      line
-      comments(first: 100) {
-        totalCount
-        nodes {
-          id
-          body
-          path
-          createdAt
-          author { login databaseId }
-          replyTo { id }
-        }
-      }
-    }
+    nodes { @THREAD@ }
   }
   comments(first: 100) {
     totalCount
-    nodes {
-      id
-      databaseId
-      body
-      createdAt
-      author { login databaseId }
-    }
+    pageInfo { hasNextPage endCursor }
+    nodes { @COMMENT@ }
   }
   commits(first: 100) {
     totalCount
@@ -441,46 +566,96 @@ PR_FIELDS = """
       }
     }
   }
-  timelineItems(first: 100, itemTypes: [%TIMELINE_TYPES%]) {
+  # ``nodes`` is a union (``PullRequestTimelineItems``), so nothing may be
+  # selected on it but ``__typename``: every field, including the ``id`` and the
+  # ``createdAt``/``actor`` pair, is selected inside a concrete event fragment.
+  timelineItems(first: 100, itemTypes: [@TYPES@]) {
     totalCount
     pageInfo { hasNextPage endCursor }
-    nodes {
-      __typename
-      createdAt
-      actor { login databaseId }
-      ... on ReviewRequestedEvent {
-        requestedReviewer {
-          __typename
-          ... on User { login databaseId }
-          ... on Team { slug name }
-        }
-      }
-      ... on ReviewRequestRemovedEvent {
-        requestedReviewer {
-          __typename
-          ... on User { login databaseId }
-          ... on Team { slug name }
-        }
-      }
-      ... on ReviewDismissedEvent {
-        previousReviewState
-        dismissalMessage
-        pullRequestReview { databaseId }
-      }
-      ... on MergedEvent { commit { oid } mergeRefName }
-      ... on ClosedEvent { stateReason }
-      ... on HeadRefForcePushedEvent { commit { oid } }
-    }
+    nodes { @TIMELINE@ }
   }
 """
+
+
+def _expand(template: str) -> str:
+    """Fill the composition placeholders until none is left.
+
+    Two passes at most: the timeline selection is inserted by one token and
+    carries the actor token itself, so a single pass would leave it unexpanded.
+    """
+    out = template
+    for _ in range(3):
+        before = out
+        for token, value in (
+            ("@ACTOR@", _ACTOR),
+            ("@REVIEW@", _REVIEW_NODE),
+            ("@THREAD@", _THREAD_NODE),
+            ("@COMMENT@", _COMMENT_NODE),
+            ("@TIMELINE@", _TIMELINE_NODE),
+            ("@TYPES@", ", ".join(forge.GITHUB_TIMELINE_TYPES)),
+        ):
+            out = out.replace(token, value)
+        if out == before:
+            break
+    return out
+
+
+PR_FIELDS = _expand(_PR_FIELDS)
+
+#: The node selection of each paginatable connection, for a follow-up page.
+_CONNECTION_SELECTIONS = {
+    "reviews": _REVIEW_NODE,
+    "comments": _COMMENT_NODE,
+    "reviewThreads": _THREAD_NODE,
+    "timelineItems": _expand(_TIMELINE_NODE),
+}
+
+
+def _followup_query(field: str) -> str:
+    """One more page of one connection of one PR (``after: $after``)."""
+    arguments = f"first: {PAGE_SIZE}, after: $after"
+    if field == "timelineItems":
+        arguments += ", itemTypes: [" + ", ".join(forge.GITHUB_TIMELINE_TYPES) + "]"
+    return (
+        "query($owner: String!, $name: String!, $number: Int!, $after: String) {\n"
+        "  rateLimit { cost }\n"
+        "  repository(owner: $owner, name: $name) {\n"
+        "    pullRequest(number: $number) {\n"
+        "      " + field + "(" + arguments + ") {\n"
+        "        totalCount\n"
+        "        pageInfo { hasNextPage endCursor }\n"
+        "        nodes { " + _CONNECTION_SELECTIONS[field] + " }\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "}"
+    )
+
+
+def _thread_comments_query() -> str:
+    """One more page of one review thread's comments."""
+    return (
+        "query($id: ID!, $after: String) {\n"
+        "  rateLimit { cost }\n"
+        "  node(id: $id) {\n"
+        "    ... on PullRequestReviewThread {\n"
+        f"      comments(first: {PAGE_SIZE}, after: $after) {{\n"
+        "        totalCount\n"
+        "        pageInfo { hasNextPage endCursor }\n"
+        "        nodes { " + _THREAD_COMMENT_NODE + " }\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "}"
+    )
 
 
 def detail_query(numbers: Sequence[int]) -> str:
     """One batched query: five PRs per request, one alias each, per repo.
 
     The per-PR selection is a named fragment on purpose: the query is sent once
-    per five PRs, and repeating 12 kB per alias would make the request body and
-    the server's parse the dominant cost for a small batch.
+    per five PRs, and repeating the whole selection per alias would make the
+    request body and the server's parse the dominant cost for a small batch.
     """
     aliases = "\n  ".join(
         f"p{int(number)}: pullRequest(number: {int(number)}) {{ ...PullRequestDetail }}"
@@ -488,51 +663,178 @@ def detail_query(numbers: Sequence[int]) -> str:
     )
     return (
         "query($owner: String!, $name: String!) {\n"
+        # ``rateLimit.cost`` is the *measured* price of this call (one point per
+        # started 100 resources for GraphQL), so the run report can say what a
+        # batch cost instead of predicting it (prd/104 §6, §8.9).
+        "  rateLimit { cost remaining resetAt }\n"
         f"  repository(owner: $owner, name: $name) {{\n  {aliases}\n  }}\n}}\n"
         f"fragment PullRequestDetail on PullRequest {{{PR_FIELDS}}}"
     )
 
 
-PR_FIELDS = PR_FIELDS.replace(
-    "%TIMELINE_TYPES%", ", ".join(forge.GITHUB_TIMELINE_TYPES)
-)
+def _followup_query(field: str) -> str:
+    """One more page of one connection of one PR (``after: $after``)."""
+    arguments = f"first: {PAGE_SIZE}, after: $after"
+    if field == "timelineItems":
+        arguments += ", itemTypes: [" + ", ".join(forge.GITHUB_TIMELINE_TYPES) + "]"
+    return (
+        "query($owner: String!, $name: String!, $number: Int!, $after: String) {\n"
+        "  rateLimit { cost }\n"
+        "  repository(owner: $owner, name: $name) {\n"
+        "    pullRequest(number: $number) {\n"
+        "      " + field + "(" + arguments + ") {\n"
+        "        totalCount\n"
+        "        pageInfo { hasNextPage endCursor }\n"
+        "        nodes { " + _CONNECTION_SELECTIONS[field] + " }\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "}"
+    )
+
+
+def _thread_comments_query() -> str:
+    """One more page of one review thread's comments."""
+    return (
+        "query($id: ID!, $after: String) {\n"
+        "  rateLimit { cost }\n"
+        "  node(id: $id) {\n"
+        "    ... on PullRequestReviewThread {\n"
+        f"      comments(first: {PAGE_SIZE}, after: $after) {{\n"
+        "        totalCount\n"
+        "        pageInfo { hasNextPage endCursor }\n"
+        "        nodes { " + _THREAD_COMMENT_NODE + " }\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "}"
+    )
 
 
 def detail_batch(
     client: GithubClient, owner: str, repo: str, numbers: Sequence[int]
-) -> tuple[dict[int, dict], list[int]]:
+) -> tuple[dict[int, dict], list[int], dict[int, str]]:
     """Fetch a batch; return ``(nodes by number, numbers that stayed missing)``.
 
-    A ``null`` alias (a deleted or transferred PR) or an ``errors[]`` entry must
-    never lose the other four (review F14): the missing ones are retried alone,
-    and whatever still fails is reported to the caller, which skips the PR
-    *without* advancing its cursor.
+    Three failure modes, three answers — the difference matters because a wrong
+    answer here is silent and permanent (the per-PR cursor moves on):
+
+    * a **query/schema/authorization error** raises :class:`GithubError`. A
+      rejected query returns no nodes for *any* PR, and returning ``{}`` would
+      look exactly like "the PR does not exist" (the live phase-1 P0: a schema
+      error would have stored an event-less PR per row).
+    * a ``null`` alias or an ``errors[]`` entry that names one alias (a deleted
+      or transferred PR) is retried alone, and whatever still fails is returned
+      as missing — the caller skips that PR and does *not* advance its cursor.
+    * a batch that comes back whole is returned as it is.
     """
     numbers = [int(number) for number in numbers]
     if not numbers:
-        return {}, []
+        return {}, [], {}
     payload = client.graphql(detail_query(numbers), {"owner": owner, "name": repo})
-    repository = ((payload.get("data") or {}).get("repository")) or {}
+    nodes, failed, broken_fields, messages, fatal = _detail_outcome(payload, numbers)
+    if fatal is not None:
+        raise GithubError(f"graphql detail query rejected: {fatal}")
+    for number in sorted(failed):
+        alone = client.graphql(detail_query([number]), {"owner": owner, "name": repo})
+        retried, _still, retry_broken, retry_messages, retry_fatal = _detail_outcome(
+            alone, [number]
+        )
+        if retry_fatal is not None:
+            raise GithubError(f"graphql detail query rejected: {retry_fatal}")
+        # A retry only counts when the *errored field* came back: an alias that
+        # resolves with the field still null is a half-read PR, and reducing it
+        # would freeze that half into the store (review F6). The first pass's
+        # errored fields are checked too -- the retry may simply answer without
+        # an error and with the field still null.
+        wanted = list(broken_fields.get(number) or ()) + list(
+            retry_broken.get(number) or ()
+        )
+        broken = [field for field in wanted if not _has_field(retried.get(number), field)]
+        if number in retried and not broken:
+            nodes[number] = retried[number]
+            failed.discard(number)
+            broken_fields.pop(number, None)
+            messages.pop(number, None)
+        elif number in retried:
+            broken_fields[number] = broken
+            messages[number] = retry_messages.get(number) or messages.get(number, "")
+    reasons = {
+        int(number): (
+            "graphql: field(s) "
+            + ", ".join(broken_fields.get(number) or ())
+            + " returned null"
+            if broken_fields.get(number)
+            else (
+                "graphql: " + messages[number]
+                if messages.get(number)
+                else "graphql: no node returned for this PR"
+            )
+        )
+        for number in failed
+    }
+    # A failed PR's node is not returned: half a PR is not a read, and a caller
+    # that takes "node present" as "read" would freeze the half into the store.
+    for number in failed:
+        nodes.pop(number, None)
+    return nodes, sorted(failed), reasons
+
+
+def _has_field(node: Mapping[str, Any] | None, field: str) -> bool:
+    """Is ``field`` present and non-null on a returned node?"""
+    if not isinstance(node, Mapping):
+        return False
+    value = node.get(field)
+    if value is None:
+        return False
+    # A connection whose nodes are all null is not an answer either.
+    if isinstance(value, Mapping) and "nodes" in value:
+        return value.get("nodes") is not None
+    return True
+
+
+def _detail_outcome(
+    payload: dict, numbers: Sequence[int]
+) -> tuple[dict[int, dict], set[int], dict[int, list[str]], dict[int, str], str | None]:
+    """Parse a response: ``(nodes, failed aliases, broken fields, messages, fatal)``."""
+    errors = payload.get("errors") or []
+    repository = (payload.get("data") or {}).get("repository")
     nodes: dict[int, dict] = {}
     for number in numbers:
-        node = repository.get(f"p{number}")
+        node = (repository or {}).get(f"p{number}") if isinstance(repository, Mapping) else None
         if isinstance(node, Mapping):
             nodes[number] = dict(node)
-    errors = payload.get("errors") or []
-    failed = {int(number) for number in numbers if number not in nodes}
+    named: set[int] = set()
+    broken: dict[int, list[str]] = {}
+    messages_by_number: dict[int, str] = {}
+    pathless = False
+    messages: list[str] = []
     for error in errors:
-        for step in error.get("path") or []:
-            text = str(step)
-            if text.startswith("p") and text[1:].isdigit():
-                failed.add(int(text[1:]))
-    retry = [number for number in numbers if number in failed]
-    for number in retry:
-        alone = client.graphql(detail_query([number]), {"owner": owner, "name": repo})
-        node = (((alone.get("data") or {}).get("repository")) or {}).get(f"p{number}")
-        if isinstance(node, Mapping):
-            nodes[number] = dict(node)
-            failed.discard(number)
-    return nodes, sorted(failed)
+        message = str(error.get("message") or "").splitlines()[0][:200]
+        messages.append(message)
+        steps = [str(step) for step in error.get("path") or []]
+        aliases = [
+            step for step in steps if step.startswith("p") and step[1:].isdigit()
+        ]
+        if not aliases:
+            pathless = True
+            continue
+        number = int(aliases[0][1:])
+        named.add(number)
+        messages_by_number.setdefault(number, message)
+        # Everything after the alias in the path is the *field* that failed; a
+        # path that stops at the alias is the PR itself (deleted, transferred).
+        index = steps.index(aliases[0])
+        for field_name in steps[index + 1:]:
+            broken.setdefault(number, []).append(field_name)
+    if errors and not nodes and pathless:
+        # No data and an error that blames no alias: the query itself was
+        # refused. Never "these PRs do not exist".
+        return {}, set(), {}, {}, "; ".join(messages[:3]) or "unknown graphql error"
+    if repository is None and errors:
+        return {}, set(), {}, {}, "; ".join(messages[:3]) or "no repository in the response"
+    failed = {int(number) for number in numbers if int(number) not in nodes}
+    return nodes, failed | named, broken, messages_by_number, None
 
 
 # --------------------------------------------------------------------------- #
@@ -595,10 +897,19 @@ def read_pull(
         # fallback (its own cap is 250, documented). Either way the *head* comes
         # from ``headRefOid``, never from this list (§8.5).
         commits = _rest_commits(client, owner, repo, number)
+    cut_connections: list[str] = []
+    for field in ("reviews", "comments", "reviewThreads", "timelineItems"):
+        nodes, cut = _paginate(client, owner, repo, number, node, field)
+        node[field] = {**(node.get(field) or {}), "nodes": nodes}
+        if cut:
+            cut_connections.append(field)
+    if _paginate_thread_comments(client, node.get("reviewThreads") or {}):
+        cut_connections.append("reviewThreads.comments")
     return {
         "node": node,
         "number": number,
         "row": dict(row),
+        "truncated": sorted(set(cut_connections)),
         "commits": commits,
         "commits_total": int((node.get("commits") or {}).get("totalCount") or len(commits)),
         "commits_truncated": truncated,
@@ -611,6 +922,79 @@ def read_pull(
         "statuses": statuses,
         "observed_at": observed_at,
     }
+
+
+def _paginate(
+    client: GithubClient, owner: str, repo: str, number: int, node: Mapping[str, Any],
+    field: str,
+) -> tuple[list[dict], bool]:
+    """Every node of one connection, page by page. ``(nodes, truncated)``.
+
+    ``first: 100`` is a page, not a limit: a long-lived PR's merge event, a
+    dismissed approval or a resolved thread past the first page would otherwise
+    be silently missing — and a thread beyond the window would be re-emitted as
+    its own *unresolved* thread, which is worse than missing (prd/104 phase-1
+    review F4). ``MAX_CONNECTION`` bounds the walk; past it the connection is
+    reported truncated instead of fetched without bound.
+    """
+    connection = node.get(field) or {}
+    nodes = list(connection.get("nodes") or [])
+    page = connection.get("pageInfo") or {}
+    while page.get("hasNextPage"):
+        if len(nodes) >= MAX_CONNECTION:
+            return nodes, True
+        cursor = page.get("endCursor")
+        if not cursor:
+            return nodes, True
+        body = client.graphql(
+            _followup_query(field),
+            {"owner": owner, "name": repo, "number": int(number), "after": cursor},
+        )
+        errors = body.get("errors") or []
+        if errors:
+            raise GithubError(
+                f"graphql {field} page rejected: "
+                + str(errors[0].get("message") or "")[:200]
+            )
+        more = (((body.get("data") or {}).get("repository") or {}).get("pullRequest") or {})
+        connection = more.get(field) or {}
+        nodes.extend(connection.get("nodes") or [])
+        page = connection.get("pageInfo") or {}
+    return nodes, False
+
+
+def _paginate_thread_comments(client: GithubClient, threads: Mapping[str, Any]) -> bool:
+    """Follow each thread's comment pages; ``True`` when one was cut short."""
+    truncated = False
+    for thread in threads.get("nodes") or []:
+        comments = thread.get("comments") or {}
+        page = comments.get("pageInfo") or {}
+        while page.get("hasNextPage"):
+            if len(comments.get("nodes") or []) >= MAX_CONNECTION:
+                truncated = True
+                break
+            cursor = page.get("endCursor")
+            thread_id = thread.get("id")
+            if not cursor or not thread_id:
+                truncated = True
+                break
+            body = client.graphql(
+                _thread_comments_query(), {"id": thread_id, "after": cursor}
+            )
+            errors = body.get("errors") or []
+            if errors:
+                raise GithubError(
+                    "graphql review-thread comments page rejected: "
+                    + str(errors[0].get("message") or "")[:200]
+                )
+            more = (((body.get("data") or {}).get("node") or {}).get("comments") or {})
+            comments["nodes"] = list(comments.get("nodes") or []) + list(
+                more.get("nodes") or []
+            )
+            thread["comments"] = comments
+            page = more.get("pageInfo") or {}
+            comments["pageInfo"] = page
+    return truncated
 
 
 def _total(connection: Any) -> int | None:
@@ -806,6 +1190,11 @@ def collect_github(
     # cache must never be written into the working directory.
     state_dir = Path(state.path).parent if state is not None else None
     etags = ETagCache(state_dir / ETAG_FILE) if state_dir is not None else None
+    if full and etags is not None:
+        # ``--full`` is the documented escape from a bad watermark or a lost
+        # ``prs.json``; a cached tag must not be able to answer it (review F3).
+        etags.entries.clear()
+        etags.dirty = True
     client = GithubClient(
         transport,
         base_url=cfg.gh_base_url,
@@ -822,11 +1211,16 @@ def collect_github(
     fidelity = {
         "pushes_force": 0,
         "pushes_inferred": 0,
+        "pushes_old_inferred": 0,
         "pushes_unobserved_h": 0,
         "pushes_without_dismissal": 0,
         "dismissal_setting_unknown": False,
         "not_read": {},
         "not_mapped": {},
+        "requested_not_mapped": [],
+        "truncated_connections": {},
+        "dismissals_out_of_window": 0,
+        "team_requests": 0,
         "push_reasons": {},
         "commits_truncated": 0,
         "graphql_batches": 0,
@@ -834,6 +1228,7 @@ def collect_github(
         "waits": 0,
         "waited_seconds": 0.0,
         "since_skipped": 0,
+        "since_skipped_open": 0,
         "repos": {},
     }
 
@@ -857,6 +1252,9 @@ def collect_github(
     completed: list[str] = []
     pending = 0
     stop = False
+    #: Every push natural id this run counted, so a PR re-read (a cursor miss, a
+    #: checkpoint replay) cannot inflate the fidelity split (review F11).
+    counted_pushes: set[str] = set()
     for owner, repo in cfg.gh_repos:
         label = f"{owner}/{repo}"
         previous = None if full else (state.repo_watermark(source, label) if state else None)
@@ -864,18 +1262,25 @@ def collect_github(
         newest: datetime | None = None
         truncated = False
         early_stopped = False
-        repo_seen = repo_kept = repo_dropped = repo_settled = repo_skipped = repo_failed = 0
-        repo_since = 0
+        kept_before = stats.prs_kept
+        repo_seen = repo_dropped = repo_settled = repo_skipped = repo_failed = 0
+        repo_since = repo_since_open = 0
         # What a full page means on *this* server: the first page's length. A
         # short page is the last page, and a full page entirely below the
         # watermark means every later page is too (the list is updated-desc).
         page_size = 0
         planned: list[tuple[PullRequest, list[str], dict]] = []
 
-        for page in client.iter_pulls(owner, repo):
+        def known(number: int, label: str = label) -> bool:
+            """Does this PR have a per-PR entry (i.e. was it ever read)?"""
+            return pr_state is not None and pr_state.get(source, f"{label}#{int(number)}") is not None
+
+        for page in client.iter_pulls(owner, repo, conditional=not full, known=known):
             if page.unchanged:
-                # Every row on it is exactly what the last run read: no detail
-                # call can change an answer (and a 304 cost no budget).
+                # Every row on it is exactly what the last run *kept*: no detail
+                # call can change an answer (and a 304 costs no budget).
+                stats.prs_seen += page.count
+                repo_seen += page.count
                 repo_skipped += page.count
                 stats.prs_skipped_watermark += page.count
                 continue
@@ -904,7 +1309,14 @@ def collect_github(
                     created = _row_stamp({"updatedDate": row.get("created_at")})
                     if created is not None and created < since:
                         repo_since += 1
+                        if str(row.get("state") or "").lower() != "closed":
+                            # The PRD promises the report says how many *open*
+                            # PRs a `--since` bound skipped: an open PR skipped
+                            # on age is a gap a reader must know about, a closed
+                            # one is history.
+                            repo_since_open += 1
                         stats.prs_skipped_watermark += 1
+                        repo_skipped += 1
                         continue
                 pr = pull_request(owner, repo, row)
                 reason = _unchanged(pr, stamp, pr_state, source, previous, full, resume_run_id)
@@ -944,7 +1356,6 @@ def collect_github(
         # The reason for the bounded window (rather than "fetch the repo, then
         # reduce it") is crash safety: a kill must cost one batch and leave a
         # checkpoint, exactly as the per-PR walk does for DC.
-        repo_kept = len(planned)
         batches = [
             planned[start : start + BATCH_SIZE]
             for start in range(0, len(planned), BATCH_SIZE)
@@ -953,26 +1364,36 @@ def collect_github(
         def fetch(batch):
             """One batched query + the per-PR reads for up to five PRs."""
             numbers = [pr.id for pr, _keys, _row in batch]
-            nodes, missing = detail_batch(client, owner, repo, numbers)
+            nodes, missing, reasons = detail_batch(client, owner, repo, numbers)
             fetched = []
             for pr, keys, row in batch:
-                node = nodes.get(pr.id)
+                node = None if pr.id in missing else nodes.get(pr.id)
                 if node is None:
-                    fetched.append((pr, keys, row, None, None))
+                    fetched.append(
+                        (pr, keys, row, None, None,
+                         reasons.get(pr.id) or "no node returned for this PR")
+                    )
                     continue
-                payloads = read_pull(
-                    client, owner, repo, pr.id, node, row, observed_at=as_of
-                )
-                fetched.append((pr, keys, row, payloads, node))
-            return fetched, missing
+                try:
+                    payloads = read_pull(
+                        client, owner, repo, pr.id, node, row, observed_at=as_of
+                    )
+                except GithubError as exc:
+                    fetched.append((pr, keys, row, None, None, str(exc)))
+                    continue
+                fetched.append((pr, keys, row, payloads, node, None))
+            return fetched
 
-        def reduce_one(pr, keys, row, payloads, node) -> None:
-            nonlocal pending, repo_settled
+        def reduce_one(pr, keys, row, payloads, node, error) -> None:
+            nonlocal pending, repo_settled, repo_failed
             if payloads is None:
-                # A null alias after a retry: the PR is skipped and *not*
-                # cursored, so the next run reads it again (review F14).
+                # The PR was not read: nothing is written about it, its per-PR
+                # cursor is *not* created, and the repo cursor will not move.
+                # The message is the one GitHub sent, so the failure names itself
+                # (prd/104 phase-1 review F1/F2).
+                repo_failed += 1
                 out.failures.append(
-                    {"repo": label, "pr_id": pr.id, "error": "pull request not returned"}
+                    {"repo": label, "pr_id": pr.id, "error": str(error or "unread")}
                 )
                 return
             entry = (pr_state.get(source, pr.label) if pr_state else None) or {}
@@ -987,13 +1408,24 @@ def collect_github(
             for activity in activities:
                 if activity.kind != "pushed":
                     continue
+                if activity.natural in counted_pushes:
+                    continue
+                counted_pushes.add(activity.natural)
                 if activity.payload.get("observed") == "timeline":
+                    # Both heads known (the event's ``beforeCommit`` or the
+                    # previous event's head): an exact force push.
                     fidelity["pushes_force"] += 1
+                    if activity.payload.get("old_source") == "recorded":
+                        # The event is exact in time and destination, but the
+                        # old head is our own record, not the forge's.
+                        fidelity["pushes_old_inferred"] += 1
                 else:
                     fidelity["pushes_inferred"] += 1
-                    # A snapshot push collapses everything between the cursor
-                    # and this observation; that window is the honesty figure
-                    # the report owes (§3).
+                    # ``pushes_unobserved_h`` is Σ, over this run's snapshot
+                    # pushes, of "how long before this observation the PR was
+                    # last read". Two PRs' windows are two different windows, so
+                    # they add; two *reads* of one PR do not, because the push is
+                    # counted once by natural id.
                     if cutoff is not None:
                         fidelity["pushes_unobserved_h"] += max(
                             0.0, (as_of - cutoff).total_seconds() / 3600.0
@@ -1006,7 +1438,9 @@ def collect_github(
                 if reason:
                     bump(fidelity["push_reasons"], str(reason))
             pushes = sum(1 for activity in activities if activity.kind == "pushed")
-            dismissals = sum(1 for activity in activities if activity.kind == "approval_lost")
+            dismissals = sum(
+                1 for activity in activities if activity.kind == "approval_lost"
+            )
             if pushes and not dismissals:
                 # A repo that dismisses stale approvals would have emitted a
                 # dismissal for at least one of these (§8.9): the report says the
@@ -1014,8 +1448,14 @@ def collect_github(
                 fidelity["pushes_without_dismissal"] += pushes
             if payloads.get("commits_truncated"):
                 fidelity["commits_truncated"] += 1
-            for name, count in forge.github_not_mapped(payloads).items():
+            excursion = forge.github_report(payloads)
+            for name, count in excursion["not_mapped"].items():
                 bump(fidelity["not_mapped"], name, count)
+            fidelity["dismissals_out_of_window"] += excursion["dismissals_out_of_window"]
+            fidelity["team_requests"] += excursion["team_requests"]
+            for field in payloads.get("truncated") or ():
+                bump(fidelity["truncated_connections"], str(field))
+            fidelity["requested_not_mapped"] = list(excursion["requested_not_mapped"])
             note_not_read(payloads, row)
             _note_placements(key_filter, pr, stats)
             reducer.reduce(pr, keys, activities, stats)
@@ -1046,17 +1486,15 @@ def collect_github(
             rest = deque(batches[look_ahead:])
             while queue:
                 batch = queue.popleft()
-                fetched, missing = (pool.submit(fetch, batch).result()
-                                    if pool is not None else fetch(batch))
-                repo_failed += len(missing)
-                for pr, keys, row, payloads, node in fetched:
-                    reduce_one(pr, keys, row, payloads, node)
+                fetched = (pool.submit(fetch, batch).result()
+                           if pool is not None else fetch(batch))
+                for pr, keys, row, payloads, node, error in fetched:
+                    reduce_one(pr, keys, row, payloads, node, error)
                 if rest:
                     queue.append(rest.popleft())
         finally:
             if pool is not None:
                 pool.shutdown()
-
 
         # -- the quiescence guard (one conditional request) ----------------- #
         if verify_quiet:
@@ -1070,22 +1508,44 @@ def collect_github(
                         f" ({iso(before)} -> {iso(after)}); the source was not quiescent"
                     )
 
-        if not truncated and newest is not None:
+        # The counter identity a reviewer can check by arithmetic:
+        # seen == kept + dropped + skipped + failed, where ``skipped`` already
+        # counts settled, resumed, at-the-watermark, `--since` and 304 rows.
+        accounted = (
+            (stats.prs_kept - kept_before) + repo_dropped + repo_skipped + repo_failed
+        )
+        if accounted != repo_seen:
+            raise GithubError(
+                f"{label}: counters do not reconcile: seen {repo_seen} !="
+                f" kept {stats.prs_kept - kept_before} + dropped {repo_dropped} +"
+                f" skipped {repo_skipped} + failed {repo_failed} = {accounted}"
+            )
+
+        # A repo water mark is a promise that every PR at/below it was read. A
+        # failed PR breaks that promise, so the cursor stays where it was and the
+        # next run re-walks (`--full` is then unnecessary, which is the point:
+        # phase-1 review F2).
+        advanced = not truncated and repo_failed == 0
+        if advanced and newest is not None:
             cursor = newest if cursor is None else max(cursor, newest)
         out.repo_watermarks[label] = cursor
         out.repos[label] = {
             "prs_seen": repo_seen,
-            "prs_kept": repo_kept,
+            # From the statistics, not from the plan: a batch that failed after
+            # being planned is not "kept" (review F11).
+            "prs_kept": stats.prs_kept - kept_before,
             "prs_dropped": repo_dropped,
             "prs_settled": repo_settled,
             "prs_skipped": repo_skipped,
             "prs_failed": repo_failed,
             "since_skipped": repo_since,
+            "since_skipped_open": repo_since_open,
             "truncated": truncated,
+            "watermark_advanced": advanced,
             "early_stopped": early_stopped,
-            "pages": 0,
         }
         fidelity["since_skipped"] += repo_since
+        fidelity["since_skipped_open"] += repo_since_open
         if stop:
             break
         completed.append(label)
@@ -1113,7 +1573,21 @@ def collect_github(
             "not_read": dict(sorted(fidelity["not_read"].items())),
             "not_mapped": dict(sorted(fidelity["not_mapped"].items())),
             "push_reasons": dict(sorted(fidelity["push_reasons"].items())),
+            # Σ over this run's snapshot pushes of "time since this PR was last
+            # read": two PRs' windows add, two reads of one push do not.
             "pushes_unobserved_h": round(fidelity["pushes_unobserved_h"], 2),
+            "pushes_unobserved_h_basis": (
+                "sum over this run's snapshot pushes of hours between the per-PR "
+                "cursor and the observation"
+            ),
+            "pushes_old_inferred": int(fidelity["pushes_old_inferred"]),
+            "requested_not_mapped": list(fidelity["requested_not_mapped"]),
+            "truncated_connections": dict(sorted(fidelity["truncated_connections"].items())),
+            "dismissals_out_of_window": int(fidelity["dismissals_out_of_window"]),
+            "team_requests": int(fidelity["team_requests"]),
+            "since_skipped_open": int(fidelity["since_skipped_open"]),
+            "prs_failed": len(out.failures),
+            "partial": bool(out.failures),
             "budget": {
                 # The plan the read implies: one list page per 100 rows read,
                 # one batched detail query per five kept PRs. ``measured`` is

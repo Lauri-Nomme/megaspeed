@@ -484,6 +484,13 @@ class BallCourt:
     #: with the forge reads it to declare the change instead of reporting a
     #: confident number across a boundary.
     sources: frozenset[str] = frozenset()
+    #: prd/104 §8.9: per source, the facts only the *run* knows — when it last
+    #: ran, how many pushes it saw with no review dismissal beside them, and
+    #: whether it concluded the repo's dismissal setting is unknowable. A digest
+    #: reads this to say "approval loss is not measurable here" instead of
+    #: printing a rate that only reflects a branch-protection setting.
+    #: ``{}`` for a store built before the counters existed.
+    source_facts: dict[str, dict] = field(default_factory=dict)
 
     @property
     def open_prs(self) -> list[PRState]:
@@ -1163,18 +1170,35 @@ def load(
             kind = thread_kind.get(object_id)
             if kind:
                 kind_by_event[event_key] = kind
-    # prd/104: which forges built this store. One cheap DISTINCT; an old store
-    # without the table simply reports none, so nothing else changes.
+    # prd/104: which forges built this store, and what each run measured. One
+    # cheap GROUP BY; an old store without the table (or without the phase-2
+    # counters) simply reports fewer facts, so nothing else changes.
     sources: frozenset[str] = frozenset()
+    source_facts: dict[str, dict] = {}
     try:
-        sources = frozenset(
-            str(row[0]) for row in conn.execute(
-                "SELECT DISTINCT source FROM ingest_runs"
-            ).fetchall()
-            if row and row[0]
-        )
+        rows = conn.execute(
+            "SELECT source, max(as_of) AS last_as_of,"
+            " sum(pushes_without_dismissal) AS pushes_without_dismissal,"
+            " max(CASE WHEN dismissal_setting_unknown THEN 1 ELSE 0 END) AS unknown,"
+            " sum(CASE WHEN pushes_without_dismissal IS NOT NULL THEN 1 ELSE 0 END)"
+            "   AS measured_runs,"
+            " count(*) AS runs"
+            " FROM ingest_runs GROUP BY source"
+        ).fetchall()
+        sources = frozenset(str(row[0]) for row in rows if row and row[0])
+        for row in rows:
+            if not row or not row[0]:
+                continue
+            source_facts[str(row[0])] = {
+                "last_as_of": iso(row[1]) if row[1] is not None else None,
+                "pushes_without_dismissal": int(row[2]) if row[2] is not None else None,
+                "dismissal_setting_unknown": bool(row[3]),
+                "measured_runs": int(row[4] or 0),
+                "runs": int(row[5] or 0),
+            }
     except Exception:  # noqa: BLE001 - a store predating ingest_runs
         sources = frozenset()
+        source_facts = {}
 
     events = []
     for key, ts, activity, actor, repo, pr_id, attrs in conn.execute(EVENT_SQL).fetchall():
@@ -1288,6 +1312,7 @@ def load(
         intervals=intervals, prs=states, snapshot=snapshot, sentinels=sentinels,
         events=len(events), calendar=calendar, calendar_error=calendar_error,
         sentinel_after_peers=sentinel_after_peers, bots=bots, sources=sources,
+        source_facts=source_facts,
     )
 
 

@@ -129,6 +129,9 @@ ALLOWED: dict[str, set[str]] = {
         "ticket_keys",
         "prs_seen", "prs_kept", "prs_dropped", "events_written", "events_skipped",
         "issues_seen", "issues_kept", "issues_skipped",
+        # prd/104 §8.9: counters, not prose -- the approval-loss fidelity split a
+        # GitHub run measured.
+        "pushes_without_dismissal", "dismissal_setting_unknown",
     },
     # prd/61: dated team annotations (policy changes). First-party metadata, not
     # imported content: the team types it into megaspeed and it never reaches
@@ -167,6 +170,15 @@ def ensure_schema(con) -> None:
     con.execute("ALTER TABLE objects ADD COLUMN IF NOT EXISTS attributes JSON")
     for column in ("issues_seen", "issues_kept", "issues_skipped"):
         con.execute(f"ALTER TABLE ingest_runs ADD COLUMN IF NOT EXISTS {column} INTEGER")
+    # prd/104 §8.9: the approval-loss fidelity counters a GitHub run carries.
+    con.execute(
+        "ALTER TABLE ingest_runs ADD COLUMN IF NOT EXISTS"
+        " pushes_without_dismissal INTEGER"
+    )
+    con.execute(
+        "ALTER TABLE ingest_runs ADD COLUMN IF NOT EXISTS"
+        " dismissal_setting_unknown BOOLEAN"
+    )
     # prd/27: the explicit key set an import enforced, so ``--verify`` can scope
     # the store the same way the bundle did (a store built from epics has no
     # MEGASPEED_TICKET_KEYS to read).
@@ -234,8 +246,9 @@ INSERT_RUN = """
 INSERT OR REPLACE INTO ingest_runs
     (run_id, source, as_of, source_watermark, classifier_version, ticket_keys,
      prs_seen, prs_kept, prs_dropped, events_written, events_skipped,
-     issues_seen, issues_kept, issues_skipped)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     issues_seen, issues_kept, issues_skipped,
+     pushes_without_dismissal, dismissal_setting_unknown)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 
@@ -381,6 +394,13 @@ def write_run(con, run: dict) -> None:
             int(run.get("issues_seen") or 0),
             int(run.get("issues_kept") or 0),
             int(run.get("issues_skipped") or 0),
+            # ``None`` when the bundle did not carry the counters: a run that
+            # never measured the dismissal setting is not a run that measured
+            # zero (§8.9).
+            None if run.get("pushes_without_dismissal") is None
+            else int(run["pushes_without_dismissal"]),
+            None if run.get("dismissal_setting_unknown") is None
+            else bool(run["dismissal_setting_unknown"]),
         ),
     )
 

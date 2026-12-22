@@ -182,6 +182,12 @@ def dc_activities(
       thread-state update: it stays in the list (it resolves threads) but the
       reducer emits no dialogue for it. A deleted comment is dropped entirely.
 
+    DC reports CI on its **own** build-status resource (``pr.build_statuses``),
+    not in the activity stream, so those records are appended as ``build``
+    activities here — one path for CI, whichever shape the forge used (prd/104
+    phase 2). Their natural id stays the reducer's historical ``build:<index>``,
+    so every stored key is unchanged.
+
     ``report``, when given, is filled with the DC **action** counts this call
     saw, including the ones it dropped. The reducer's own counter is keyed by
     neutral kind, so an unknown action used to disappear from the run report
@@ -273,6 +279,34 @@ def dc_activities(
         # Every other action is ignored: the vocabulary is closed, so an unknown
         # label is a taxonomy task, never a free-text fallback. This includes
         # DC's non-PR activities, which the scrape never fetches anyway.
+
+    # -- the PR-level CI stream: the same ``build`` kind, on the same path -- #
+    # prd/44 DES-2: DC keeps build statuses off the activity stream, and only
+    # the head commit's are fetched. The index in the natural id is *positional
+    # over the raw list* (a record without a timestamp still consumes its
+    # index), because that is what the pre-contract reducer minted and the
+    # stored keys must not move.
+    for index, record in enumerate(pr.build_statuses or (), start=1):
+        if not isinstance(record, Mapping):
+            continue
+        stamp = record.get("dateAdded") or record.get("createdDate")
+        if not stamp:
+            continue
+        out.append(
+            Activity(
+                "build",
+                _instant(stamp),
+                None,
+                f"build:{index}",
+                {
+                    "commit": str(record.get("commitId") or record.get("commit") or ""),
+                    "result": record.get("state") or record.get("result")
+                    or record.get("status"),
+                    "record": record,
+                },
+                record,
+            )
+        )
     return out
 
 
@@ -386,8 +420,10 @@ def _comment_payload(raw: dict, at: datetime) -> dict:
         ),
         "resolved": resolved,
         "resolved_at": (_instant(comment.get("resolvedDate")) or at) if resolved else None,
-        "resolver": comment.get("resolver") if resolved else None,
-        "replies": list(comment.get("comments") or []),
+        # A resolver is an *actor*, carried in the contract's actor shape (the
+        # same one ``Activity.actor`` uses), not a source record.
+        "resolver": actor_record(comment.get("resolver")) if resolved else None,
+        "replies": [reply_record(reply) for reply in comment.get("comments") or []],
         "edited": raw.get("commentAction") == "UPDATED",
         # The scrape's git cache diffed the anchor path between this comment and
         # the next push (prd/16). ``None`` = the diff was unknown.
@@ -451,6 +487,57 @@ def _has_rescope(activity: dict) -> bool:
     return bool(new_from and new_to)
 
 
+def reply_record(reply: Mapping[str, Any] | None) -> dict:
+    """A thread reply in the contract's shape: ``id``, ``body``, ``author``, ``at``.
+
+    Both adapters produce this, and the reducer's reply helpers read only these
+    four keys. Before prd/104 phase 2 the payload carried the source's own record
+    (DC's ``text``/``createdDate``, a synthesized twin for GitHub), so the
+    helpers parsed a forge's vocabulary — the last source-shaped leaf in the
+    payload (phase-1 review's follow-up to F3).
+    """
+    reply = reply or {}
+    return {
+        "id": reply.get("id"),
+        "body": reply.get("body") if "body" in reply else reply.get("text"),
+        # ``author`` is the contract's name; a REST reply row spells it ``user``.
+        "author": actor_record(reply.get("author") or reply.get("user")),
+        "at": reply.get("at") if "at" in reply else reply.get("createdDate"),
+    }
+
+
+#: The neutral actor record's own keys. A source's spelling is mapped onto these
+#: once, here, so no consumer has to know that DC says ``emailAddress`` and
+#: GitHub says ``login``/``databaseId``.
+_ACTOR_KEYS = ("id", "login", "name", "displayName", "email", "type")
+
+
+def actor_record(user: Mapping[str, Any] | None) -> dict | None:
+    """One source user record -> the neutral actor shape (or ``None``).
+
+    The keys are deliberately a *union* of both forges' spellings, mapped to one
+    name each: ``databaseId`` -> ``id``, ``emailAddress`` -> ``email``,
+    ``slug`` -> ``login``. The identity table reads the union, so the same human
+    resolves to the same pseudonym whichever forge the record came from.
+    """
+    if not isinstance(user, Mapping):
+        return None
+    ident = user.get("id")
+    if ident in (None, ""):
+        ident = user.get("databaseId")
+    record = {
+        "id": ident,
+        "login": user.get("login") or user.get("slug"),
+        "name": user.get("name") or user.get("login"),
+        "displayName": user.get("displayName"),
+        "email": user.get("email") or user.get("emailAddress"),
+        "type": user.get("type"),
+    }
+    if not any(record[key] not in (None, "") for key in ("id", "login", "name", "displayName", "email")):
+        return None
+    return {key: record[key] for key in _ACTOR_KEYS if record[key] not in (None, "")}
+
+
 def _instant(value: Any, default: datetime | None = None) -> datetime | None:
     """``epoch-ms | ISO-8601 | datetime | None`` -> naive UTC, or ``default``."""
     if value in (None, "", 0):
@@ -472,23 +559,18 @@ GITHUB_TIMELINE_TYPES: tuple[str, ...] = (
     "CLOSED_EVENT",
     "REOPENED_EVENT",
     "READY_FOR_REVIEW_EVENT",
-    "CONVERTED_TO_DRAFT_EVENT",
+    # The live enum member is ``CONVERT_TO_DRAFT_EVENT`` (its event type is
+    # ``ConvertToDraftEvent``; ``CONVERTED_TO_DRAFT_EVENT`` is a member of a
+    # different enum and does not type-check here). Its legacy twin
+    # ``CONVERTED_FROM_DRAFT_EVENT`` is *not* requested: selecting ``id``/
+    # ``createdAt`` on ``ConvertedFromDraftEvent`` needs ``read:project``, and
+    # ``ready_for_review`` is the supported signal for the same transition.
+    "CONVERT_TO_DRAFT_EVENT",
     "HEAD_REF_FORCE_PUSHED_EVENT",
     # Read for the run report (the branch is gone / back), never emitted: the
     # closed vocabulary has no home for it and the PR's state already says so.
     "HEAD_REF_DELETED_EVENT",
     "HEAD_REF_RESTORED_EVENT",
-)
-
-#: Timeline types the adapter reads but deliberately does not map. A count per
-#: type lands in the run report's ``not_mapped`` so a forge addition is visible
-#: instead of silent.
-GITHUB_NOT_MAPPED: tuple[str, ...] = (
-    "HeadRefDeletedEvent",
-    "HeadRefRestoredEvent",
-    "PullRequestReview",  # the reviews connection is the one source per kind
-    "Commented",
-    "Committed",
 )
 
 #: The GraphQL ``__typename`` a ``timelineItems`` selection returns for each
@@ -501,11 +583,45 @@ _TIMELINE_TYPENAMES = {
     "CLOSED_EVENT": "ClosedEvent",
     "REOPENED_EVENT": "ReopenedEvent",
     "READY_FOR_REVIEW_EVENT": "ReadyForReviewEvent",
-    "CONVERTED_TO_DRAFT_EVENT": "ConvertedToDraftEvent",
+    "CONVERT_TO_DRAFT_EVENT": "ConvertToDraftEvent",
     "HEAD_REF_FORCE_PUSHED_EVENT": "HeadRefForcePushedEvent",
     "HEAD_REF_DELETED_EVENT": "HeadRefDeletedEvent",
     "HEAD_REF_RESTORED_EVENT": "HeadRefRestoredEvent",
 }
+
+#: The inverse of :data:`_TIMELINE_TYPENAMES` (typename -> enum value), so a
+#: report speaks the vocabulary the query asked in (``HEAD_REF_DELETED_EVENT``)
+#: rather than the GraphQL type name (phase-1 review F9). The two extra entries
+#: are union members that are readable but are not requested: a comment or a
+#: review of this PR, which the connections already carry as their one source.
+_ENUM_BY_TYPENAME: dict[str, str] = {
+    typename: enum for enum, typename in _TIMELINE_TYPENAMES.items()
+}
+_ENUM_BY_TYPENAME.update(
+    {
+        "PullRequestReview": "PULL_REQUEST_REVIEW",
+        "PullRequestReviewThread": "PULL_REQUEST_REVIEW_THREAD",
+    }
+)
+
+#: The timeline types the adapter turns into an activity. Everything else it
+#: reads — the deliberately-skipped branch events, or a type this build does not
+#: know — is counted in ``not_mapped`` instead of disappearing (review F9).
+_MAPPED_TYPENAMES = frozenset(
+    {
+        "ReviewRequestedEvent",
+        "ReviewRequestRemovedEvent",
+        "ReviewDismissedEvent",
+        "MergedEvent",
+        "ClosedEvent",
+        "ReopenedEvent",
+        "ReadyForReviewEvent",
+        "ConvertToDraftEvent",
+        # the recorded corpus's spelling of the same transition
+        "ConvertedToDraftEvent",
+        "HeadRefForcePushedEvent",
+    }
+)
 
 #: A check run / commit status conclusion -> the closed ``BUILD_RESULT`` set.
 #: GitHub has conclusion names the reducer's generic normaliser does not know
@@ -588,14 +704,27 @@ def github_activities(
         )
 
     # -- reviews: one source per kind (the connection, never the timeline) -- #
-    dismissed = {
-        (event.get("pullRequestReview") or {}).get("databaseId"): event
-        for event in payloads.get("timeline") or []
-        if event.get("__typename") == "ReviewDismissedEvent"
+    dismissed = {}
+    for event in payloads.get("timeline") or []:
+        if event.get("__typename") != "ReviewDismissedEvent":
+            continue
+        # The live schema spells it ``review``; the recorded corpus (authored
+        # before the introspection) spells it ``pullRequestReview``. Both are
+        # read, and neither is invented when absent.
+        review_ref = event.get("review") or event.get("pullRequestReview") or {}
+        review_id = review_ref.get("databaseId")
+        if review_id is not None:
+            dismissed[review_id] = event
+    reviews_by_id = {
+        (review.get("databaseId") or review.get("id")): review
+        for review in payloads.get("reviews") or []
+        if (review.get("databaseId") or review.get("id")) is not None
     }
     for review in payloads.get("reviews") or []:
         out.extend(_github_review(review, number, head, natural, user, when, dismissed))
-    out.extend(_github_dismissals(dismissed, number, head, natural, user, when))
+    out.extend(
+        _github_dismissals(dismissed, reviews_by_id, number, head, natural, user, when)
+    )
 
     # -- comments: review threads (file) and conversation comments (general) - #
     out.extend(
@@ -689,15 +818,27 @@ def github_activities(
             commit = (event.get("commit") or {}).get("oid") or (
                 node.get("mergeCommit") or {}
             ).get("oid")
+            merger = user(node.get("mergedBy")) or actor
             out.append(
                 Activity(
                     "merged",
                     at,
                     actor,
-                    natural("merged", number),
+                    natural("merged", _event_key(event, typename)),
                     {
-                        "commit": {"id": commit, "message": "", "committerTimestamp": at},
-                        "merger": user(node.get("mergedBy")) or actor,
+                        # GitHub's merge commit is authored by the merger, and
+                        # the node carries no message: the COMMIT object gets the
+                        # merger as its actor and an empty message (the reducer
+                        # classifies an empty message as "other", never invents
+                        # one).
+                        "commit": {
+                            "id": commit,
+                            "message": "",
+                            "committerTimestamp": at,
+                            "committer": merger,
+                            "author": merger,
+                        },
+                        "merger": merger,
                     },
                     event,
                 )
@@ -730,7 +871,10 @@ def github_activities(
                     event,
                 )
             )
-        elif typename == "ConvertedToDraftEvent":
+        elif typename in ("ConvertToDraftEvent", "ConvertedToDraftEvent"):
+            # ``ConvertToDraftEvent`` is the live type; the recorded corpus
+            # spells it ``ConvertedToDraftEvent`` (written before the
+            # introspection). Both mean one transition.
             out.append(
                 Activity(
                     "drafted",
@@ -750,19 +894,59 @@ def github_activities(
     return out
 
 
-def github_not_mapped(payloads: Mapping[str, Any]) -> dict[str, int]:
-    """Timeline types this adapter read and deliberately did not map.
+def github_report(payloads: Mapping[str, Any]) -> dict[str, Any]:
+    """What the adapter read and deliberately did not turn into an activity.
 
-    Counted per ``__typename`` for the run report. A type the adapter does not
-    know at all is *also* counted (never silently dropped): the report is where
-    a forge addition becomes visible.
+    Three counts, all in the run report, all of them things that would otherwise
+    be silently absent:
+
+    * ``not_mapped`` — timeline events by **enum name** (``HEAD_REF_DELETED_EVENT``),
+      so the report speaks the same vocabulary as ``itemTypes`` and a new forge
+      type is visible instead of absorbed (phase-1 review F9);
+    * ``requested_not_mapped`` — the types requested from the server purely to
+      count them (the branch-deleted/restored pair);
+    * ``dismissals_out_of_window`` — a withdrawn review whose dismissal event was
+      not in the read, so no ``approval_lost`` could be emitted (F7);
+    * ``team_requests`` — a review request for a *team*, which is not a person
+      and therefore has no ``PERSON`` object (F10).
     """
     counts: dict[str, int] = {}
+    team_requests = 0
+    dismissal_ids = set()
     for event in payloads.get("timeline") or []:
         typename = str(event.get("__typename") or "")
-        if typename in GITHUB_NOT_MAPPED:
-            counts[typename] = counts.get(typename, 0) + 1
-    return counts
+        if typename == "ReviewDismissedEvent":
+            review_ref = event.get("review") or event.get("pullRequestReview") or {}
+            dismissal_ids.add(review_ref.get("databaseId"))
+        if typename in _MAPPED_TYPENAMES:
+            continue
+        name = _ENUM_BY_TYPENAME.get(typename, typename)
+        counts[name] = counts.get(name, 0) + 1
+    for event in payloads.get("timeline") or []:
+        if str(event.get("__typename") or "") in (
+            "ReviewRequestedEvent", "ReviewRequestRemovedEvent"
+        ):
+            person, _team = _requested(event)
+            if person is None:
+                team_requests += 1
+    out_of_window = sum(
+        1
+        for review in payloads.get("reviews") or []
+        if str(review.get("state") or "").upper() == "DISMISSED"
+        and (review.get("databaseId") or review.get("id")) not in dismissal_ids
+    )
+    return {
+        "not_mapped": counts,
+        "requested_not_mapped": sorted(
+            _ENUM_BY_TYPENAME.get(name, name)
+            for name in (
+                "HeadRefDeletedEvent",
+                "HeadRefRestoredEvent",
+            )
+        ),
+        "dismissals_out_of_window": out_of_window,
+        "team_requests": team_requests,
+    }
 
 
 def _github_review(
@@ -783,12 +967,13 @@ def _github_review(
     author = user(review.get("user"), review.get("author"))
     actor = _copilot_actor(author) if review.get("is_copilot_code_review") else author
     if state == "DISMISSED":
-        # The review's own history: it said something at ``submittedAt`` and a
-        # dismissal removed it later (emitted from the timeline below).
-        previous = str(
-            (dismissed.get(review_id) or {}).get("previousReviewState") or "APPROVED"
-        ).upper()
-        state = "CHANGES_REQUESTED" if previous == "CHANGES_REQUESTED" else "APPROVED"
+        # A withdrawn approval is **not** a live approval (prd/104 phase-1
+        # review F7): the review's current state is what the store's ball court
+        # reads, so emitting ``pr_approved`` here would leave the PR looking
+        # approved. The dismissal itself is the timeline's event, emitted below
+        # with its own instant and actor; without that event the review
+        # contributes nothing and the run counts it (``dismissals_out_of_window``).
+        return []
     if state == "APPROVED":
         return [Activity("approved", at, actor, natural("approved", review_id), {}, review)]
     if state == "CHANGES_REQUESTED":
@@ -817,31 +1002,58 @@ def _github_review(
 
 
 def _github_dismissals(
-    dismissed: Mapping[Any, Mapping[str, Any]], number: Any, head: str, natural, user, when
+    dismissed: Mapping[Any, Mapping[str, Any]],
+    reviews_by_id: Mapping[Any, Mapping[str, Any]],
+    number: Any,
+    head: str,
+    natural,
+    user,
+    when,
 ) -> list[Activity]:
     """Every ``review_dismissed`` -> ``approval_lost``, cause from the head (§8.7).
 
-    ``cause`` is ``push`` when the dismissed review was made against a commit
-    that is not the current head: the review is stale, so a head move is what
-    made it dismissible. ``manual`` otherwise. The dismisser is carried
-    separately (``dismissed_by``) so the event's actor is never asked to mean
-    two things (prd/104 review F9).
+    ``cause`` is decided from the commit that caused the dismissal
+    (``pullRequestCommit``): equal to the current head means a push dismissed the
+    stale approval, different means someone dismissed it by hand. On a payload
+    without that field — the recorded corpus predates the introspection — the
+    fallback is the dismissed review's own commit: not the head means the head
+    had moved, the pre-phase-2 rule. With neither fact the cause is ``manual``,
+    which is the conservative reading (a manual dismissal *is* a review round).
+
+    The dismisser is carried as ``dismissed_by`` so the event's actor is never
+    asked to mean two things (prd/104 review F9).
     """
     out: list[Activity] = []
     for review_id, event in dismissed.items():
         at = when(event.get("createdAt"))
         if at is None or review_id is None:
             continue
+        reviewer = user(event.get("actor"))
+        pushed_commit = str(
+            ((event.get("pullRequestCommit") or {}).get("commit") or {}).get("oid")
+            or ((event.get("pullRequestCommit") or {}).get("oid"))
+            or ""
+        )
+        cause = "manual"
+        if pushed_commit and head:
+            cause = "push" if pushed_commit == head else "manual"
+        else:
+            review = reviews_by_id.get(review_id) or {}
+            review_commit = str(
+                ((review.get("commit") or {}).get("oid")) or review.get("commit_id") or ""
+            )
+            if review_commit and head:
+                cause = "push" if review_commit != head else "manual"
         out.append(
             Activity(
                 "approval_lost",
                 at,
-                user(event.get("actor")),
+                reviewer,
                 natural("dismissed", review_id),
                 {
-                    "cause": "push",
+                    "cause": cause,
                     "review": {"id": review_id},
-                    "dismissed_by": user(event.get("actor")),
+                    "dismissed_by": reviewer,
                     "dismissed_review": int(review_id),
                 },
                 event,
@@ -901,14 +1113,7 @@ def _github_threads(
             row = by_node.get(str(reply_node.get("id")))
             if row is None:
                 continue
-            replies.append(
-                {
-                    "id": row.get("id"),
-                    "text": row.get("body"),
-                    "author": row.get("user"),
-                    "createdDate": row.get("created_at"),
-                }
-            )
+            replies.append(reply_record(row))
         at = when(root.get("created_at"), observed_at)
         out.append(
             Activity(
@@ -949,58 +1154,96 @@ def _github_pushes(
     user,
     when,
 ) -> list[Activity]:
-    """Force pushes from the timeline, and the between-runs head delta (§8.3)."""
+    """Force pushes from the timeline, and the between-runs head delta (§8.3).
+
+    ``HeadRefForcePushedEvent`` carries **both** heads (``beforeCommit`` /
+    ``afterCommit``, live schema 2026-12-22), so a force push is exact in both
+    directions when the event is present; ``old_head_unreachable`` is then only
+    about the *patch* (no local git), never about the sha. The recorded head in
+    ``prs.json`` is the fallback for a timeline event that names no old head
+    (the recorded corpus), and the baseline for a head move with **no** event —
+    a fast-forward push is the one push no event describes.
+    """
     force = [
         event for event in timeline if event.get("__typename") == "HeadRefForcePushedEvent"
     ]
     force.sort(key=lambda event: str(event.get("createdAt") or ""))
-    if recorded_head is None:
-        # First sight: the historical pushes are already in the store under the
-        # old forge's ids. Record the head (the caller does) and emit nothing.
-        return []
     out: list[Activity] = []
     previous = recorded_head
     for event in force:
-        new = str(((event.get("commit") or {}).get("oid")) or "")
+        new = str(
+            ((event.get("afterCommit") or {}).get("oid"))
+            or ((event.get("commit") or {}).get("oid"))
+            or ""
+        )
+        exact_old = str((event.get("beforeCommit") or {}).get("oid") or "")
         at = when(event.get("createdAt"))
-        if not new or new == previous or at is None:
-            previous = new or previous
+        if not new or at is None:
+            continue
+        old = exact_old or previous
+        source = "event" if exact_old else ("chain" if previous else "recorded")
+        if old is not None and old == new:
+            previous = new
+            continue
+        if old is None:
+            # No old head at all: the push can be dated but not described, and
+            # a run's first sight of a PR must not invent one (§8.3).
+            previous = new
             continue
         if cutoff is not None and at < cutoff:
             previous = new
             continue
-        payload = {
-            "old": previous,
-            "new": new,
-            "target": (event.get("baseRef") or {}).get("name") if isinstance(event.get("baseRef"), Mapping) else None,
-            "observed": "timeline",
-            "push_class": "other",
-            "push_class_reason": "old_head_unreachable",
-            "commits_added": [],
-            "commits_removed": [],
-            # Content-addressed on the new head: the same revision re-imported
-            # overwrites itself, never a different one (§8.4).
-            "revision": f"h{new[:7]}",
-        }
         out.append(
-            Activity("pushed", at, user(event.get("actor")), natural("pushed", new), payload, event)
+            Activity(
+                "pushed",
+                at,
+                user(event.get("actor")),
+                natural("pushed", _event_key(event, "HeadRefForcePushedEvent")),
+                {
+                    "old": old,
+                    "new": new,
+                    "target": (event.get("baseRef") or {}).get("name")
+                    if isinstance(event.get("baseRef"), Mapping) else None,
+                    "observed": "timeline",
+                    # Where ``old`` came from: the event's own ``beforeCommit``,
+                    # the previous event's head (an exact chain), or the head we
+                    # recorded last run. The report counts all three.
+                    "old_source": source,
+                    "push_class": "other",
+                    "push_class_reason": "old_head_unreachable",
+                    "commits_added": [],
+                    "commits_removed": [],
+                    "revision": f"h{new[:7]}",
+                },
+                event,
+            )
         )
         previous = new
-    if not out and head and head != recorded_head:
+    if head and previous and head != previous:
+        # A head move no event explains: one observation, however many pushes it
+        # hides (§3). ``previous`` is the last head the timeline named (or the
+        # recorded one), so a fast-forward after a force push is still one delta.
         if cutoff is None or observed_at >= cutoff:
-            payload = {
-                "old": recorded_head,
-                "new": head,
-                "target": None,
-                "observed": "snapshot",
-                "push_class": "other",
-                "push_class_reason": "old_head_unreachable",
-                "commits_added": [],
-                "commits_removed": [],
-                "revision": f"h{head[:7]}",
-            }
             out.append(
-                Activity("pushed", observed_at, None, natural("pushed", head), payload, None)
+                Activity(
+                    "pushed",
+                    observed_at,
+                    None,
+                    natural("pushed", head),
+                    {
+                        "old": previous,
+                        "new": head,
+                        "target": None,
+                        "observed": "snapshot",
+                        "old_source": "recorded",
+                        "push_class": "other",
+                        "push_class_reason": "old_head_unreachable",
+                        "commits_added": [],
+                        "commits_removed": [],
+                        "revision": f"h{head[:7]}",
+                    },
+                    None,
+                )
             )
     return out
 
@@ -1107,13 +1350,17 @@ def _actor_record(candidate: Any) -> dict | None:
 
 
 def _event_key(event: Mapping[str, Any], typename: str) -> str:
-    """A stable fragment for a timeline item that carries no id.
+    """A stable fragment for one timeline item: its ``id``, or a digest.
 
-    Timeline nodes have no id in the read API, and their position is only stable
-    while the stream is append-only. A digest of the facts that identify the
-    item (type, instant, actor, subject) is stable under re-reads and under
-    pagination, which is what an idempotent ``event_key`` needs.
+    The live schema gives every timeline event an ``id`` (``PullRequestTimeline
+    Items`` members implement ``Node``), and an id is exactly what an idempotent
+    ``event_key`` wants. The recorded corpus predates the introspection and
+    carries none, so the fallback is a digest of the facts that identify the item
+    (type, instant, actor, subject) — stable under re-reads and pagination.
     """
+    ident = event.get("id")
+    if ident:
+        return str(ident)
     import hashlib
     import json
 
