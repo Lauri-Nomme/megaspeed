@@ -506,7 +506,9 @@ class FidelityTests(unittest.TestCase):
             cfg = _config(root, name="snap")
             state_dir = root / "snap.state"
             seed_pepper(state_dir)
-            _seed_state(state_dir, {"demo/widget#101": REVIEWED_101})
+            # A cursor 21 days before the observation: the snapshot push hides
+            # that whole window, and the report says so in hours.
+            _seed_state(state_dir, {"demo/widget#101": (REVIEWED_101, "2026-12-01T00:00:00Z")})
             report = scrape(cfg, GithubReplay(), "github", out=root / "snap.tgz",
                             state_dir=state_dir, verify_quiet=False)
             import_bundle(cfg, report["bundle"], verify_contract=False)
@@ -528,6 +530,7 @@ class FidelityTests(unittest.TestCase):
         self.assertEqual(rev, [(f"PRREV:demo/widget#101:h{HEAD_101[:7]}",)])
         self.assertEqual(report["pushes_inferred"], 1)
         self.assertEqual(report["pushes_force"], 0)
+        self.assertGreater(report["pushes_unobserved_h"], 400)  # ~21 days
 
     def test_a_thread_resolved_after_the_cursor_still_produces_its_state(self):
         # The cursor is 2026-10-22: the thread opened on the 21st (before it)
@@ -612,6 +615,39 @@ class CostTests(unittest.TestCase):
         self.assertEqual(not_modified, 2, "both list pages answered 304")
         self.assertEqual(report["events"], 0)
         self.assertEqual(report["prs_kept"], 0)
+
+    def test_a_full_page_below_the_watermark_stops_the_walk(self):
+        # The early stop is the second-biggest lever after the per-PR cursor: a
+        # page entirely below the watermark costs no further pages, no detail
+        # call, and no per-row request.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "late.state"
+            seed_pepper(state_dir)
+            (state_dir / "watermark.json").write_text(json.dumps({
+                "schema_version": 1,
+                "sources": {"github": {
+                    "watermark": "2030-01-01T00:00:00Z",
+                    "repos": {"demo/widget": {
+                        "updated_ts": "2030-01-01T00:00:00Z", "complete": True,
+                    }},
+                    "run_id": "", "bundle": None, "complete": True,
+                }},
+            }))
+            # Every row on page 1 has been seen and is unchanged: the per-PR
+            # cursor skips it, and the page being wholly below the watermark
+            # ends the walk before page 2 is even asked for.
+            _seed_state(state_dir, {
+                f"demo/widget#{number}": ("", "2030-01-01T00:00:00Z")
+                for number in (109, 107, 108, 106, 105)
+            })
+            cfg = _config(root, name="late")
+            report = scrape(cfg, GithubReplay(), "github", out=root / "late.tgz",
+                            state_dir=state_dir, verify_quiet=False)
+        self.assertEqual(report["early_stopped"], ["demo/widget"])
+        self.assertEqual(report["requests"], 1)
+        self.assertEqual(report["requests_by_kind"], {"list": 1})
+        self.assertEqual(report["prs_skipped_watermark"], 5)
 
     def test_since_skips_old_prs_without_a_detail_call(self):
         with tempfile.TemporaryDirectory() as tmp:

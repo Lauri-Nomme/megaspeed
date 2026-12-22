@@ -856,6 +856,10 @@ def collect_github(
         early_stopped = False
         repo_seen = repo_kept = repo_dropped = repo_settled = repo_skipped = repo_failed = 0
         repo_since = 0
+        # What a full page means on *this* server: the first page's length. A
+        # short page is the last page, and a full page entirely below the
+        # watermark means every later page is too (the list is updated-desc).
+        page_size = 0
         planned: list[tuple[PullRequest, list[str], dict]] = []
 
         for page in client.iter_pulls(owner, repo):
@@ -866,12 +870,12 @@ def collect_github(
                 stats.prs_skipped_watermark += page.count
                 continue
             rows = page.rows or []
+            page_size = max(page_size, page.count)
             all_below = (
                 previous is not None
-                and page.count >= client.per_page
-                and all(
-                    (_row_stamp(r) or datetime.min) < previous for r in rows
-                )
+                and bool(rows)
+                and page.count >= page_size
+                and all((_row_stamp(r) or datetime.min) < previous for r in rows)
             )
             for row in rows:
                 if limit is not None and stats.prs_seen >= limit:
