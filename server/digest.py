@@ -46,8 +46,9 @@ from analysis import verdict as verdict_analysis
 from analysis.effort import ACTIVE_PHASES
 from ingest.store import iso
 
-#: prd/95: every digest is ≤ 4 KB — the plugin's own response cap is the same
-#: number, so a digest that passed here cannot be silently truncated there.
+#: prd/95: every digest is ≤ 16 KB — the plugin's own response cap is the same
+#: number (`deploy/opencode-plugin/lib/client.js` DIGEST_CAP), so a digest that
+#: passed here cannot be silently truncated there.
 BUDGET_BYTES = 16 * 1024
 
 #: The previous-window delta needs this many merged PRs before it is quoted.
@@ -365,21 +366,50 @@ def _dedupe_gaps(gaps: list[dict]) -> list[dict]:
     return out
 
 
+def _truncation_note(kept: int, total, budget: int) -> str:
+    """The one sentence a truncated digest may never lose."""
+    return (
+        f"rows truncated to the top {kept} of {total} for the {budget // 1024} KB budget"
+    )
+
+
 def _fit(payload: dict, budget: int = BUDGET_BYTES) -> dict:
-    """Drop tail rows until the payload fits; never drop a number or the answer."""
+    """Drop tail rows until the payload fits; never drop a number or the answer.
+
+    The truncation note is **budgeted for before it is written** and placed
+    first in ``caveats``. Both halves matter: the note used to be appended last
+    and the prose trim (which pops from the tail) removed it first, so a payload
+    could lose 42 of its 50 rows and say nothing at all. A digest that is under
+    budget and silent about what it dropped is worse than one that is honest and
+    a few bytes over, so if the answer and kpis cannot fit beside the note the
+    payload stays over budget with the note present.
+    """
     rows = payload["rows"]
     total = payload["rows_total"]
     offered = len(rows)
-    while rows and size(payload) > budget:
+    caveats = payload["caveats"]
+    base = list(caveats)
+
+    def place(kept: int) -> None:
+        """Write the caveat list as it would be with ``kept`` rows kept."""
+        note = [_truncation_note(kept, total, budget)] if kept < offered else []
+        caveats[:] = note + base
+
+    # Pop the tail until the payload *including the note it would need* fits:
+    # the space for the last sentence is reserved before it is written, so the
+    # note can never be the thing that pushes the payload over.
+    while rows:
+        place(len(rows))
+        if size(payload) <= budget:
+            break
         rows.pop()
-    if len(rows) < offered:
-        payload["caveats"].append(
-            f"rows truncated to the top {len(rows)} of {total} for the "
-            f"{budget // 1024} KB budget"
-        )
+    place(len(rows))
+
     # The answer and kpis are protected; caveats/gaps are prose and can shrink.
-    while size(payload) > budget and len(payload["caveats"]) > 1:
-        payload["caveats"].pop()
+    # The note is at index 0, so a tail-pop reaches it only after every other
+    # caveat is gone — and then stops, because it is the last one standing.
+    while size(payload) > budget and len(caveats) > 1:
+        caveats.pop()
     while size(payload) > budget and len(payload["gaps"]) > 1:
         payload["gaps"].pop()
     return payload
