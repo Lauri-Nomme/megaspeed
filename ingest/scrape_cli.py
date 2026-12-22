@@ -560,6 +560,12 @@ def _print_jira_scrape(r: dict) -> None:
             " SPRINT object in the bundle (a deleted sprint, or a board the walk did"
             " not read): the membership is kept, its band will be dateless"
         )
+    if r.get("duplicate_events"):
+        print(
+            f"duplicates     {r['duplicate_events']} event(s) were read twice under one"
+            " natural key (an overlapping history page or a repeated record); only one"
+            " row is written, because the store keys on it"
+        )
     if r.get("issues_moved"):
         print(
             f"issues moved   {r['issues_moved']} changelog Key change(s): Jira"

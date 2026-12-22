@@ -2214,6 +2214,7 @@ def scrape(
         "sprint_refs_unresolved": collected.stats.sprint_refs_unresolved,
         "changelog_unstamped": collected.stats.changelog_unstamped,
         "issues_moved": collected.stats.issues_moved,
+        "duplicate_events": collected.stats.duplicate_events,
         "assigned_changes": collected.stats.assigned_changes,
         "changelog_items": collected.stats.changelog_items,
         "changelog_ignored": collected.stats.changelog_ignored,

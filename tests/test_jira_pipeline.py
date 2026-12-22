@@ -636,6 +636,19 @@ class ReducerTests(unittest.TestCase):
         self.assertEqual(stats.sprint_refs_unresolved, 2)
         self.assertEqual(stats.counts()["sprint_refs_unresolved"], 2)
 
+    def test_two_histories_with_one_id_emit_one_event(self):
+        # Two pages of one changelog can overlap at a boundary, so the same
+        # history id can arrive twice. The natural key is the store's primary
+        # key: a second row used to abort the whole import with a PK violation.
+        history = _history(5, T0 + timedelta(hours=1), [
+            _item("status", "To Do", "Done", "10000", "10002"),
+        ])
+        stats = self._reduce(_issue(histories=[history, dict(history)]))
+        transitions = [e for e in stats.events if e["activity"] == "status_changed"]
+        self.assertEqual(len(transitions), 1)
+        self.assertEqual(stats.duplicate_events, 1)
+        self.assertEqual(stats.counts()["duplicate_events"], 1)
+
     def test_a_moved_issue_is_counted_not_silently_dropped(self):
         # Jira renumbers the key on a project move; the store keeps one ticket
         # per key, so the old key and the new one are two tickets with the same

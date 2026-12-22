@@ -375,6 +375,11 @@ class JiraStats:
     #: Changelog histories with no readable timestamp. Every item in one is
     #: dropped, so a transition can vanish; counted rather than silent.
     changelog_unstamped: int = 0
+    #: Events a bundle would carry twice under one natural key (the same
+    #: changelog id read on two overlapping pages, a repeated history, two
+    #: identical worklogs). The store keys on the natural key, so the second
+    #: copy was a primary-key violation that failed the whole import.
+    duplicate_events: int = 0
     #: A changelog ``Key`` item: the issue moved between projects and Jira
     #: renumbered it. Nothing in the store records the old key, so a store that
     #: already held it now counts one ticket twice (counted, not silent).
@@ -422,6 +427,7 @@ class JiraStats:
             "sprint_refs_unresolved": self.sprint_refs_unresolved,
             "changelog_unstamped": self.changelog_unstamped,
             "issues_moved": self.issues_moved,
+            "duplicate_events": self.duplicate_events,
             "changelogs_completed": self.changelogs_completed,
             "changelogs_truncated": self.changelogs_truncated,
             # prd/86/87: what was dropped instead of stored (never silent).
@@ -509,6 +515,9 @@ class JiraReducer:
         #: canonical natural key -> emitted, so a link both issues report produces
         #: one event pair, not two.
         self._link_event_keys: set[str] = set()
+        #: natural keys already emitted in this bundle, so one key never
+        #: carries two rows (the store's primary key is the natural key).
+        self._event_keys: set[str] = set()
         #: issue key -> its current links, for resolving a changelog ``Link``
         #: item's type from the payload (Jira's history carries no type id).
         self._issue_links: dict[str, list[dict]] = {}
@@ -574,6 +583,14 @@ class JiraReducer:
         attributes.setdefault("actor_kind", self.actor_kind(actor))
         attributes = taxonomy.check_attributes(attributes)
         key = f"{issue_key}:{natural}"
+        if key in self._event_keys:
+            # The same natural key twice in one bundle -- a changelog id read
+            # on two overlapping pages, a repeated history, two identical
+            # worklogs. Writing both violates the store's primary key and fails
+            # the import, so the second copy is dropped and counted.
+            stats.duplicate_events += 1
+            return
+        self._event_keys.add(key)
         event = {
             "event_key": key,
             "ts": ts,
