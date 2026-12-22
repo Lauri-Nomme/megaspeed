@@ -1537,15 +1537,10 @@ def collect_github(
         # The counter identity a reviewer can check by arithmetic:
         # seen == kept + dropped + skipped + failed, where ``skipped`` already
         # counts settled, resumed, at-the-watermark, `--since` and 304 rows.
-        accounted = (
-            (stats.prs_kept - kept_before) + repo_dropped + repo_skipped + repo_failed
+        _reconciled(
+            label=label, seen=repo_seen, kept=stats.prs_kept - kept_before,
+            dropped=repo_dropped, skipped=repo_skipped, failed=repo_failed,
         )
-        if accounted != repo_seen:
-            raise GithubError(
-                f"{label}: counters do not reconcile: seen {repo_seen} !="
-                f" kept {stats.prs_kept - kept_before} + dropped {repo_dropped} +"
-                f" skipped {repo_skipped} + failed {repo_failed} = {accounted}"
-            )
 
         # A repo water mark is a promise that every PR at/below it was read. A
         # failed PR breaks that promise, so the cursor stays where it was and the
@@ -1640,6 +1635,25 @@ def _reflect(out: Collected, stats: Stats, reducer, carry_events, carry_objects)
         carry_objects or [], [*stats.objects, *_people_objects(stats, reducer)]
     )
     out.carried_events = list(carry_events or [])
+
+
+def _reconciled(*, label: str, seen: int, kept: int, dropped: int, skipped: int,
+                failed: int) -> None:
+    """The counter identity every repo's report must satisfy.
+
+    ``seen == kept + dropped + skipped + failed``, where ``skipped`` already
+    counts settled, resumed, at-the-watermark, `--since` and 304 rows. Both
+    directions are an error: over-counting invents work, and under-counting has
+    *lost* a row -- the PR was listed and then neither read nor accounted for,
+    which is the silent gap this guard exists for (phase-1 review F11).
+    """
+    accounted = kept + dropped + skipped + failed
+    if accounted != seen:
+        raise GithubError(
+            f"{label}: counters do not reconcile: seen {seen} !="
+            f" kept {kept} + dropped {dropped} +"
+            f" skipped {skipped} + failed {failed} = {accounted}"
+        )
 
 
 def _row_stamp(row: Mapping[str, Any]) -> datetime | None:

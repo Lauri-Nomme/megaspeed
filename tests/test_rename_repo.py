@@ -162,6 +162,23 @@ class HappyPathTests(RenameRepoCase):
         )
         self.assertGreater(report["total"], 0)
 
+    def test_the_repo_count_is_every_object_row_at_the_old_label(self):
+        # ``objects.repo`` moves on every row at the label, including the ones
+        # whose id carries no repo (a ``COMMIT`` is a hash): the mapped types
+        # alone are not the answer, and the plan must not under-count by exactly
+        # those rows (the dry run is what an operator reads before applying).
+        expected = rows(self.cfg.db_path,
+                        "SELECT count(*) FROM objects WHERE repo = ?", [OLD])[0][0]
+        commits = rows(
+            self.cfg.db_path,
+            "SELECT count(*) FROM objects WHERE object_type = 'COMMIT' AND repo = ?",
+            [OLD],
+        )[0][0]
+        self.assertGreater(commits, 0, "the fixture has commit objects to count")
+        report = rename_repo(self.cfg, db_path=self.cfg.db_path, old=OLD, new=NEW,
+                             dry_run=True)
+        self.assertEqual(report["counts"]["objects.repo"], expected)
+
     def test_a_commit_object_id_is_a_hash_and_is_never_rewritten(self):
         before = snapshot(self.cfg.db_path)
         commits_at_old = rows(
@@ -561,6 +578,22 @@ class NumberingTests(RenameRepoCase):
         self.assertIn("asserts the identity", text)
         self.assertIn("collisions and unmapped numbers are still refused", text)
 
+    def test_the_mapping_lists_the_retyped_pairs_first(self):
+        # An operator reads the report to see what *moved*: the pairs that keep
+        # their number are the boring half and belong below them.
+        numbers = self.identity_map()
+        lowest = sorted(numbers)[:2]
+        for number in lowest:
+            numbers[number] = number + 1000
+        report = rename_repo(
+            self.cfg, db_path=self.cfg.db_path, old=OLD, new=NEW,
+            numbers=numbers, dry_run=True,
+        )
+        listed = [row["number"] for row in report["map"]["rows"]]
+        self.assertEqual(listed[:2], lowest)
+        self.assertEqual(report["map"]["retyped"], 2)
+        self.assertEqual(len(listed), len(numbers))
+
     def test_without_a_map_the_assumption_is_stated(self):
         report = rename_repo(
             self.cfg, db_path=self.cfg.db_path, old=OLD, new=NEW, dry_run=True
@@ -915,6 +948,16 @@ class MapFileTests(unittest.TestCase):
             read_map(self.write("# nothing here\n"))
         with self.assertRaises(RenameError):
             read_map(self.root / "nope.txt")
+
+    def test_a_zero_number_is_refused(self):
+        # PR numbers start at one. A ``0`` is an operator slip, and accepting it
+        # would later surface as "an entry that names no PR" instead of a
+        # refusal at the point of the mistake.
+        with self.assertRaises(RenameError) as caught:
+            read_map(self.write("0 205\n"))
+        self.assertIn(":1:", str(caught.exception))
+        with self.assertRaises(RenameError):
+            read_map(self.write("100 0\n"))
 
     def test_the_content_file_is_parsed_and_validated(self):
         path = self.root / "content.json"

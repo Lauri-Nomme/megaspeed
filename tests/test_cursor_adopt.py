@@ -170,6 +170,21 @@ class RefusalTests(CursorCase):
         self.assertEqual(report["kept_target_only"], 1)
         self.assertIn("ENG/mobile#999", self.read()["sources"]["github"])
 
+    def test_force_counts_the_kept_entries_separately_from_the_replaced(self):
+        # Two counts, two different questions: what arrived in the target and
+        # stayed, and what the adoption overwrote. Reading one as the other
+        # makes a merge look like a takeover.
+        payload = self.read()
+        for key in ("ENG/mobile#999", "ENG/mobile#998"):
+            payload["sources"]["github"][key] = {
+                "state": "OPEN", "updated_date": "2026-05-01T00:00:00.000",
+                "done": False, "ticket_keys": [], "run_id": "gh-run",
+            }
+        self.prs.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        report = self.adopt(force=True)
+        self.assertEqual(report["replaced"], 1)          # #100 was adopted over
+        self.assertEqual(report["kept_target_only"], 2)  # #998, #999 stayed
+
 
 class AtomicityTests(CursorCase):
     def test_a_failing_write_leaves_the_previous_file_and_no_temp(self):
@@ -222,6 +237,16 @@ class InputTests(CursorCase):
         self.prs.write_text(json.dumps({"sources": {"bitbucket-dc": []}}))
         with self.assertRaises(CursorError):
             load_prs(self.prs)
+
+    def test_a_cursor_without_a_sources_block_is_empty_not_broken(self):
+        # ``sources`` is the one optional key: a fresh file, or one written by a
+        # tool that only knows the top-level shape, must read as "no entries"
+        # and be refused for *that* reason -- not as a malformed object.
+        self.prs.write_text(json.dumps({"schema_version": 2}))
+        self.assertEqual(load_prs(self.prs)["sources"], {})
+        with self.assertRaises(CursorError) as caught:
+            self.adopt()
+        self.assertIn("nothing to adopt", str(caught.exception))
 
     def test_state_dir_resolution(self):
         self.assertEqual(resolve_prs_path(state_dir=self.state, prs=None), self.prs)

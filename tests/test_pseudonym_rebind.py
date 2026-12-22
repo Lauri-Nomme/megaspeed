@@ -19,7 +19,13 @@ import unittest
 from pathlib import Path
 
 from ingest.__main__ import main as ingest_main
-from ingest.rebind import RebindError, match_user, rebind
+from ingest.rebind import (
+    RebindError,
+    canonical_key,
+    match_user,
+    name_token,
+    rebind,
+)
 
 
 def _identity() -> dict:
@@ -253,6 +259,18 @@ class ApplyTests(RebindCase):
         self.assertEqual(entry["pseudonym"], "OcCa")
         self.assertEqual(entry["linked_to"], "bb:octo.cat")
 
+    def test_a_match_that_is_not_a_pseudonym_is_not_written(self):
+        # The identity map's value is a pseudonym, not a name: writing a
+        # display name in its place would put a person's own name into every
+        # row that resolves through the map (and fail the store's contract).
+        payload = json.loads(self.identity.read_text())
+        payload["actors"]["bb:octo.cat"]["pseudonym"] = "Octo Cat"
+        self.identity.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        report = self.run_rebind(apply=True)
+        self.assertEqual([row["id"] for row in report["written"]], ["4714"])
+        self.assertNotIn("gh:4711", self.entries())
+        self.assertIn("not a pseudonym shape", " ".join(report["notes"]))
+
 
 class ReportTests(RebindCase):
     def test_the_markdown_report_holds_the_three_tables(self):
@@ -283,6 +301,54 @@ class ReportTests(RebindCase):
 
 class MatchUnitTests(unittest.TestCase):
     """``match_user`` on its own: the signals without the file plumbing."""
+
+    def test_added_digits_are_not_normalised_away(self):
+        # ``normalise`` folds case and punctuation, not the number in a login:
+        # "aaaa42" is a different person from "aaaa", and a match here is the
+        # one thing this command must not do.
+        entries = {"bb:aaaa": {"pseudonym": "AaAa", "display": "AaAa", "email": ""}}
+        self.assertFalse(
+            match_user(entries, {"id": 2, "login": "aaaa42", "name": "AaAa42"})["matched"]
+        )
+        self.assertTrue(
+            match_user(entries, {"id": 3, "login": "aaaa", "name": "AaAa"})["matched"]
+        )
+
+    def test_the_name_token_is_words_not_numbers(self):
+        # Order-independence is the point; a number in the string is not a word
+        # and must not become one half of a name match.
+        self.assertEqual(name_token("Nomme, Lauri"), "lauri nomme")
+        self.assertEqual(name_token("Nomme, 42"), "nomme")
+
+    def test_a_value_that_is_not_an_address_is_not_an_email(self):
+        # ``entry_emails`` feeds the e-mail signal, so what it lets in is what
+        # can link a human. A placeholder ("n/a", "-") is not an address and
+        # must never be one half of an equality.
+        entries = {"bb:placeholder": {"pseudonym": "AaAa", "email": "n/a",
+                                     "display": "N A"}}
+        result = match_user(entries, {"id": 9, "login": "placeholder",
+                                      "emails": ["n/a"]})
+        self.assertFalse(result["matched"], result)
+
+    def test_a_linked_to_chain_is_followed_to_its_carrier(self):
+        entries = {
+            "a": {"pseudonym": "AaAa", "linked_to": "b"},
+            "b": {"pseudonym": "AaAa", "linked_to": "c"},
+            "c": {"pseudonym": "AaAa"},
+        }
+        self.assertEqual(canonical_key(entries, "a"), "c")
+        self.assertEqual(canonical_key(entries, "c"), "c")
+
+    def test_a_linked_to_cycle_stops_instead_of_looping(self):
+        # A hand-edited map can point two entries at each other. The rule is
+        # "the entry the chain reaches before it closes", not "whichever entry
+        # the loop happens to end on".
+        entries = {
+            "a": {"pseudonym": "AaAa", "linked_to": "b"},
+            "b": {"pseudonym": "AaAa", "linked_to": "c"},
+            "c": {"pseudonym": "AaAa", "linked_to": "a"},
+        }
+        self.assertEqual(canonical_key(entries, "a"), "c")
 
     def test_no_signal_is_no_match(self):
         entries = _identity()["actors"]

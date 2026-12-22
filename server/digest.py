@@ -181,6 +181,37 @@ def _verdict_note(verdict: dict) -> str:
 #: Every sentence is behavioural — a reader can act on it — and none of them
 #: names a product. A caveat that cannot change a decision is noise, so
 #: ``pr_size`` and ``cycle`` get none: their definitions did not move.
+#:
+#: The unit here is the **forge**, not the source label: ``hans`` is an offline
+#: capture of the same forge as ``bitbucket-dc``, ``fixture`` is the same shape
+#: generated for tests and the bench, and the ``jira-*`` sources carry no PRs at
+#: all. Counting sources instead calls a one-forge store "mixed" and withholds
+#: deltas that are perfectly comparable.
+PR_FORGE: dict[str, str] = {
+    "bitbucket-dc": "bitbucket",
+    "hans": "bitbucket",
+    "fixture": "bitbucket",
+    "github": "github",
+}
+
+
+def pr_forges(court) -> frozenset[str]:
+    """The forges this store's *PRs* were read from (§8.8's real question)."""
+    sources = getattr(court, "sources", frozenset()) or frozenset()
+    return frozenset(PR_FORGE[source] for source in sources if source in PR_FORGE)
+
+
+def _rounds_delta_withheld(court) -> bool:
+    """Refuse the review-round delta only when two forges are really present.
+
+    A round is a push after the first review plus an unapproval; how a push
+    interacts with an approval is a repository setting, so the *definition* is
+    only comparable within one forge. Two source labels for one forge (a live
+    scrape and an offline capture of it) do not make that true.
+    """
+    return len(pr_forges(court)) > 1
+
+
 def source_gaps(court) -> list[dict]:
     sources = getattr(court, "sources", frozenset()) or frozenset()
     if "github" not in sources:
@@ -189,30 +220,31 @@ def source_gaps(court) -> list[dict]:
         {
             "field": "push history",
             "why": (
-                "this store mixes forges: a force push reported by the newer "
-                "forge is an exact event with both heads, but a fast-forward "
-                "push is only seen as a head change between runs, so a "
-                "push-derived count is a floor on that side"
+                "a push-derived count is a floor wherever this store was read "
+                "from the newer forge: a force push there is an exact event "
+                "with both heads, while a fast-forward push is only seen as a "
+                "head change between runs, so the pushes it hides are unknown"
             ),
         },
         {
             "field": "review rounds",
             "why": (
                 "a round is a push after the first review plus an unapproval "
-                "that was not caused by one; one side resets an approval on "
-                "every push and the other only when the repository dismisses "
-                "stale approvals, so the round count is comparable within a "
-                "forge and a floor across the change — read the two windows "
-                "separately rather than one trend"
+                "that was not caused by one; only a repository configured to "
+                "dismiss stale approvals resets an approval on a push, so a "
+                "round count from the newer forge is a floor there, and a "
+                "window that spans both forges is read per forge rather than "
+                "as one trend"
             ),
         },
         {
             "field": "first review",
             "why": (
-                "time to first review is measured from PR creation, and one side "
-                "can keep a PR unreviewable for a while (opened as a draft, made "
-                "ready later), so the cohort that could have been reviewed "
-                "differs between the two sides of the change"
+                "time to first review is measured from PR creation, and the "
+                "newer forge can keep a PR unreviewable for a while (opened as "
+                "a draft, made ready later), so the cohort that could have been "
+                "reviewed is smaller on that side and the two sides of a change "
+                "are not one cohort"
             ),
         },
     ]
@@ -638,8 +670,8 @@ def flow(*, tenant: str, court, jira, window, previous_window, days: float | Non
         ))
     current_rounds_mean = rounds.get("mean_rounds")
     previous_rounds_mean = previous_rounds.get("mean_rounds")
-    mixed_sources = len(getattr(court, "sources", frozenset()) or ()) > 1
-    if mixed_sources:
+    two_forges = _rounds_delta_withheld(court)
+    if two_forges:
         # prd/104 §8.8: the round *definition* did not change, the population
         # did. A delta between two windows cannot be shown to sit inside one
         # forge, so it is refused rather than printed with a caveat beside it
@@ -647,10 +679,10 @@ def flow(*, tenant: str, court, jira, window, previous_window, days: float | Non
         gaps.insert(0, {
             "field": "flow.delta_rounds",
             "why": (
-                "the review-round delta is withheld: this store mixes forges and "
-                "a push that dismisses a stale approval counts as a round on one "
-                "side and not on the other, so a delta across the change would "
-                "measure a repository setting"
+                "the review-round delta is withheld: this store spans two forges "
+                "and a push that dismisses a stale approval counts as a round on "
+                "one side and not on the other, so a delta across the change "
+                "would measure a repository setting"
             ),
         })
     elif (current_rounds_mean is not None and previous_rounds_mean is not None
