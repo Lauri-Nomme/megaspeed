@@ -1,0 +1,38 @@
+{
+  "state": "pending",
+  "statuses": [
+    {
+      "url": "https://api.github.com/repos/demo/widget/statuses/ea6313ee8eb53c837c82d4ee5e5c38bd56ef43be",
+      "avatar_url": "https://avatars.githubusercontent.com/u/4001?v=4",
+      "id": 6102,
+      "node_id": "SC_kwDO_b654761fbb64a219ba1f",
+      "state": "pending",
+      "description": "legacy pipeline queued",
+      "target_url": "https://ci.demo.invalid/legacy/6102",
+      "context": "demo/legacy-ci",
+      "created_at": "2026-12-02T08:02:00Z",
+      "updated_at": "2026-12-02T08:02:00Z",
+      "creator": {
+        "login": "demo-ci[bot]",
+        "id": 2005,
+        "node_id": "MDQ6VXNlcg_ce72d42de7c78de99611",
+        "type": "Bot",
+        "html_url": "https://github.com/demo-ci[bot]",
+        "avatar_url": "https://avatars.githubusercontent.com/u/2005?v=4",
+        "site_admin": false
+      }
+    }
+  ],
+  "sha": "ea6313ee8eb53c837c82d4ee5e5c38bd56ef43be",
+  "total_count": 1,
+  "repository": {
+    "id": 1000,
+    "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+    "name": "widget",
+    "full_name": "demo/widget",
+    "private": false,
+    "html_url": "https://github.com/demo/widget"
+  },
+  "commit_url": "https://api.github.com/repos/demo/widget/commits/ea6313ee8eb53c837c82d4ee5e5c38bd56ef43be",
+  "url": "https://api.github.com/repos/demo/widget/commits/ea6313ee8eb53c837c82d4ee5e5c38bd56ef43be/status"
+}

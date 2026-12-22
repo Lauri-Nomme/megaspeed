@@ -1,0 +1,287 @@
+{
+  "number": 104,
+  "title": "DEMO-104 handle empty widget payloads",
+  "body": "An empty payload used to raise. It now returns an empty result, and a payload with a null `rows` key still raises.\n\nDEMO-104.",
+  "url": "https://github.com/demo/widget/pull/104",
+  "state": "OPEN",
+  "isDraft": false,
+  "createdAt": "2026-11-13T09:00:00Z",
+  "updatedAt": "2026-11-19T14:00:00Z",
+  "closedAt": null,
+  "mergedAt": null,
+  "merged": false,
+  "mergedBy": null,
+  "mergeCommit": null,
+  "additions": 91,
+  "deletions": 44,
+  "changedFiles": 4,
+  "baseRefName": "main",
+  "headRefName": "bugfix/DEMO-104-empty-payload",
+  "headRefOid": "79a0e81034a05faf3f8cddb3ee3579c063966279",
+  "mergeable": true,
+  "mergeStateStatus": "CLEAN",
+  "author": {
+    "login": "AaAa",
+    "databaseId": 1001
+  },
+  "reviewDecision": "APPROVED",
+  "reviews": {
+    "totalCount": 2,
+    "nodes": [
+      {
+        "databaseId": 7007,
+        "state": "CHANGES_REQUESTED",
+        "submittedAt": "2026-11-16T10:00:00Z",
+        "body": "Null check missing before the split.",
+        "author": {
+          "login": "BbBb",
+          "databaseId": 1002
+        },
+        "commit": {
+          "oid": "3fdf32fa3a7c7257fcdef2eb05ea832b1cdb74f1"
+        }
+      },
+      {
+        "databaseId": 7008,
+        "state": "APPROVED",
+        "submittedAt": "2026-11-19T13:50:00Z",
+        "body": "Guard is there now. Approved.",
+        "author": {
+          "login": "BbBb",
+          "databaseId": 1002
+        },
+        "commit": {
+          "oid": "79a0e81034a05faf3f8cddb3ee3579c063966279"
+        }
+      }
+    ]
+  },
+  "reviewThreads": {
+    "totalCount": 2,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "id": "PRRT_kwDO_45539c430a1a28f19ce7",
+        "isResolved": false,
+        "isOutdated": false,
+        "path": "ingest/widget.py",
+        "line": 31,
+        "resolvedAt": null,
+        "resolvedBy": null,
+        "comments": {
+          "totalCount": 1,
+          "nodes": [
+            {
+              "id": "PRRC_kwDO_5b503fa3d41b580451ff",
+              "body": "The payload can be null here; the split will raise.",
+              "path": "ingest/widget.py",
+              "createdAt": "2026-11-16T09:58:00Z",
+              "author": {
+                "login": "BbBb",
+                "databaseId": 1002
+              },
+              "replyTo": null
+            }
+          ]
+        }
+      },
+      {
+        "id": "PRRT_kwDO_69c761139d97a02613c7",
+        "isResolved": true,
+        "isOutdated": false,
+        "path": "ingest/widget.py",
+        "line": 57,
+        "resolvedAt": "2026-11-17T09:00:00Z",
+        "resolvedBy": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "comments": {
+          "totalCount": 2,
+          "nodes": [
+            {
+              "id": "PRRC_kwDO_1afa6653046788ea6bd6",
+              "body": "Nit: call this `empty`, not `none`.",
+              "path": "ingest/widget.py",
+              "createdAt": "2026-11-16T14:00:00Z",
+              "author": {
+                "login": "CcCc",
+                "databaseId": 1003
+              },
+              "replyTo": null
+            },
+            {
+              "id": "PRRC_kwDO_71d040a9cc83f443c85f",
+              "body": "Renamed.",
+              "path": "ingest/widget.py",
+              "createdAt": "2026-11-17T08:58:00Z",
+              "author": {
+                "login": "AaAa",
+                "databaseId": 1001
+              },
+              "replyTo": {
+                "id": "PRRC_kwDO_1afa6653046788ea6bd6"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "comments": {
+    "totalCount": 2,
+    "nodes": [
+      {
+        "id": "IC_kwDO_84bfe41445a08e552626",
+        "databaseId": 906,
+        "body": "Not a blocker beyond the null check.",
+        "createdAt": "2026-11-16T10:02:00Z",
+        "author": {
+          "login": "BbBb",
+          "databaseId": 1002
+        }
+      },
+      {
+        "id": "IC_kwDO_8d07a3d9cabbc8be00b2",
+        "databaseId": 907,
+        "body": "The empty-result path is the one I care about; looks fine now.",
+        "createdAt": "2026-11-19T12:00:00Z",
+        "author": {
+          "login": "CcCc",
+          "databaseId": 1003
+        }
+      }
+    ]
+  },
+  "commits": {
+    "totalCount": 2,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "commit": {
+          "oid": "3fdf32fa3a7c7257fcdef2eb05ea832b1cdb74f1",
+          "message": "DEMO-104 guard the empty payload",
+          "messageHeadline": "DEMO-104 guard the empty payload",
+          "authoredDate": "2026-11-13T08:55:00Z",
+          "committedDate": "2026-11-13T08:55:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      },
+      {
+        "commit": {
+          "oid": "79a0e81034a05faf3f8cddb3ee3579c063966279",
+          "message": "DEMO-104 return an empty result instead of raising",
+          "messageHeadline": "DEMO-104 return an empty result instead of raising",
+          "authoredDate": "2026-11-18T16:20:00Z",
+          "committedDate": "2026-11-18T16:20:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      }
+    ]
+  },
+  "headCommit": {
+    "oid": "79a0e81034a05faf3f8cddb3ee3579c063966279",
+    "checkSuites": {
+      "totalCount": 0,
+      "nodes": []
+    },
+    "statusCheckRollup": {
+      "contexts": {
+        "totalCount": 1,
+        "nodes": [
+          {
+            "__typename": "StatusContext",
+            "context": "demo/legacy-ci",
+            "state": "SUCCESS",
+            "targetUrl": "https://ci.demo.invalid/legacy/6101"
+          }
+        ]
+      }
+    }
+  },
+  "timelineItems": {
+    "totalCount": 4,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "createdAt": "2026-11-13T09:00:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestedEvent",
+        "requestedReviewer": {
+          "login": "BbBb",
+          "databaseId": 1002
+        }
+      },
+      {
+        "createdAt": "2026-11-13T09:00:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestedEvent",
+        "requestedReviewer": {
+          "login": "CcCc",
+          "databaseId": 1003
+        }
+      },
+      {
+        "createdAt": "2026-11-16T10:00:00Z",
+        "actor": {
+          "login": "BbBb",
+          "databaseId": 1002
+        },
+        "__typename": "PullRequestReview",
+        "databaseId": 7007,
+        "state": "CHANGES_REQUESTED",
+        "submittedAt": "2026-11-16T10:00:00Z",
+        "body": "Null check missing before the split.",
+        "author": {
+          "login": "BbBb",
+          "databaseId": 1002
+        }
+      },
+      {
+        "createdAt": "2026-11-19T13:50:00Z",
+        "actor": {
+          "login": "BbBb",
+          "databaseId": 1002
+        },
+        "__typename": "PullRequestReview",
+        "databaseId": 7008,
+        "state": "APPROVED",
+        "submittedAt": "2026-11-19T13:50:00Z",
+        "body": "Guard is there now. Approved.",
+        "author": {
+          "login": "BbBb",
+          "databaseId": 1002
+        }
+      }
+    ]
+  }
+}

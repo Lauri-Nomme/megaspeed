@@ -1,0 +1,317 @@
+{
+  "number": 101,
+  "title": "DEMO-101 add the widget cache layer",
+  "body": "Adds a small on-disk cache in front of the widget loader.\n\nDEMO-101 tracks the cache work; nothing else moves.",
+  "url": "https://github.com/demo/widget/pull/101",
+  "state": "MERGED",
+  "isDraft": false,
+  "createdAt": "2026-10-20T09:12:00Z",
+  "updatedAt": "2026-10-28T15:31:00Z",
+  "closedAt": "2026-10-28T15:30:00Z",
+  "mergedAt": "2026-10-28T15:30:00Z",
+  "merged": true,
+  "mergedBy": {
+    "login": "AaAa",
+    "databaseId": 1001
+  },
+  "mergeCommit": {
+    "oid": "2a1d579f9604d15d947050619a10bcdea7e40ace"
+  },
+  "additions": 214,
+  "deletions": 31,
+  "changedFiles": 6,
+  "baseRefName": "main",
+  "headRefName": "feature/DEMO-101-cache",
+  "headRefOid": "026a25a65d5d33ef1e3b9a7b977699039115f967",
+  "mergeable": false,
+  "mergeStateStatus": "UNKNOWN",
+  "author": {
+    "login": "AaAa",
+    "databaseId": 1001
+  },
+  "reviewDecision": "APPROVED",
+  "reviews": {
+    "totalCount": 2,
+    "nodes": [
+      {
+        "databaseId": 7001,
+        "state": "APPROVED",
+        "submittedAt": "2026-10-21T10:05:00Z",
+        "body": "Fine overall — one nit inline.",
+        "author": {
+          "login": "BbBb",
+          "databaseId": 1002
+        },
+        "commit": {
+          "oid": "c30fb40c1a2e84a8692f4dc42b12ddfc0ae375de"
+        }
+      },
+      {
+        "databaseId": 7002,
+        "state": "COMMENTED",
+        "submittedAt": "2026-10-22T13:20:00Z",
+        "body": "See the thread on the lock.",
+        "author": {
+          "login": "CcCc",
+          "databaseId": 1003
+        },
+        "commit": {
+          "oid": "c30fb40c1a2e84a8692f4dc42b12ddfc0ae375de"
+        }
+      }
+    ]
+  },
+  "reviewThreads": {
+    "totalCount": 1,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "id": "PRRT_kwDO_4e41d82e98ffc6792709",
+        "isResolved": true,
+        "isOutdated": true,
+        "path": "ingest/cache.py",
+        "line": 42,
+        "resolvedAt": "2026-10-24T08:05:00Z",
+        "resolvedBy": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "comments": {
+          "totalCount": 2,
+          "nodes": [
+            {
+              "id": "PRRC_kwDO_3f2429af1964907aa5a7",
+              "body": "This takes the lock twice — hoist it above the read.",
+              "path": "ingest/cache.py",
+              "createdAt": "2026-10-21T10:04:00Z",
+              "author": {
+                "login": "BbBb",
+                "databaseId": 1002
+              },
+              "replyTo": null
+            },
+            {
+              "id": "PRRC_kwDO_e1b18fbc3f577d3e1544",
+              "body": "Hoisted; the second lock is gone. Resolving.",
+              "path": "ingest/cache.py",
+              "createdAt": "2026-10-23T08:45:00Z",
+              "author": {
+                "login": "AaAa",
+                "databaseId": 1001
+              },
+              "replyTo": {
+                "id": "PRRC_kwDO_3f2429af1964907aa5a7"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "comments": {
+    "totalCount": 1,
+    "nodes": [
+      {
+        "id": "IC_kwDO_e4e03196b663c379b624",
+        "databaseId": 900,
+        "body": "Overall this looks right; the lock nit is the only thing I wanted changed.",
+        "createdAt": "2026-10-22T13:22:00Z",
+        "author": {
+          "login": "CcCc",
+          "databaseId": 1003
+        }
+      }
+    ]
+  },
+  "commits": {
+    "totalCount": 2,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "commit": {
+          "oid": "c30fb40c1a2e84a8692f4dc42b12ddfc0ae375de",
+          "message": "DEMO-101 add the cache module",
+          "messageHeadline": "DEMO-101 add the cache module",
+          "authoredDate": "2026-10-20T09:05:00Z",
+          "committedDate": "2026-10-20T09:05:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      },
+      {
+        "commit": {
+          "oid": "026a25a65d5d33ef1e3b9a7b977699039115f967",
+          "message": "DEMO-101 cache: hold the lock while loading",
+          "messageHeadline": "DEMO-101 cache: hold the lock while loading",
+          "authoredDate": "2026-10-23T08:40:00Z",
+          "committedDate": "2026-10-23T08:40:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      }
+    ]
+  },
+  "headCommit": {
+    "oid": "026a25a65d5d33ef1e3b9a7b977699039115f967",
+    "checkSuites": {
+      "totalCount": 1,
+      "nodes": [
+        {
+          "databaseId": 9101,
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "app": {
+            "slug": "demo-ci",
+            "name": "Demo CI"
+          },
+          "checkRuns": {
+            "totalCount": 2,
+            "nodes": [
+              {
+                "databaseId": 8101,
+                "name": "unit",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "startedAt": "2026-10-23T08:41:00Z",
+                "completedAt": "2026-10-23T08:47:00Z",
+                "detailsUrl": "https://ci.demo.invalid/demo/widget/8101",
+                "checkSuite": {
+                  "databaseId": 9101
+                }
+              },
+              {
+                "databaseId": 8102,
+                "name": "lint",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "startedAt": "2026-10-23T08:41:00Z",
+                "completedAt": "2026-10-23T08:44:00Z",
+                "detailsUrl": "https://ci.demo.invalid/demo/widget/8102",
+                "checkSuite": {
+                  "databaseId": 9101
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "statusCheckRollup": {
+      "contexts": {
+        "totalCount": 2,
+        "nodes": [
+          {
+            "__typename": "CheckRun",
+            "databaseId": 8101,
+            "name": "unit",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS"
+          },
+          {
+            "__typename": "CheckRun",
+            "databaseId": 8102,
+            "name": "lint",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS"
+          }
+        ]
+      }
+    }
+  },
+  "timelineItems": {
+    "totalCount": 6,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "createdAt": "2026-10-20T09:12:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestedEvent",
+        "requestedReviewer": {
+          "login": "BbBb",
+          "databaseId": 1002
+        }
+      },
+      {
+        "createdAt": "2026-10-20T09:12:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestedEvent",
+        "requestedReviewer": {
+          "login": "CcCc",
+          "databaseId": 1003
+        }
+      },
+      {
+        "createdAt": "2026-10-21T10:05:00Z",
+        "actor": {
+          "login": "BbBb",
+          "databaseId": 1002
+        },
+        "__typename": "PullRequestReview",
+        "databaseId": 7001,
+        "state": "APPROVED",
+        "submittedAt": "2026-10-21T10:05:00Z",
+        "body": "Fine overall — one nit inline.",
+        "author": {
+          "login": "BbBb",
+          "databaseId": 1002
+        }
+      },
+      {
+        "createdAt": "2026-10-28T15:30:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "MergedEvent",
+        "commit": {
+          "oid": "2a1d579f9604d15d947050619a10bcdea7e40ace"
+        },
+        "mergeRefName": "main"
+      },
+      {
+        "createdAt": "2026-10-28T15:30:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ClosedEvent",
+        "stateReason": "COMPLETED"
+      },
+      {
+        "createdAt": "2026-10-28T15:31:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "HeadRefDeletedEvent"
+      }
+    ]
+  }
+}

@@ -1,0 +1,135 @@
+{
+  "url": "https://api.github.com/repos/demo/widget/pulls/106",
+  "id": 5106,
+  "node_id": "PR_kwDO_5a72c11448d8e33c8b10",
+  "html_url": "https://github.com/demo/widget/pull/106",
+  "diff_url": "https://github.com/demo/widget/pull/106.diff",
+  "patch_url": "https://github.com/demo/widget/pull/106.patch",
+  "issue_url": "https://api.github.com/repos/demo/widget/issues/106",
+  "commits_url": "https://api.github.com/repos/demo/widget/pulls/106/commits",
+  "review_comments_url": "https://api.github.com/repos/demo/widget/pulls/106/comments",
+  "review_comment_url": "https://api.github.com/repos/demo/widget/pulls/comments{/number}",
+  "comments_url": "https://api.github.com/repos/demo/widget/issues/106/comments",
+  "statuses_url": "https://api.github.com/repos/demo/widget/commits/ea6313ee8eb53c837c82d4ee5e5c38bd56ef43be/status",
+  "number": 106,
+  "state": "open",
+  "locked": false,
+  "title": "DEMO-106 retire the old exporter",
+  "user": {
+    "login": "AaAa",
+    "id": 1001,
+    "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+    "type": "User",
+    "html_url": "https://github.com/AaAa",
+    "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+    "site_admin": false
+  },
+  "body": "",
+  "labels": [],
+  "milestone": null,
+  "active_lock_reason": null,
+  "created_at": "2026-11-28T09:00:00Z",
+  "updated_at": "2026-12-02T08:00:00Z",
+  "closed_at": null,
+  "merged_at": null,
+  "merge_commit_sha": null,
+  "assignee": null,
+  "assignees": [],
+  "requested_reviewers": [
+    {
+      "login": "BbBb",
+      "id": 1002,
+      "node_id": "MDQ6VXNlcg_51e362611064267c5557",
+      "type": "User",
+      "html_url": "https://github.com/BbBb",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1002?v=4",
+      "site_admin": false
+    }
+  ],
+  "requested_teams": [],
+  "head": {
+    "label": "demo:feature/DEMO-106-retire-exporter",
+    "ref": "feature/DEMO-106-retire-exporter",
+    "sha": "ea6313ee8eb53c837c82d4ee5e5c38bd56ef43be",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "repo": {
+      "id": 1000,
+      "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+      "name": "widget",
+      "full_name": "demo/widget",
+      "private": false,
+      "html_url": "https://github.com/demo/widget"
+    }
+  },
+  "base": {
+    "label": "demo:main",
+    "ref": "main",
+    "sha": "3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "repo": {
+      "id": 1000,
+      "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+      "name": "widget",
+      "full_name": "demo/widget",
+      "private": false,
+      "html_url": "https://github.com/demo/widget"
+    }
+  },
+  "_links": {
+    "self": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/106"
+    },
+    "html": {
+      "href": "https://github.com/demo/widget/pull/106"
+    },
+    "issue": {
+      "href": "https://api.github.com/repos/demo/widget/issues/106"
+    },
+    "comments": {
+      "href": "https://api.github.com/repos/demo/widget/issues/106/comments"
+    },
+    "review_comments": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/106/comments"
+    },
+    "review_comment": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/comments{/number}"
+    },
+    "commits": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/106/commits"
+    },
+    "statuses": {
+      "href": "https://api.github.com/repos/demo/widget/commits/ea6313ee8eb53c837c82d4ee5e5c38bd56ef43be/status"
+    }
+  },
+  "author_association": "MEMBER",
+  "draft": false,
+  "auto_merge": null,
+  "commits": 1,
+  "additions": 12,
+  "deletions": 377,
+  "changed_files": 7,
+  "merged": false,
+  "merged_by": null,
+  "mergeable": false,
+  "rebaseable": false,
+  "mergeable_state": "dirty",
+  "comments": 1,
+  "review_comments": 0,
+  "maintainer_can_modify": false
+}

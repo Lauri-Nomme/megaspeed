@@ -1,0 +1,36 @@
+[
+  {
+    "url": "https://api.github.com/repos/demo/widget/issues/comments/904",
+    "html_url": "https://github.com/demo/widget/pull/102#issuecomment-904",
+    "issue_url": "https://api.github.com/repos/demo/widget/issues/102",
+    "id": 904,
+    "node_id": "IC_kwDO_29720e2d14787868bd1f",
+    "user": {
+      "login": "DdDd",
+      "id": 1004,
+      "node_id": "MDQ6VXNlcg_9b60157fdc4ad50b50e0",
+      "type": "User",
+      "html_url": "https://github.com/DdDd",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1004?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-11-01T12:02:00Z",
+    "updated_at": "2026-11-01T12:02:00Z",
+    "author_association": "MEMBER",
+    "body": "Approved — ship it once CI is green.",
+    "reactions": {
+      "url": "https://api.github.com/repos/demo/widget/issues/comments/904/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "minimized": false
+  }
+]

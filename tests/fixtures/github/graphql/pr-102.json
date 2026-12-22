@@ -1,0 +1,250 @@
+{
+  "number": 102,
+  "title": "DEMO-102 tighten the retry budget",
+  "body": "Caps the retry budget at 3 attempts and counts them per request.\n\nDEMO-102.",
+  "url": "https://github.com/demo/widget/pull/102",
+  "state": "OPEN",
+  "isDraft": false,
+  "createdAt": "2026-10-30T10:00:00Z",
+  "updatedAt": "2026-11-02T08:00:00Z",
+  "closedAt": null,
+  "mergedAt": null,
+  "merged": false,
+  "mergedBy": null,
+  "mergeCommit": null,
+  "additions": 63,
+  "deletions": 12,
+  "changedFiles": 3,
+  "baseRefName": "main",
+  "headRefName": "bugfix/DEMO-102-retry",
+  "headRefOid": "484075e9d6ccaf617264d39d0725db09e4a1d49a",
+  "mergeable": true,
+  "mergeStateStatus": "UNSTABLE",
+  "author": {
+    "login": "AaAa",
+    "databaseId": 1001
+  },
+  "reviewDecision": null,
+  "reviews": {
+    "totalCount": 2,
+    "nodes": [
+      {
+        "databaseId": 7003,
+        "state": "COMMENTED",
+        "submittedAt": "2026-10-31T12:00:00Z",
+        "body": "Numbers look right; CI is unhappy though.",
+        "author": {
+          "login": "BbBb",
+          "databaseId": 1002
+        },
+        "commit": {
+          "oid": "1514a69afcdfc651d0383b25ddca3cc46c6f35bc"
+        }
+      },
+      {
+        "databaseId": 7004,
+        "state": "DISMISSED",
+        "submittedAt": "2026-11-01T12:00:00Z",
+        "body": "Approved — ship it once CI is green.",
+        "author": {
+          "login": "DdDd",
+          "databaseId": 1004
+        },
+        "commit": {
+          "oid": "1514a69afcdfc651d0383b25ddca3cc46c6f35bc"
+        }
+      }
+    ]
+  },
+  "reviewThreads": {
+    "totalCount": 0,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": []
+  },
+  "comments": {
+    "totalCount": 1,
+    "nodes": [
+      {
+        "id": "IC_kwDO_29720e2d14787868bd1f",
+        "databaseId": 904,
+        "body": "Approved — ship it once CI is green.",
+        "createdAt": "2026-11-01T12:02:00Z",
+        "author": {
+          "login": "DdDd",
+          "databaseId": 1004
+        }
+      }
+    ]
+  },
+  "commits": {
+    "totalCount": 2,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "commit": {
+          "oid": "1514a69afcdfc651d0383b25ddca3cc46c6f35bc",
+          "message": "DEMO-102 retry: cap the backoff",
+          "messageHeadline": "DEMO-102 retry: cap the backoff",
+          "authoredDate": "2026-10-30T09:55:00Z",
+          "committedDate": "2026-10-30T09:55:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      },
+      {
+        "commit": {
+          "oid": "484075e9d6ccaf617264d39d0725db09e4a1d49a",
+          "message": "DEMO-102 retry: count attempts per budget",
+          "messageHeadline": "DEMO-102 retry: count attempts per budget",
+          "authoredDate": "2026-11-02T07:50:00Z",
+          "committedDate": "2026-11-02T07:50:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      }
+    ]
+  },
+  "headCommit": {
+    "oid": "484075e9d6ccaf617264d39d0725db09e4a1d49a",
+    "checkSuites": {
+      "totalCount": 1,
+      "nodes": [
+        {
+          "databaseId": 9102,
+          "status": "COMPLETED",
+          "conclusion": "FAILURE",
+          "app": {
+            "slug": "demo-ci",
+            "name": "Demo CI"
+          },
+          "checkRuns": {
+            "totalCount": 2,
+            "nodes": [
+              {
+                "databaseId": 8103,
+                "name": "unit",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "startedAt": "2026-11-02T07:51:00Z",
+                "completedAt": "2026-11-02T07:56:00Z",
+                "detailsUrl": "https://ci.demo.invalid/demo/widget/8103",
+                "checkSuite": {
+                  "databaseId": 9102
+                }
+              },
+              {
+                "databaseId": 8104,
+                "name": "integration",
+                "status": "COMPLETED",
+                "conclusion": "FAILURE",
+                "startedAt": "2026-11-02T07:51:00Z",
+                "completedAt": "2026-11-02T07:59:00Z",
+                "detailsUrl": "https://ci.demo.invalid/demo/widget/8104",
+                "checkSuite": {
+                  "databaseId": 9102
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "statusCheckRollup": {
+      "contexts": {
+        "totalCount": 2,
+        "nodes": [
+          {
+            "__typename": "CheckRun",
+            "databaseId": 8103,
+            "name": "unit",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS"
+          },
+          {
+            "__typename": "CheckRun",
+            "databaseId": 8104,
+            "name": "integration",
+            "status": "COMPLETED",
+            "conclusion": "FAILURE"
+          }
+        ]
+      }
+    }
+  },
+  "timelineItems": {
+    "totalCount": 4,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "createdAt": "2026-10-30T10:00:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestedEvent",
+        "requestedReviewer": {
+          "login": "BbBb",
+          "databaseId": 1002
+        }
+      },
+      {
+        "createdAt": "2026-10-30T10:00:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestedEvent",
+        "requestedReviewer": {
+          "login": "CcCc",
+          "databaseId": 1003
+        }
+      },
+      {
+        "createdAt": "2026-10-31T09:00:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestRemovedEvent",
+        "requestedReviewer": {
+          "login": "CcCc",
+          "databaseId": 1003
+        }
+      },
+      {
+        "createdAt": "2026-11-02T08:00:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewDismissedEvent",
+        "previousReviewState": "APPROVED",
+        "dismissalMessage": "Dismissed after the head moved.",
+        "pullRequestReview": {
+          "databaseId": 7004
+        }
+      }
+    ]
+  }
+}

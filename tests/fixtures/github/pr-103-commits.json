@@ -1,0 +1,118 @@
+[
+  {
+    "sha": "c64c02d4f196d4c7a8e6ef7cf9d7fd9db7c55bfb",
+    "node_id": "MDY6Q29tbWl0_9b1a3a68537dc4f3ec9e",
+    "commit": {
+      "author": {
+        "name": "AaAa",
+        "email": "aaaa@demo.invalid",
+        "date": "2026-11-12T15:40:00Z"
+      },
+      "committer": {
+        "name": "AaAa",
+        "email": "aaaa@demo.invalid",
+        "date": "2026-11-12T15:40:00Z"
+      },
+      "message": "DEMO-103 loader: rebase onto main",
+      "tree": {
+        "sha": "acb33b6364f4d0eac9dfe441cadc8d348d37d099",
+        "url": "https://api.github.com/repos/demo/widget/git/trees/acb33b6364f4d0eac9dfe441cadc8d348d37d099"
+      },
+      "url": "https://api.github.com/repos/demo/widget/commits/c64c02d4f196d4c7a8e6ef7cf9d7fd9db7c55bfb",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/demo/widget/commits/c64c02d4f196d4c7a8e6ef7cf9d7fd9db7c55bfb",
+    "html_url": "https://github.com/demo/widget/commit/c64c02d4f196d4c7a8e6ef7cf9d7fd9db7c55bfb",
+    "comments_url": "https://api.github.com/repos/demo/widget/commits/c64c02d4f196d4c7a8e6ef7cf9d7fd9db7c55bfb/comments",
+    "author": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+        "url": "https://api.github.com/repos/demo/widget/commits/3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+        "html_url": "https://github.com/demo/widget/commit/3eafc54c41e67c6f1d350b71bf1fa6f96259576c"
+      }
+    ]
+  },
+  {
+    "sha": "9ba3b858826640b24438720652f7e806b0fe5b0a",
+    "node_id": "MDY6Q29tbWl0_d387400997437039c6b5",
+    "commit": {
+      "author": {
+        "name": "AaAa",
+        "email": "aaaa@demo.invalid",
+        "date": "2026-11-12T15:45:00Z"
+      },
+      "committer": {
+        "name": "AaAa",
+        "email": "aaaa@demo.invalid",
+        "date": "2026-11-12T15:45:00Z"
+      },
+      "message": "DEMO-103 loader: keep the batch size",
+      "tree": {
+        "sha": "93743aadf2d0de6443ad666c1f15f1cb53344791",
+        "url": "https://api.github.com/repos/demo/widget/git/trees/93743aadf2d0de6443ad666c1f15f1cb53344791"
+      },
+      "url": "https://api.github.com/repos/demo/widget/commits/9ba3b858826640b24438720652f7e806b0fe5b0a",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/demo/widget/commits/9ba3b858826640b24438720652f7e806b0fe5b0a",
+    "html_url": "https://github.com/demo/widget/commit/9ba3b858826640b24438720652f7e806b0fe5b0a",
+    "comments_url": "https://api.github.com/repos/demo/widget/commits/9ba3b858826640b24438720652f7e806b0fe5b0a/comments",
+    "author": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+        "url": "https://api.github.com/repos/demo/widget/commits/3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+        "html_url": "https://github.com/demo/widget/commit/3eafc54c41e67c6f1d350b71bf1fa6f96259576c"
+      }
+    ]
+  }
+]

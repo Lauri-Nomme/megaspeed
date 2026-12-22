@@ -1,0 +1,144 @@
+[
+  {
+    "id": 5201,
+    "node_id": "MDEyOklzc3VlRXZlbnQ_11c69a08db7bf20eb804",
+    "url": "https://api.github.com/repos/demo/widget/issues/events/5201",
+    "event": "review_requested",
+    "actor": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-10-30T10:00:00Z",
+    "commit_id": null,
+    "commit_url": null,
+    "performed_via_github_app": null,
+    "requested_reviewer": {
+      "login": "BbBb",
+      "id": 1002,
+      "node_id": "MDQ6VXNlcg_51e362611064267c5557",
+      "type": "User",
+      "html_url": "https://github.com/BbBb",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1002?v=4",
+      "site_admin": false
+    }
+  },
+  {
+    "id": 5202,
+    "node_id": "MDEyOklzc3VlRXZlbnQ_73f7bc5791eb6ce1bab8",
+    "url": "https://api.github.com/repos/demo/widget/issues/events/5202",
+    "event": "review_requested",
+    "actor": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-10-30T10:00:00Z",
+    "commit_id": null,
+    "commit_url": null,
+    "performed_via_github_app": null,
+    "requested_reviewer": {
+      "login": "CcCc",
+      "id": 1003,
+      "node_id": "MDQ6VXNlcg_dec129c2d31a10e75c4c",
+      "type": "User",
+      "html_url": "https://github.com/CcCc",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1003?v=4",
+      "site_admin": false
+    }
+  },
+  {
+    "id": 5203,
+    "node_id": "MDEyOklzc3VlRXZlbnQ_4f9cbdcc2798e010f8b3",
+    "url": "https://api.github.com/repos/demo/widget/issues/events/5203",
+    "event": "review_request_removed",
+    "actor": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-10-31T09:00:00Z",
+    "commit_id": null,
+    "commit_url": null,
+    "performed_via_github_app": null,
+    "requested_reviewer": {
+      "login": "CcCc",
+      "id": 1003,
+      "node_id": "MDQ6VXNlcg_dec129c2d31a10e75c4c",
+      "type": "User",
+      "html_url": "https://github.com/CcCc",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1003?v=4",
+      "site_admin": false
+    }
+  },
+  {
+    "id": 5204,
+    "node_id": "MDEyOklzc3VlRXZlbnQ_1faeb98050dfd135f291",
+    "url": "https://api.github.com/repos/demo/widget/issues/events/5204",
+    "event": "review_dismissed",
+    "actor": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-11-02T08:00:00Z",
+    "commit_id": null,
+    "commit_url": null,
+    "performed_via_github_app": null,
+    "review": {
+      "id": 7004,
+      "node_id": "PRR_kwDO_90658a080289905f782e",
+      "user": {
+        "login": "DdDd",
+        "id": 1004,
+        "node_id": "MDQ6VXNlcg_9b60157fdc4ad50b50e0",
+        "type": "User",
+        "html_url": "https://github.com/DdDd",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1004?v=4",
+        "site_admin": false
+      },
+      "body": "Approved — ship it once CI is green.",
+      "state": "dismissed",
+      "html_url": "https://github.com/demo/widget/pull/102#pullrequestreview-7004",
+      "pull_request_url": "https://api.github.com/repos/demo/widget/pulls/102",
+      "author_association": "MEMBER",
+      "submitted_at": "2026-11-01T12:00:00Z",
+      "commit_id": "1514a69afcdfc651d0383b25ddca3cc46c6f35bc",
+      "is_copilot_code_review": false,
+      "copilot_code_review_effort": null,
+      "_links": {
+        "self": {
+          "href": "https://api.github.com/repos/demo/widget/pulls/102/reviews/7004"
+        },
+        "html": {
+          "href": "https://github.com/demo/widget/pull/102#pullrequestreview-7004"
+        },
+        "pull_request": {
+          "href": "https://api.github.com/repos/demo/widget/pulls/102"
+        }
+      }
+    },
+    "dismissed_review": {
+      "review_id": 7004,
+      "state": "dismissed",
+      "dismissal_message": "Dismissed after the head moved.",
+      "dismissal_commit_id": "484075e9d6ccaf617264d39d0725db09e4a1d49a"
+    }
+  }
+]

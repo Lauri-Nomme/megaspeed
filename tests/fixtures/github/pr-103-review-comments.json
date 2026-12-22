@@ -1,0 +1,58 @@
+[
+  {
+    "url": "https://api.github.com/repos/demo/widget/pulls/comments/503",
+    "id": 503,
+    "node_id": "PRRC_kwDO_b9a321a2a4dcead3157a",
+    "pull_request_review_id": 7005,
+    "pull_request_url": "https://api.github.com/repos/demo/widget/pulls/103",
+    "diff_hunk": "@@ -84,8 +84,9 @@ def batches(rows):\n-    for start in range(0, len(rows) + 1000, 1000):\n+    size = min(1000, max(1, len(rows)))\n+    for start in range(0, len(rows), size):\n",
+    "path": "ingest/loader.py",
+    "position": 5,
+    "original_position": 5,
+    "line": 88,
+    "original_line": 88,
+    "side": "RIGHT",
+    "start_line": null,
+    "start_side": null,
+    "subject_type": "line",
+    "commit_id": "b6102a16a0a94e47d9fc637af2e10ab228268938",
+    "original_commit_id": "b6102a16a0a94e47d9fc637af2e10ab228268938",
+    "body": "The batch size comes from the row count, so a small table gets one huge batch.",
+    "user": {
+      "login": "BbBb",
+      "id": 1002,
+      "node_id": "MDQ6VXNlcg_51e362611064267c5557",
+      "type": "User",
+      "html_url": "https://github.com/BbBb",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1002?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-11-09T10:58:00Z",
+    "updated_at": "2026-11-09T10:58:00Z",
+    "html_url": "https://github.com/demo/widget/pull/103#discussion_r503",
+    "author_association": "MEMBER",
+    "reactions": {
+      "url": "https://api.github.com/repos/demo/widget/pulls/comments/503/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "_links": {
+      "self": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/comments/503"
+      },
+      "html": {
+        "href": "https://github.com/demo/widget/pull/103#discussion_r503"
+      },
+      "pull_request": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/103"
+      }
+    }
+  }
+]

@@ -1,0 +1,144 @@
+{
+  "url": "https://api.github.com/repos/demo/widget/pulls/103",
+  "id": 5103,
+  "node_id": "PR_kwDO_164393135c1827d2f51b",
+  "html_url": "https://github.com/demo/widget/pull/103",
+  "diff_url": "https://github.com/demo/widget/pull/103.diff",
+  "patch_url": "https://github.com/demo/widget/pull/103.patch",
+  "issue_url": "https://api.github.com/repos/demo/widget/issues/103",
+  "commits_url": "https://api.github.com/repos/demo/widget/pulls/103/commits",
+  "review_comments_url": "https://api.github.com/repos/demo/widget/pulls/103/comments",
+  "review_comment_url": "https://api.github.com/repos/demo/widget/pulls/comments{/number}",
+  "comments_url": "https://api.github.com/repos/demo/widget/issues/103/comments",
+  "statuses_url": "https://api.github.com/repos/demo/widget/commits/9ba3b858826640b24438720652f7e806b0fe5b0a/status",
+  "number": 103,
+  "state": "open",
+  "locked": false,
+  "title": "DEMO-103 rework the loader",
+  "user": {
+    "login": "AaAa",
+    "id": 1001,
+    "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+    "type": "User",
+    "html_url": "https://github.com/AaAa",
+    "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+    "site_admin": false
+  },
+  "body": "Splits the loader into batches and drops the whole-file read.\n\nDEMO-103.",
+  "labels": [],
+  "milestone": null,
+  "active_lock_reason": null,
+  "created_at": "2026-11-05T09:00:00Z",
+  "updated_at": "2026-11-12T16:00:00Z",
+  "closed_at": null,
+  "merged_at": null,
+  "merge_commit_sha": null,
+  "assignee": null,
+  "assignees": [],
+  "requested_reviewers": [
+    {
+      "login": "BbBb",
+      "id": 1002,
+      "node_id": "MDQ6VXNlcg_51e362611064267c5557",
+      "type": "User",
+      "html_url": "https://github.com/BbBb",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1002?v=4",
+      "site_admin": false
+    },
+    {
+      "login": "CcCc",
+      "id": 1003,
+      "node_id": "MDQ6VXNlcg_dec129c2d31a10e75c4c",
+      "type": "User",
+      "html_url": "https://github.com/CcCc",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1003?v=4",
+      "site_admin": false
+    }
+  ],
+  "requested_teams": [],
+  "head": {
+    "label": "demo:feature/DEMO-103-loader",
+    "ref": "feature/DEMO-103-loader",
+    "sha": "9ba3b858826640b24438720652f7e806b0fe5b0a",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "repo": {
+      "id": 1000,
+      "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+      "name": "widget",
+      "full_name": "demo/widget",
+      "private": false,
+      "html_url": "https://github.com/demo/widget"
+    }
+  },
+  "base": {
+    "label": "demo:main",
+    "ref": "main",
+    "sha": "3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "repo": {
+      "id": 1000,
+      "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+      "name": "widget",
+      "full_name": "demo/widget",
+      "private": false,
+      "html_url": "https://github.com/demo/widget"
+    }
+  },
+  "_links": {
+    "self": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/103"
+    },
+    "html": {
+      "href": "https://github.com/demo/widget/pull/103"
+    },
+    "issue": {
+      "href": "https://api.github.com/repos/demo/widget/issues/103"
+    },
+    "comments": {
+      "href": "https://api.github.com/repos/demo/widget/issues/103/comments"
+    },
+    "review_comments": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/103/comments"
+    },
+    "review_comment": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/comments{/number}"
+    },
+    "commits": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/103/commits"
+    },
+    "statuses": {
+      "href": "https://api.github.com/repos/demo/widget/commits/9ba3b858826640b24438720652f7e806b0fe5b0a/status"
+    }
+  },
+  "author_association": "MEMBER",
+  "draft": false,
+  "auto_merge": null,
+  "commits": 2,
+  "additions": 402,
+  "deletions": 288,
+  "changed_files": 9,
+  "merged": false,
+  "merged_by": null,
+  "mergeable": true,
+  "rebaseable": false,
+  "mergeable_state": "behind",
+  "comments": 1,
+  "review_comments": 1,
+  "maintainer_can_modify": false
+}

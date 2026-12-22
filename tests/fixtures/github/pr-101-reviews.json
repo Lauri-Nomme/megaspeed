@@ -1,0 +1,68 @@
+[
+  {
+    "id": 7001,
+    "node_id": "PRR_kwDO_50ec76e6d9ecfb9a6520",
+    "user": {
+      "login": "BbBb",
+      "id": 1002,
+      "node_id": "MDQ6VXNlcg_51e362611064267c5557",
+      "type": "User",
+      "html_url": "https://github.com/BbBb",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1002?v=4",
+      "site_admin": false
+    },
+    "body": "Fine overall — one nit inline.",
+    "state": "APPROVED",
+    "html_url": "https://github.com/demo/widget/pull/101#pullrequestreview-7001",
+    "pull_request_url": "https://api.github.com/repos/demo/widget/pulls/101",
+    "author_association": "MEMBER",
+    "submitted_at": "2026-10-21T10:05:00Z",
+    "commit_id": "c30fb40c1a2e84a8692f4dc42b12ddfc0ae375de",
+    "is_copilot_code_review": false,
+    "copilot_code_review_effort": null,
+    "_links": {
+      "self": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/101/reviews/7001"
+      },
+      "html": {
+        "href": "https://github.com/demo/widget/pull/101#pullrequestreview-7001"
+      },
+      "pull_request": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/101"
+      }
+    }
+  },
+  {
+    "id": 7002,
+    "node_id": "PRR_kwDO_6ea5c44f4562ad4096db",
+    "user": {
+      "login": "CcCc",
+      "id": 1003,
+      "node_id": "MDQ6VXNlcg_dec129c2d31a10e75c4c",
+      "type": "User",
+      "html_url": "https://github.com/CcCc",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1003?v=4",
+      "site_admin": false
+    },
+    "body": "See the thread on the lock.",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/demo/widget/pull/101#pullrequestreview-7002",
+    "pull_request_url": "https://api.github.com/repos/demo/widget/pulls/101",
+    "author_association": "MEMBER",
+    "submitted_at": "2026-10-22T13:20:00Z",
+    "commit_id": "c30fb40c1a2e84a8692f4dc42b12ddfc0ae375de",
+    "is_copilot_code_review": false,
+    "copilot_code_review_effort": null,
+    "_links": {
+      "self": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/101/reviews/7002"
+      },
+      "html": {
+        "href": "https://github.com/demo/widget/pull/101#pullrequestreview-7002"
+      },
+      "pull_request": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/101"
+      }
+    }
+  }
+]

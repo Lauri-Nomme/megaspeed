@@ -1,0 +1,70 @@
+[
+  {
+    "url": "https://api.github.com/repos/demo/widget/issues/comments/906",
+    "html_url": "https://github.com/demo/widget/pull/104#issuecomment-906",
+    "issue_url": "https://api.github.com/repos/demo/widget/issues/104",
+    "id": 906,
+    "node_id": "IC_kwDO_84bfe41445a08e552626",
+    "user": {
+      "login": "BbBb",
+      "id": 1002,
+      "node_id": "MDQ6VXNlcg_51e362611064267c5557",
+      "type": "User",
+      "html_url": "https://github.com/BbBb",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1002?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-11-16T10:02:00Z",
+    "updated_at": "2026-11-16T10:02:00Z",
+    "author_association": "MEMBER",
+    "body": "Not a blocker beyond the null check.",
+    "reactions": {
+      "url": "https://api.github.com/repos/demo/widget/issues/comments/906/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "minimized": false
+  },
+  {
+    "url": "https://api.github.com/repos/demo/widget/issues/comments/907",
+    "html_url": "https://github.com/demo/widget/pull/104#issuecomment-907",
+    "issue_url": "https://api.github.com/repos/demo/widget/issues/104",
+    "id": 907,
+    "node_id": "IC_kwDO_8d07a3d9cabbc8be00b2",
+    "user": {
+      "login": "CcCc",
+      "id": 1003,
+      "node_id": "MDQ6VXNlcg_dec129c2d31a10e75c4c",
+      "type": "User",
+      "html_url": "https://github.com/CcCc",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1003?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-11-19T12:00:00Z",
+    "updated_at": "2026-11-19T12:00:00Z",
+    "author_association": "MEMBER",
+    "body": "The empty-result path is the one I care about; looks fine now.",
+    "reactions": {
+      "url": "https://api.github.com/repos/demo/widget/issues/comments/907/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "minimized": false
+  }
+]

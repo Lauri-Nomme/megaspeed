@@ -1,0 +1,118 @@
+[
+  {
+    "sha": "ddacb9d0388d3d973077aceb31834b99873e5709",
+    "node_id": "MDY6Q29tbWl0_c207b80f4409adb99690",
+    "commit": {
+      "author": {
+        "name": "AaAa",
+        "email": "aaaa@demo.invalid",
+        "date": "2026-11-24T08:50:00Z"
+      },
+      "committer": {
+        "name": "AaAa",
+        "email": "aaaa@demo.invalid",
+        "date": "2026-11-24T08:50:00Z"
+      },
+      "message": "DEMO-105 sketch the bucket maths",
+      "tree": {
+        "sha": "95abba0741d61a4d9506939dd519f6c68793b2f1",
+        "url": "https://api.github.com/repos/demo/widget/git/trees/95abba0741d61a4d9506939dd519f6c68793b2f1"
+      },
+      "url": "https://api.github.com/repos/demo/widget/commits/ddacb9d0388d3d973077aceb31834b99873e5709",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/demo/widget/commits/ddacb9d0388d3d973077aceb31834b99873e5709",
+    "html_url": "https://github.com/demo/widget/commit/ddacb9d0388d3d973077aceb31834b99873e5709",
+    "comments_url": "https://api.github.com/repos/demo/widget/commits/ddacb9d0388d3d973077aceb31834b99873e5709/comments",
+    "author": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+        "url": "https://api.github.com/repos/demo/widget/commits/3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+        "html_url": "https://github.com/demo/widget/commit/3eafc54c41e67c6f1d350b71bf1fa6f96259576c"
+      }
+    ]
+  },
+  {
+    "sha": "08774e9dc7cca961c79e4e7f07e43c80d46bfbf3",
+    "node_id": "MDY6Q29tbWl0_ac69d1f7605bb7cf432f",
+    "commit": {
+      "author": {
+        "name": "AaAa",
+        "email": "aaaa@demo.invalid",
+        "date": "2026-11-27T09:20:00Z"
+      },
+      "committer": {
+        "name": "AaAa",
+        "email": "aaaa@demo.invalid",
+        "date": "2026-11-27T09:20:00Z"
+      },
+      "message": "DEMO-105 folded view: reuse the monthday bucket",
+      "tree": {
+        "sha": "fc55eb979c8ae286761da3b2afd854b73e0841b3",
+        "url": "https://api.github.com/repos/demo/widget/git/trees/fc55eb979c8ae286761da3b2afd854b73e0841b3"
+      },
+      "url": "https://api.github.com/repos/demo/widget/commits/08774e9dc7cca961c79e4e7f07e43c80d46bfbf3",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/demo/widget/commits/08774e9dc7cca961c79e4e7f07e43c80d46bfbf3",
+    "html_url": "https://github.com/demo/widget/commit/08774e9dc7cca961c79e4e7f07e43c80d46bfbf3",
+    "comments_url": "https://api.github.com/repos/demo/widget/commits/08774e9dc7cca961c79e4e7f07e43c80d46bfbf3/comments",
+    "author": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+        "url": "https://api.github.com/repos/demo/widget/commits/3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+        "html_url": "https://github.com/demo/widget/commit/3eafc54c41e67c6f1d350b71bf1fa6f96259576c"
+      }
+    ]
+  }
+]

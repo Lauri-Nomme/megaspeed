@@ -1,0 +1,254 @@
+{
+  "number": 103,
+  "title": "DEMO-103 rework the loader",
+  "body": "Splits the loader into batches and drops the whole-file read.\n\nDEMO-103.",
+  "url": "https://github.com/demo/widget/pull/103",
+  "state": "OPEN",
+  "isDraft": false,
+  "createdAt": "2026-11-05T09:00:00Z",
+  "updatedAt": "2026-11-12T16:00:00Z",
+  "closedAt": null,
+  "mergedAt": null,
+  "merged": false,
+  "mergedBy": null,
+  "mergeCommit": null,
+  "additions": 402,
+  "deletions": 288,
+  "changedFiles": 9,
+  "baseRefName": "main",
+  "headRefName": "feature/DEMO-103-loader",
+  "headRefOid": "9ba3b858826640b24438720652f7e806b0fe5b0a",
+  "mergeable": true,
+  "mergeStateStatus": "BEHIND",
+  "author": {
+    "login": "AaAa",
+    "databaseId": 1001
+  },
+  "reviewDecision": "REVIEW_REQUIRED",
+  "reviews": {
+    "totalCount": 2,
+    "nodes": [
+      {
+        "databaseId": 7005,
+        "state": "COMMENTED",
+        "submittedAt": "2026-11-09T11:00:00Z",
+        "body": "This batching will not survive ten thousand rows.",
+        "author": {
+          "login": "BbBb",
+          "databaseId": 1002
+        },
+        "commit": {
+          "oid": "b6102a16a0a94e47d9fc637af2e10ab228268938"
+        }
+      },
+      {
+        "databaseId": 7006,
+        "state": "COMMENTED",
+        "submittedAt": "2026-11-10T09:30:00Z",
+        "body": "Same as above — the batch needs a bound.",
+        "author": {
+          "login": "CcCc",
+          "databaseId": 1003
+        },
+        "commit": {
+          "oid": "9ffab7f72f81d515a6f3fbbecb3c80ddb7cf7863"
+        }
+      }
+    ]
+  },
+  "reviewThreads": {
+    "totalCount": 1,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "id": "PRRT_kwDO_4740b67be67931be9ffb",
+        "isResolved": false,
+        "isOutdated": true,
+        "path": "ingest/loader.py",
+        "line": 88,
+        "resolvedAt": null,
+        "resolvedBy": null,
+        "comments": {
+          "totalCount": 1,
+          "nodes": [
+            {
+              "id": "PRRC_kwDO_b9a321a2a4dcead3157a",
+              "body": "The batch size comes from the row count, so a small table gets one huge batch.",
+              "path": "ingest/loader.py",
+              "createdAt": "2026-11-09T10:58:00Z",
+              "author": {
+                "login": "BbBb",
+                "databaseId": 1002
+              },
+              "replyTo": null
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "comments": {
+    "totalCount": 1,
+    "nodes": [
+      {
+        "id": "IC_kwDO_bd32625cd5a20e8efd1b",
+        "databaseId": 905,
+        "body": "The rebase made the diff unreadable — please merge main in instead of rebasing next time.",
+        "createdAt": "2026-11-12T16:00:00Z",
+        "author": {
+          "login": "BbBb",
+          "databaseId": 1002
+        }
+      }
+    ]
+  },
+  "commits": {
+    "totalCount": 2,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "commit": {
+          "oid": "c64c02d4f196d4c7a8e6ef7cf9d7fd9db7c55bfb",
+          "message": "DEMO-103 loader: rebase onto main",
+          "messageHeadline": "DEMO-103 loader: rebase onto main",
+          "authoredDate": "2026-11-12T15:40:00Z",
+          "committedDate": "2026-11-12T15:40:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      },
+      {
+        "commit": {
+          "oid": "9ba3b858826640b24438720652f7e806b0fe5b0a",
+          "message": "DEMO-103 loader: keep the batch size",
+          "messageHeadline": "DEMO-103 loader: keep the batch size",
+          "authoredDate": "2026-11-12T15:45:00Z",
+          "committedDate": "2026-11-12T15:45:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      }
+    ]
+  },
+  "headCommit": {
+    "oid": "9ba3b858826640b24438720652f7e806b0fe5b0a",
+    "checkSuites": {
+      "totalCount": 1,
+      "nodes": [
+        {
+          "databaseId": 9103,
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "app": {
+            "slug": "demo-ci",
+            "name": "Demo CI"
+          },
+          "checkRuns": {
+            "totalCount": 1,
+            "nodes": [
+              {
+                "databaseId": 8105,
+                "name": "unit",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "startedAt": "2026-11-12T15:46:00Z",
+                "completedAt": "2026-11-12T15:52:00Z",
+                "detailsUrl": "https://ci.demo.invalid/demo/widget/8105",
+                "checkSuite": {
+                  "databaseId": 9103
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "statusCheckRollup": {
+      "contexts": {
+        "totalCount": 1,
+        "nodes": [
+          {
+            "__typename": "CheckRun",
+            "databaseId": 8105,
+            "name": "unit",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS"
+          }
+        ]
+      }
+    }
+  },
+  "timelineItems": {
+    "totalCount": 4,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "createdAt": "2026-11-05T09:00:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestedEvent",
+        "requestedReviewer": {
+          "login": "BbBb",
+          "databaseId": 1002
+        }
+      },
+      {
+        "createdAt": "2026-11-05T09:00:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestedEvent",
+        "requestedReviewer": {
+          "login": "CcCc",
+          "databaseId": 1003
+        }
+      },
+      {
+        "createdAt": "2026-11-12T15:40:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "HeadRefForcePushedEvent",
+        "commit": {
+          "oid": "c64c02d4f196d4c7a8e6ef7cf9d7fd9db7c55bfb"
+        }
+      },
+      {
+        "createdAt": "2026-11-12T15:45:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "HeadRefForcePushedEvent",
+        "commit": {
+          "oid": "9ba3b858826640b24438720652f7e806b0fe5b0a"
+        }
+      }
+    ]
+  }
+}

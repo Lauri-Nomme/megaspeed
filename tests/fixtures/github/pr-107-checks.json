@@ -1,0 +1,73 @@
+{
+  "total_count": 2,
+  "check_runs": [
+    {
+      "id": 8108,
+      "node_id": "CR_kwDO_b7f9b627a699d299af9c",
+      "name": "unit",
+      "head_sha": "60ac1fdc2da60af930409ba8fd1904a28dbc1cce",
+      "external_id": "demo-107-8108",
+      "url": "https://api.github.com/repos/demo/widget/check-runs/8108",
+      "html_url": "https://github.com/demo/widget/runs/8108",
+      "details_url": "https://ci.demo.invalid/demo/widget/8108",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-15T17:01:00Z",
+      "completed_at": "2026-12-15T17:12:00Z",
+      "output": {
+        "title": "unit success",
+        "summary": "",
+        "text": "",
+        "annotations_count": 0,
+        "annotations_url": "https://api.github.com/repos/demo/widget/check-runs/8108/annotations"
+      },
+      "check_suite": {
+        "id": 9106
+      },
+      "app": {
+        "id": 4001,
+        "slug": "demo-ci",
+        "name": "Demo CI"
+      },
+      "pull_requests": [
+        {
+          "number": 107
+        }
+      ]
+    },
+    {
+      "id": 8109,
+      "node_id": "CR_kwDO_a550377bc8d34fc1b3ed",
+      "name": "corpus",
+      "head_sha": "60ac1fdc2da60af930409ba8fd1904a28dbc1cce",
+      "external_id": "demo-107-8109",
+      "url": "https://api.github.com/repos/demo/widget/check-runs/8109",
+      "html_url": "https://github.com/demo/widget/runs/8109",
+      "details_url": "https://ci.demo.invalid/demo/widget/8109",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-15T17:01:00Z",
+      "completed_at": "2026-12-15T17:20:00Z",
+      "output": {
+        "title": "corpus success",
+        "summary": "",
+        "text": "",
+        "annotations_count": 0,
+        "annotations_url": "https://api.github.com/repos/demo/widget/check-runs/8109/annotations"
+      },
+      "check_suite": {
+        "id": 9106
+      },
+      "app": {
+        "id": 4001,
+        "slug": "demo-ci",
+        "name": "Demo CI"
+      },
+      "pull_requests": [
+        {
+          "number": 107
+        }
+      ]
+    }
+  ]
+}

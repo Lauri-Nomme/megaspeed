@@ -1,0 +1,115 @@
+{
+  "number": 109,
+  "title": "Try a different cache layout",
+  "body": "Benchmarks only — not for review. Numbers are in the attached note.",
+  "url": "https://github.com/demo/widget/pull/109",
+  "state": "OPEN",
+  "isDraft": false,
+  "createdAt": "2026-12-18T08:00:00Z",
+  "updatedAt": "2026-12-18T09:00:00Z",
+  "closedAt": null,
+  "mergedAt": null,
+  "merged": false,
+  "mergedBy": null,
+  "mergeCommit": null,
+  "additions": 39,
+  "deletions": 2,
+  "changedFiles": 2,
+  "baseRefName": "main",
+  "headRefName": "experiment/cache-layout-c",
+  "headRefOid": "db91174f2c888d69ce7406d9540f510a560f8ad0",
+  "mergeable": true,
+  "mergeStateStatus": "CLEAN",
+  "author": {
+    "login": "AaAa",
+    "databaseId": 1001
+  },
+  "reviewDecision": "REVIEW_REQUIRED",
+  "reviews": {
+    "totalCount": 0,
+    "nodes": []
+  },
+  "reviewThreads": {
+    "totalCount": 0,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": []
+  },
+  "comments": {
+    "totalCount": 1,
+    "nodes": [
+      {
+        "id": "IC_kwDO_d6869c447a9eb1bdf020",
+        "databaseId": 914,
+        "body": "Parking this until the benchmark lands.",
+        "createdAt": "2026-12-18T09:00:00Z",
+        "author": {
+          "login": "BbBb",
+          "databaseId": 1002
+        }
+      }
+    ]
+  },
+  "commits": {
+    "totalCount": 1,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "commit": {
+          "oid": "db91174f2c888d69ce7406d9540f510a560f8ad0",
+          "message": "scratch: try a smaller record header",
+          "messageHeadline": "scratch: try a smaller record header",
+          "authoredDate": "2026-12-18T07:55:00Z",
+          "committedDate": "2026-12-18T07:55:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      }
+    ]
+  },
+  "headCommit": {
+    "oid": "db91174f2c888d69ce7406d9540f510a560f8ad0",
+    "checkSuites": {
+      "totalCount": 0,
+      "nodes": []
+    },
+    "statusCheckRollup": {
+      "contexts": {
+        "totalCount": 0,
+        "nodes": []
+      }
+    }
+  },
+  "timelineItems": {
+    "totalCount": 1,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "createdAt": "2026-12-18T08:01:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestedEvent",
+        "requestedReviewer": {
+          "login": "BbBb",
+          "databaseId": 1002
+        }
+      }
+    ]
+  }
+}
