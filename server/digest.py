@@ -174,6 +174,34 @@ def _verdict_note(verdict: dict) -> str:
     return _top(str(verdict.get("note") or "").replace("storiey", "story"))
 
 
+#: prd/104: which forges a store holds, and what that does to a metric whose
+#: meaning changes with the source. The mirror of ``store_gaps``: a gap is "the
+#: store cannot answer", this is "the store answers two different questions".
+def source_gaps(court) -> list[dict]:
+    sources = getattr(court, "sources", frozenset()) or frozenset()
+    if "github" not in sources:
+        return []
+    return [
+        {
+            "field": "push history",
+            "why": (
+                "this store mixes forges: a GitHub force push is an exact event "
+                "but carries no old head, and a fast-forward push is only seen "
+                "as a head change between runs, so a push-derived count is a "
+                "floor on the GitHub side"
+            ),
+        },
+        {
+            "field": "approval loss",
+            "why": (
+                "a forge resets an approval on push only when branch protection "
+                "dismisses stale approvals; a rate that spans the change of "
+                "forge compares two repository settings, not two behaviours"
+            ),
+        },
+    ]
+
+
 def store_gaps(jira) -> list[dict]:
     """The store fields the API cannot answer yet (prd/95's data gaps).
 
@@ -515,7 +543,7 @@ def flow(*, tenant: str, court, jira, window, previous_window, days: float | Non
         "and declined PRs never enter the sample",
         "story segment hours and PR wait hours overlap; they are never summed",
     ]
-    gaps = store_gaps(jira)
+    gaps = store_gaps(jira) + source_gaps(court)
 
     # Q6: the delta vs the previous window. B1: a delta needs **both** windows
     # at MIN_DELTA_N and a non-null current median/p85 — never ``null or 0``.
@@ -2282,7 +2310,7 @@ def reviews(*, tenant: str, court, jira, sizes: dict, window,
         "diff size is not captured yet, so the size cap reads commits only"
         if (pr_size.get("diff_size") or {}).get("pending") else None,
     ]
-    gaps = store_gaps(jira)
+    gaps = store_gaps(jira) + source_gaps(court)
     if first.get("median_hours") is None:
         # the null kpi is honest only with the reason beside it
         gaps.insert(0, {

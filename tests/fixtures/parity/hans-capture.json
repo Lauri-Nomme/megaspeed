@@ -62,7 +62,7 @@
     "actor_kind": "human",
     "commits_added": 1,
     "commits_removed": 0,
-    "push_class": "other",
+    "push_class": "content",
     "push_index": 1
    },
    "classifier_version": "deterministic-v2",
@@ -219,6 +219,8 @@
   },
   {
    "attributes": {
+    "lines_added": 2,
+    "lines_removed": 0,
     "source_ref": "e32a0481b5db35f6a5f63da70ab1cc78",
     "target_ref": "def89ffbe1382f7ab5c03130e8d51eec"
    },
@@ -237,6 +239,8 @@
   },
   {
    "attributes": {
+    "lines_added": 2,
+    "lines_removed": 0,
     "merge_commit": "6ef10ee916752e607cc6d70efe30d1e24a656bda",
     "source_ref": "2b70f137e4beedf5f83ed06f865cf825",
     "target_ref": "def89ffbe1382f7ab5c03130e8d51eec"
@@ -256,7 +260,7 @@
    "attributes": {
     "commits_added": 1,
     "commits_removed": 0,
-    "push_class": "other",
+    "push_class": "content",
     "push_index": 1
    },
    "closed_at": "None",
@@ -274,6 +278,7 @@
   },
   {
    "attributes": {
+    "anchor_changed": false,
     "anchor_class": "file",
     "classifier_version": "mock-v1",
     "comment_kind": "review",

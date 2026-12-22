@@ -14,6 +14,7 @@ export_dir = "export"
 state_dir = "export/demo.state"
 identity = "export/demo.state/identity.json"
 hans_state_dir = "export/demo-hans.state"
+github_state_dir = "export/demo-github.state"
 
 [jira]
 base_url = "https://your-site.atlassian.net"
@@ -45,6 +46,20 @@ keys_only = true
 # true re-emits every PR from the capture, ignoring the hans state cursor.
 full = false
 # repo = "DEMO/widget"   # normally read from the capture's index.json
+
+[github]
+# The GitHub source (prd/104). Credentials belong in the environment, not here:
+# token_env names the variable; token is the fallback for a laptop that has no
+# profile.
+base_url = "https://api.github.com"
+token_env = "GH_TOKEN"
+token = ""
+# One or more owner/repo labels (the label becomes the store's repo dimension).
+repos = ["demo-org/demo-repo"]
+# Optional: skip PRs created before this date (a repository that imported its
+# history would otherwise be read twice).
+since = ""
+concurrency = 4
 
 [transfer]
 # Destination prefix for the printed scp line (not used by the script itself).

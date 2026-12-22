@@ -193,6 +193,39 @@ saved):
 
 `MEGASPEED_BB_TOKEN` (bearer) is preferred over user/password when available.
 
+### Sources: one reducer, two forge adapters
+
+The reducer does not read a forge. `ingest/forge.py` defines the neutral
+`Activity` (`kind`, `at`, `actor`, `natural`, `payload`, `raw`) and the closed
+`KINDS` set; each source has an adapter that produces a list of them:
+
+| adapter | reads | notes |
+| --- | --- | --- |
+| `dc_activities()` | Bitbucket DC activity dicts | the historical path; a force push is an exact `RESCOPED` |
+| `github_activities()` | factorised GitHub payloads (PR, event stream, reviews, both comment kinds, commits, CI) | a force push is an exact `head_ref_force_pushed` that carries only the **new** head, so `pushed.old` is the last head seen |
+
+Every `Activity` carries `raw` (the source record) because `content_hash` and
+the trace id are computed from it, and `natural` is the event-key fragment —
+**namespaced per forge** on GitHub (`gh:…`) so a store can hold both without a
+key collision.
+
+Two payload leaves still carry source records on purpose: `commented.replies`
+and `commented.resolver` (shared with `ingest.backfill`) and the commit records
+on `pushed` (a force-pushed-away commit may be absent from the commit list).
+Neutralising them is phase 2 of prd/104.
+
+Parity is a contract, not a claim: `tests/test_ingest_parity.py` replays three
+committed bundles (the synthetic fixture pipeline, a plain DC capture, and a
+"rich" capture with a manual unapproval, an inline and a PR-level build status, a
+rescope-shaped `UPDATED`, a resolved thread and a deleted comment) and compares
+every event and object row with `tests/fixtures/parity/*.json`. Those goldens were
+frozen on the pre-refactor code, so a change in what the pipeline decides fails
+the test. Regenerate with `tools/_make_parity_goldens.py` **only** as a
+deliberate decision.
+
+The GitHub side is planned in `prd/104-github-ingest.md`; the operator procedure
+for the change of forge is `docs/GITHUB-SWITCH.md`.
+
 ### Text labels: raw-zone trace and label-only relabel
 
 `--hans-scrape` / `--live` runs classify comment prose with the local model and

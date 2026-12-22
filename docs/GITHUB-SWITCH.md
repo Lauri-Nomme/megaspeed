@@ -18,6 +18,11 @@ Everything below assumes `v0.53.0+` (the airgap tool) and the PRD-104 build.
 
 ## 0. Before the switch
 
+- [ ] **Export the ticket projects first**: `export MEGASPEED_TICKET_PROJECTS=<the key prefixes the store holds>`.
+      Without it both `--verify` and every verb below fall back to the fixture
+      prefixes and report a healthy store as "contract VIOLATED". This is the one
+      setting that makes the difference between a green pre-flight and a
+      confusing refusal.
 - [ ] `ingest --db "$DB" --verify` is green. A red store must not be carried into
       a forge change.
 - [ ] A backup exists: `cp "$DB" "$DB.bak-pre-github"`.
@@ -117,7 +122,12 @@ Accept when:
 
 - [ ] the import reports `verified: true` and the store verify is green;
 - [ ] no event key changed shape (`--verify` covers it);
-- [ ] `ingest_runs` shows the new source with the expected `as_of`;
+- [ ] `ingest_runs` shows the new source with the expected `as_of`, and the
+      Sources view lists both the old and the new run (that is also where the
+      mixed-forge caveat comes from);
+- [ ] if the run used `--since`, the report says how many open PRs it skipped
+      for being older than the bound — a cross-boundary PR belongs to the cursor
+      handover, not to that filter;
 - [ ] a PR that existed before the switch and moved after it has **both** its
       old and new events, with no duplicates (`select count(*) … group by
       event_key having count(*) > 1` is empty).
