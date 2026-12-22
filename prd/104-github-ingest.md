@@ -314,6 +314,10 @@ special-case the adapter.
 | rate limit | exhaustion and `retry-after` are slept through, then resumed |
 | resume | kill mid-run, rerun: the same bundle as one clean run |
 | import | `--verify` unchanged; every row carries the new repo label |
+| **query legality** | `tools/gh_probe.py --schema` is green — a fixture answers what the query asks, only the schema says whether it may. A schema error, or a per-alias error, is a **failure** for that PR (never "the PR does not exist"), and a run with any failure does not advance the watermark |
+| **counters** | `prs_seen == kept + dropped + skipped_settled + skipped_watermark + skipped_resumed + failed`, and `prs_kept > 0 ⇒ events > 0` |
+| **pagination** | a PR with more than 100 events, reviews or thread comments is paginated to the end (counted beyond the cap), so a merge, a dismissal or a thread's resolution is never in a page we did not read |
+| **`--full`** | re-reads against a warm conditional cache (no `If-None-Match`, cache cleared), so the documented escape hatch is not the third way to read nothing |
 
 ### Phase 2 — the PR event stream, threads and CI
 
