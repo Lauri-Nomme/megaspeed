@@ -190,5 +190,67 @@ class LinkingTests(unittest.TestCase):
         self.assertIn("RAW ZONE ONLY", payload["_comment"])
 
 
+class DriftTests(unittest.TestCase):
+    """One human stays one person when the source renumbers the account.
+
+    Jira Cloud's ``accountId`` is immutable, but a DC -> Cloud migration
+    replaces the DC username with a new opaque id. The store cannot link two
+    accounts of the same source (that is exactly how two humans would merge),
+    so the split stands -- and is recorded, not silent.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "identity.json"
+        self.table = IdentityTable(self.path)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_renumbered_account_is_recorded_as_an_alias(self):
+        before = self.table.pseudonym_jira(LAURI_JIRA)
+        after = self.table.pseudonym_jira({
+            "accountId": "5b10ac8d82e05b22cc7d4ef5",
+            "displayName": "Lauri Nomme",
+            "emailAddress": "lauri.nomme@example.invalid",
+        })
+        self.assertNotEqual(before, after)
+        self.assertEqual(self.table.aliases(), [(after, before)])
+        # durable: the split is still nameable on the next run
+        self.table.save()
+        self.assertEqual(IdentityTable(self.path).aliases(), [(after, before)])
+
+    def test_a_changed_display_name_and_e_mail_keep_the_same_identity(self):
+        before = self.table.pseudonym_jira(LAURI_JIRA)
+        self.assertEqual(
+            self.table.pseudonym_jira({
+                "name": "lauri.nomme", "displayName": "Lauri Smith",
+                "emailAddress": "lauri.smith@example.invalid",
+            }),
+            before,
+        )
+        self.assertEqual(self.table.aliases(), [])
+
+    def test_a_shared_mailbox_never_merges_a_third_account(self):
+        holder = self.table.pseudonym({
+            "name": "ops.mailbox", "displayName": "Ops Mailbox",
+            "emailAddress": "ops@corp.invalid",
+        })
+        first = self.table.pseudonym_jira({
+            "name": "alice", "displayName": "Alice One",
+            "emailAddress": "ops@corp.invalid",
+        })
+        # one-to-one: the address is still evidence, so the link holds
+        self.assertEqual(first, holder)
+        second = self.table.pseudonym_jira({
+            "name": "bob", "displayName": "Bob Two",
+            "emailAddress": "ops@corp.invalid",
+        })
+        self.assertNotEqual(second, holder)
+        self.assertNotEqual(second, first)
+        # two accounts behind one mailbox: the address claims nothing
+        self.assertEqual(self.table.aliases(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

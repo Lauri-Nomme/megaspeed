@@ -576,6 +576,91 @@ class ReducerTests(unittest.TestCase):
                          "an epic has no sprint membership")
         self.assertEqual(stats.worklogs, 0)
 
+    # -- one instant: no event before its ticket exists ---------------------
+    def test_membership_at_start_is_clamped_to_the_ticket_creation(self):
+        # The sprint started on 17 Aug; the ticket was created ten days later.
+        # It cannot have been in the sprint "at its start", and the membership
+        # cannot begin before the ticket exists.
+        sprint = {"id": 5, "name": "DEL Sprint 5", "state": "active",
+                  "startDate": _ts(T0), "endDate": _ts(T0 + timedelta(days=20))}
+        issue = _issue(key="DEL-105", histories=[])
+        issue["fields"]["created"] = _ts(T0 + timedelta(days=10))
+        stats = self._reduce(
+            issue, sprints=[("DEL", sprint)], memberships={"DEL-105": {5}}
+        )
+        added = [e for e in stats.events if e["activity"] == "sprint_added"]
+        self.assertEqual(len(added), 1)
+        self.assertEqual(added[0]["ts"], (T0 + timedelta(days=10)).replace(tzinfo=None))
+        self.assertNotIn("at_start", added[0]["attributes"])
+        # a membership that could not have been at the start is *adopted*, and
+        # the clamp is counted -- the label and the number agree
+        self.assertEqual(stats.sprint_at_start, 0)
+        self.assertEqual(stats.sprint_at_start_clamped, 1)
+
+    def test_a_membership_at_start_keeps_the_sprint_start(self):
+        # The ordinary shape: the ticket existed when the sprint began.
+        sprint = {"id": 6, "name": "DEL Sprint 6", "state": "closed",
+                  "startDate": _ts(T0), "endDate": _ts(T0 + timedelta(days=20))}
+        stats = self._reduce(
+            _issue(key="DEL-106", histories=[]),
+            sprints=[("DEL", sprint)], memberships={"DEL-106": {6}},
+        )
+        added = [e for e in stats.events if e["activity"] == "sprint_added"]
+        self.assertEqual(added[0]["ts"], T0.replace(tzinfo=None))
+        self.assertTrue(added[0]["attributes"]["at_start"])
+        self.assertEqual(stats.sprint_at_start_clamped, 0)
+
+    def test_a_changelog_history_with_no_timestamp_is_counted(self):
+        # Every item in an undatable history is dropped: a transition that
+        # never reaches the store must not be silent.
+        history = {"id": "1", "created": None, "author": REPORTER,
+                   "items": [_item("status", "To Do", "Done", "10000", "10002")]}
+        stats = self._reduce(_issue(histories=[history]))
+        self.assertEqual(stats.changelog_unstamped, 1)
+        self.assertFalse([e for e in stats.events if e["activity"] == "status_changed"])
+
+    def test_a_sprint_reference_with_no_metadata_is_counted(self):
+        # A deleted sprint, or one from a board the walk never read: the
+        # membership keeps the raw id (it is real) but no SPRINT object exists,
+        # so the ingest says how many bands a reader will find dateless.
+        histories = [
+            _history(1, T0 + timedelta(days=1),
+                     [_item("Sprint", None, "DEL Sprint 999", None, "999")]),
+            _history(2, T0 + timedelta(days=2),
+                     [_item("Sprint", "Ghost A", "Ghost B")]),
+        ]
+        stats = self._reduce(_issue(key="DEL-107", histories=histories))
+        added = [e for e in stats.events if e["activity"] == "sprint_added"]
+        self.assertEqual([e["attributes"]["sprint_id"] for e in added], [999])
+        # one emitted event for the unresolved id + one unresolvable change
+        self.assertEqual(stats.sprint_refs_unresolved, 2)
+        self.assertEqual(stats.counts()["sprint_refs_unresolved"], 2)
+
+    def test_two_histories_with_one_id_emit_one_event(self):
+        # Two pages of one changelog can overlap at a boundary, so the same
+        # history id can arrive twice. The natural key is the store's primary
+        # key: a second row used to abort the whole import with a PK violation.
+        history = _history(5, T0 + timedelta(hours=1), [
+            _item("status", "To Do", "Done", "10000", "10002"),
+        ])
+        stats = self._reduce(_issue(histories=[history, dict(history)]))
+        transitions = [e for e in stats.events if e["activity"] == "status_changed"]
+        self.assertEqual(len(transitions), 1)
+        self.assertEqual(stats.duplicate_events, 1)
+        self.assertEqual(stats.counts()["duplicate_events"], 1)
+
+    def test_a_moved_issue_is_counted_not_silently_dropped(self):
+        # Jira renumbers the key on a project move; the store keeps one ticket
+        # per key, so the old key and the new one are two tickets with the same
+        # history. Nothing can merge them, so the run at least says so.
+        history = _history(9, T0 + timedelta(days=1), [
+            _item("Key", "DEMO-100", "DEMO-200", "DEMO-100", "DEMO-200"),
+        ])
+        stats = self._reduce(_issue(key="DEMO-200", histories=[history]))
+        self.assertEqual(stats.issues_moved, 1)
+        self.assertEqual(stats.changelog_ignored, 1)
+        self.assertEqual(stats.counts()["issues_moved"], 1)
+
     def test_a_zero_second_worklog_is_still_a_worklog(self):
         # A real (if odd) log: it is kept and counted, unlike the refused ones.
         worklog = {"id": "70011", "author": DEV, "started": _ts(T0),

@@ -288,7 +288,11 @@ class IdentityTable:
         linked = self._link(user, key)
         if linked is not None:
             return linked
-        return self._allocate(user, key)
+        alias = self._unique_same_source_email(user, key)
+        pseudonym = self._allocate(user, key)
+        if alias is not None and alias != pseudonym:
+            self.entries[key]["alias_of"] = alias
+        return pseudonym
 
     def pseudonym_jira(self, user: dict) -> str:
         return self.pseudonym(user, source=JIRA)
@@ -297,11 +301,31 @@ class IdentityTable:
         """prd/104: a GitHub actor, keyed ``gh:<id>`` (never the login)."""
         return self.pseudonym(user, source=GITHUB)
 
+    def _ambiguous_emails(self) -> set[str]:
+        """E-mail addresses carried by more than one existing raw key."""
+        seen: dict[str, int] = {}
+        for entry in self.entries.values():
+            email = str(entry.get("email") or "").strip().lower()
+            if email:
+                seen[email] = seen.get(email, 0) + 1
+        return {email for email, count in seen.items() if count > 1}
+
     def _link(self, user: dict, key: str) -> str | None:
         """Link ``key`` to exactly one existing identity from the other source."""
         wanted = _user_tokens(user)
         if not wanted:
             return None
+        # An address carried by two raw keys is a shared mailbox, not a person:
+        # it identifies neither of them. Without this, a second account behind
+        # the same mailbox linked to the first one's pseudonym (and to a
+        # Bitbucket actor that happened to carry it), silently merging two
+        # humans -- the exact merge prd/03's "ambiguous match" rule forbids.
+        ambiguous = self._ambiguous_emails()
+        if ambiguous:
+            local_parts = {email.split("@", 1)[0] for email in ambiguous}
+            wanted = {token for token in wanted if token not in ambiguous | local_parts}
+            if not wanted:
+                return None
         source = key.partition(":")[0]
         matches: dict[str, str] = {}
         for other_key, entry in self.entries.items():
@@ -327,6 +351,40 @@ class IdentityTable:
         self.used.setdefault(pseudonym, other_key)
         self.dirty = True
         return pseudonym
+
+    def _unique_same_source_email(self, user: dict, key: str) -> str | None:
+        """The pseudonym of the one same-source key carrying this e-mail.
+
+        Two Jira accounts that share an address are one human as far as the
+        mailbox says, but a same-source link would merge two *accounts*, so the
+        split stands. Recording it as ``alias_of`` is what lets the report name
+        the split and an operator merge it deliberately (``ingest rekey --map
+        NEW=OLD``); without it a migration doubles every person and says
+        nothing.
+        """
+        email = str(user.get("emailAddress") or user.get("email") or "").strip().lower()
+        if not email or email in self._ambiguous_emails():
+            # A shared mailbox identifies nobody: it must not claim an alias
+            # any more than it may link.
+            return None
+        source = key.partition(":")[0]
+        holders = [
+            entry["pseudonym"]
+            for other_key, entry in self.entries.items()
+            if other_key != key
+            and other_key.partition(":")[0] == source
+            and str(entry.get("email") or "").strip().lower() == email
+        ]
+        return holders[0] if len(holders) == 1 else None
+
+    def aliases(self) -> list[tuple[str, str]]:
+        """``(pseudonym, alias_of)`` -- identities that look like one person."""
+        pairs = {
+            (entry["pseudonym"], entry["alias_of"])
+            for entry in self.entries.values()
+            if entry.get("alias_of") and entry["alias_of"] != entry["pseudonym"]
+        }
+        return sorted(pairs)
 
     def _allocate(self, user: dict, key: str) -> str:
         given, surname = split_name(user)

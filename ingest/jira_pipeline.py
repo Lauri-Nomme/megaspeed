@@ -363,6 +363,27 @@ class JiraStats:
     points_changes: int = 0
     sprint_changes: int = 0
     sprint_at_start: int = 0
+    #: prd/04: an "at start" membership inferred from the Sprint field, whose
+    #: sprint began before the ticket existed. Restamped at the ticket's
+    #: creation and counted as adopted, not committed.
+    sprint_at_start_clamped: int = 0
+    #: Sprint references (history item or Sprint field) that no SPRINT object
+    #: in this bundle resolves. The membership event still names the raw id,
+    #: but nothing can place it -- the ingest says so instead of leaving the
+    #: server to discover a dateless band later.
+    sprint_refs_unresolved: int = 0
+    #: Changelog histories with no readable timestamp. Every item in one is
+    #: dropped, so a transition can vanish; counted rather than silent.
+    changelog_unstamped: int = 0
+    #: Events a bundle would carry twice under one natural key (the same
+    #: changelog id read on two overlapping pages, a repeated history, two
+    #: identical worklogs). The store keys on the natural key, so the second
+    #: copy was a primary-key violation that failed the whole import.
+    duplicate_events: int = 0
+    #: A changelog ``Key`` item: the issue moved between projects and Jira
+    #: renumbered it. Nothing in the store records the old key, so a store that
+    #: already held it now counts one ticket twice (counted, not silent).
+    issues_moved: int = 0
     changelog_items: int = 0
     changelog_ignored: int = 0
     #: Fractional story points that were rounded to whole points.
@@ -402,6 +423,11 @@ class JiraStats:
             "worklogs_dropped": dict(sorted(self.worklogs_dropped.items())),
             "worklogs_backdated": self.worklogs_backdated,
             "unidentified_actors": self.unidentified_actors,
+            "sprint_at_start_clamped": self.sprint_at_start_clamped,
+            "sprint_refs_unresolved": self.sprint_refs_unresolved,
+            "changelog_unstamped": self.changelog_unstamped,
+            "issues_moved": self.issues_moved,
+            "duplicate_events": self.duplicate_events,
             "changelogs_completed": self.changelogs_completed,
             "changelogs_truncated": self.changelogs_truncated,
             # prd/86/87: what was dropped instead of stored (never silent).
@@ -489,6 +515,9 @@ class JiraReducer:
         #: canonical natural key -> emitted, so a link both issues report produces
         #: one event pair, not two.
         self._link_event_keys: set[str] = set()
+        #: natural keys already emitted in this bundle, so one key never
+        #: carries two rows (the store's primary key is the natural key).
+        self._event_keys: set[str] = set()
         #: issue key -> its current links, for resolving a changelog ``Link``
         #: item's type from the payload (Jira's history carries no type id).
         self._issue_links: dict[str, list[dict]] = {}
@@ -554,6 +583,14 @@ class JiraReducer:
         attributes.setdefault("actor_kind", self.actor_kind(actor))
         attributes = taxonomy.check_attributes(attributes)
         key = f"{issue_key}:{natural}"
+        if key in self._event_keys:
+            # The same natural key twice in one bundle -- a changelog id read
+            # on two overlapping pages, a repeated history, two identical
+            # worklogs. Writing both violates the store's primary key and fails
+            # the import, so the second copy is dropped and counted.
+            stats.duplicate_events += 1
+            return
+        self._event_keys.add(key)
         event = {
             "event_key": key,
             "ts": ts,
@@ -744,7 +781,8 @@ class JiraReducer:
             else _current_sprints(fields, self.sprint_field)
         )
         self._at_start_membership(
-            key, story_id, sprints=current_sprints, project=project, stats=stats
+            key, story_id, sprints=current_sprints, project=project, stats=stats,
+            created=created,
         )
         self._worklogs(issue, story_id, stats)
 
@@ -1044,12 +1082,12 @@ class JiraReducer:
             )
 
     def _link_added_stamp(self, object_id: str, other: str, created: datetime) -> datetime:
-        """The earliest moment either end is known to exist (inferred add)."""
+        """The earliest moment the link can exist: when the later end was created."""
         stamps = [created]
         other_object = self._object_id_for(other)
         if other_object and other_object in self._created:
             stamps.append(self._created[other_object])
-        return min(stamps)
+        return max(stamps)
 
     def _relate(self, event_key: str, object_id: str, stats: JiraStats) -> None:
         """Bind an already-emitted event to another object (one row, both ends)."""
@@ -1080,6 +1118,10 @@ class JiraReducer:
             try:
                 ts = _ts(history.get("created"))
             except ValueError:
+                # A history nobody can date drops all of its items: a status
+                # transition that never reaches the store. Count it -- the same
+                # way an undatable worklog is counted -- instead of vanishing.
+                stats.changelog_unstamped += 1
                 continue
             author = self._actor(user_of(history.get("author")), stats)
             hid = str(history.get("id") or "").strip()
@@ -1087,6 +1129,14 @@ class JiraReducer:
                 hid = f"h{counter}"
             for index, item in enumerate(history.get("items") or []):
                 stats.changelog_items += 1
+                if str(item.get("field") or "").strip().lower() == "key":
+                    # An issue moved between projects: Jira renumbers the key
+                    # and the whole history is re-read under the new one. The
+                    # old key is never deleted, so a store that already held it
+                    # ends up with two tickets and a doubled history. Counted.
+                    stats.issues_moved += 1
+                    stats.changelog_ignored += 1
+                    continue
                 token = self._field_token(item)
                 if token is None or (token == "sprint" and not allow_sprint):
                     stats.changelog_ignored += 1
@@ -1275,6 +1325,18 @@ class JiraReducer:
         before = self._sprint_ref(item.get("from"), item.get("fromString"))
         after = self._sprint_ref(item.get("to"), item.get("toString"))
         stats.sprint_changes += 1
+        if before is None and after is None:
+            # The item names a sprint that this bundle has no metadata for (a
+            # deleted sprint, or one from a board the walk did not read). No
+            # event is invented, but the reference is counted. An item that
+            # names nothing at all is empty, not unresolved.
+            named = " ".join(
+                str(item.get(name) or "")
+                for name in ("from", "fromString", "to", "toString")
+            ).strip()
+            if named:
+                stats.sprint_refs_unresolved += 1
+            return
         if before is not None and before != after:
             self._sprint_event(stats, key, object_id, f"{natural}:removed", ts, actor,
                                "sprint_removed", before, item, project, at_start=False)
@@ -1300,11 +1362,15 @@ class JiraReducer:
         sprint_object = f"SPRINT:{project}#{sid}"
         if sprint_object in self.known:
             objects.append(sprint_object)
+        else:
+            stats.sprint_refs_unresolved += 1
         self._event(stats, key, natural, ts, activity, actor, objects, attributes, raw)
         if at_start:
             stats.sprint_at_start += 1
 
-    def _at_start_membership(self, key, object_id, *, sprints, project, stats) -> None:
+    def _at_start_membership(
+        self, key, object_id, *, sprints, project, stats, created: datetime | None = None
+    ) -> None:
         """Membership Jira never recorded as a change = in the sprint from its start.
 
         prd/04 asks for "membership-at-start vs added-later": an issue that is in
@@ -1312,6 +1378,8 @@ class JiraReducer:
         started, which is exactly the carry-over signal. It is emitted with the
         synthetic ``system`` actor at the sprint's start date. ``sprints`` is the
         ticket's own Sprint field in the default mode (no board walk).
+        ``created`` is the ticket's own creation instant: a membership cannot
+        begin before the ticket exists.
         """
         for sid in sorted(sprints or ()):
             if (key, sid) in self._sprint_events:
@@ -1319,9 +1387,18 @@ class JiraReducer:
             start = self.sprint_starts.get(sid)
             if start is None:
                 continue
+            # A ticket cannot have been in a sprint before it existed. When the
+            # sprint started first, the earliest instant the membership can
+            # begin is the ticket's creation -- and "at start" is then false,
+            # so the story counts as adopted, not committed (the number and the
+            # label must not disagree). Clamped events are counted.
+            at_start = created is None or created <= start
+            stamp = start if at_start else created
+            if not at_start:
+                stats.sprint_at_start_clamped += 1
             self._sprint_event(
-                stats, key, object_id, f"sprint:{sid}:start", start, SYSTEM_ACTOR,
-                "sprint_added", sid, {"kind": "membership-at-start"}, project, at_start=True,
+                stats, key, object_id, f"sprint:{sid}:start", stamp, SYSTEM_ACTOR,
+                "sprint_added", sid, {"kind": "membership-at-start"}, project, at_start=at_start,
             )
 
     # -- worklogs --------------------------------------------------------

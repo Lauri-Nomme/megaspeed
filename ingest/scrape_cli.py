@@ -441,6 +441,16 @@ def _print_jira_scrape(r: dict) -> None:
     print(f"sha256         {r['bundle_sha256']}")
     print(f"state          {r['state_dir']}  (watermark + issues + identity, raw zone, never transferred)")
     print(f"identity map   {r['identity_map']}")
+    aliases = tuple(r.get("identity_aliases") or ())
+    if aliases:
+        # prd/03: the same human behind a renumbered account. Never print the
+        # raw account or address -- the pseudonyms are the store's identifiers
+        # and the pair is what `rekey --map` takes.
+        pairs = ", ".join(f"{a['alias']}->{a['of']}" for a in aliases)
+        print(
+            f"identity       {len(aliases)} split identity(ies): {pairs}"
+            "  (merge: python -m ingest rekey --map ALIAS=OF --apply)"
+        )
     print(f"projects       {', '.join(r['projects'])}")
     epics = tuple(r.get("jira_epics") or ())
     teams = tuple(r.get("jira_teams") or ())
@@ -481,6 +491,13 @@ def _print_jira_scrape(r: dict) -> None:
             f"keys missing   {len(r['keys_not_found'])} requested key(s) do not exist"
             " on this site, so the bundle cannot cover them:"
             f" {', '.join(r['keys_not_found'])}"
+        )
+    if r.get("keys_out_of_team"):
+        print(
+            f"keys out       {len(r['keys_out_of_team'])} key(s) were dropped by the"
+            " team AND before the walk and were never read, so this run cannot"
+            " say whether they exist -- only that they are out of the selected"
+            f" team(s): {', '.join(r['keys_out_of_team'])}"
         )
     if r.get("pages_failed"):
         print(
@@ -531,6 +548,36 @@ def _print_jira_scrape(r: dict) -> None:
     )
     if r["sprint_at_start"]:
         print(f"sprint start   {r['sprint_at_start']} membership-at-start event(s) synthesised")
+    if r.get("sprint_at_start_clamped"):
+        print(
+            f"sprint clamp   {r['sprint_at_start_clamped']} membership(s) were in a"
+            " sprint that began before the ticket existed: stamped at the ticket's"
+            " creation and counted as adopted, not committed"
+        )
+    if r.get("sprint_refs_unresolved"):
+        print(
+            f"sprints        {r['sprint_refs_unresolved']} sprint reference(s) have no"
+            " SPRINT object in the bundle (a deleted sprint, or a board the walk did"
+            " not read): the membership is kept, its band will be dateless"
+        )
+    if r.get("duplicate_events"):
+        print(
+            f"duplicates     {r['duplicate_events']} event(s) were read twice under one"
+            " natural key (an overlapping history page or a repeated record); only one"
+            " row is written, because the store keys on it"
+        )
+    if r.get("issues_moved"):
+        print(
+            f"issues moved   {r['issues_moved']} changelog Key change(s): Jira"
+            " renumbered a moved issue and its history is re-read under the new"
+            " key. The old key is never deleted, so a store that already held it"
+            " now counts one ticket twice (keys are merged by hand)"
+        )
+    if r.get("changelog_unstamped"):
+        print(
+            f"changelog      {r['changelog_unstamped']} history(ies) carried no"
+            " readable timestamp: every item in them was dropped"
+        )
     by_kind = ", ".join(f"{k}={v}" for k, v in r["requests_by_kind"].items())
     print(f"requests       {r['requests']}" + (f"  ({by_kind})" if by_kind else ""))
     print(f"watermark      {r['previous_watermark'] or '—'} -> {r['watermark'] or '—'}"

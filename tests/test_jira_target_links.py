@@ -108,7 +108,8 @@ def _link(type_name, type_id, other, *, outward=True, inward_text="is blocked by
 
 
 def _issue(key="DEL-100", *, itype="Story", due=None, extra=None, links=None,
-           histories=None, assignee=DEV, updated=T0, epic="DEL-1") -> dict:
+           histories=None, assignee=DEV, updated=T0, epic="DEL-1",
+           created=T0) -> dict:
     fields = {
         "summary": "Add login form validation",
         "description": "zzcanary description",
@@ -119,7 +120,7 @@ def _issue(key="DEL-100", *, itype="Story", due=None, extra=None, links=None,
         "assignee": assignee,
         "reporter": REPORTER,
         "creator": REPORTER,
-        "created": _ts(T0),
+        "created": _ts(created),
         "updated": _ts(updated),
         "duedate": due,
         "issuelinks": list(links or []),
@@ -444,6 +445,36 @@ class OwnerTests(ReducerCase):
 # --------------------------------------------------------------------------- #
 # prd/87: issue links
 # --------------------------------------------------------------------------- #
+class InferredLinkStampTests(ReducerCase):
+    """A link exists only once *both* tickets exist.
+
+    The inferred ``link_added`` (a link present in the current state with no
+    changelog item) used to be stamped at the earlier of the two creation
+    instants, so it could precede the creation of the ticket it hangs on. The
+    analysis then had to clamp a boundary that never should have been inverted.
+    """
+
+    def test_an_inferred_link_is_stamped_when_both_ends_exist(self):
+        early = _issue("DEL-800", created=T0)
+        late = _issue(
+            "DEL-900", created=T0 + timedelta(days=30),
+            links=[_link("Blocks", 10400, "DEL-800")],
+        )
+        stats = self.reduce(early, late)
+        added = _activities(stats, "link_added")
+        self.assertEqual(len(added), 1)
+        self.assertEqual(added[0]["ts"], (T0 + timedelta(days=30)).replace(tzinfo=None))
+        # the invariant, stated directly: no event precedes its object
+        self.assertGreaterEqual(added[0]["ts"], (T0 + timedelta(days=30)).replace(tzinfo=None))
+
+    def test_a_link_between_two_old_tickets_keeps_the_earliest_possible(self):
+        # both ends already exist at T0: the link can be at T0 (and no earlier)
+        a = _issue("DEL-800", created=T0)
+        b = _issue("DEL-900", created=T0, links=[_link("Blocks", 10400, "DEL-800")])
+        stats = self.reduce(a, b)
+        self.assertEqual(_activities(stats, "link_added")[0]["ts"], T0.replace(tzinfo=None))
+
+
 class LinkTests(ReducerCase):
     def test_an_outward_blocks_link_is_stored_and_has_one_event(self):
         stats = self.reduce(

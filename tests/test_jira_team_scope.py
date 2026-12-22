@@ -519,6 +519,30 @@ class TeamScrapeTests(_ScrapeCase):
             set(report["ticket_keys"]), set(read_bundle(out).ticket_keys)
         )
 
+    def test_a_key_the_team_drops_is_named_and_not_called_missing(self):
+        # prd/66: the AND is an AND, and what it removed is named. A key outside
+        # the team was never requested from Jira, so reporting it as "not found"
+        # would name the wrong cause (and cover for a real typo).
+        fixture = _team_fixture()
+        platform = _keys_in(fixture, "Platform")
+        payments = _keys_in(fixture, "Payments")
+        asked = tuple(payments[:2]) + tuple(platform[:2])
+        _cfg, report, _out = self.scrape(
+            fixture=fixture, ticket_keys=asked, jira_teams=("Platform",)
+        )
+        self.assertEqual(set(report["keys_out_of_team"]), set(payments[:2]))
+        self.assertEqual(set(report["ticket_keys"]), set(platform[:2]))
+        self.assertEqual(report["keys_not_found"], [])
+
+    def test_a_key_that_really_is_absent_is_still_reported(self):
+        fixture = _team_fixture()
+        platform = _keys_in(fixture, "Platform")
+        _cfg, report, _out = self.scrape(
+            fixture=fixture, ticket_keys=tuple(platform[:1]) + ("PROJ-999",)
+        )
+        self.assertEqual(report["keys_not_found"], ["PROJ-999"])
+        self.assertEqual(report["keys_out_of_team"], [])
+
     def test_teams_and_epics_import_only_the_intersection(self):
         fixture = _team_fixture()
         _cfg, report, _out = self.scrape(

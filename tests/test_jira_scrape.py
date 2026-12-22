@@ -792,6 +792,36 @@ class CrossSourceIdentityTests(unittest.TestCase):
             self.assertEqual(identity[entry["linked_to"]]["pseudonym"], entry["pseudonym"])
 
 
+    def test_a_renumbered_account_is_named_in_the_scrape_report(self):
+        # One human, two accounts as far as the mailbox says (a migration that
+        # renumbered the account and kept the address). The store cannot link
+        # two accounts of one source, so the split is recorded and reported.
+        fixture = jira_fixtures.generate()
+        first = fixture["issues"][0]["fields"]["reporter"]
+        migrated = {
+            "accountId": "5b10ac8d82e05b22cc7d4ef5",
+            "displayName": first.get("displayName") or "",
+            "emailAddress": first.get("emailAddress") or "",
+        }
+        fixture["issues"][1]["fields"]["reporter"] = migrated
+        fixture["issues"][1]["fields"]["creator"] = migrated
+        report = scrape(
+            self.cfg,
+            FixtureJiraTransport(fixture),
+            JIRA_SOURCE,
+            out=self.root / "moved.tgz",
+            state_dir=self.root / "moved.state",
+            identity_path=self.cfg.identity_path,
+        )
+        aliases = report["identity_aliases"]
+        self.assertEqual(len(aliases), 1, aliases)
+        self.assertNotEqual(aliases[0]["alias"], aliases[0]["of"])
+        # only store identifiers travel: never the address or the account id
+        payload = json.dumps(aliases)
+        self.assertNotIn("@", payload)
+        self.assertNotIn("5b10ac8d", payload)
+
+
 class CliFixtureLimitTests(unittest.TestCase):
     """FR-8: ``--jira --fixture --limit N`` must actually read at most N issues.
 
