@@ -522,6 +522,48 @@ curl -s -X POST localhost:8766/api/eval -H 'content-type: application/json' -d '
 
 ---
 
+### Mutation testing: where the tests are thinner than they look
+
+Three time-boxed runs (one per surface) apply semantic mutations — inverted
+comparisons, removed guards, changed caps, swapped status strings, `return None`
+— one at a time, run the narrowest covering test, and revert. A **surviving
+mutant** is either a missing test or a real defect; it is never noise.
+
+```bash
+# the harness is not committed (it is a measurement, not a fixture); a run looks
+# like: pick a file, apply one mutation as an exact text edit, run the covering
+# tests, revert, record.
+PYTHONDONTWRITEBYTECODE=1 MEMCAP=8G tools/memcap .venv/bin/python -m pytest tests/<covering> -x -q
+```
+
+Two harness rules that produced wrong numbers before they were fixed:
+
+- **Measure the whole suite, not the convenient half.** `scrape/tests` is a
+  separate tree; leaving it out made the Jira run report a data-loss survivor
+  that was already covered there.
+- **Stale bytecode fakes a survivor.** A size-neutral mutation reverted within
+  the same second leaves a `.pyc` the interpreter still trusts. Set
+  `PYTHONDONTWRITEBYTECODE=1` and purge the module's `__pycache__` entry on every
+  revert.
+
+Baseline after the first close-out round (a number to keep, not a target):
+
+| surface | score |
+|---|---|
+| prd/104 (forge, github, operators, source facts) | **100 %** (130/130 re-run) |
+| Jira ingest | **63 %** (314/499) |
+| Python server | **78 %** (118/151) |
+| UI + plugin | **88 %** (110/125) |
+
+What the runs found that mattered: the `done` flag in `prs.json` (a pushed, closed
+PR could be marked settled and never re-read), a `NULL` approval-loss count read
+as "measurable", a close-after-merge classified as a decline, the Jira
+`truncated`-watermark guard, 18 sprint-cursor mutants in one function, a false
+cross-forge caveat on the live store, an unanchored `/api/events` order, an
+unpinned `_fit` (what a client silently never sees), `rowState` (a blocked PR
+rendering the green "ready" pill), and the plugin's redirect/allowlist/credential
+guards.
+
 ### Host safety: cap what a test run may allocate
 
 This host has **no swap**. A test, a mutation shard or a fan-out that allocates
