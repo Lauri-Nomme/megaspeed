@@ -19,6 +19,7 @@ score is the fixed product rule from §B4, and the payload is deterministic and
 
 from __future__ import annotations
 
+import json
 import re
 import time
 import unittest
@@ -736,6 +737,186 @@ class ColdStartTests(WhatNextCase):
             )
         self.assertEqual(reply.status, 200, reply.body)
         self.assertNotEqual(reply.json().get("code"), "deadline_exceeded")
+
+
+class FitOrderTests(unittest.TestCase):
+    """`_fit`'s trim order (prd/98 §B3), which no other test reaches.
+
+    The docstring claims one order — idle list -> alternates -> authored details
+    -> why prose — and one invariant: the person list is never shortened. A
+    sweep over budgets asserts the *order as a prefix property* on every payload
+    size, which is stronger than one hand-tuned budget and cannot be satisfied
+    by trimming the wrong list.
+    """
+
+    ORDER = ("idle", "alternates", "authored", "why")
+
+    def payload(self) -> dict:
+        return {
+            "ok": True,
+            "blockers": [
+                {"kind": "no_reviewer", "prs": ["PR:demo/widget#1"], "why": "w" * 80},
+                {"kind": "oldest_open", "prs": ["PR:demo/widget#2"], "why": "v" * 80},
+            ],
+            "people": [
+                {
+                    "person": "AaAa", "wip": 2, "person_kind": "human",
+                    "alternates": [{"kind": "review", "pr": "PR:demo/widget#3"},
+                                   {"kind": "merge", "pr": "PR:demo/widget#4"}],
+                    "authored": [{"pr": "PR:demo/widget#1"}, {"pr": "PR:demo/widget#5"}],
+                    "next": {"kind": "review", "why": "waiting on your review"},
+                },
+                {
+                    "person": "BbBb", "wip": 2, "person_kind": "human",
+                    "alternates": [{"kind": "review", "pr": "PR:demo/widget#6"},
+                                   {"kind": "merge", "pr": "PR:demo/widget#7"}],
+                    "authored": [{"pr": "PR:demo/widget#2"}, {"pr": "PR:demo/widget#8"}],
+                    "next": {"kind": "assign_reviewer", "why": "no reviewer has been asked"},
+                },
+            ],
+            "idle": {"count": 40, "suggestion": "pair",
+                     "people": [f"Pp{index:02d}" for index in range(40)]},
+            "blocker_total": 2,
+            "caveats": [],
+        }
+
+    def size(self, payload: dict) -> int:
+        return what_next_view.digest_view.size(payload)
+
+    def spent(self, payload: dict) -> list[str]:
+        """Which sections have given something up, in the documented order."""
+        out: list[str] = []
+        if payload["idle"].get("truncated") or "people" not in payload["idle"]:
+            out.append("idle")
+        if any(len(row["alternates"]) < 2 for row in payload["people"]):
+            out.append("alternates")
+        if any(len(row["authored"]) < 2 for row in payload["people"]):
+            out.append("authored")
+        if (any("why" not in row["next"] for row in payload["people"])
+                or any("why" not in item for item in payload["blockers"])):
+            out.append("why")
+        return out
+
+    def fully_trimmed(self) -> dict:
+        """The payload once every optional section has gone — the fit's floor."""
+        payload = self.payload()
+        payload["idle"].pop("people")
+        payload["idle"]["truncated"] = True
+        for row in payload["people"]:
+            row["alternates"] = []
+            row["authored"] = []
+            row["next"].pop("why")
+        for item in payload["blockers"]:
+            item.pop("why")
+        payload["truncated"] = True
+        payload["caveats"].append(
+            what_next_view._truncation_caveat(
+                ["idle list", "alternates", "authored details", "why prose"]
+            )
+        )
+        return payload
+
+    def test_the_sections_are_spent_in_the_documented_order(self):
+        full = self.payload()
+        top = self.size(full)
+        floor = self.size(self.fully_trimmed())
+        self.assertLess(floor + 64, top, "the case has optional bytes to spend")
+        # A sweep from "it all fits" to "everything optional is gone": at every
+        # budget the spent set must be a prefix of the order, never a gap.
+        for budget in range(top + 64, floor, -37):
+            payload = self.payload()
+            what_next_view._fit(payload, budget=budget)
+            spent = self.spent(payload)
+            self.assertEqual(
+                spent, list(self.ORDER[:len(spent)]),
+                f"budget {budget} spent {spent} out of order",
+            )
+            self.assertEqual(
+                payload.get("truncated") is True, bool(spent),
+                f"budget {budget}: the flag matches what was spent",
+            )
+            if budget >= top:
+                self.assertEqual(spent, [], f"budget {budget} trims nothing")
+
+    def test_everything_optional_can_go_and_no_person_does(self):
+        payload = self.payload()
+        what_next_view._fit(payload, budget=self.size(self.fully_trimmed()) + 8)
+        self.assertNotIn("people", payload["idle"])
+        self.assertEqual([row["alternates"] for row in payload["people"]], [[], []])
+        self.assertEqual([row["authored"] for row in payload["people"]], [[], []])
+        self.assertEqual([row["person"] for row in payload["people"]], ["AaAa", "BbBb"],
+                         "every active person is mandatory")
+        self.assertEqual([row["next"]["kind"] for row in payload["people"]],
+                         ["review", "assign_reviewer"], "the action survives its reason")
+        self.assertTrue(all("why" not in item for item in payload["blockers"]))
+        self.assertEqual(payload["blocker_total"], 2, "blocker_total is not prose")
+        self.assertTrue(payload["truncated"])
+        self.assertEqual(
+            payload["caveats"][-1],
+            "trimmed for the 8 KB budget: idle list, alternates, authored details, why prose",
+        )
+
+    def test_alternates_are_trimmed_from_the_last_person_backwards(self):
+        # The last person carries one fat alternate (500 bytes, above
+        # TRIM_RESERVE) so spending it alone is enough. A fit that walks the
+        # person list forwards spends the first person's context instead.
+        payload = self.payload()
+        payload["idle"].pop("people")
+        payload["people"][1]["alternates"] = [
+            {"kind": "review", "pr": "PR:demo/widget#6"},
+            {"kind": "merge", "pr": "PR:" + "x" * 500},
+        ]
+        full = self.size(payload)
+        what_next_view._fit(payload, budget=full - 460 + what_next_view.TRIM_RESERVE)
+        self.assertEqual(len(payload["people"][1]["alternates"]), 1,
+                         "the last person's fat alternate went")
+        self.assertEqual(len(payload["people"][0]["alternates"]), 2,
+                         "the first person keeps the most context")
+
+    def lean(self) -> dict:
+        """A payload whose only optional bytes are the ones a test is about."""
+        payload = self.payload()
+        payload["idle"].pop("people")
+        for row in payload["people"]:
+            row["alternates"] = []
+        return payload
+
+    def test_authored_details_are_trimmed_from_the_last_person_backwards(self):
+        payload = self.lean()
+        payload["people"][1]["authored"] = [
+            {"pr": "PR:demo/widget#2"},
+            {"pr": "PR:" + "y" * 500},
+        ]
+        full = self.size(payload)
+        what_next_view._fit(payload, budget=full - 460 + what_next_view.TRIM_RESERVE)
+        self.assertEqual(len(payload["people"][1]["authored"]), 1,
+                         "the last person's fat authored row went")
+        self.assertEqual(len(payload["people"][0]["authored"]), 2,
+                         "the first person's authored detail is untouched")
+
+    def test_why_prose_is_trimmed_from_the_last_person_backwards(self):
+        payload = self.lean()
+        for row in payload["people"]:
+            row["authored"] = []
+        for item in payload["blockers"]:
+            item.pop("why")
+        payload["people"][1]["next"]["why"] = "z" * 500
+        full = self.size(payload)
+        what_next_view._fit(payload, budget=full - 460 + what_next_view.TRIM_RESERVE)
+        self.assertNotIn("why", payload["people"][1]["next"],
+                         "the last person's reason went")
+        self.assertEqual(payload["people"][0]["next"].get("why"),
+                         "waiting on your review",
+                         "the first person keeps their reason")
+        self.assertEqual(payload["people"][0]["next"]["kind"], "review",
+                         "the action is never prose")
+
+    def test_a_brief_that_fits_is_returned_untouched(self):
+        payload = self.payload()
+        before = json.loads(json.dumps(payload))
+        self.assertIs(what_next_view._fit(payload), payload)
+        self.assertEqual(payload, before)
+        self.assertNotIn("truncated", payload)
 
 
 if __name__ == "__main__":

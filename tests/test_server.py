@@ -44,7 +44,7 @@ from urllib.parse import urlencode
 from ingest import fixtures, taxonomy
 from ingest.config import Config
 from ingest.pipeline import run
-from ingest.store import connect, iso, summary, write_run
+from ingest.store import connect, ensure_schema, iso, summary, write_events, write_run
 from ingest.transport import FixtureTransport
 from server import app as app_module
 from server.harness import BrowserBridge
@@ -370,6 +370,85 @@ class ServerContractTests(unittest.TestCase):
         self.assertEqual(descending.json(), list(reversed(rows[-5:])))
         # order is case-insensitive, and the whole log reverses too
         self.assertEqual(self.events(order="DESC").json(), list(reversed(rows)))
+
+    # -- the order is the store's own, not another answer's (#mutation) ------ #
+    def test_the_default_page_is_chronological_against_the_store(self):
+        """The default order is ascending, measured against the log itself.
+
+        The paging test above proves that `order=desc` reverses *the default*,
+        which is true of an inverted default too. This pins the default against
+        the store's own `ts`, so a global inversion cannot pass.
+        """
+        rows = self.events().json()
+        self.assertGreater(len(rows), 1)
+        stamps = [row["ts"] for row in rows]
+        self.assertEqual(stamps, sorted(stamps), "the default page is oldest-first")
+
+        from_store = [
+            iso(row[0]) for row in self.con.execute(
+                f"SELECT ts FROM events e WHERE {NOT_REPLY} ORDER BY e.ts ASC, e.event_key ASC"
+            ).fetchall()
+        ]
+        self.assertEqual(len(from_store), len(rows))
+        self.assertEqual([row["ts"] for row in rows], from_store,
+                         "the page follows the store's own timestamps")
+
+    def test_two_events_on_the_same_second_break_the_tie_by_key(self):
+        """`(ts, event_key)` is the page order, and the tie-break is observable.
+
+        The fixtures this class ingests never put two events on one second, so
+        this builds the smallest store that does: two rows with the same `ts`,
+        inserted in the *reverse* of their key order.
+        """
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        directory = Path(tmp.name).resolve()
+        stamp = datetime(2026, 1, 5, 9, 0)
+        as_of = datetime(2026, 1, 6, 0, 0)
+        con = connect(directory / "tie.duckdb")
+        try:
+            ensure_schema(con)
+            write_events(con, [
+                {
+                    "event_key": event_key, "ts": stamp, "activity": activity,
+                    "actor": "AaAa", "repo": None, "pr_id": None,
+                    "attributes": {}, "classifier_version": "deterministic-v1",
+                    "content_hash": event_key, "as_of": as_of,
+                }
+                for event_key, activity in (("tie:2", "created"), ("tie:1", "created"))
+            ], [])
+            write_run(con, {
+                "run_id": "tie", "source": "fixture", "as_of": as_of,
+                "source_watermark": as_of, "classifier_version": "deterministic-v1",
+                "prs_seen": 0, "prs_kept": 0, "prs_dropped": 0,
+                "events_written": 2, "events_skipped": 0,
+                "issues_seen": 0, "issues_kept": 0, "issues_skipped": 0,
+            })
+        finally:
+            con.close()
+
+        with mock.patch.object(app_module, "TENANTS_DIR", directory), \
+                mock.patch.object(app_module, "DEFAULT_TENANT", None):
+            ascending = get("/api/events").json()
+            descending = get("/api/events", order="desc").json()
+
+        self.assertEqual([row["key"] for row in ascending], ["tie:1", "tie:2"],
+                         "same-second rows are ordered by event_key, ascending")
+        self.assertEqual([row["key"] for row in descending], ["tie:2", "tie:1"],
+                         "and the tie-break reverses with the page")
+
+    def test_from_includes_an_event_on_that_exact_instant(self):
+        """`from` is inclusive: an event exactly at the bound is in the window."""
+        stamp = self.con.execute(
+            f"SELECT ts FROM events e WHERE {NOT_REPLY} ORDER BY e.ts LIMIT 1"
+        ).fetchone()[0]
+        expected = self.count(
+            f"SELECT count(*) FROM events WHERE ts >= ? AND {NOT_REPLY}", [stamp]
+        )
+        reply = self.events(**{"from": iso(stamp)})
+        self.assertEqual(reply.status, 200, reply.body)
+        self.assertEqual(reply.headers["x-total-count"], str(expected))
+        self.assertEqual(len(reply.json()), expected)
 
     # -- date-only upper bound (BUG-09) ------------------------------------- #
     def test_a_date_only_to_includes_that_whole_day(self):

@@ -1353,5 +1353,134 @@ class LiveDigestSizeTests(unittest.TestCase):
             directory.cleanup()
 
 
+class FitBudgetTests(unittest.TestCase):
+    """`_fit` is the only place a digest silently loses rows.
+
+    Nothing else in the suite makes a digest truncate, so these tests are the
+    whole guard on the truncation path: the caveat that says what was dropped,
+    the direction (the *tail* goes), the honest `rows_total`, and the promise
+    that the answer and its kpis are never the thing that gives way.
+    """
+
+    def payload(self, rows: int = 6, caveats: int = 1, gaps: int = 1) -> dict:
+        return {
+            "ok": True,
+            "answer": "The constraint is Approval gate: 12 h owed now.",
+            "kpis": [{"label": "removable", "value": 12, "unit": "h", "n": 3}],
+            "rows": [{"key": f"DEMO-{index}", "why": "x" * 60} for index in range(1, rows + 1)],
+            "rows_total": rows,
+            "caveats": [f"caveat {index} " + "y" * 60 for index in range(1, caveats + 1)],
+            "gaps": [{"field": f"field_{index}", "why": "z" * 40} for index in range(1, gaps + 1)],
+        }
+
+    def test_a_payload_that_fits_is_returned_untouched(self):
+        payload = self.payload(rows=2)
+        before = json.dumps(payload, sort_keys=True)
+        digest_view._fit(payload, budget=64 * 1024)
+        self.assertEqual(json.dumps(payload, sort_keys=True), before)
+        self.assertEqual(len(payload["rows"]), 2)
+        self.assertEqual(payload["caveats"], ["caveat 1 " + "y" * 60])
+
+    def budget_that_keeps(self, kept: int, rows: int = 8) -> tuple[dict, int]:
+        """A payload and the largest budget that still leaves exactly `kept` rows.
+
+        Built from the *expected* post-state (the `kept` rows plus the caveat the
+        fit will write), so the assertion is about behaviour and not about a
+        hand-tuned byte count that a copy edit would silently invalidate.
+        """
+        payload = self.payload(rows=rows)
+        settled = self.payload(rows=rows)
+        settled["rows"] = settled["rows"][:kept]
+        settled["caveats"].append(
+            f"rows truncated to the top {kept} of {rows} for the 4 KB budget"
+        )
+        budget = digest_view.size(settled) + 8
+        self.assertGreater(
+            digest_view.size({**settled, "rows": self.payload(rows=rows)["rows"][:kept + 1]}),
+            budget, "one more row must not fit, or the case does not truncate",
+        )
+        return payload, budget
+
+    def test_truncation_drops_the_tail_and_says_how_many(self):
+        payload, budget = self.budget_that_keeps(kept=5)
+        offered = list(payload["rows"])
+        digest_view._fit(payload, budget=budget)
+
+        self.assertEqual(len(payload["rows"]), 5, "it truncated to the budget")
+        # the survivors are the leading rows, in order: the ranked answer is
+        # what a reader came for, so the head is what must be kept.
+        self.assertEqual(payload["rows"], offered[:5])
+        self.assertEqual(payload["rows_total"], 8, "rows_total stays the honest total")
+        self.assertEqual(
+            payload["caveats"][-1],
+            f"rows truncated to the top 5 of 8 for the {budget // 1024} KB budget",
+        )
+        self.assertLessEqual(digest_view.size(payload), budget)
+
+    def test_a_payload_exactly_at_the_budget_keeps_its_last_row(self):
+        # The row loop must stop at `size == budget`: one byte over drops a row,
+        # exactly at it does not. Truncating on `>=` loses a row that fits.
+        kept = 4
+        exact = self.payload(rows=6)
+        exact["rows"] = exact["rows"][:kept]
+        budget = digest_view.size(exact)
+
+        payload = self.payload(rows=6)
+        offered = list(payload["rows"])
+        digest_view._fit(payload, budget=budget)
+        self.assertEqual(len(payload["rows"]), kept, "the row that fits is kept")
+        self.assertEqual(payload["rows"], offered[:kept])
+
+    def test_the_caveat_names_the_budget_in_kb_not_in_thousands(self):
+        # 3000 bytes is "2 KB" by the 1024 rule and "3 KB" by a /1000 rule: the
+        # one budget where the two disagree, so the number cannot be a guess.
+        payload = self.payload(rows=8)
+        payload["rows"] = [
+            {**row, "why": "x" * 600} for row in payload["rows"]
+        ]
+        digest_view._fit(payload, budget=3000)
+        self.assertLess(len(payload["rows"]), 8, "it truncated")
+        caveat = payload["caveats"][-1]
+        self.assertIn("for the 2 KB budget", caveat)
+        self.assertNotIn("for the 3 KB budget", caveat)
+
+    def test_the_answer_and_kpis_survive_every_truncation(self):
+        payload = self.payload(rows=12, caveats=4, gaps=4)
+        answer = payload["answer"]
+        kpis = json.loads(json.dumps(payload["kpis"]))
+        digest_view._fit(payload, budget=1200)
+        self.assertEqual(payload["answer"], answer, "the sentence is never trimmed")
+        self.assertEqual(payload["kpis"], kpis, "no kpi is ever dropped")
+        self.assertLessEqual(digest_view.size(payload), 1200)
+
+    def test_caveats_and_gaps_shrink_only_after_the_rows_are_gone(self):
+        floor = self.payload(rows=4, caveats=4, gaps=4)
+        floor["rows"] = []
+        floor["caveats"] = floor["caveats"][:1]
+        floor["gaps"] = floor["gaps"][:1]
+        floor_size = digest_view.size(floor)
+
+        # one byte under the floor: the rows go, then the prose gives way, and
+        # the answer still does not - `_fit` never drops a number.
+        payload = self.payload(rows=4, caveats=4, gaps=4)
+        answer = payload["answer"]
+        digest_view._fit(payload, budget=floor_size - 1)
+        self.assertEqual(payload["rows"], [], "the rows went first")
+        self.assertEqual(len(payload["caveats"]), 1, "caveats shrink to one")
+        self.assertEqual(len(payload["gaps"]), 1, "gaps shrink to one")
+        self.assertEqual(payload["answer"], answer)
+
+        # and a budget that the row drops alone satisfy leaves the prose whole:
+        # sized from the expected post-state, rows gone and the caveat written.
+        whole = self.payload(rows=4, caveats=4, gaps=4)
+        whole["rows"] = []
+        whole["caveats"].append("rows truncated to the top 0 of 4 for the 4 KB budget")
+        payload = self.payload(rows=4, caveats=4, gaps=4)
+        digest_view._fit(payload, budget=digest_view.size(whole) + 8)
+        self.assertEqual(payload["rows"], [])
+        self.assertEqual(len(payload["caveats"]), 5, "4 kept + the truncation caveat")
+        self.assertEqual(len(payload["gaps"]), 4, "no gap is spent while rows remain")
+
+
 if __name__ == "__main__":
     unittest.main()
