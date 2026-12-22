@@ -56,7 +56,7 @@ Activity(kind, at, actor, natural, payload)
 | `kind` | payload | DC source | GitHub source |
 |---|---|---|---|
 | `opened` | — | `OPENED` | PR `created_at` |
-| `pushed` | `old`, `new`, `target`, `observed` | `RESCOPED` (`previousFromHash→fromHash`) | head sha change (`observed: "snapshot"`) |
+| `pushed` | `old`, `new`, `target`, `observed` (`timeline`\|`snapshot`) | `RESCOPED` (`previousFromHash→fromHash`) | timeline `head_ref_force_pushed` (exact, new sha only) or head change (`snapshot`) |
 | `commented` | `thread`, `anchor` (`file`\|`general`), `body`, `reply_to`, `resolved`, `resolved_at` | `COMMENTED` | review comments + conversation comments |
 | `approved` | — | `APPROVED` | review `APPROVED` |
 | `approval_lost` | `cause` (`push`\|`manual`), `review` | `UNAPPROVED` | timeline `review_dismissed`, or head moved with stale-approval dismissal |
@@ -88,7 +88,7 @@ Everything that describes a PR is read. Nothing else on the forge is.
 | append-only | conversation comments | PR `comments` (REST `/issues/{n}/comments`) | general comments: author, body, timestamp; no anchor, no resolution |
 | append-only | commits | PR `commits` (GraphQL, first: 100) | messages, authors, dates |
 | append-only | CI | check suites/runs + commit statuses on the head sha | `build` events |
-| snapshot | head sha (defensively: `state`, `draft`, roster) | the PR node | diffed between runs → `observed: "snapshot"` |
+| snapshot | head sha (defensively: `state`, `draft`, roster) | the PR node | diffed between runs → `observed: "snapshot"`; a force push is lifted out of the snapshot into an exact `pushed` event |
 
 Both comment kinds are read, and the reducer treats them as it already treats
 DC's: a review comment is a `THREAD` with `anchor_class=file` (resolvable,
@@ -107,6 +107,30 @@ The **walk** stays REST because it paginates cheaply and supports the early
 stop; the **per-PR detail** is GraphQL because one query returns the timeline,
 reviews, threads, comments and commits together instead of ~6 REST calls (§6).
 
+Measured against a live repository on 2026-12-22 (`tools/gh_probe.py`, which
+prints field names and counts only):
+
+| claim | measurement |
+|---|---|
+| the list row carries diff size | **false** — 36 fields, no `additions`/`deletions`; the detail has both |
+| a conditional list request is free | **true** — `ETag` present, `If-None-Match` answered `304` |
+| the event stream carries reviewer changes | **true** — `review_requested`, `review_request_removed`, `reviewed`, `merged`, `closed`, `committed`, `commented` observed |
+| a force push is exposed | **true** — `head_ref_force_pushed` carries `created_at`, `actor` and the **new** `commit_id`; it does **not** carry the old sha |
+| the batched detail entry point | `Query.pullRequest` **does not exist**; the query must go through `repository(owner:, name:) { pullRequest(number:) }` |
+| the batch cost | **5 points for 5 PRs** (1/PR) in **1.0 s** — see §6 |
+| bot detection | `user.type == "Bot"` plus a review-level `is_copilot_code_review` flag |
+
+A sweep of every PR in five repositories (18 PRs) saw these timeline event
+types: `opened`-era `committed`, `commented`, `review_requested`,
+`review_request_removed`, `reviewed`, `merged`, `closed`, `assigned`,
+`cross-referenced`, `head_ref_deleted`, `head_ref_restored`,
+`head_ref_force_pushed`. No `review_dismissed` occurred in that sample, so the
+dismissal path rests on the documented type — the adapters must emit
+`approval_lost` from it and skip cleanly when it is absent.
+
+The probe stays in `tools/` so the same facts can be re-checked on any
+repository before an implementation decision depends on them.
+
 Synthetic activity ids: `gh:<kind>:<immutable-id>` — a review id, a comment id,
 a timeline event id, a sha, or the observation instant for a snapshot change.
 Immutable inputs make a re-run idempotent; the `gh:` prefix makes a cross-forge
@@ -116,7 +140,7 @@ collision impossible.
 
 | DC fact | GitHub | decision |
 |---|---|---|
-| every push, with the old head | no read API exposes force pushes | `pushed` carries `observed: "snapshot"`; N pushes between two runs report as one. The manifest states the cadence and the report exposes `pushes_observed`, `pushes_unobserved_h` |
+| every push, with the old head | a **force** push is an exact event (time, actor, new sha) but carries no old sha; a fast-forward push is not an event at all | `pushed` carries `observed: "timeline"` for a force push and `"snapshot"` otherwise. `old` is the last head we saw: both shas are reachable for a fast-forward, so classification is exact for a single push between runs; several pushes collapse into one and the report exposes `pushes_force` (exact) beside `pushes_inferred` (snapshot deltas) and `pushes_unobserved_h` |
 | push classification (`pure_rebase`/`content`/`conflict`) | needs the old sha, often unreachable after a force push | classify when the old sha is fetchable from the mirror, else `other` with `reason: "old_head_unreachable"` |
 | approvals cleared on push | only if the repo dismisses stale approvals; the timeline then carries `review_dismissed` | `approval_lost(cause="manual")` with the dismissal's own timestamp and actor; a repo that keeps approvals emits none — the truth about that repo |
 | `NEEDS_WORK` severity | none | `changes_requested` is `mandatory` by definition |
@@ -192,15 +216,17 @@ Per run:
 |---|---|
 | idle repo (nothing new) | **1 list page per repo**, plus nothing |
 | small delta (20 PRs) | ~4 list pages + ~4 batched queries |
-| full backfill (2.7k PRs) | ~27 list pages + ~540 batched queries |
+| full backfill (2.7k PRs) | ~27 list pages + ~540 batched queries ≈ **2.7k points, ~10 min** wall (measured: 5 PRs cost 5 points and 1.0 s) |
 
 Levers, in order of effect:
 
 1. **Skip unchanged PRs entirely** — the cursor is the biggest lever; a run over
    a quiet repo is one request per repo.
-2. **Batch per-PR detail** — GraphQL aliases return five PRs per request; the
-   point cost is `ceil(resources/100)` per query, so a 2.7k-PR backfill is
-   ~540 requests instead of ~16,000.
+2. **Batch per-PR detail** — GraphQL aliases return five PRs per request. The
+   measured cost is **1 point per PR** (5 points for 5 PRs) on ordinary PRs,
+   rising with `ceil(resources/100)` on comment-heavy ones; a 2.7k-PR backfill
+   is ~540 requests instead of ~16,000, and fits inside one hour's 5,000-point
+   budget at the measured rate.
 3. **Conditional requests on the list walk** (`If-None-Match` + a per-URL ETag
    cache): a `304` costs no rate-limit budget.
 4. **`per_page=100` + `Link: rel=next`** and no double pagination.
