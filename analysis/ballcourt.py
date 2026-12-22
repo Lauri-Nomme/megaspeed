@@ -1175,8 +1175,14 @@ def load(
     # counters) simply reports fewer facts, so nothing else changes.
     sources: frozenset[str] = frozenset()
     source_facts: dict[str, dict] = {}
-    try:
-        rows = conn.execute(
+    # The phase-2 counters are *additive*, so a store built by an older build
+    # does not have them. Selecting them unconditionally made the whole query
+    # fail on such a store, which silently emptied `sources` too -- and the
+    # caveats this exists for vanished exactly where they matter. Ask the schema
+    # what it has, then select only that.
+    counters = _has_column(conn, "ingest_runs", "pushes_without_dismissal")
+    if counters:
+        sql = (
             "SELECT source, max(as_of) AS last_as_of,"
             " sum(pushes_without_dismissal) AS pushes_without_dismissal,"
             " max(CASE WHEN dismissal_setting_unknown THEN 1 ELSE 0 END) AS unknown,"
@@ -1184,18 +1190,34 @@ def load(
             "   AS measured_runs,"
             " count(*) AS runs"
             " FROM ingest_runs GROUP BY source"
-        ).fetchall()
+        )
+    else:
+        sql = ("SELECT source, max(as_of) AS last_as_of,"
+               " count(*) AS runs FROM ingest_runs GROUP BY source")
+    try:
+        rows = conn.execute(sql).fetchall()
         sources = frozenset(str(row[0]) for row in rows if row and row[0])
         for row in rows:
             if not row or not row[0]:
                 continue
-            source_facts[str(row[0])] = {
-                "last_as_of": iso(row[1]) if row[1] is not None else None,
-                "pushes_without_dismissal": int(row[2]) if row[2] is not None else None,
-                "dismissal_setting_unknown": bool(row[3]),
-                "measured_runs": int(row[4] or 0),
-                "runs": int(row[5] or 0),
-            }
+            if counters:
+                source_facts[str(row[0])] = {
+                    "last_as_of": iso(row[1]) if row[1] is not None else None,
+                    "pushes_without_dismissal": (
+                        int(row[2]) if row[2] is not None else None
+                    ),
+                    "dismissal_setting_unknown": bool(row[3]),
+                    "measured_runs": int(row[4] or 0),
+                    "runs": int(row[5] or 0),
+                }
+            else:
+                source_facts[str(row[0])] = {
+                    "last_as_of": iso(row[1]) if row[1] is not None else None,
+                    "pushes_without_dismissal": None,
+                    "dismissal_setting_unknown": False,
+                    "measured_runs": 0,
+                    "runs": int(row[2] or 0),
+                }
     except Exception:  # noqa: BLE001 - a store predating ingest_runs
         sources = frozenset()
         source_facts = {}

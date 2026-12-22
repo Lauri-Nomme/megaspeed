@@ -80,9 +80,10 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", default=os.environ.get("MEGASPEED_GH_SMOKE_REPO", ""),
                     help="owner/repo the smoke reads (env MEGASPEED_GH_SMOKE_REPO)")
-    ap.add_argument("--limit", type=int, default=3,
-                    help="stop after this many kept PRs (default: %(default)s); a smoke "
-                         "should be bounded, not a full backfill")
+    ap.add_argument("--limit", type=int, default=200,
+                    help="the scrape's --limit: it bounds the number of PR list rows "
+                         "examined, not the number kept (default: %(default)s). A repo "
+                         "whose newest PRs carry no key needs a larger bound")
     ap.add_argument("--since", default=os.environ.get("MEGASPEED_GH_SMOKE_SINCE", ""),
                     help="only PRs created on or after this date (bounded walk)")
     ap.add_argument("--keep", action="store_true", help="keep the temp dir and print it")
@@ -143,6 +144,10 @@ def main(argv: list[str] | None = None) -> int:
         if key in report:
             print(f"       {key}: {json.dumps(report[key])[:300]}")
     if failed:
+        if int(report.get("prs_seen") or 0) and not int(report.get("prs_kept") or 0):
+            print(f"note: {report.get('prs_seen')} row(s) examined and none kept — the "
+                  "repository's newest PRs may carry no key; raise --limit or pick a "
+                  "repository whose PRs name tickets", file=sys.stderr)
         print(f"\nFAIL (the state dir is {work / 'state'})", file=sys.stderr)
         if not args.keep:
             shutil.rmtree(work, ignore_errors=True)

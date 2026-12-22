@@ -712,7 +712,8 @@ def build_parser(prog: str = "megaspeed-scrape") -> argparse.ArgumentParser:
                     help="--jira: the team field's name or id (default: discover the field"
                          " named 'Team'; see `python3 -m ingest.jira_fields --list`)")
     ap.add_argument("--limit", type=int, default=None, metavar="N",
-                    help="--jira: read at most N issues (dev/demo)")
+                    help="--jira: read at most N issues; --github: examine at most N PR "
+                         "list rows (a row is not necessarily a kept PR)")
     ap.add_argument("--out", default=None, metavar="PATH.tgz",
                     help=f"bundle to write (default {DEFAULT_OUT}, or {DEFAULT_JIRA_OUT} for --jira)")
     ap.add_argument("--state-dir", default=None, metavar="DIR",

@@ -33,9 +33,11 @@ Everything below assumes `v0.53.0+` (the airgap tool) and the PRD-104 build.
       `python tools/gh_probe.py --schema` must print `"ok": true`.
 - [ ] **A live smoke passes against a real repository that names tickets**:
       `MEGASPEED_GH_SMOKE_REPO=owner/repo MEGASPEED_TICKET_PROJECTS=<prefix>
-       python tools/gh_smoke.py --limit 130` — it scrapes, imports into a
+       python tools/gh_smoke.py --limit 200` — it scrapes, imports into a
       throwaway store, verifies the contract, and asserts the run read
       something, produced events, failed nothing and reconciled its counters.
+            `--limit` bounds the PR **rows examined** (not the number kept), so a
+      repository whose newest PRs carry no key needs a larger bound.
       Measured on a public repository with three keyed PRs: `prs_kept=3`,
       `events=31`, `13` requests, `pushes_force=4`, `pushes_inferred=2`,
       `contract OK`. A recorded
