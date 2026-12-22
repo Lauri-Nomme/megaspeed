@@ -30,7 +30,7 @@ from . import citext, classify, forge, taxonomy
 from .bitbucket import PullRequest
 from .config import Config
 from .forge import Activity
-from .pseudonym import IdentityTable
+from .pseudonym import BITBUCKET, IdentityTable
 from .timeutil import iso, to_naive_utc
 
 SYSTEM_ACTOR = "system"
@@ -87,7 +87,11 @@ def classify_actor(user: dict | None, bot_slugs: tuple[str, ...] | set[str]) -> 
     """
     if not user:
         return "bot"
-    if str(user.get("type") or "").strip().upper() == "SERVICE":
+    account = str(user.get("type") or "").strip().upper()
+    if account in ("SERVICE", "BOT"):
+        # DC marks a service account SERVICE; a forge with an app model marks a
+        # bot BOT (prd/104: `type == "Bot"` or a `[bot]` login is a bot before
+        # any text classification).
         return "bot"
     slug = str(user.get("name") or user.get("slug") or "").strip().lower()
     if not slug:
@@ -336,6 +340,11 @@ class Stats:
     #: report. The source's own action names are deliberately not exposed here:
     #: they are the adapter's business (prd/104 §1).
     activities_by_kind: dict[str, int] = field(default_factory=dict)
+    #: The *source's* vocabulary, counted before the adapter (a DC action, and
+    #: explicitly including the ones the adapter dropped). The neutral counter
+    #: above cannot show an unknown action, which is the cheapest early warning
+    #: that an installation emits something new (prd/104 phase-0 review F6).
+    activities_by_action: dict[str, int] = field(default_factory=dict)
 
 
 class Reducer:
@@ -349,6 +358,7 @@ class Reducer:
         as_of: datetime,
         classifier: classify.Classifier | None = None,
         pepper: bytes | None = None,
+        actor_source: str = BITBUCKET,
     ):
         self.cfg = cfg
         self.ident = ident
@@ -361,6 +371,10 @@ class Reducer:
         #: attributes at all -- never an unkeyed (reversible) digest. Only the
         #: scrape has the raw zone; the read-only probe has nothing to persist.
         self.pepper = pepper
+        #: prd/104 §8.1: which forge's identity key an actor record is resolved
+        #: through (``bb:`` slug vs ``gh:`` numeric id). The source decides, and
+        #: nothing else in the reducer has to know.
+        self.actor_source = actor_source
         self.sentinels = set(cfg.sentinel_slugs)
         self.bot_slugs = {str(s).strip().lower() for s in cfg.bot_slugs if str(s).strip()}
         self.actor_kinds: dict[str, str] = {}
@@ -381,7 +395,7 @@ class Reducer:
         if not user:
             pseudonym = SYSTEM_ACTOR
         else:
-            pseudonym = self.ident.pseudonym(user)
+            pseudonym = self.ident.pseudonym(user, source=self.actor_source)
         self.actor_kinds.setdefault(pseudonym, self._actor_kind(user))
         stats.people.add(pseudonym)
         return pseudonym
@@ -475,7 +489,9 @@ class Reducer:
         if self.pepper is not None:
             for attribute, ref in (("source_ref", pr.pr.get("fromRef")),
                                    ("target_ref", pr.pr.get("toRef"))):
-                digest = ref_digest(repo_label, ref, self.pepper)
+                digest = ref_digest(
+                    self.cfg.ref_digest_repo or repo_label, ref, self.pepper
+                )
                 if digest:
                     pr_record["attributes"][attribute] = digest
         # prd/16 "PR diff size": the scrape's git cache measured the final head's
@@ -561,7 +577,11 @@ class Reducer:
                 labels: dict | None = None
                 classifier_version: str | None = None
                 if comment_id is not None:
-                    thread_id = f"THREAD:{repo_label}#{pr.id}:{comment_id}"
+                    # ``thread_kind`` separates a review comment from a
+                    # conversation comment: two REST tables, ids that can
+                    # collide under one object (prd/104 §8.4).
+                    thread_suffix = f"{payload.get('thread_kind') or ''}{comment_id}"
+                    thread_id = f"THREAD:{repo_label}#{pr.id}:{thread_suffix}"
                     thread_objects.append(thread_id)
                     # A thread's state is cumulative: ADDED opens it, a later
                     # COMMENTED/UPDATED activity may resolve it. Keep the
@@ -574,6 +594,7 @@ class Reducer:
                     entry["anchor_class"] = anchor_class
                     entry["resolved"] = resolved
                     entry["resolved_at"] = payload.get("resolved_at")
+                    entry["resolved_observed"] = bool(payload.get("resolved_observed"))
                     entry["resolver"] = (payload.get("resolver") or {}) if resolved else {}
                     # prd/75: a thread with an unknown diff is judged by what the
                     # last human reply says became of it, and that reply is exempt
@@ -696,9 +717,17 @@ class Reducer:
                 # push since the last approval cost it, otherwise someone
                 # removed it (DC ``UNAPPROVED``, GitHub a review dismissal).
                 approvals.pop(actor, None)
+                dismissal = {"cause": payload.get("cause") or "manual"}
+                if payload.get("dismissed_by"):
+                    # The event's actor is the dismisser, but on a forge where a
+                    # dismissal is an administrator action the *approver who
+                    # lost it* is a different person; the attribute says which
+                    # one the actor is (prd/104 review F9).
+                    dismissal["dismissed_by"] = self._actor(payload["dismissed_by"], stats)
+                if payload.get("dismissed_review") is not None:
+                    dismissal["dismissed_review"] = int(payload["dismissed_review"])
                 self._event(stats, pr, natural, ts, "pr_unapproved", actor,
-                            [pr_object_id, *ticket_objects],
-                            {"cause": payload.get("cause") or "manual"}, raw)
+                            [pr_object_id, *ticket_objects], dismissal, raw)
 
             elif kind == "changes_requested":
                 approvals.pop(actor, None)
@@ -752,6 +781,22 @@ class Reducer:
             elif kind == "declined":
                 self._event(stats, pr, natural, ts, "pr_declined", actor,
                             [pr_object_id, *ticket_objects], {}, raw)
+
+            elif kind == "reopened":
+                # A closed PR that came back: a real transition, not a state
+                # change on an existing event (prd/104 §1).
+                self._event(stats, pr, natural, ts, "pr_reopened", actor,
+                            [pr_object_id, *ticket_objects], {}, raw)
+
+            elif kind in ("drafted", "ready"):
+                # One activity with a boolean, not two names for one state:
+                # ``draft: false`` is the reviewable transition, which is what
+                # makes ``reviewable_since`` derivable.
+                self._event(stats, pr, natural, ts, "pr_draft_changed", actor,
+                            [pr_object_id, *ticket_objects],
+                            # ``drafted`` is the transition *into* draft; ``ready``
+                            # is the reviewable one (draft false).
+                            {"draft": kind == "drafted"}, raw)
 
             elif kind == "build":
                 # A forge that reports the build inline (the DC build-status
@@ -817,6 +862,10 @@ class Reducer:
             attributes["resolver_is_commenter"] = resolver_is_commenter
             if entry.get("anchor_changed") is not None:
                 attributes["anchor_changed"] = bool(entry["anchor_changed"])
+            if entry.get("resolved_observed"):
+                # The API says a thread is resolved, never when: the close is
+                # this run's observation (§8.6).
+                attributes["observed"] = "snapshot"
             if entry.get("comment_type"):
                 # prd/16: comment_type + thread_outcome are the labels the
                 # "comment tax" analysis (prd/15 Q4) joins on.
@@ -964,7 +1013,9 @@ class Reducer:
             if self._actor_kind(activity.actor or {}) == "bot":
                 continue
             body = str(payload.get("body") or "").strip()
-            opener_actor = self.ident.pseudonym(activity.actor or {})
+            opener_actor = self.ident.pseudonym(
+                activity.actor or {}, source=self.actor_source
+            )
             if (
                 citext.is_bot_request(body, self.cfg.bot_aliases)
                 or (
@@ -1364,7 +1415,23 @@ class Reducer:
         removed = payload.get("commits_removed") or []
         push_class = payload.get("push_class") or "other"
         repo_label = f"{pr.project}/{pr.repo}"
-        revision_id = f"PRREV:{repo_label}#{pr.id}:{push_index}"
+        # ``revision`` is the source's own name for this revision (GitHub:
+        # ``h<sha7>``), so a push id cannot restart at 1 after a cursor cutoff
+        # and replace an older PRRevision (prd/104 §8.4). A source without one
+        # keeps the positional index DC has always used.
+        revision = payload.get("revision") or push_index
+        revision_id = f"PRREV:{repo_label}#{pr.id}:{revision}"
+        attributes = {
+            "push_class": push_class,
+            "push_index": push_index,
+            "commits_added": len(added),
+            "commits_removed": len(removed),
+        }
+        if payload.get("observed"):
+            # prd/104 §8.3: how the push was learned. Only a source that can
+            # tell (a forge event stream vs a head moved between runs) sets it;
+            # a source whose every push is exact carries no label.
+            attributes["observed"] = payload["observed"]
         stats.objects.append(
             _object(
                 "PRREV",
@@ -1391,22 +1458,29 @@ class Reducer:
                 *ticket_objects,
                 *[f"COMMIT:{c['id']}" for c in added if c.get("id")],
             ],
-            {
-                "push_class": push_class,
-                "push_index": push_index,
-                "commits_added": len(added),
-                "commits_removed": len(removed),
-            },
+            attributes,
             raw,
         )
 
     # -- internals -------------------------------------------------------
     def _collect_commits(self, pr: PullRequest, activities: list[Activity]) -> list[dict]:
-        """Every commit the PR ever carried: its own list plus the pushes'.
+        """Every commit the PR ever carried: ``pr.commits`` plus the pushes'.
 
         A force push can drop a commit from ``/commits`` while the rescope
         activity still names it, and the COMMIT object (and the build-status
         relation) is worth keeping either way.
+
+        **The decision** (prd/104 phase-0 review F2): a commit a push names *is*
+        a commit, so a ``pushed`` activity contributes its commits whichever
+        action carried it — a rescope-shaped ``UPDATED`` now mints a COMMIT
+        object where the pre-contract reducer did not, and that is the intended
+        behaviour, not an accident. The consequence is that ``pr.commits`` must
+        be the source's complete commit list (the scrape and the GitHub reader
+        both guarantee it), *and* that the activity list a caller passes is
+        authoritative: passing an empty list for a PR that has pushes says "this
+        PR's history has none", so those commits do not exist. A slicing caller
+        (prd/104 §4.3) must therefore pass the accumulated activities, not one
+        batch.
         """
         seen: dict[str, dict] = {}
         for commit in pr.commits:

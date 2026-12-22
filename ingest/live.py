@@ -82,6 +82,7 @@ def run(
         "objects": scrape_report["objects"],
         "watermark": scrape_report["watermark"],
         "activities_by_kind": scrape_report["activities_by_kind"],
+        "activities_by_action": scrape_report.get("activities_by_action", {}),
         "keys_by_placement": scrape_report["keys_by_placement"],
         "verified": import_report["verified"],
         "problems": import_report["problems"],

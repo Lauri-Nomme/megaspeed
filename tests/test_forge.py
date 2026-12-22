@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from ingest import forge
@@ -36,6 +36,7 @@ from ingest.config import Config
 from ingest.forge import Activity, dc_activities
 from ingest.pipeline import KeyFilter, Reducer, Stats
 from ingest.pseudonym import IdentityTable
+from ingest.timeutil import to_naive_utc
 
 AS_OF = datetime(2026, 11, 15, 12, 0, 0)
 T0 = 1_790_000_000_000  # epoch ms
@@ -465,27 +466,33 @@ class ReducerNeutralityTests(unittest.TestCase):
             Activity("approved", AS_OF, GRACE, "gh:review:2", {}, None),
             Activity("declined", AS_OF, GRACE, "gh:closed:3", {}, None),
         ])
+        # The entry point sorts by (at, natural), so the emission order is the
+        # contract's, not the caller's (review F3).
         self.assertEqual(
             [(e["event_key"], e["activity"]) for e in stats.events],
             [
+                ("ENG/platform#1:gh:closed:3", "pr_declined"),
                 ("ENG/platform#1:gh:opened:1", "pr_opened"),
                 ("ENG/platform#1:gh:review:2", "pr_approved"),
-                ("ENG/platform#1:gh:closed:3", "pr_declined"),
             ],
         )
 
-    def test_an_unmapped_kind_emits_nothing(self):
-        # `reopened`/`drafted`/`ready` are in the vocabulary but have no store
-        # event yet (prd/104 phase 2), and a kind the reducer does not handle
-        # must be silently inert rather than a crash or a free-text event.
+    def test_a_reopen_and_a_draft_transition_reach_the_store(self):
+        # The two vocabulary additions of prd/104: a reopen is its own event and
+        # a draft transition carries the boolean instead of two activity names.
         stats = self.reduce([
             Activity("opened", AS_OF, ADA, "act:1", {}, {"id": 1}),
             Activity("reopened", AS_OF, ADA, "act:2", {}, {"id": 2}),
-            Activity("ready", AS_OF, ADA, "act:3", {}, {"id": 3}),
+            Activity("ready", AS_OF + MINUTE_DELTA, ADA, "act:3", {}, {"id": 3}),
+            Activity("drafted", AS_OF + 2 * MINUTE_DELTA, ADA, "act:4", {}, {"id": 4}),
         ])
-        self.assertEqual([e["activity"] for e in stats.events], ["pr_opened"])
+        self.assertEqual(
+            [(e["activity"], e["attributes"].get("draft")) for e in stats.events],
+            [("pr_opened", None), ("pr_reopened", None),
+             ("pr_draft_changed", False), ("pr_draft_changed", True)],
+        )
         self.assertEqual(stats.activities_by_kind,
-                         {"opened": 1, "reopened": 1, "ready": 1})
+                         {"opened": 1, "reopened": 1, "ready": 1, "drafted": 1})
 
     def test_one_pr_with_every_action_maps_to_the_expected_event_stream(self):
         # The phase-0 acceptance row "a fixture covering every DC action ->
@@ -558,6 +565,163 @@ class ReducerNeutralityTests(unittest.TestCase):
             [e["content_hash"] for e in from_dicts.events],
             [e["content_hash"] for e in from_activities.events],
         )
+
+
+# --------------------------------------------------------------------------- #
+# prd/104 phase-0 review: the four contract holes that would have hidden a
+# phase-1 mapping bug (F1, F3, F4, F5, F6)
+# --------------------------------------------------------------------------- #
+class ShimTests(unittest.TestCase):
+    """F1: the shim must never turn "wrong dict" into "no history"."""
+
+    def setUp(self):
+        self.pr = _pr([_activity(1, "OPENED", 0, ADA)])
+
+    def test_a_non_dc_dict_list_raises_instead_of_an_empty_history(self):
+        # The measured failure: GitHub-shaped dicts used to come back as ``[]``,
+        # so the PR was written with no events and its cursor advanced.
+        with self.assertRaises(forge.ForgeError):
+            forge.as_activities(self.pr, [{"id": "PR_kw1", "kind": "opened"}])
+
+    def test_a_mixed_list_says_what_it_is(self):
+        with self.assertRaises(forge.ForgeError):
+            forge.as_activities(
+                self.pr, [Activity("opened", AS_OF, ADA, "gh:x", {}, None), _activity(1, "OPENED", 0, ADA)]
+            )
+
+    def test_a_dc_dict_list_still_goes_through_the_adapter(self):
+        out = forge.as_activities(self.pr, self.pr.activities)
+        self.assertEqual([a.natural for a in out], ["act:1"])
+
+
+class OrderingTests(unittest.TestCase):
+    """F3: order is semantics, so the entry point enforces it."""
+
+    def test_an_out_of_order_list_is_sorted_not_trusted(self):
+        # ``as_activities`` sorts by (at, natural): a push at T+1 is the first
+        # revision even when the list hands it over last.
+        out = forge.as_activities(self.pr, [
+            Activity("pushed", _at(5), ADA, "act:4",
+                     {"old": "b", "new": "c", "push_class": "other",
+                      "observed": "timeline", "revision": "hccccccc"}, {"id": 4}),
+            Activity("pushed", _at(1), ADA, "act:2",
+                     {"old": "a", "new": "b", "push_class": "other",
+                      "observed": "timeline", "revision": "hbbbbbbb"}, {"id": 2}),
+        ])
+        self.assertEqual([a.natural for a in out], ["act:2", "act:4"])
+        stats = Stats()
+        reducer = self.reducer()
+        reducer.reduce(self.pr, ["PROJ-1"], out, stats)
+        # The first revision the store sees is the *earliest* push, whatever
+        # order the caller used.
+        self.assertEqual(
+            [o["object_id"] for o in stats.objects if o["object_type"] == "PRREV"],
+            ["PRREV:ENG/platform#1:hbbbbbbb", "PRREV:ENG/platform#1:hccccccc"],
+        )
+        self.assertEqual(
+            [e["event_key"] for e in stats.events if e["activity"] == "pr_pushed"],
+            ["ENG/platform#1:act:2", "ENG/platform#1:act:4"],
+        )
+
+    def setUp(self):
+        self.pr = _pr([_activity(1, "OPENED", 0, ADA)])
+
+    def reducer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = Config(
+                db_path=root / "s.duckdb", identity_path=root / "i.json",
+                ticket_regex=r"\b[A-Z]+-\d+\b",
+                key_shape=r"^[A-Z][A-Z0-9_]{0,9}-\d{1,6}$",
+                repos=[("ENG", "platform")],
+            )
+        return Reducer(
+            cfg, IdentityTable(cfg.identity_path),
+            KeyFilter.build(cfg.ticket_regex, cfg.key_shape, cfg.ticket_projects),
+            AS_OF,
+        )
+
+
+class PayloadValidationTests(unittest.TestCase):
+    """F4: a payload that misses a key the reducer would default is refused."""
+
+    def test_a_commented_activity_without_a_thread_is_refused(self):
+        with self.assertRaises(forge.ForgeError):
+            Activity("commented", AS_OF, ADA, "gh:commented:r:1",
+                     {"body": "hi", "resolved": False, "anchor_class": "file"}, {})
+
+    def test_an_approval_lost_without_a_cause_is_refused(self):
+        with self.assertRaises(forge.ForgeError):
+            Activity("approval_lost", AS_OF, ADA, "gh:dismissed:1", {}, {})
+
+    def test_a_review_request_without_a_subject_is_refused(self):
+        with self.assertRaises(forge.ForgeError):
+            Activity("review_requested", AS_OF, ADA, "gh:req:1", {}, {})
+
+    def test_a_push_payload_must_say_how_it_was_learned(self):
+        with self.assertRaises(forge.ForgeError):
+            Activity("pushed", AS_OF, ADA, "gh:pushed:x",
+                     {"old": "a", "new": "b", "push_class": "other"}, {})
+
+
+class PushProvenanceTests(unittest.TestCase):
+    """F5: ``observed`` has a producer and reaches the event attributes."""
+
+    def test_the_dc_adapter_labels_every_push_as_a_timeline_fact(self):
+        (push,) = dc_activities(_pr([
+            _activity(9, "RESCOPED", 0, ADA, previousFromHash=HASH_A, fromHash=HASH_B),
+        ]))
+        self.assertEqual(push.payload["observed"], "timeline")
+
+    def test_the_event_carries_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = Config(
+                db_path=root / "s.duckdb", identity_path=root / "i.json",
+                ticket_regex=r"\b[A-Z]+-\d+\b",
+                key_shape=r"^[A-Z][A-Z0-9_]{0,9}-\d{1,6}$",
+                repos=[("ENG", "platform")],
+            )
+            reducer = Reducer(
+                cfg, IdentityTable(cfg.identity_path),
+                KeyFilter.build(cfg.ticket_regex, cfg.key_shape, cfg.ticket_projects),
+                AS_OF,
+            )
+            stats = Stats()
+            pr = _pr([
+                _activity(1, "OPENED", 0, ADA),
+                _activity(2, "RESCOPED", 1, ADA, previousFromHash=HASH_A, fromHash=HASH_B),
+            ])
+            reducer.reduce(pr, ["PROJ-1"], dc_activities(pr), stats)
+        pushed = next(e for e in stats.events if e["activity"] == "pr_pushed")
+        self.assertEqual(pushed["attributes"]["observed"], "timeline")
+
+
+class AdapterReportTests(unittest.TestCase):
+    """F6: the source's own vocabulary, including what it dropped."""
+
+    def test_the_dc_adapter_counts_the_actions_it_mapped_and_dropped(self):
+        report: dict[str, int] = {}
+        dc_activities(
+            _pr([
+                _activity(1, "OPENED", 0, ADA),
+                _activity(2, "SOMETHING_NEW", 1, ADA),
+                _activity(3, "UPDATED", 2, ADA),
+                _activity(4, "APPROVED", 3, GRACE),
+            ]),
+            report=report,
+        )
+        self.assertEqual(
+            report,
+            {"OPENED": 1, "SOMETHING_NEW": 1, "UPDATED": 1, "APPROVED": 1},
+        )
+
+
+MINUTE_DELTA = timedelta(minutes=1)
+
+
+def _at(minutes: int) -> datetime:
+    return to_naive_utc(T0 + minutes * 60_000)
 
 
 if __name__ == "__main__":

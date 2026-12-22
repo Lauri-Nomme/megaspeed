@@ -398,6 +398,7 @@ class PullRequestState:
         done: bool,
         ticket_keys: list[str],
         run_id: str = "",
+        head: str = "",
     ) -> None:
         self.sources.setdefault(source, {})[pr_key] = {
             "state": str(state or "OPEN").upper(),
@@ -406,6 +407,12 @@ class PullRequestState:
             "updated_date": iso_precise(updated),
             "done": bool(done),
             "ticket_keys": sorted(ticket_keys),
+            # prd/104 §8.3: the head we last saw. It is the only baseline a
+            # between-runs head change (and therefore a snapshot push) can be
+            # diffed against; without it the first GitHub run either invented a
+            # push for every PR or emitted a force push twice. Additive: a
+            # source that keeps no head leaves it empty.
+            "head": str(head or ""),
             # Which run wrote this entry. A resumed run skips exactly the entries
             # of the interrupted run it is resuming (see ``_unchanged``).
             "run_id": str(run_id or ""),
@@ -469,6 +476,9 @@ class Collected:
     resumed: bool = False
     #: Repos whose newest PR moved *while* the walk was running (quiescence).
     source_moved: list[str] = field(default_factory=list)
+    #: prd/104: the GitHub fidelity report (push provenance, what was not read,
+    #: what a timeline type meant, the request budget). Empty for other sources.
+    github: dict = field(default_factory=dict)
 
     def counts(self) -> dict:
         stats = self.stats
@@ -543,6 +553,21 @@ def collect(
     never aborts the run, and it is not recorded as done, so the next run retries
     it.
     """
+    if source == "github":
+        # prd/104: the same collection contract, a different read path. The
+        # import is local so the Bitbucket path never pulls the GitHub client.
+        from .github import collect_github
+
+        return collect_github(
+            cfg, transport, source, limit,
+            identity=identity, state=state, pr_state=pr_state, full=full,
+            progress=progress, push_classifier=push_classifier,
+            text_classifier=text_classifier, resume_run_id=resume_run_id,
+            carry_events=carry_events, carry_objects=carry_objects,
+            checkpoint=checkpoint, checkpoint_every=checkpoint_every,
+            verify_quiet=verify_quiet, pepper=pepper,
+        )
+
     as_of = utcnow()
     run_id = f"{source}-{as_of.strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:6]}"
     key_filter = KeyFilter.build(
@@ -753,7 +778,13 @@ def collect(
                         progress.emit(
                             f"[scrape] {pr.label}: classifying text with {text_classifier.version}…"
                         )
-                    reducer.reduce(pr, keys, forge.dc_activities(pr, fallback=as_of), stats)
+                    reducer.reduce(
+                        pr, keys,
+                        forge.dc_activities(
+                            pr, fallback=as_of, report=stats.activities_by_action
+                        ),
+                        stats,
+                    )
                     if pr_state is not None:
                         pr_state.record(
                             source, pr.label, state=pr.state, updated=stamp,
@@ -1060,6 +1091,24 @@ def build_manifest(collected: Collected, *, previous: datetime | None, watermark
         "requests_by_kind": dict(collected.requests_by_kind),
         "keys_by_placement": collected.keys_by_placement,
         "activities_by_kind": dict(sorted(collected.stats.activities_by_kind.items())),
+        # prd/104: the fidelity split and the budget. Empty for a DC run.
+        **(
+            {
+                "pushes_force": collected.github.get("pushes_force", 0),
+                "pushes_inferred": collected.github.get("pushes_inferred", 0),
+                "pushes_unobserved_h": collected.github.get("pushes_unobserved_h", 0),
+                "not_read": collected.github.get("not_read", {}),
+                "not_mapped": collected.github.get("not_mapped", {}),
+                "dismissal_setting_unknown": collected.github.get(
+                    "dismissal_setting_unknown", False
+                ),
+                "github": collected.github,
+            }
+            if getattr(collected, "github", None)
+            else {}
+        ),
+        # The source's own vocabulary, before the adapter (prd/104 review F6).
+        "activities_by_action": dict(sorted(collected.stats.activities_by_action.items())),
     }
 
 
@@ -1359,7 +1408,11 @@ def scrape(
     classifier = (
         push_classifier
         if push_classifier is not None
-        else gitclass.PushClassifier.for_scrape(cfg, source, state_dir)
+        else (
+            None
+            if source == "github"
+            else gitclass.PushClassifier.for_scrape(cfg, source, state_dir)
+        )
     )
     text = (
         text_classifier
@@ -1817,6 +1870,24 @@ def scrape(
         "ticket_keys": list(cfg.ticket_keys),
         "keys_by_placement": collected.keys_by_placement,
         "activities_by_kind": dict(sorted(collected.stats.activities_by_kind.items())),
+        # prd/104: the fidelity split and the budget. Empty for a DC run.
+        **(
+            {
+                "pushes_force": collected.github.get("pushes_force", 0),
+                "pushes_inferred": collected.github.get("pushes_inferred", 0),
+                "pushes_unobserved_h": collected.github.get("pushes_unobserved_h", 0),
+                "not_read": collected.github.get("not_read", {}),
+                "not_mapped": collected.github.get("not_mapped", {}),
+                "dismissal_setting_unknown": collected.github.get(
+                    "dismissal_setting_unknown", False
+                ),
+                "github": collected.github,
+            }
+            if getattr(collected, "github", None)
+            else {}
+        ),
+        # The source's own vocabulary, before the adapter (prd/104 review F6).
+        "activities_by_action": dict(sorted(collected.stats.activities_by_action.items())),
         "push_class": (
             collected.push_classifier.report()
             if collected.push_classifier is not None

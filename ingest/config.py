@@ -116,6 +116,39 @@ DEFAULT_JIRA_LINK_CLASSES: dict[str, tuple[str, str]] = {
 # Known non-human accounts (prd/02 "Bot vs human": deterministic, known account
 # set). DC's user type SERVICE is always a bot; these slugs catch CI/build
 # accounts that DC reports as NORMAL users.
+# prd/104 §7: the GitHub read path. The API root is the public one; an
+# Enterprise Server differs, and the token is an environment variable only.
+DEFAULT_GH_BASE_URL = "https://api.github.com"
+DEFAULT_GH_API_VERSION = "2022-11-28"
+DEFAULT_GH_CONCURRENCY = 4
+GH_MAX_CONCURRENCY = 8
+
+#: Account names known to be non-human on the GitHub side (prd/104 §5). The
+#: deterministic rule is ``type == "Bot"`` or a ``[bot]`` login; these catch a
+#: build account an enterprise reports as a User.
+GH_BOT_LOGINS = ("github-actions", "dependabot", "renovate")
+
+
+def parse_github_repos(value: str | list | tuple) -> tuple[tuple[str, str], ...]:
+    """``owner/repo,owner/repo`` -> pairs; anything else is an operator error."""
+    items = value if isinstance(value, (list, tuple)) else str(value).split(",")
+    repos: list[tuple[str, str]] = []
+    for item in items:
+        text = str(item).strip()
+        if not text:
+            continue
+        owner, _, repo = text.partition("/")
+        if not owner or not repo or "/" in repo:
+            raise SystemExit(
+                f"bad GitHub repo {text!r}: expected owner/repo"
+                " (MEGASPEED_GH_REPOS=owner/repo,owner/repo)"
+            )
+        pair = (owner, repo)
+        if pair not in repos:
+            repos.append(pair)
+    return tuple(repos)
+
+
 DEFAULT_BOT_SLUGS = (
     "bitbucket.system-user",
     "stash.system-user",
@@ -263,6 +296,27 @@ class Config:
     #: endpoint (prd/30). Applies to both DC and Cloud; the reduced events are
     #: the same either way.
     jira_tempo: bool = False
+    # -- GitHub source (prd/104 §7) ----------------------------------------
+    #: API root: ``https://api.github.com``, or an Enterprise Server's
+    #: ``https://host/api/v3``. The token never lives in the config file.
+    gh_base_url: str = DEFAULT_GH_BASE_URL
+    gh_token: str = ""
+    #: ``owner/repo`` pairs, kept apart from ``repos`` on purpose: the two
+    #: forges may be scraped in the same environment, and a run's scope must
+    #: never be a merge of both.
+    gh_repos: tuple[tuple[str, str], ...] = ()
+    #: ISO date: PRs created before it are skipped (never read at all).
+    gh_since: str = ""
+    #: In-flight batched detail queries (each holds five PRs). Bounded: the
+    #: secondary limit is per-connection, and the order of the reduction is
+    #: fixed regardless.
+    gh_concurrency: int = DEFAULT_GH_CONCURRENCY
+    gh_api_version: str = DEFAULT_GH_API_VERSION
+    #: prd/104 §8.8: the label the ref digests are keyed on. Empty = the PR's
+    #: own repo. Set it to the pre-rename label so stack edges survive the
+    #: handover -- the branch name is not stored, so a digest cannot be
+    #: recomputed after a rename.
+    ref_digest_repo: str = ""
 
     @property
     def live(self) -> bool:
@@ -286,6 +340,15 @@ class Config:
             self.jira_cloud_token
             or (self.jira_cloud_user and self.jira_cloud_api_token)
         )
+
+    @property
+    def github_live(self) -> bool:
+        """Is the GitHub source configured with a scope to read?"""
+        return bool(self.gh_repos)
+
+    @property
+    def has_github_credentials(self) -> bool:
+        return bool(self.gh_token)
 
     @property
     def has_jira_credentials(self) -> bool:
@@ -576,6 +639,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> Config:
     bb = raw.get("bitbucket", {})
     jira = raw.get("jira", {})
     fixture = raw.get("fixture", {})
+    github = raw.get("github", {})
     review = raw.get("review", {})
     actors = raw.get("actors", {})
     classify_cfg = raw.get("classify", {})
@@ -763,6 +827,25 @@ def load_config(path: str | os.PathLike[str] | None = None) -> Config:
         jira_tempo=_env_flag(
             os.environ.get("MEGASPEED_JIRA_TEMPO"), jira.get("tempo", False)
         ),
+        # prd/104 §7: the GitHub source. The env names are the airgap tool's
+        # interface, so they are fixed.
+        gh_base_url=str(
+            os.environ.get("MEGASPEED_GH_BASE_URL", github.get("base_url", DEFAULT_GH_BASE_URL))
+        ).rstrip("/") or DEFAULT_GH_BASE_URL,
+        gh_token=os.environ.get("MEGASPEED_GH_TOKEN", ""),
+        gh_repos=parse_github_repos(os.environ.get("MEGASPEED_GH_REPOS", github.get("repos", []))),
+        gh_since=str(os.environ.get("MEGASPEED_GH_SINCE", github.get("since", "")) or "").strip(),
+        gh_concurrency=int(
+            os.environ.get(
+                "MEGASPEED_GH_CONCURRENCY", github.get("concurrency", DEFAULT_GH_CONCURRENCY)
+            )
+        ),
+        gh_api_version=str(
+            os.environ.get("MEGASPEED_GH_API_VERSION", github.get("api_version", DEFAULT_GH_API_VERSION))
+        ),
+        ref_digest_repo=str(
+            os.environ.get("MEGASPEED_REF_DIGEST_REPO", source.get("ref_digest_repo", "")) or ""
+        ).strip(),
     )
     if config.base_url and not config.has_credentials:
         raise SystemExit(
@@ -780,6 +863,11 @@ def load_config(path: str | os.PathLike[str] | None = None) -> Config:
             " MEGASPEED_JIRA_CLOUD_TOKEN (a Cloud Personal Access Token, Bearer)"
             " or MEGASPEED_JIRA_CLOUD_USER=<account e-mail> +"
             " MEGASPEED_JIRA_CLOUD_API_TOKEN=<API token> (Basic)"
+        )
+    if config.gh_concurrency < 1 or config.gh_concurrency > GH_MAX_CONCURRENCY:
+        raise SystemExit(
+            f"MEGASPEED_GH_CONCURRENCY must be between 1 and {GH_MAX_CONCURRENCY}"
+            f" (got {config.gh_concurrency})"
         )
     try:
         config.llm_url = classify.validate_llm_url(config.llm_url)
