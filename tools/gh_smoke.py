@@ -80,6 +80,11 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", default=os.environ.get("MEGASPEED_GH_SMOKE_REPO", ""),
                     help="owner/repo the smoke reads (env MEGASPEED_GH_SMOKE_REPO)")
+    ap.add_argument("--limit", type=int, default=3,
+                    help="stop after this many kept PRs (default: %(default)s); a smoke "
+                         "should be bounded, not a full backfill")
+    ap.add_argument("--since", default=os.environ.get("MEGASPEED_GH_SMOKE_SINCE", ""),
+                    help="only PRs created on or after this date (bounded walk)")
     ap.add_argument("--keep", action="store_true", help="keep the temp dir and print it")
     args = ap.parse_args(argv)
 
@@ -112,6 +117,10 @@ def main(argv: list[str] | None = None) -> int:
            "--state-dir", str(work / "state"),
            "--identity", str(work / "identity.json"),
            "--out", str(bundle), "--json"]
+    if args.limit:
+        cmd += ["--limit", str(args.limit)]
+    if args.since:
+        cmd += ["--since", args.since]
     print("run:", " ".join(cmd))
     proc = subprocess.run(cmd, cwd=str(ROOT), env=env, text=True, capture_output=True)
     if proc.returncode != 0:

@@ -30,7 +30,15 @@ Everything below assumes `v0.53.0+` (the airgap tool) and the PRD-104 build.
 - [ ] The new CLI verbs exist: `ingest rename-repo --help`,
       `ingest cursor-adopt --help`, `ingest pseudonym-rebind --help`.
 - [ ] **The GraphQL query is legal against today's schema**:
-      `python tools/gh_probe.py --schema` must print `"ok": true`. A recorded
+      `python tools/gh_probe.py --schema` must print `"ok": true`.
+- [ ] **A live smoke passes against a real repository that names tickets**:
+      `MEGASPEED_GH_SMOKE_REPO=owner/repo MEGASPEED_TICKET_PROJECTS=<prefix>
+       python tools/gh_smoke.py --limit 130` — it scrapes, imports into a
+      throwaway store, verifies the contract, and asserts the run read
+      something, produced events, failed nothing and reconciled its counters.
+      Measured on a public repository with three keyed PRs: `prs_kept=3`,
+      `events=31`, `13` requests, `pushes_force=4`, `pushes_inferred=2`,
+      `contract OK`. A recorded
       fixture answers whatever the query asks, so this one request is the only
       check that the query may ask it — validation runs even when the PR does
       not exist, so the repository's contents do not matter.
