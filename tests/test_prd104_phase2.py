@@ -453,9 +453,10 @@ class BudgetTailTests(unittest.TestCase):
                              out=root / "tail.tgz", state_dir=state,
                              verify_quiet=False, checkpoint_every=1)
         self.assertTrue(resumed["resumed"])
-        # The whole corpus needs two detail batches; the resumed run needs fewer,
-        # because the checkpointed PRs are not paid for again.
-        self.assertLessEqual(resumed["requests_by_kind"].get("detail", 0), 2)
+        # The whole corpus needs two detail batches (8 kept PRs, 5 per batch);
+        # the resumed run re-reads only the PRs the killed run did not finish, so
+        # it needs one. That is the mitigation §8.9 asks for: not a bigger batch.
+        self.assertEqual(resumed["requests_by_kind"].get("detail", 0), 1)
         self.assertGreater(resumed["prs_kept"], 0)
 
 

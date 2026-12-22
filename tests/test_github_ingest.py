@@ -867,6 +867,81 @@ class FailureTests(unittest.TestCase):
         self.assertGreater(report["events"], 60)
 
 
+class SnapshotRuleTests(unittest.TestCase):
+    """A head move is emitted once per observation, not "if no push at all" (F5)."""
+
+    def test_a_fast_forward_after_a_force_push_is_still_emitted(self):
+        H1, H2, H3 = "1" * 40, "2" * 40, "3" * 40
+        payloads = {
+            "node": {"number": 7, "createdAt": "2026-10-01T00:00:00Z",
+                     "author": {"login": "AaAa", "databaseId": 1001}, "headRefOid": H3},
+            "timeline": [{
+                "__typename": "HeadRefForcePushedEvent", "id": "fp1",
+                "createdAt": "2026-10-02T00:00:00Z",
+                "actor": {"login": "AaAa", "databaseId": 1001},
+                "beforeCommit": {"oid": H1},
+                "afterCommit": {"oid": H2},
+            }],
+            "reviews": [], "review_threads": [], "review_comments": [],
+            "issue_comments": [], "checks": [], "statuses": [],
+            "observed_at": OBSERVED,
+        }
+        pushes = [a for a in forge.github_activities({"head": H1}, payloads)
+                  if a.kind == "pushed"]
+        self.assertEqual(
+            [(p.payload["observed"], p.payload["old"][:1], p.payload["new"][:1])
+             for p in pushes],
+            [("timeline", "1", "2"), ("snapshot", "2", "3")],
+        )
+        # The force push used the event's own old head, not our record.
+        self.assertEqual(pushes[0].payload["old_source"], "event")
+
+    def test_a_head_the_timeline_fully_explains_emits_no_snapshot(self):
+        H1, H2 = "1" * 40, "2" * 40
+        payloads = {
+            "node": {"number": 7, "createdAt": "2026-10-01T00:00:00Z",
+                     "author": {"login": "AaAa", "databaseId": 1001}, "headRefOid": H2},
+            "timeline": [{
+                "__typename": "HeadRefForcePushedEvent", "id": "fp1",
+                "createdAt": "2026-10-02T00:00:00Z",
+                "beforeCommit": {"oid": H1}, "afterCommit": {"oid": H2},
+            }],
+            "reviews": [], "review_threads": [], "review_comments": [],
+            "issue_comments": [], "checks": [], "statuses": [],
+            "observed_at": OBSERVED,
+        }
+        pushes = [a for a in forge.github_activities({"head": H1}, payloads)
+                  if a.kind == "pushed"]
+        self.assertEqual(len(pushes), 1)
+        self.assertEqual(pushes[0].payload["observed"], "timeline")
+
+
+class CacheRecoveryTests(unittest.TestCase):
+    """A cached page may only be skipped for PRs this store actually read (F2)."""
+
+    def test_a_page_cached_by_a_run_that_read_nothing_is_re_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "rec.state"
+            first = GithubReplay()
+            _scrape(root, first, out="one.tgz", state=state_dir.name)
+            # Simulate the phase-1 failure: the pages are cached, but the per-PR
+            # state the cache claims does not exist.
+            prs_path = state_dir / "prs.json"
+            payload = json.loads(prs_path.read_text())
+            payload["sources"]["github"] = {}
+            prs_path.write_text(json.dumps(payload))
+            second = GithubReplay()
+            second.etags = dict(first.etags)
+            report = _scrape(root, second, out="two.tgz", state=state_dir.name)
+            not_modified = len(second.not_modified)
+        self.assertEqual(report["prs_kept"], 8, "the cached page was skipped, not re-read")
+        # Each page answered 304 once, was distrusted, and was then asked for
+        # unconditionally: two pages, four list requests.
+        self.assertEqual(not_modified, 2)
+        self.assertEqual(report["requests_by_kind"]["list"], 4)
+
+
 class PaginationTests(unittest.TestCase):
     """A page is not a limit (review F4)."""
 
