@@ -375,14 +375,11 @@ def _push_payload(raw: dict) -> dict:
         "old": raw.get("previousFromHash"),
         "new": raw.get("fromHash"),
         "target": raw.get("toHash"),
-        # How the push is known: ``timeline`` = the forge's own event stream
-        # reported it (DC ``RESCOPED``, GitHub ``head_ref_force_pushed``);
-        # ``snapshot`` = a head change observed between runs, which cannot say
-        # how many pushes it hides (prd/104 §3).
-        "observed": "timeline",
-        # prd/104 §3: how the push is known. DC reports each push itself, so
-        # every DC push is ``timeline``; a head move observed between two runs
-        # (a forge with no push stream) is ``snapshot``.
+        # prd/104 §3: how the push is known. ``timeline`` = the forge's own
+        # event stream reported it (DC ``RESCOPED``, GitHub
+        # ``head_ref_force_pushed``); ``snapshot`` = a head change observed
+        # between two runs, which cannot say how many pushes it hides (a forge
+        # with no push stream).
         "observed": "timeline",
         "push_class": patch.get("push_class") or "other",
         "commits_added": list(added),
@@ -1052,7 +1049,6 @@ def _github_dismissals(
                 natural("dismissed", review_id),
                 {
                     "cause": cause,
-                    "review": {"id": review_id},
                     "dismissed_by": reviewer,
                     "dismissed_review": int(review_id),
                 },
