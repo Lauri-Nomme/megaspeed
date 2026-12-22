@@ -411,3 +411,63 @@ class CliTests(RebindCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AmbiguityTests(RebindCase):
+    """Two shapes a file can hold that are *not* a match (prd/104 §5).
+
+    Both used to be applied silently: a duplicate ``id`` made the second user
+    vanish (first wins), and two ids sharing an address were bound to one
+    pseudonym, which makes two people's reviews read as one person's.
+    """
+
+    def test_two_github_ids_sharing_an_email_are_ambiguous_not_bound(self):
+        identity = _identity()
+        identity["actors"]["bb:kim"] = {
+            "pseudonym": "KiKi", "display": "Kim Shared", "email": "kim@corp.example",
+        }
+        self.identity.write_text(json.dumps(identity, indent=2) + "\n")
+        self.write_users([
+            {"id": 9001, "login": "kim.a", "emails": ["kim@corp.example"]},
+            {"id": 9002, "login": "kim.b", "emails": ["kim@corp.example"]},
+        ])
+        report = self.run_rebind(apply=True)
+        self.assertEqual(report["counts"]["matched"], 0)
+        self.assertEqual(report["counts"]["ambiguous"], 2)
+        self.assertEqual(sorted(row["id"] for row in report["ambiguous"]), ["9001", "9002"])
+        for row in report["ambiguous"]:
+            self.assertIn("one pseudonym", row["reason"])
+            self.assertEqual(len(row["candidates"]), 2)
+        self.assertNotIn("gh:9001", self.entries())
+        self.assertNotIn("gh:9002", self.entries())
+
+    def test_a_duplicate_id_is_ambiguous_instead_of_first_wins(self):
+        self.write_users([
+            {"id": 4711, "login": "octocat", "emails": ["octo.cat@corp.example"]},
+            {"id": "4711", "login": "imposter", "emails": ["octo.cat@corp.example"]},
+        ])
+        report = self.run_rebind(apply=True)
+        self.assertEqual(report["counts"]["matched"], 0)
+        self.assertEqual(report["counts"]["ambiguous"], 2)
+        self.assertEqual({row["reason"] for row in report["ambiguous"]},
+                         {"duplicate id 4711 in the users file"})
+        self.assertNotIn("gh:4711", self.entries())
+
+    def test_one_unambiguous_user_beside_an_ambiguous_pair_is_still_written(self):
+        self.write_users([
+            {"id": 4711, "login": "octocat", "emails": ["octo.cat@corp.example"]},
+            {"id": 5001, "login": "lovelace", "name": "Lauri Nomme",
+             "emails": ["lauri@corp.example"]},
+            {"id": 5002, "login": "same.sam", "name": "Sam Same"},
+            {"id": 5003, "login": "sam.same", "name": "Sam Same"},
+        ])
+        report = self.run_rebind(apply=True)
+        # Octocat and Lovelace match one entry each; the two "Sam Same" users
+        # resolve to one pseudonym (a shared display name) and are reported.
+        self.assertEqual(
+            [row["login"] for row in report["matched"]], ["octocat", "lovelace"]
+        )
+        self.assertEqual(sorted(row["login"] for row in report["ambiguous"]),
+                         ["sam.same", "same.sam"])
+        self.assertIn("gh:5001", self.entries())
+        self.assertNotIn("gh:5002", self.entries())
