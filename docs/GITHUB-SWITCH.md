@@ -29,6 +29,11 @@ Everything below assumes `v0.53.0+` (the airgap tool) and the PRD-104 build.
 - [ ] The state dir and the identity map are backed up (they are raw zone).
 - [ ] The new CLI verbs exist: `ingest rename-repo --help`,
       `ingest cursor-adopt --help`, `ingest pseudonym-rebind --help`.
+- [ ] **The GraphQL query is legal against today's schema**:
+      `python tools/gh_probe.py --schema` must print `"ok": true`. A recorded
+      fixture answers whatever the query asks, so this one request is the only
+      check that the query may ask it — validation runs even when the PR does
+      not exist, so the repository's contents do not matter.
 
 ## 1. Rename the repo in the store (one transaction)
 
@@ -107,6 +112,12 @@ python tools/airgap.py run -c airgap.toml --only github
 Accept when the report says:
 
 - [ ] `prs_kept` is the post-cursor delta, not the whole repo;
+- [ ] **the counters reconcile**: `prs_seen == prs_kept + prs_dropped +
+      prs_skipped_settled + prs_skipped_watermark + prs_skipped_resumed +
+      prs_failed`;
+- [ ] **if anything was kept, events is non-zero** — a run with `prs_kept > 0`
+      and `events == 0` read nothing it could not understand, and `prs_failed`
+      says why (the run must not have advanced the watermark in that case);
 - [ ] `pushes_force` + `pushes_inferred` are both reported (the fidelity split);
 - [ ] `not_read` is present (it is the count of what the scrape chose not to
       read, so the omission is visible);
@@ -140,6 +151,22 @@ Accept when:
       PR that is open on the new forge.
 - [ ] `person("<a reviewer>")` — both directions populated, `turn_h` sane.
 - [ ] One digest carries the source caveat about observed pushes.
+
+## 6a. If the first run read nothing
+
+Symptom: `prs_kept > 0` but `events == 0`, or `prs_failed > 0`. The cause is
+almost always a query or payload change the adapter does not understand.
+
+- [ ] `python tools/gh_probe.py --schema` — a schema error names the field.
+- [ ] A run with failures must **not** have advanced the watermark (check
+      `watermark.json` and the report's `partial`); if it did, that is a bug to
+      report, not a state to fix by hand.
+- [ ] After fixing the cause, delete the conditional cache for that source
+      (`github-etags.json`) and re-run; the cache and the watermark together
+      will otherwise make the next run answer "unchanged" to every page.
+- [ ] `ingest scrape --github --full` is the documented escape hatch: it must
+      bypass the conditional requests, not just the cursors. If it does not
+      re-read, that is a bug — do not trust a `--full` run that reports zero.
 
 ## 7. Rollback
 
