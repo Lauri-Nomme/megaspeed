@@ -7,7 +7,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { annotateRow, epicKeySet } from '../tickets.js';
-import { deliveryTable, detailMarkup, entityMarkdown, impactSentence } from '../tables.js';
+import {
+  deliveryTable, detailMarkup, entityMarkdown, impactSentence, rowState, rowStateText,
+} from '../tables.js';
 
 function openRow(overrides = {}) {
   return annotateRow({
@@ -99,4 +101,53 @@ test('the state line says 0/2 approved and names every pending reviewer', async 
   // DEL-183 #66 reads "BoFe + FrMo" on both surfaces, never "author".
   assert.equal(waitingLabel(openRow({ ball: 'author', ball_label: 'author',
     waiting_on: ['BoFe', 'FrMo'] })), 'BoFe + FrMo');
+});
+
+/* ------------------------------------------------------------ status pill */
+
+test('the status pill says what the row is waiting on, in one branch order', () => {
+  // `rowState` renders the first column of the Delivery table and the Overview
+  // card. Its branch order is the whole answer: a blocked row must never reach
+  // the "ready to merge" branch, and a week-old row must be flagged before its
+  // phase is described.
+  const cases = [
+    [{ ball: 'ready' }, /class="pill healthy"/, /ready to merge/],
+    [{ blocked: true, ball: 'review', kind: 'pr_needs_work' }, /class="pill blocked"/, /blocked/],
+    [{ waiting_hours: 41 }, /class="pill waiting"/, /waiting 1w\+/],
+    [{ phase: 'review', waiting_hours: 2 }, /class="pill neutral"/, /in review/],
+    [{ phase: 'active', waiting_hours: 2 }, /class="pill neutral"/, /in progress/],
+    [{ phase: 'waiting', waiting_hours: 2 }, /class="pill neutral"/, /waiting/],
+  ];
+  for (const [row, klass, text] of cases) {
+    const html = rowState(openRow(row));
+    assert.match(html, klass, JSON.stringify(row));
+    assert.match(html, text, JSON.stringify(row));
+  }
+
+  // `ready` is the server's own verdict and outranks the flag, exactly as
+  // `rowStateText` orders it: a ready ball is a merge click, blocked or not.
+  const ready = rowState(openRow({ ball: 'ready', blocked: true }));
+  assert.match(ready, /class="pill healthy"/);
+
+  // and waiting a week outranks the phase it is waiting in
+  const week = rowState(openRow({ waiting_hours: 200, phase: 'review' }));
+  assert.match(week, /class="pill waiting"/);
+  assert.doesNotMatch(week, /in review/);
+});
+
+test('the text state calls a working week 40 hours, not a day', () => {
+  // concepts.md §1: a working week is 5 d = 40 business hours. A 39-hour wait
+  // is still "in review"; one hour later it is "waiting 1w+".
+  assert.equal(rowStateText(openRow({ phase: 'review', waiting_hours: 39 })), 'in review');
+  assert.equal(rowStateText(openRow({ phase: 'review', waiting_hours: 40 })), 'waiting 1w+');
+  assert.equal(rowStateText(openRow({ phase: 'review', waiting_hours: 41 })), 'waiting 1w+');
+});
+
+test('a blocked row never renders the green ready pill in the table', () => {
+  const html = deliveryTable({
+    rows: [openRow({ blocked: true, ball: 'review', waiting_hours: 3 })],
+    counts: { blocked: 1, oldest_waiting: 0, all: 1, waiting_week_hours: 40 },
+  }, 'blocked');
+  assert.match(html, /class="pill blocked"/);
+  assert.doesNotMatch(html, /ready to merge/);
 });

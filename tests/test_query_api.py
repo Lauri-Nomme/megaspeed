@@ -735,6 +735,67 @@ class BudgetTests(ApiCase):
         self.assertLessEqual(body.json()["bytes"], query_layer.WIRE_BYTES)
         self.assertLessEqual(len(body.body), query_layer.WIRE_BYTES)
 
+    def test_the_point_cap_is_sixty_positions(self):
+        """The series cap is a number the plugin's describe quotes.
+
+        The folded-axis tests already prove the *behaviour* (a 31-position fold
+        is never refused, a 91-position day series is); what they pin is the
+        sentence, which any cap re-derives. The number itself is the contract.
+        """
+        self.assertEqual(query_layer.MAX_POINTS, 60,
+                         "the series cap the registry documents")
+
+        # one over the cap is refused for its *points*, before any wire check
+        sixty_one = self.series([{"name": "review_wait", "aggs": ["count"]}],
+                                bucket="month", days=3650)
+        self.assertEqual(sixty_one.status, 400, sixty_one.body)
+        error = sixty_one.json()
+        self.assertEqual(error["code"], "budget")
+        self.assertIn("point", error["error"])
+        self.assertNotIn("wire", error["error"])
+
+    def test_a_series_over_the_wire_cap_is_refused_whole(self):
+        """§7.3: a series is returned whole or refused, never silently cut."""
+        points = [
+            {"at": f"2026-01-{index + 1:02d}T00:00:00Z", "n": index,
+             "value": index * 1.5, "label": "day " + "x" * 60}
+            for index in range(40)
+        ]
+        envelope = {
+            "ok": True, "shape": "series", "tenant": "demo",
+            "blocks": [{"metric": "review_wait", "shape": "series",
+                        "series": [{"group": {}, "points": points}]}],
+        }
+        self.assertGreater(query_layer.json_bytes(envelope), query_layer.WIRE_BYTES)
+        with self.assertRaises(query_layer.QueryError) as caught:
+            query_layer.trim_to_budget(envelope)
+        self.assertEqual(caught.exception.code, "budget")
+        self.assertEqual(query_layer.WIRE_BYTES, 3584,
+                         "the cap the plugin's own 8 KB budget mirrors")
+
+    def test_the_wire_budget_reserves_room_for_the_envelope(self):
+        """The reserve is what keeps the *final* payload inside the wire cap."""
+        rows = [
+            {"person": f"PERSON-{index:02d}", "n": 5, "mean": 1.25,
+             "p50": 1.0, "p85": 2.0}
+            for index in range(60)
+        ]
+        envelope = {
+            "ok": True, "shape": "aggregate", "tenant": "demo",
+            "blocks": [{"metric": "review_wait", "shape": "aggregate",
+                        "rows_total": len(rows), "rows_returned": len(rows),
+                        "truncated": False, "rows": rows}],
+        }
+        # exactly what the endpoint does before the app adds its own fields
+        query_layer.trim_to_budget(
+            envelope, query_layer.WIRE_BYTES - query_layer.ENVELOPE_RESERVE,
+        )
+        final = query_layer.finalize(
+            envelope, query_id="0" * 16, server_ms=9999,
+        )
+        self.assertLessEqual(query_layer.json_bytes(final), query_layer.WIRE_BYTES)
+        self.assertTrue(final.get("truncated"), "it had to trim to get there")
+
     def test_determinism_across_cache_and_cold_runs(self):
         document = {
             "shape": "aggregate",
