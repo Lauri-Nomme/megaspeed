@@ -181,6 +181,33 @@ class VerifyTamperTests(unittest.TestCase):
             report["problems"],
         )
 
+    def test_a_stale_store_says_the_next_import_adds_the_column(self):
+        # "VIOLATED" beside a missing additive column reads like a leak; the
+        # operator needs the cause and the fix, not a hunt.
+        self.con.execute("ALTER TABLE ingest_runs DROP COLUMN dismissal_setting_unknown")
+        report = verify(self.con, self.cfg.key_shape, self.cfg.ticket_projects)
+        self.assertFalse(report["ok"])
+        self.assertTrue(
+            any("the next import adds them" in p for p in report["problems"]),
+            report["problems"],
+        )
+
+    def test_a_missing_non_additive_column_gets_no_repair_hint(self):
+        self.con.execute("ALTER TABLE events DROP COLUMN classifier_version")
+        report = verify(self.con, self.cfg.key_shape, self.cfg.ticket_projects)
+        self.assertFalse(report["ok"])
+        self.assertTrue(
+            any(
+                "missing expected columns" in p and "classifier_version" in p
+                for p in report["problems"]
+            ),
+            report["problems"],
+        )
+        self.assertFalse(
+            any("the next import adds them" in p for p in report["problems"]),
+            report["problems"],
+        )
+
     def test_undeclared_table_and_column_are_still_rejected(self):
         problems = self.assert_violation("CREATE TABLE raw_comments (body VARCHAR)")
         self.assertTrue(any("undeclared table" in p for p in problems), problems)

@@ -152,6 +152,21 @@ ALLOWED: dict[str, set[str]] = {
     "repo_renames": {"from_label", "to_label", "renamed_at"},
 }
 
+#: Columns :func:`ensure_schema` adds additively to a store written by an earlier
+#: build. A store missing **only** these is stale, not damaged: the next write
+#: creates them, and nothing in them can leak because they hold no rows yet.
+#: Kept beside the ALTER statements so the two lists move together.
+ADDITIVE_COLUMNS = frozenset({
+    ("objects", "attributes"),
+    ("ingest_runs", "issues_seen"),
+    ("ingest_runs", "issues_kept"),
+    ("ingest_runs", "issues_skipped"),
+    ("ingest_runs", "pushes_without_dismissal"),
+    ("ingest_runs", "dismissal_setting_unknown"),
+    ("ingest_runs", "ticket_keys"),
+    ("annotations", "note"),
+})
+
 #: The ONE first-party free-text column the store may hold (prd/02 "Scope",
 #: prd/61). It is not scraped Bitbucket/Jira content: the team typed it. Every
 #: other rule (the canary, the column allowlist, the closed ``kind``) still
@@ -663,7 +678,22 @@ def _string_columns(con) -> list[tuple[str, str, str]]:
 
 def _scan(con, table: str, column: str, dtype: str, predicate: str, params: list) -> int:
     """Count values in a (possibly array) string column matching a SQL predicate
-    over the alias ``v``."""
+    over the alias ``v``.
+
+    A column the store does not have holds no bad values: the missing column is
+    already reported by the allowlist check, and raising a BinderException here
+    would turn a schema-drift report into a crash.
+    """
+    present = {
+        row[0]
+        for row in con.execute(
+            "SELECT column_name FROM information_schema.columns"
+            " WHERE table_schema = 'main' AND table_name = ?",
+            [table],
+        ).fetchall()
+    }
+    if column not in present:
+        return 0
     if dtype == "VARCHAR[]":
         source = f'SELECT unnest("{column}") AS v FROM "{table}"'
     else:
@@ -911,7 +941,15 @@ def verify(con, key_shape: str = DEFAULT_KEY_SHAPE,
         if extra:
             problems.append(f"{table}: columns outside the allowlist: {sorted(extra)}")
         if missing:
-            problems.append(f"{table}: missing expected columns: {sorted(missing)}")
+            # A store built by an earlier build is not a content violation, and
+            # saying only "missing expected columns" beside VIOLATED sends the
+            # operator looking for a leak. Name the fix when the drift is
+            # exactly the additive kind a write repairs by itself.
+            stale = all((table, column) in ADDITIVE_COLUMNS for column in missing)
+            hint = " (the store predates them; the next import adds them)" if stale else ""
+            problems.append(
+                f"{table}: missing expected columns: {sorted(missing)}{hint}"
+            )
 
     # No whitespace anywhere in a stored string: prose has spaces, identifiers
     # (keys, pseudonyms, hashes, repo slugs, enum labels) do not. The ONE
