@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2618** (2,592 passed, 26 skipped, 572 subtests) + **113** (`scrape/tests`) + **973** (node `app/test`) + **118** (`deploy/opencode-plugin`) green.
+Tests: **2668** (2,642 passed, 26 skipped, 580 subtests) + **116** (`scrape/tests`) + **979** (node `app/test`) + **124** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -93,6 +93,53 @@ are ignored, an unavailable report is not written.
 - Tests: `tests/test_airgap_tool.py` drives the real script against a synthetic
   hans capture: check, dry-run redaction, a real run → manifest, apply → store
   verified, tampered bundle refused before import. 2,208 pytest / 533 subtests.
+
+## v0.54.2 — exploratory testing: three surfaces, three P0s
+
+Three exploratory runs (a charter each, 75 minutes each) attacked the surfaces
+the mutation round only measured. They found six shapes a green suite could not:
+the store could keep a label twice, a resume could trust a spool that did not
+add up, a computation could lose the sentence that says it lost rows, and three
+answers were simply not answers.
+
+- **GitHub ingest + operators — P0: import after `rename-repo` resurrected the
+  old label.** Rename `A → B`, then import a bundle made before it: 445 → 661
+  events, 43 → 65 PRs, contract OK, the same PRs alive under both labels. The
+  rename now records the mapping (`repo_renames`) and `import` rewrites an
+  incoming old label to the canonical one before writing (chains followed, dry
+  run records nothing), so the second import reports `remapped_rows` and adds
+  nothing. Also: `--limit` no longer moves the event watermark; `--full` is
+  reproducible (the per-PR head is ignored on a rebuild); the progress banner
+  names the GitHub scope; a `StateLock` refuses a second run on one state dir and
+  takes over a stale one; a corrupt `prs.json`/`watermark.json` is a refusal
+  instead of a silent full re-read; a 404 repo no longer costs the other repos
+  their bundle; `pseudonym-rebind` reports shared-email/duplicate-id ambiguity;
+  each request carries its query parameters once.
+- **Jira ingest — P0: a spool that is valid JSON but short was trusted.** A torn
+  write on a line boundary left 135 events on disk, 20 issues "checkpointed", and
+  a resume that wrote 2,229 of 2,364 events while reporting `complete: true`.
+  `bundle.read_spool` now reconciles the manifest's counts as a lower bound (more
+  rows than counted is legitimate; fewer is a `BundleError`), so the shared
+  Bitbucket resume path closes the same hole — verified: 2,364/2,364, recovered.
+  Also: `expand=changelog` truncation is paged or counted and leaves the issue
+  unsettled; an empty search page with rows promised is an error, not the end;
+  requested-but-absent keys are reported (`keys_not_found`); one bad issue can no
+  longer abort a walk; worklog edges are counted and nameless actors no longer
+  collapse into one pseudonym.
+- **Server, UI and plugin — the silent-loss fix first: `digest._fit` deleted the
+  sentence that says rows were dropped.** The note's bytes are now reserved and it
+  leads `caveats`, so prose trimming can never reach it first. `/api/sprints`
+  ignored its `days` window (136 bands beside a digest's 14) and now filters it,
+  labels every band `S<id>`, and lists the 29 **dateless** bands only when no
+  window is asked — with a `sprint_dates` gap naming the count, because they are
+  the only evidence of an ingest gap. `raw` never rewrites a path; an absent value
+  renders `—`, not `0 min`; a 302 is a refused redirect rather than "the server is
+  down" and a 429 carries its wait; caps are enforced while reading; `rowState`
+  and its text twin share one classifier; `days=0`, `from > to`, and an oversized
+  `/api/events` are 400s; a pre-history window says so. `p50` deliberately stays
+  nearest-rank (changing it would rewrite every recorded `v:2` answer) and the
+  estimator is now stated in `describe {what:"metric"}`.
+- Tests: 2,668 pytest / 580 subtests, 116 scrape, 979 node, 124 plugin.
 
 ## v0.54.1 — progress with an ETA, and the mutation testing round
 
