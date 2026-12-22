@@ -441,7 +441,7 @@ PR_FIELDS = """
       }
     }
   }
-  timelineItems(first: 100, itemTypes: [%s]) {
+  timelineItems(first: 100, itemTypes: [%TIMELINE_TYPES%]) {
     totalCount
     pageInfo { hasNextPage endCursor }
     nodes {
@@ -476,16 +476,26 @@ PR_FIELDS = """
 
 
 def detail_query(numbers: Sequence[int]) -> str:
-    """One batched query: five PRs per request, one alias each, per repo."""
+    """One batched query: five PRs per request, one alias each, per repo.
+
+    The per-PR selection is a named fragment on purpose: the query is sent once
+    per five PRs, and repeating 12 kB per alias would make the request body and
+    the server's parse the dominant cost for a small batch.
+    """
     aliases = "\n  ".join(
-        f"p{int(number)}: pullRequest(number: {int(number)}) {{{PR_FIELDS}}}"
+        f"p{int(number)}: pullRequest(number: {int(number)}) {{ ...PullRequestDetail }}"
         for number in numbers
     )
-    types = ", ".join(forge.GITHUB_TIMELINE_TYPES)
     return (
         "query($owner: String!, $name: String!) {\n"
-        f"  repository(owner: $owner, name: $name) {{\n  {aliases}\n  }}\n}}"
-    ).replace("%s", types)
+        f"  repository(owner: $owner, name: $name) {{\n  {aliases}\n  }}\n}}\n"
+        f"fragment PullRequestDetail on PullRequest {{{PR_FIELDS}}}"
+    )
+
+
+PR_FIELDS = PR_FIELDS.replace(
+    "%TIMELINE_TYPES%", ", ".join(forge.GITHUB_TIMELINE_TYPES)
+)
 
 
 def detail_batch(
