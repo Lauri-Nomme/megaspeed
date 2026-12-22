@@ -17,11 +17,14 @@ from ingest.jira import (
     FIELD_EPIC_LINK,
     FIELD_SPRINT,
     FIELD_STORY_POINTS,
+    ISSUE_FIELDS,
+    LIST_PAGE_LIMIT,
     JiraClient,
     JiraError,
     request_kind,
     sprint_id,
     sprint_state,
+    user_of,
 )
 from ingest.transport import FixtureJiraTransport
 
@@ -120,6 +123,136 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(request_kind("/rest/agile/1.0/sprint/1/issue"), "sprint-issues")
 
 
+class RecordingTransport:
+    """The fixture transport, plus the (path, params) of every request."""
+
+    def __init__(self, bundle: dict):
+        self.inner = FixtureJiraTransport(bundle)
+        self.calls: list[tuple[str, dict]] = []
+
+    def get(self, path: str, params: dict | None = None) -> dict:
+        self.calls.append((path, dict(params or {})))
+        return self.inner.get(path, params)
+
+    def params_for(self, suffix: str) -> list[dict]:
+        return [params for path, params in self.calls if path.endswith(suffix)]
+
+
+class RequestShapeTests(unittest.TestCase):
+    """What the client ASKS FOR, not only what it does with the answer.
+
+    The fixture transport answers payloads, so a mutation that changes a query
+    parameter -- the page size, the field projection, the sprint state filter --
+    is invisible unless the request itself is asserted. Each mutation below was
+    a survivor for exactly that reason (J01, J07, J09 and friends).
+    """
+
+    def setUp(self):
+        self.fixture = jira_fixtures.generate()
+        self.transport = RecordingTransport(self.fixture)
+
+    def test_the_issue_list_is_paged_at_the_largest_size_dc_allows(self):
+        client = JiraClient(self.transport, page_limit=50, min_interval=0)
+        list(client.search("project = PROJ"))
+        (page,) = self.transport.params_for("/search")
+        # the list page size is the DC maximum, and it is not the per-issue
+        # page_limit: the list is cheap per row, the issue fetch is not.
+        self.assertEqual(page["maxResults"], 100)
+        self.assertEqual(LIST_PAGE_LIMIT, 100)
+
+    def test_the_page_offset_advances_by_the_rows_returned(self):
+        client = JiraClient(self.transport, page_limit=50, min_interval=0,
+                            list_page_limit=2)
+        rows = list(client.search("project = PROJ"))
+        self.assertEqual(len(rows), len(self.fixture["issues"]))
+        starts = [page["startAt"] for page in self.transport.params_for("/search")]
+        self.assertEqual(starts, list(range(0, len(self.fixture["issues"]), 2)))
+
+    def test_the_issue_list_asks_for_the_watermark_column(self):
+        client = JiraClient(self.transport, page_limit=50, min_interval=0)
+        list(client.search("project = PROJ"))
+        for params in self.transport.params_for("/search"):
+            self.assertEqual(params["fields"], "key,updated",
+                             "the walk reads 'updated' to advance the cursor")
+            self.assertEqual(params["validateQuery"], "false")
+
+    def test_the_issue_fetch_asks_for_the_changelog_and_the_projection(self):
+        client = JiraClient(self.transport, page_limit=50, min_interval=0)
+        client.issue("PROJ-101", fields="summary,updated")
+        (params,) = self.transport.params_for("/issue/PROJ-101")
+        self.assertEqual(params["expand"], "changelog")
+        self.assertEqual(params["fields"], "summary,updated")
+
+    def test_the_sprint_list_asks_for_every_state(self):
+        client = JiraClient(self.transport, page_limit=50, min_interval=0)
+        sprints = client.sprints(1)
+        # a closed sprint must come back: dropping 'closed' from the request
+        # silently removes every SPRINT object that has already finished.
+        self.assertIn("closed", {sprint["state"] for sprint in sprints})
+        (params,) = self.transport.params_for("/sprint")
+        self.assertEqual(set(params["state"].split(",")), {"future", "active", "closed"})
+
+    def test_the_fixture_honours_the_state_filter(self):
+        # the transport, not only the client: a narrowed request must narrow
+        # the answer, or the test above proves nothing.
+        payload = self.transport.get(
+            "/rest/agile/1.0/board/1/sprint", {"state": "active", "maxResults": 50}
+        )
+        self.assertEqual([s["state"] for s in payload["values"]], ["active"])
+
+    def test_the_walk_stops_on_islast_without_a_total(self):
+        """DC pages agile collections with isLast; a page may carry no total."""
+
+        class Agile:
+            def __init__(self):
+                self.pages = [
+                    {"startAt": 0, "maxResults": 2, "isLast": False,
+                     "values": [{"id": 1}, {"id": 2}]},
+                    {"startAt": 2, "maxResults": 2, "isLast": True,
+                     "values": [{"id": 3}]},
+                ]
+
+            def get(self, path, params=None):
+                return self.pages.pop(0)
+
+        client = JiraClient(Agile(), page_limit=2, min_interval=0)
+        self.assertEqual([row["id"] for row in client.boards("PROJ")], [1, 2, 3])
+
+    def test_the_walk_stops_on_an_empty_page(self):
+        """No total, no isLast: the empty page is what ends the walk."""
+
+        class Empty:
+            def __init__(self):
+                self.pages = [
+                    {"startAt": 0, "maxResults": 2, "values": [{"id": 1}]},
+                    {"startAt": 1, "maxResults": 2, "values": []},
+                ]
+
+            def get(self, path, params=None):
+                return self.pages.pop(0)
+
+        client = JiraClient(Empty(), page_limit=2, min_interval=0)
+        self.assertEqual([row["id"] for row in client.boards("PROJ")], [1])
+
+    def test_the_issue_projection_names_every_field_the_reducer_reads(self):
+        # The projection is a contract, not a preference: a field the reducer
+        # reads must be named here, exactly once, or it is silently missing on
+        # one site and present on another.
+        self.assertEqual(len(ISSUE_FIELDS), len(set(ISSUE_FIELDS)),
+                         "a field listed twice means another one was dropped")
+        for required in ("issuetype", "created", "updated", "resolution",
+                         "resolutiondate", "assignee", "reporter", "worklog",
+                         "duedate", "issuelinks"):
+            self.assertIn(required, ISSUE_FIELDS)
+
+    def test_count_reads_the_total_dc_reports(self):
+        client = JiraClient(self.transport, page_limit=50, min_interval=0)
+        self.assertEqual(client.count("project = PROJ"), len(self.fixture["issues"]))
+        # a JQL that matches nothing is 0, not "unknown": the probe must be able
+        # to say "this scope is empty" before the two-hour walk starts.
+        self.assertEqual(client.count("project = NOPE"), 0)
+
+
 class SprintFieldTests(unittest.TestCase):
     def test_the_sprint_field_is_parsed_in_every_shape(self):
         blob = (
@@ -133,6 +266,25 @@ class SprintFieldTests(unittest.TestCase):
         self.assertIsNone(sprint_id(None))
         self.assertIsNone(sprint_id("DEL Sprint 1"))
         self.assertIsNone(sprint_id(True))
+
+    def test_a_multi_digit_sprint_id_keeps_all_its_digits(self):
+        # the team's real sprints are in the hundreds ("Sprint 352"): a parser
+        # that keeps one digit silently reports sprint 3.
+        blob = (
+            "com.atlassian.greenhopper.service.sprint.Sprint@1[id=352,"
+            "name=DEMO Sprint 352,state=ACTIVE]"
+        )
+        self.assertEqual(sprint_id(blob), 352)
+        self.assertEqual(sprint_id([blob]), 352)
+
+    def test_a_dc_user_keys_on_name_and_keeps_account_id(self):
+        # DC payloads carry both; 'name' is the login the identity map is keyed
+        # on, so precedence matters.
+        record = user_of({"name": "jdoe", "accountId": "557058:abc123",
+                          "displayName": "J Doe"})
+        self.assertEqual(record["name"], "jdoe")
+        self.assertEqual(user_of({"accountId": "557058:abc123"})["name"],
+                         "557058:abc123")
 
     def test_sprint_state_is_closed(self):
         self.assertEqual(sprint_state("ACTIVE"), "active")

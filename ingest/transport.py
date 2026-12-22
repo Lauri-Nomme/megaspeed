@@ -402,8 +402,18 @@ class FixtureJiraTransport:
         match = _JIRA_BOARD_SPRINTS.match(path)
         if match:
             board_id = int(match["id"])
+            # ``state`` is a real filter on the agile endpoint, so the fixture
+            # applies it: a client that stops asking for closed sprints must be
+            # caught here, not by a live board (prd/44 NFR-2).
+            wanted = {
+                part.strip().lower()
+                for part in str(params.get("state") or "").split(",")
+                if part.strip()
+            }
             sprints = [
-                s for s in self._sprints.values() if int(s.get("originBoardId") or 0) == board_id
+                s for s in self._sprints.values()
+                if int(s.get("originBoardId") or 0) == board_id
+                and (not wanted or str(s.get("state") or "").lower() in wanted)
             ]
             return _jira_page(sorted(sprints, key=lambda s: int(s["id"])), params, "values")
         match = _JIRA_SPRINT_ISSUES.match(path)
