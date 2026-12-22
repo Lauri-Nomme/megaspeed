@@ -420,6 +420,49 @@ class TruncatedPageTests(unittest.TestCase):
         self.assertEqual(report["pages_failed"], 1)
 
 
+class BadAttributeTests(unittest.TestCase):
+    """A value the closed taxonomy refuses must skip one issue, not the run."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.cfg = _config(self.root)
+        self.bundle_path = self.root / "export" / "jira.tgz"
+        self.state_dir = self.root / "export" / "jira.state"
+        self.fixture = jira_fixtures.generate()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_negative_points_change_skips_its_issue_and_keeps_walking(self):
+        issue = next(i for i in self.fixture["issues"] if i["key"] == "PROJ-102")
+        history = json.loads(json.dumps(issue["changelog"]["histories"][-1]))
+        history["id"] = "9001"
+        for item in history.get("items", []):
+            item.update({"field": "Story Points", "fieldId": "customfield_10106",
+                         "from": None, "to": None, "fromString": "2.5", "toString": "-7"})
+        issue["changelog"]["histories"].append(history)
+
+        report = scrape(self.cfg, FixtureJiraTransport(self.fixture), JIRA_SOURCE,
+                        out=self.bundle_path, state_dir=self.state_dir)
+
+        # the walk finished and the other issues are in the bundle
+        self.assertEqual(report["issues_failed"], 1)
+        self.assertEqual(report["failures"][0]["key"], "PROJ-102")
+        self.assertIn("reduction", report["failures"][0]["error"])
+        self.assertIn("points", report["failures"][0]["error"])
+        self.assertEqual(report["issues_kept"], len(self.fixture["issues"]) - 1)
+        bundle = read_bundle(self.bundle_path)
+        self.assertTrue([e for e in bundle.events if e["event_key"].startswith("PROJ-101:")])
+        # and the failed issue is NOT settled, so the next run retries it
+        state = JiraIssueState(self.state_dir / "jira_issues.json")
+        self.assertIsNone(state.get(JIRA_SOURCE, "PROJ-102"))
+        # nothing of the rolled-back issue is in the bundle or in the counts
+        self.assertFalse([e for e in bundle.events if e["event_key"].startswith("PROJ-102:")])
+        self.assertEqual(bundle.manifest["counts"]["events"], len(bundle.events))
+        self.assertEqual(bundle.manifest["counts"]["stories"], report["counts"]["stories"])
+
+
 class IncrementalScrapeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

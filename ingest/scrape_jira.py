@@ -1209,6 +1209,34 @@ def collect(
                     if progress is not None:
                         progress.emit(f"[scrape] skipped {key}: {exc}")
                     continue
+                # Reduce now, not in a final pass: a checkpoint has to carry this
+                # issue's events with its cursor (see the docstring).
+                #
+                # FR-2 applies to the *reduction* too, not only to the fetch. One
+                # value the closed taxonomy refuses (a negative Story Points edit,
+                # a malformed link) used to raise straight out of the walk and
+                # abort a two-hour run with nothing written -- and because the
+                # issue was never recorded, every retry died on the same issue.
+                # The issue is rolled back and counted like a failed fetch: it
+                # keeps no events and no cursor entry, so the next run retries it.
+                snapshot = _reduction_snapshot(stats)
+                try:
+                    reducer.prime([issue], [])
+                    reducer.reduce_issue(
+                        issue,
+                        project=_project_of(issue, project_list),
+                        memberships=memberships,
+                        stats=stats,
+                    )
+                except Exception as exc:  # noqa: BLE001 - never abort the walk
+                    _reduction_restore(stats, snapshot)
+                    stats.issues_failed += 1
+                    out.failures.append({"key": key, "error": f"reduction: {exc}"})
+                    if progress is not None:
+                        progress.emit(f"[scrape] skipped {key}: reduction failed: {exc}")
+                    continue
+                # Only now is the issue *kept*: a failed reduction rolled back
+                # above, and an issue counts once -- either kept or failed.
                 stats.issues_kept += 1
                 if issue_state is not None:
                     resolved = bool((issue.get("fields") or {}).get("resolution"))
@@ -1222,15 +1250,6 @@ def collect(
                         done=resolved and history_complete,
                         run_id=run_id,
                     )
-                # Reduce now, not in a final pass: a checkpoint has to carry this
-                # issue's events with its cursor (see the docstring).
-                reducer.prime([issue], [])
-                reducer.reduce_issue(
-                    issue,
-                    project=_project_of(issue, project_list),
-                    memberships=memberships,
-                    stats=stats,
-                )
                 if progress is not None:
                     progress.tick(
                         unit="issue",
@@ -1276,6 +1295,43 @@ def collect(
     out.requests = client.requests
     out.requests_by_kind = dict(sorted(client.requests_by_kind.items()))
     return out
+
+
+def _reduction_snapshot(stats: JiraStats) -> dict:
+    """What one issue's reduction can change, so a failure can be undone.
+
+    The reducer appends rows and bumps counters as it goes; a value the taxonomy
+    refuses halfway through would otherwise leave half an issue in the bundle
+    *and* in the manifest's counts. Rolling back is what makes "skip this issue,
+    keep the walk" honest: the issue is then exactly as unread as one whose fetch
+    failed, and the next run re-reads it whole.
+    """
+    return {
+        "events": len(stats.events),
+        "objects": len(stats.objects),
+        "relations": len(stats.relations),
+        "activities": dict(stats.activities),
+        "people": set(stats.people),
+        "log_delays": dict(stats.log_delays),
+        "worklogs_dropped": dict(stats.worklogs_dropped),
+        "counters": {
+            name: value
+            for name, value in vars(stats).items()
+            if isinstance(value, int) and not isinstance(value, bool)
+        },
+    }
+
+
+def _reduction_restore(stats: JiraStats, snapshot: dict) -> None:
+    del stats.events[snapshot["events"]:]
+    del stats.objects[snapshot["objects"]:]
+    del stats.relations[snapshot["relations"]:]
+    stats.activities = snapshot["activities"]
+    stats.people = snapshot["people"]
+    stats.log_delays = snapshot["log_delays"]
+    stats.worklogs_dropped = snapshot["worklogs_dropped"]
+    for name, value in snapshot["counters"].items():
+        setattr(stats, name, value)
 
 
 def _people_objects(stats: JiraStats, reducer: JiraReducer) -> list[dict]:
@@ -2116,6 +2172,9 @@ def scrape(
         "requests_by_kind": dict(collected.requests_by_kind),
         "activities_by_activity": dict(sorted(collected.stats.activities.items())),
         "worklogs": collected.stats.worklogs,
+        "worklogs_dropped": dict(sorted(collected.stats.worklogs_dropped.items())),
+        "worklogs_backdated": collected.stats.worklogs_backdated,
+        "unidentified_actors": collected.stats.unidentified_actors,
         "log_delays": dict(sorted(collected.stats.log_delays.items())),
         "transitions": collected.stats.transitions,
         "points_changes": collected.stats.points_changes,
