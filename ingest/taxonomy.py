@@ -432,12 +432,6 @@ OBJECT_ATTRIBUTE_SPEC: dict[str, Any] = {
     # ``closed_at`` is the observation instant and this says so -- the same
     # label a ``pr_pushed`` carries when the head moved between runs.
     "observed": OBSERVED,
-    # prd/104 §8.7: who dismissed the review, and which review it was. The
-    # event's ``actor`` is the dismisser too, but on a forge where that is an
-    # administrator action the approver who lost it is a different person, so
-    # the column is named rather than inferred (review F9).
-    "dismissed_by": ACTOR_TOKEN,
-    "dismissed_review": COUNT,
     # prd/16 "PR diff size": ``git diff --numstat <target>...<head>`` totals on
     # the PR's final head. Integers only; both absent when the diff could not be
     # computed (the analysis layer reads that as "pending", never as zero).
