@@ -149,10 +149,9 @@ async function readBounded(response, maxBytes) {
     return bytes > cap ? { overflow: true, bytes, cap } : { text, bytes, cap };
   }
   const reader = body.getReader();
-  const chunks = [];
-  let bytes = 0;
   const decoder = new TextDecoder();
   let text = '';
+  let bytes = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -162,12 +161,11 @@ async function readBounded(response, maxBytes) {
         try { await reader.cancel(); } catch { /* already closed */ }
         return { overflow: true, bytes, cap };
       }
-      if (value) chunks.push(value);
+      if (value) text += decoder.decode(value, { stream: true });
     }
   } finally {
     try { reader.releaseLock(); } catch { /* released by cancel */ }
   }
-  for (const chunk of chunks) text += decoder.decode(chunk, { stream: true });
   text += decoder.decode();
   return { text, bytes, cap };
 }
