@@ -30,6 +30,7 @@ from typing import Any
 from .bitbucket import BitbucketClient
 from .config import Config, load_config
 from .hans import HansTransport
+from .forge import reply_record
 from .pipeline import SYSTEM_ACTOR, _ts, classify_actor, reply_events
 from .pseudonym import IdentityTable, actor_key
 from .store import backup_db, connect, imported_scope, utcnow, verify, write_events
@@ -138,7 +139,10 @@ def backfill_replies(
                     continue
                 parent_id = int(comment["id"])
                 thread_id = f"THREAD:{repo}#{pr_id}:{parent_id}"
-                replies = list(enumerate(comment.get("comments") or [], start=1))
+                replies = [
+                    (index, reply_record(reply))
+                    for index, reply in enumerate(comment.get("comments") or [], start=1)
+                ]
                 found += len(replies)
                 if thread_id not in threads:
                     # The opener was never ingested (a filtered/partial store):

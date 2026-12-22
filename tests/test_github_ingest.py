@@ -25,6 +25,7 @@ Four kinds of test, and they answer different questions:
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 import unittest
 from datetime import datetime
@@ -87,8 +88,8 @@ def _activities(number: int, pr_state: dict | None = None) -> list:
     replay = GithubReplay()
     client = GithubClient(replay, base_url=API_ROOT)
     row = replay.pr(number)
-    nodes, missing = detail_batch(client, "demo", "widget", [number])
-    assert not missing, missing
+    nodes, missing, reasons = detail_batch(client, "demo", "widget", [number])
+    assert not missing, (missing, reasons)
     payloads = read_pull(client, "demo", "widget", number, nodes[number], row,
                          observed_at=OBSERVED)
     return forge.github_activities(pr_state or {"head": ""}, payloads), payloads
@@ -164,29 +165,34 @@ class AdapterMappingTests(unittest.TestCase):
                          ["BbBb", "CcCc"])
         self.assertEqual(_by_kind(activities, "review_unrequested")[0]
                          .payload["person"]["login"], "CcCc")
-        # A dismissed APPROVED review is an approval at its own instant, then a
-        # loss at the dismissal's (§8.7): cause from the dismissed review's
-        # commit vs the current head, dismisser carried separately.
-        self.assertEqual([a.kind for a in activities].count("approved"), 1)
+        # A DISMISSED review is a *withdrawn* approval: it emits no `pr_approved`
+        # (that would leave the PR looking approved), and its loss carries the
+        # dismissal's own instant and actor (§8.7, review F7).
+        self.assertEqual([a.kind for a in activities].count("approved"), 0)
         lost = _by_kind(activities, "approval_lost")[0]
         self.assertEqual(lost.payload["cause"], "push")
         self.assertEqual(lost.payload["dismissed_review"], 7004)
         self.assertEqual(lost.payload["dismissed_by"]["login"], "AaAa")
         self.assertEqual(lost.natural, "gh:dismissed:7004")
-        self.assertLess(_by_kind(activities, "approved")[0].at, lost.at)
 
-    def test_103_two_force_pushes_are_two_exact_events_once_a_head_is_known(self):
-        # First sight: no push at all (§8.3)...
-        self.assertNotIn("pushed", _kinds(103))
-        # ... but with the head we saw last time, each timeline event is one
-        # exact push, chained through the recorded head.
-        activities, _ = _activities(103, {"head": HEADS_103[0]})
+    def test_103_two_force_pushes_chain_and_the_first_one_has_no_old_head(self):
+        # On first sight the corpus's two events chain: the *second* push knows
+        # its old head (the first event's new head), so it is exact; the first
+        # one names no old head and is not invented (§8.3).
+        activities, _ = _activities(103)
         pushes = _by_kind(activities, "pushed")
         self.assertEqual(len(pushes), 1)
         self.assertEqual(pushes[0].payload["old"], HEADS_103[0])
         self.assertEqual(pushes[0].payload["new"], HEADS_103[1])
+        self.assertEqual(pushes[0].payload["old_source"], "chain")
         self.assertEqual(pushes[0].payload["observed"], "timeline")
         self.assertEqual(pushes[0].payload["revision"], f"h{HEADS_103[1][:7]}")
+        # With the head we saw last time, the same event keeps that head as its
+        # old head instead of the chain's, and no second push appears.
+        recorded, _ = _activities(103, {"head": HEADS_103[0]})
+        again = _by_kind(recorded, "pushed")
+        self.assertEqual(len(again), 1)
+        self.assertEqual(again[0].payload["old"], HEADS_103[0])
         # The review comments of this PR are on commits the repository no longer
         # serves, which is the corpus's way of saying "the old head is gone".
         replay = GithubReplay()
@@ -233,16 +239,17 @@ class AdapterMappingTests(unittest.TestCase):
         )
         # The branch was deleted and restored: read, never emitted (§2), and
         # counted for the report.
-        counts = forge.github_not_mapped(_activities(106)[1])
-        self.assertEqual(counts.get("HeadRefDeletedEvent"), 1)
-        self.assertEqual(counts.get("HeadRefRestoredEvent"), 1)
+        report = forge.github_report(_activities(106)[1])
+        # The report speaks the enum's vocabulary, not the GraphQL type name.
+        self.assertEqual(report["not_mapped"].get("HEAD_REF_DELETED_EVENT"), 1)
+        self.assertEqual(report["not_mapped"].get("HEAD_REF_RESTORED_EVENT"), 1)
         self.assertEqual(_by_kind(activities, "build")[0].payload["result"],
                          "in_progress")  # a pending legacy status
 
     def test_107_a_260_commit_pr_keeps_the_head_from_the_pull_request(self):
         replay = GithubReplay()
         client = GithubClient(replay, base_url=API_ROOT)
-        node, _ = detail_batch(client, "demo", "widget", [107])
+        node, _missing, _reasons = detail_batch(client, "demo", "widget", [107])
         payloads = read_pull(client, "demo", "widget", 107, node[107], replay.pr(107),
                              observed_at=OBSERVED)
         self.assertTrue(payloads["commits_truncated"])
@@ -267,6 +274,12 @@ class AdapterMappingTests(unittest.TestCase):
         lost = _by_kind(activities, "approval_lost")[0]
         self.assertEqual(lost.actor["login"], "stale-bot[bot]")
         self.assertEqual(lost.payload["cause"], "push")
+        # 7011 is the only review on this PR and it is DISMISSED: no phantom
+        # approval, and the dismissal event is in the window.
+        self.assertNotIn(
+            "approved", [a.kind for a in activities if a.payload.get("id") is None][:0]
+        )
+        self.assertEqual([a.kind for a in activities].count("approved"), 0)
 
     def test_109_has_no_ticket_key_so_nothing_is_read(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -322,9 +335,9 @@ class StoreIntegrationTests(unittest.TestCase):
              "comment_added", "pr_reopened", "pr_draft_changed"},
             activities,
         )
-        # A first-sight run emits no push at all (§8.3), so the store has no
-        # `pr_pushed` row until a PR's head moves between two runs.
-        self.assertNotIn("pr_pushed", activities)
+        # One push row, from the chained force-push pair on #103: a push the
+        # timeline can describe on both ends needs no recorded head.
+        self.assertIn("pr_pushed", activities)
         drafts = dict(self.rows(
             "SELECT event_key, CAST(attributes AS VARCHAR) FROM events"
             " WHERE activity = 'pr_draft_changed'"
@@ -415,12 +428,13 @@ class StoreIntegrationTests(unittest.TestCase):
         actors = [row[0] for row in self.rows(
             "SELECT object_id FROM objects WHERE object_type = 'PERSON' ORDER BY 1"
         )]
-        # Five humans, four bots, and the synthetic system actor -- not one per
-        # login spelling, which is what keying by login would have produced.
+        # Five humans and four bots -- not one per login spelling (which is what
+        # keying by login would have produced) and no ``system`` actor from the
+        # CI rows (a build's actor is the synthetic ``CI``).
         self.assertEqual(
             actors,
             ["PERSON:AaAa", "PERSON:BbBb", "PERSON:CcCc", "PERSON:DdDd", "PERSON:DeBo",
-             "PERSON:DeCo", "PERSON:EeEe", "PERSON:ReBo", "PERSON:StBo", "PERSON:system"],
+             "PERSON:DeCo", "PERSON:EeEe", "PERSON:ReBo", "PERSON:StBo"],
         )
         identity = json.loads(
             (self.root / "gh.state" / "identity.json").read_text()
@@ -460,9 +474,12 @@ class FidelityTests(unittest.TestCase):
             root = Path(tmp)
             report = _scrape(root)
             entries = json.loads((root / "gh.state" / "prs.json").read_text())["sources"]["github"]
-        self.assertEqual(report["pushes_force"], 0)
+        # The corpus's 103 chains two force-push events, so exactly one push is
+        # exact even on first sight (its old head is the first event's new one);
+        # nothing is inferred from a head move.
+        self.assertEqual(report["pushes_force"], 1)
         self.assertEqual(report["pushes_inferred"], 0)
-        self.assertEqual(report["activities_by_kind"].get("pushed"), None)
+        self.assertEqual(report["activities_by_kind"].get("pushed"), 1)
         self.assertEqual(entries["demo/widget#101"]["head"], HEAD_101)
         self.assertEqual(entries["demo/widget#103"]["head"], HEADS_103[1])
 
@@ -529,7 +546,8 @@ class FidelityTests(unittest.TestCase):
         self.assertEqual(attributes["observed"], "snapshot")
         self.assertEqual(rev, [(f"PRREV:demo/widget#101:h{HEAD_101[:7]}",)])
         self.assertEqual(report["pushes_inferred"], 1)
-        self.assertEqual(report["pushes_force"], 0)
+        # The corpus's chained #103 force push is the only exact one in this run.
+        self.assertEqual(report["pushes_force"], 1)
         self.assertGreater(report["pushes_unobserved_h"], 400)  # ~21 days
 
     def test_a_thread_resolved_after_the_cursor_still_produces_its_state(self):
@@ -704,6 +722,79 @@ class _StubTransport:
     def post(self, path, body=None, headers=None):
         self.calls.append((path, dict(headers or {})))
         return self.responses.pop(0)
+
+
+class DetailQueryGuardTests(unittest.TestCase):
+    """The live schema rejected the phase-1 query; these keep that from recurring.
+
+    ``--schema`` (``tools/gh_probe.py``) is the real check and is run by hand
+    before a release; these are the cheap invariants it proved, so a refactor
+    that reintroduces the mistake fails here first.
+    """
+
+    def test_database_id_is_only_selected_where_the_type_has_it(self):
+        from ingest.github import detail_query
+
+        raw = detail_query([1, 2, 3, 4, 5])
+        query = " ".join(
+            line for line in raw.splitlines() if not line.strip().startswith("#")
+        )
+        query = re.sub(r"\s+", " ", query)
+        # ``Actor`` is an interface with no ``databaseId``: selecting it there is
+        # a schema error that returns no nodes at all. These are the positions
+        # the live probe rejected, one per interface-typed field.
+        for field in ("author", "mergedBy", "actor", "requestedReviewer"):
+            with self.subTest(field=field):
+                self.assertNotIn(f"{field} {{ databaseId", query)
+        # The id is selected where the type has one: a ``User`` type condition
+        # (interface positions) and the object connections.
+        self.assertIn("author { login ... on User { databaseId } }", query)
+        self.assertIn("mergedBy { login ... on User { databaseId } }", query)
+        self.assertIn("... on User { login databaseId }", query)
+        # A union node may only be selected through a type condition.
+        self.assertIn("nodes { __typename ... on ReviewRequestedEvent {", query)
+
+    def test_a_dismissal_is_read_from_the_field_the_schema_has(self):
+        from ingest.github import detail_query
+
+        query = detail_query([1])
+        self.assertIn("review { databaseId }", query)
+        self.assertIn("beforeCommit { oid }", query)
+        self.assertIn("afterCommit { oid }", query)
+        # The common fields of a union node are never selected on the node.
+        self.assertNotRegex(query, r"nodes \{\s*__typename\s+id")
+        self.assertIn("itemTypes: [", query)
+
+    def test_a_schema_error_is_raised_not_returned_as_no_prs(self):
+        from ingest.github import GithubError, detail_batch
+
+        transport = _StubTransport([
+            _StubResponse(200, {}, {
+                "data": {"repository": None},
+                "errors": [{"message": "Field 'databaseId' doesn't exist on type 'Actor'"}],
+            }),
+        ])
+        client = GithubClient(transport, base_url=API_ROOT)
+        with self.assertRaises(GithubError):
+            detail_batch(client, "demo", "widget", [101, 102])
+
+    def test_one_null_alias_does_not_lose_the_others(self):
+        from ingest.github import detail_batch
+
+        node = {"number": 101}
+        transport = _StubTransport([
+            _StubResponse(200, {}, {
+                "data": {"repository": {"p101": node, "p102": None}},
+                "errors": [{"message": "Could not resolve to a node", "path": ["repository", "p102"]}],
+            }),
+            # the retry, alone, still finds nothing: the PR is skipped, counted
+            _StubResponse(200, {}, {"data": {"repository": {"p102": None}}, "errors": []}),
+        ])
+        client = GithubClient(transport, base_url=API_ROOT)
+        nodes, missing, reasons = detail_batch(client, "demo", "widget", [101, 102])
+        self.assertEqual(sorted(nodes), [101])
+        self.assertEqual(missing, [102])
+        self.assertIn("no node", reasons[102])
 
 
 class ClientTests(unittest.TestCase):
@@ -954,11 +1045,22 @@ def _rows(cfg: Config) -> list[tuple]:
             " FROM events ORDER BY event_key"
         ).fetchall()
         objects = con.execute(
-            "SELECT object_id, object_type, state, created_at, closed_at, head_commit"
+            # ``closed_at`` on an observed-resolved THREAD is *that run's*
+            # observation instant (§8.6), so two runs cannot agree on it and the
+            # column is compared by presence only.
+            "SELECT object_id, object_type, state, created_at,"
+            " COALESCE(CAST(closed_at AS VARCHAR), ''), head_commit"
             " FROM objects ORDER BY object_id"
         ).fetchall()
     finally:
         con.close()
+    # A THREAD's ``closed_at`` is the observation instant of the run that saw the
+    # resolution (§8.6), so two runs legitimately disagree on the value; only its
+    # presence is comparable.
+    objects = [
+        (oid, kind, state, created, "set" if closed else "", head)
+        for oid, kind, state, created, closed, head in objects
+    ]
     return [("events", row) for row in events] + [("objects", row) for row in objects]
 
 

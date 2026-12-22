@@ -178,8 +178,11 @@ def reply_events(
     without changing what the opener means: ``reply=true`` marks them, so every
     reader that means "review comments written by people" can exclude them.
 
-    ``replies`` is ``(1-based index, reply)``; the backfill uses the same helper
-    and keeps the original indices for the replies it still has to insert. The
+    ``replies`` is ``(1-based index, reply)`` with the reply in the contract's
+    shape (:func:`ingest.forge.reply_record`: ``id``/``body``/``author``/``at``),
+    which is also what the adapters put in ``commented.replies`` -- one shape,
+    whoever read the thread. The backfill uses the same helper and keeps the
+    original indices for the replies it still has to insert. The
     caller attaches the opener's object set (``[PR, *TICKET, THREAD]``), so a
     reply joins exactly like its thread. ``actor_for`` allocates/resolves a
     pseudonym (the reducer's cache and the backfill's identity table both
@@ -203,7 +206,7 @@ def reply_events(
         rows.append(
             {
                 "event_key": f"{repo}#{pr_id}:{parent_natural}:reply{index}",
-                "ts": _ts(reply.get("createdDate"), opener_ts),
+                "ts": _ts(reply.get("at"), opener_ts),
                 "activity": taxonomy.check_activity("comment_added"),
                 "actor": actor,
                 "repo": repo,
@@ -234,12 +237,12 @@ def last_human_reply(
     candidate = None
     for reply in replies:
         reply = reply or {}
-        body = str(reply.get("text") or "").strip()
+        body = str(reply.get("body") or "").strip()
         if not body:
             continue
         if actor_kind_for(reply.get("author") or {}) == "bot":
             continue
-        candidate = (body, reply.get("id"), _ts(reply.get("createdDate"), opener_ts))
+        candidate = (body, reply.get("id"), _ts(reply.get("at"), opener_ts))
     return candidate
 
 
@@ -547,7 +550,10 @@ class Reducer:
             stats.activities_by_kind[kind] = stats.activities_by_kind.get(kind, 0) + 1
             ts = activity.at
             user = activity.actor or {}
-            actor = self._actor(user, stats)
+            # A build's actor is the synthetic CI, never a person: resolving the
+            # (absent) source user would mint a ``PERSON:system`` row per PR for
+            # a report the forge makes about a machine (concepts.md §2).
+            actor = CI_ACTOR if kind == "build" else self._actor(user, stats)
             natural = activity.natural
             payload = activity.payload
             # The source record: the event's ``content_hash`` is its digest, so
@@ -738,11 +744,20 @@ class Reducer:
                 # The roster moved. ``actor`` is whoever moved it (DC: the
                 # person who edited the reviewers; GitHub: the requester); the
                 # person added or removed is the event's second object.
-                person = payload.get("person") or {}
-                pseudonym = self._actor(person, stats)
+                #
+                # A **team** request names no person: minting ``PERSON:system``
+                # for it would store a roster change against the synthetic
+                # actor, indistinguishable from a system event (prd/104 phase-1
+                # review F10). The event keeps the PR and its tickets, the team
+                # stays in the payload (there is no closed attribute for a team
+                # name), and the run report counts the request.
+                person = payload.get("person")
+                objects = [pr_object_id, *ticket_objects]
+                if person:
+                    objects.append(f"PERSON:{self._actor(person, stats)}")
                 self._event(
                     stats, pr, natural, ts, "reviewer_changed", actor,
-                    [pr_object_id, *ticket_objects, f"PERSON:{pseudonym}"],
+                    objects,
                     {"change": "added" if kind == "review_requested" else "removed"},
                     raw,
                 )
@@ -815,24 +830,9 @@ class Reducer:
             # the GitHub adapter (prd/104 phase 2), which is when the events
             # that read them land.
 
-        # -- commit build statuses -> build_status events -------------------
-        # prd/44 DES-2: DC reports CI on its own build-status resource, not in
-        # the PR activity stream. The scrape attaches those records per commit;
-        # each one is a build_status event, so the prd/40 ``ci`` flag is live
-        # and the CI queue reaches the blocking graph. A build is never
-        # exclusive with a review (concepts.md §2 S4).
-        for index, record in enumerate(pr.build_statuses or (), start=1):
-            if not isinstance(record, dict):
-                continue
-            ts_raw = record.get("dateAdded") or record.get("createdDate")
-            if not ts_raw:
-                continue
-            ts = _ts(ts_raw)
-            self._build_status(
-                stats, pr, f"build:{index}", ts, record, commit_ids,
-                [pr_object_id, *ticket_objects],
-                commit_id=str(record.get("commitId") or record.get("commit") or ""),
-            )
+        # prd/104 phase 2: there is no second CI path. DC's own build-status
+        # records arrive as ``build`` activities from the adapter, exactly like
+        # the ones a forge reports inline or a GitHub check run.
 
         for thread_id, entry in sorted(threads.items()):
             resolver = entry.get("resolver") or {}
@@ -1144,7 +1144,7 @@ class Reducer:
         assert self.classifier is not None
         for reply in replies:
             reply = reply or {}
-            body = str(reply.get("text") or "").strip()
+            body = str(reply.get("body") or "").strip()
             # prd/78: keep the old is_admin skip for the *review label* only; do
             # not extend it to is_notice, or a status reply loses its intent.
             if not body or citext.is_admin(body):
@@ -1158,7 +1158,7 @@ class Reducer:
                 self._text_context(
                     pr, role="reply", keys=list(keys or ()), commit_ids=commit_ids,
                     thread_id=thread_id, comment_id=reply.get("id"),
-                    ts=_ts(reply.get("createdDate"), ts),
+                    ts=_ts(reply.get("at"), ts),
                 ),
             )
             version = getattr(self.classifier, "last_version", "") or self.classifier.version
@@ -1285,7 +1285,7 @@ class Reducer:
         assert self.classifier is not None
         for reply in replies:
             reply = reply or {}
-            body = str(reply.get("text") or "").strip()
+            body = str(reply.get("body") or "").strip()
             if not body:
                 continue
             context = None
@@ -1293,12 +1293,12 @@ class Reducer:
                 context = self._text_context(
                     pr, role="reply", keys=list(keys or ()), commit_ids=commit_ids,
                     thread_id=thread_id, comment_id=reply.get("id"),
-                    ts=_ts(reply.get("createdDate"), ts),
+                    ts=_ts(reply.get("at"), ts),
                 )
             labels = self.classifier.classify(body, classify.KIND_COMMENT, context)
             if not labels["answered"]:
                 continue
-            return (_ts(reply.get("createdDate"), ts), self._actor(reply.get("author"), stats))
+            return (_ts(reply.get("at"), ts), self._actor(reply.get("author"), stats))
         return None
 
     def _description_questions(
@@ -1388,8 +1388,8 @@ class Reducer:
         linked only when the store actually has it (no dangling relation).
 
         ``payload`` is the neutral build description (``forge``'s ``build``
-        kind) *or* a raw DC build-status record -- the PR-level stream of those
-        (``pr.build_statuses``) is still reduced here, unchanged.
+        kind): the adapter has already turned every source's record into one,
+        including DC's PR-level build-status stream.
         """
         result = build_result(payload.get("state") or payload.get("result")
                               or payload.get("status"))

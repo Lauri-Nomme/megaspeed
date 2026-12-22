@@ -598,6 +598,21 @@ def _print_scrape(r: dict) -> None:
         not_mapped = ", ".join(f"{k}={v}" for k, v in (r.get("not_mapped") or {}).items())
         if not_mapped:
             print(f"not mapped     {not_mapped}")
+        since = r.get("since_skipped") or 0
+        if since:
+            print(
+                f"since bound    {since} PR(s) created before"
+                f" {r.get('meta', {}).get('github', {}).get('since') or 'the bound'}"
+                f" skipped · {r.get('since_skipped_open') or 0} of them open"
+                " (an open PR skipped on age is a gap, not history)"
+            )
+        if r.get("team_requests"):
+            print(f"team requests  {r['team_requests']} (not a person; no PERSON object)")
+        if r.get("dismissals_out_of_window"):
+            print(
+                f"dismissals     {r['dismissals_out_of_window']} withdrawn review(s) whose"
+                " dismissal event is outside the read window"
+            )
         if r.get("dismissal_setting_unknown"):
             print(
                 "approval loss  unknown: pushes were seen with no review dismissal"
@@ -1202,6 +1217,18 @@ def _partial_exit(report: dict, *, allow_partial: bool) -> int:
             + " (a corpus rebuild must not run concurrently with a scrape)",
             file=sys.stderr,
         )
+    if report.get("prs_failed") and not allow_partial:
+        # A PR that could not be read is a hole in the history, not a warning:
+        # its cursor was not written, so the next run heals it -- but this run's
+        # exit code must not say "done" (prd/104 phase-1 review F2).
+        print(
+            f"error: {report['prs_failed']} PR(s) could not be read at all; they are"
+            " not cursored and the next run re-reads them. Fix the cause (see the"
+            " failures above) and re-run, or pass --allow-partial/--force to accept"
+            " a bundle with holes.",
+            file=sys.stderr,
+        )
+        return 4
     if partial.get("suspicious") and not allow_partial:
         print(
             "error: this run looks partial (see the warnings above), so the bundle is"

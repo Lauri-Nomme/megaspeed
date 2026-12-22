@@ -318,20 +318,15 @@ class ScrapeState:
             ]
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
-            json.dumps(
-                {
-                    "_comment": (
-                        "Scraper-side watermark cursor. Local state, never transferred."
-                    ),
-                    "schema_version": STATE_SCHEMA_VERSION,
-                    "sources": self.sources,
-                },
-                indent=2,
-                sort_keys=True,
-            )
-            + "\n"
+        _write_state_atomic(
+            self.path,
+            {
+                "_comment": (
+                    "Scraper-side watermark cursor. Local state, never transferred."
+                ),
+                "schema_version": STATE_SCHEMA_VERSION,
+                "sources": self.sources,
+            },
         )
 
 
@@ -420,22 +415,17 @@ class PullRequestState:
         }
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
-            json.dumps(
-                {
-                    "_comment": (
-                        "Scraper-side per-PR cursor: settled (MERGED/DECLINED) PRs"
-                        " are never re-fetched unless updatedDate moves. Local"
-                        " state, never transferred."
-                    ),
-                    "schema_version": PR_STATE_SCHEMA_VERSION,
-                    "sources": self.sources,
-                },
-                indent=2,
-                sort_keys=True,
-            )
-            + "\n"
+        _write_state_atomic(
+            self.path,
+            {
+                "_comment": (
+                    "Scraper-side per-PR cursor: settled (MERGED/DECLINED) PRs"
+                    " are never re-fetched unless updatedDate moves. Local"
+                    " state, never transferred."
+                ),
+                "schema_version": PR_STATE_SCHEMA_VERSION,
+                "sources": self.sources,
+            },
         )
 
 
@@ -1020,6 +1010,20 @@ def _note_placements(key_filter: KeyFilter, pr: PullRequest, stats: Stats) -> No
 # --------------------------------------------------------------------------- #
 # scrape (reduction -> tgz)
 # --------------------------------------------------------------------------- #
+def _write_state_atomic(path: Path, payload: dict) -> None:
+    """Write a state file atomically (temp in the same dir + ``os.replace``).
+
+    ``prs.json`` carries the per-PR cursor *and* the head baseline a push is
+    diffed against; a truncated file loads as ``{}``, which silently forgets
+    every entry (prd/104 phase-0 review F13, phase-1 review F8). A reader either
+    sees the previous file or the new one, never half of either.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+
+
 def default_state_dir(out: Path) -> Path:
     """``export/del.tgz`` -> ``export/del.state/`` (state stays next to output)."""
     out = Path(out)
@@ -1096,12 +1100,23 @@ def build_manifest(collected: Collected, *, previous: datetime | None, watermark
             {
                 "pushes_force": collected.github.get("pushes_force", 0),
                 "pushes_inferred": collected.github.get("pushes_inferred", 0),
+                "pushes_old_inferred": collected.github.get("pushes_old_inferred", 0),
                 "pushes_unobserved_h": collected.github.get("pushes_unobserved_h", 0),
                 "not_read": collected.github.get("not_read", {}),
                 "not_mapped": collected.github.get("not_mapped", {}),
                 "dismissal_setting_unknown": collected.github.get(
                     "dismissal_setting_unknown", False
                 ),
+                # The PRD promises the report says how many *open* PRs a
+                # `--since` bound skipped (a closed one is history).
+                "since_skipped": collected.github.get("since_skipped", 0),
+                "since_skipped_open": collected.github.get("since_skipped_open", 0),
+                "pushes_old_inferred": collected.github.get("pushes_old_inferred", 0),
+                "team_requests": collected.github.get("team_requests", 0),
+                "dismissals_out_of_window": collected.github.get(
+                    "dismissals_out_of_window", 0
+                ),
+                "truncated_connections": collected.github.get("truncated_connections", {}),
                 "github": collected.github,
             }
             if getattr(collected, "github", None)
@@ -1176,9 +1191,14 @@ def partial_report(collected: Collected, prior_repos: dict[str, dict]) -> dict:
                 ),
             })
     return {
-        "suspicious": bool(reasons),
+        # ``prs_failed`` is the (prd/104 phase-1 review F2) half of "partial": a
+        # PR that could not be read at all. Its per-PR cursor was not written and
+        # its repo's watermark did not move, so the *next* run re-reads it — but
+        # this run must not report success.
+        "suspicious": bool(reasons) or bool(collected.failures),
         "reasons": reasons,
         "failures": list(collected.failures),
+        "prs_failed": len(collected.failures),
         "baseline": {
             label: {"prs_seen": int(entry.get("prs_seen") or 0),
                     "prs_kept": int(entry.get("prs_kept") or 0)}
@@ -1810,7 +1830,6 @@ def scrape(
     # in-flight rows have done their job.
     spool.finish()
     partial = partial_report(collected, prior_repo_entries)
-
     return {
         "mode": "scrape",
         "source": source,
@@ -1875,12 +1894,23 @@ def scrape(
             {
                 "pushes_force": collected.github.get("pushes_force", 0),
                 "pushes_inferred": collected.github.get("pushes_inferred", 0),
+                "pushes_old_inferred": collected.github.get("pushes_old_inferred", 0),
                 "pushes_unobserved_h": collected.github.get("pushes_unobserved_h", 0),
                 "not_read": collected.github.get("not_read", {}),
                 "not_mapped": collected.github.get("not_mapped", {}),
                 "dismissal_setting_unknown": collected.github.get(
                     "dismissal_setting_unknown", False
                 ),
+                # The PRD promises the report says how many *open* PRs a
+                # `--since` bound skipped (a closed one is history).
+                "since_skipped": collected.github.get("since_skipped", 0),
+                "since_skipped_open": collected.github.get("since_skipped_open", 0),
+                "pushes_old_inferred": collected.github.get("pushes_old_inferred", 0),
+                "team_requests": collected.github.get("team_requests", 0),
+                "dismissals_out_of_window": collected.github.get(
+                    "dismissals_out_of_window", 0
+                ),
+                "truncated_connections": collected.github.get("truncated_connections", {}),
                 "github": collected.github,
             }
             if getattr(collected, "github", None)
