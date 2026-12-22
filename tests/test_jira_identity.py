@@ -52,6 +52,30 @@ class KeyTests(unittest.TestCase):
         # pseudonym continuity across a re-seeded lab
         self.assertNotIn("JIRAUSER", jira_actor_key(LAURI_JIRA))
 
+    def test_a_record_with_only_an_internal_key_keeps_its_own_identity(self):
+        """Two nameless accounts must not become one person.
+
+        A Cloud record without ``accountId``, or a Tempo/stub author, can arrive
+        with no name, no e-mail and no display name. Keying all of those as
+        ``jira:unknown`` merges them -- the same shape as the ``bb:unknown``
+        collapse prd/104 fixed by keying on the immutable id. The installation's
+        own user key is the last resort that keeps them apart.
+        """
+        one = jira_actor_key({"key": "JIRAUSER10102"})
+        two = jira_actor_key({"key": "JIRAUSER10103"})
+        self.assertEqual(one, "jira:JIRAUSER10102")
+        self.assertNotEqual(one, two)
+        # a named record still keys on the username: the internal key is last
+        self.assertEqual(jira_actor_key(LAURI_JIRA), "jira:lauri.nomme")
+
+    def test_a_record_with_nothing_at_all_is_the_documented_unknown(self):
+        # nothing distinguishes two such records; the reducer counts the merge
+        # (unidentified_actors) instead of pretending they are different people.
+        self.assertEqual(
+            jira_actor_key({"name": "", "displayName": "", "emailAddress": "", "key": ""}),
+            "jira:unknown",
+        )
+
     def test_email_local_part_is_the_fallback(self):
         self.assertEqual(actor_key({"emailAddress": "a.b@corp.invalid"}), "bb:a.b")
         self.assertEqual(jira_actor_key({"emailAddress": "a.b@corp.invalid"}), "jira:a.b")
@@ -116,6 +140,16 @@ class LinkingTests(unittest.TestCase):
             "emailAddress": "",
         }
         self.assertEqual(self.table.pseudonym(bitbucket), "LaNo")
+
+    def test_two_nameless_but_keyed_accounts_get_two_pseudonyms(self):
+        first = self.table.pseudonym({"key": "JIRAUSER10102"}, source=JIRA)
+        other = self.table.pseudonym({"key": "JIRAUSER10103"}, source=JIRA)
+        self.assertEqual(self.table.pseudonym({"key": "JIRAUSER10102"}, source=JIRA), first)
+        self.assertNotEqual(first, other)
+        self.assertEqual(
+            {key for key in self.table.entries if key.startswith("jira:")},
+            {"jira:JIRAUSER10102", "jira:JIRAUSER10103"},
+        )
 
     def test_an_unknown_jira_actor_gets_its_own_pseudonym(self):
         self.table.pseudonym(LAURI_BB)

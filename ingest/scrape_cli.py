@@ -476,6 +476,17 @@ def _print_jira_scrape(r: dict) -> None:
         )
         for failure in r.get("failures") or []:
             print(f"  {failure.get('key')}: {failure.get('error')}")
+    if r.get("keys_not_found"):
+        print(
+            f"keys missing   {len(r['keys_not_found'])} requested key(s) do not exist"
+            " on this site, so the bundle cannot cover them:"
+            f" {', '.join(r['keys_not_found'])}"
+        )
+    if r.get("pages_failed"):
+        print(
+            f"pages failed   {r['pages_failed']} paged read(s) ended before the"
+            " server's own total; the watermark was NOT advanced"
+        )
     if r.get("truncated"):
         print(
             f"truncated      --limit reached: the watermark was NOT advanced, so the"
@@ -502,6 +513,17 @@ def _print_jira_scrape(r: dict) -> None:
     )
     if r["points_rounded"]:
         print(f"points         {r['points_rounded']} fractional value(s) rounded to whole points")
+    if r.get("worklogs_dropped"):
+        print(
+            f"worklogs drop  {sum(r['worklogs_dropped'].values())} refused"
+            f" ({', '.join(f'{k}={v}' for k, v in r['worklogs_dropped'].items())})"
+            " -- logged hours must not shrink in silence"
+        )
+    if r.get("unidentified_actors"):
+        print(
+            f"unidentified   {r['unidentified_actors']} actor record(s) carried no name,"
+            " e-mail, display name or key: they share the single jira:unknown identity"
+        )
     print(
         f"worklogs       {r['worklogs']}  (delay: "
         + ", ".join(f"{k}={v}" for k, v in r["log_delays"].items())

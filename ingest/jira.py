@@ -81,6 +81,17 @@ class JiraError(RuntimeError):
     pass
 
 
+class JiraPageError(JiraError):
+    """A paged collection ended before the server said it would.
+
+    ``/search`` (and the agile lists) declare ``total``; a page that comes back
+    empty while ``startAt < total`` is a *truncated response*, not the end of the
+    collection. Treating it as the end turns a partial read into a green run --
+    the walk stops, the bundle is short, and the cursor moves past rows nobody
+    read.
+    """
+
+
 def request_kind(path: str) -> str:
     """Classify a request path for the scrape cost report (prd/14)."""
     if path.endswith("/field"):
@@ -91,6 +102,8 @@ def request_kind(path: str) -> str:
         return "serverinfo"
     if "/worklog" in path:
         return "worklog"
+    if path.endswith("/changelog"):
+        return "changelog"
     if path.endswith(("/search", "/search/jql")):
         return "search"
     if re.search(r"/issue/[^/]+$", path):
@@ -134,6 +147,10 @@ def user_of(record: dict | None) -> dict:
         return {}
     return {
         "name": record.get("name") or record.get("accountId") or "",
+        # The installation-local user key (``JIRAUSER10102``): never a primary
+        # identity, but the only thing left when a record has no name, no e-mail
+        # and no display name (see pseudonym.jira_actor_key).
+        "key": record.get("key") or "",
         "displayName": record.get("displayName") or "",
         "emailAddress": record.get("emailAddress") or "",
         "accountType": record.get("accountType") or "",
@@ -210,7 +227,7 @@ class JiraClient:
         while True:
             page = self._get(path, {**(params or {}), "startAt": start, "maxResults": limit}, kind=kind)
             values = None
-            for key in ("issues", "values", "worklogs"):
+            for key in ("issues", "values", "worklogs", "histories"):
                 if key in page:
                     values = page.get(key)
                     break
@@ -223,6 +240,16 @@ class JiraClient:
             if total is not None and start >= int(total):
                 return
             if not values:
+                if total is not None and start < int(total):
+                    # The server says there is more, and handed back nothing.
+                    # That is an interruption (a shifting index, a proxy that
+                    # swallowed the page, a JQL that timed out server-side),
+                    # never a complete collection: say so instead of ending the
+                    # walk as if it had finished.
+                    raise JiraPageError(
+                        f"{path}: empty page at startAt={start} but total={total};"
+                        " the collection is truncated, not finished"
+                    )
                 return
 
     # -- metadata --------------------------------------------------------
@@ -340,6 +367,17 @@ class JiraClient:
         if fields:
             params["fields"] = fields
         return self._get(path, params or None, kind="issue")
+
+    def changelog(self, key: str) -> list[dict]:
+        """Every history of one issue, paged (prd/04).
+
+        ``expand=changelog`` returns **one page** (DC caps it at 100 entries) and
+        declares the real size in ``changelog.total``. Reading only that page and
+        recording the issue as settled loses every later change forever -- the
+        issue sits below the cursor, so nothing asks for it again. This is the
+        rest of the history, from the endpoint DC and Cloud both page.
+        """
+        return list(self._pages(f"{self.api}/issue/{key}/changelog", kind="changelog"))
 
     def worklogs(self, key: str) -> list[dict]:
         if self.tempo:

@@ -26,6 +26,7 @@ from ingest import fixtures, jira_fixtures, taxonomy
 from ingest.__main__ import main as ingest_main
 from ingest.bundle import read_bundle
 from ingest.config import Config
+from ingest.jira import JiraError
 from ingest.importer import import_bundle
 from ingest.jira_fixtures import PROJECT
 from ingest.scrape_cli import main as scrape_main
@@ -249,6 +250,219 @@ class FixtureScrapeTests(unittest.TestCase):
         )
 
 
+
+class CappedChangelogTransport(FixtureJiraTransport):
+    """DC's shape: ``expand=changelog`` returns one page, the endpoint has more.
+
+    DC caps the expanded history at 100 entries and still declares the true size
+    in ``changelog.total``; the rest is only available from
+    ``/issue/{key}/changelog``. ``fail_endpoint`` models a site (or a proxy)
+    where that second read does not work at all.
+    """
+
+    def __init__(self, bundle: dict, *, cap: int = 100, fail_endpoint: bool = False,
+                 only: str = "PROJ-101"):
+        super().__init__(bundle)
+        self.cap = cap
+        self.fail_endpoint = fail_endpoint
+        self.only = only
+
+    def get(self, path, params=None):
+        params = params or {}
+        if path.endswith("/changelog"):
+            if self.fail_endpoint:
+                raise JiraError(f"GET {path} failed: 500 from the fixture")
+            return super().get(path, params)
+        payload = super().get(path, params)
+        if path == f"/rest/api/2/issue/{self.only}" and "changelog" in str(params.get("expand") or ""):
+            block = payload.get("changelog") or {}
+            payload["changelog"] = {**block, "maxResults": self.cap,
+                                    "histories": list(block.get("histories") or [])[: self.cap]}
+        return payload
+
+
+def _wide_fixture(issues: int = 101) -> dict:
+    """The stock corpus widened past one 100-row search page."""
+    bundle = jira_fixtures.generate()
+    template = next(i for i in bundle["issues"] if i["key"] == "PROJ-105")
+    for number in range(200, 200 + (issues - len(bundle["issues"]))):
+        row = json.loads(json.dumps(template))
+        row["key"] = f"PROJ-{number}"
+        row["id"] = str(20000 + number)
+        bundle["issues"].append(row)
+    return bundle
+
+
+def _long_history_fixture(histories: int = 150) -> dict:
+    """PROJ-101 with ``histories`` Story-Points changes (DC would cap the page)."""
+    bundle = jira_fixtures.generate()
+    issue = next(i for i in bundle["issues"] if i["key"] == "PROJ-101")
+    template = issue["changelog"]["histories"][-1]
+    for number in range(histories - len(issue["changelog"]["histories"])):
+        row = json.loads(json.dumps(template))
+        row["id"] = str(5000 + number)
+        for item in row.get("items", []):
+            item.update({"field": "Story Points", "fieldId": "customfield_10106",
+                         "from": None, "to": None, "fromString": "2", "toString": "3"})
+        issue["changelog"]["histories"].append(row)
+    issue["changelog"]["total"] = len(issue["changelog"]["histories"])
+    return bundle
+
+
+class ChangelogCompletenessTests(unittest.TestCase):
+    """prd/04: a capped history is completed, or the run says it could not be."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.cfg = _config(self.root)
+        self.bundle_path = self.root / "export" / "jira.tgz"
+        self.state_dir = self.root / "export" / "jira.state"
+        self.fixture = _long_history_fixture(150)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def scrape_with(self, transport) -> dict:
+        return scrape(self.cfg, transport, JIRA_SOURCE, out=self.bundle_path,
+                      state_dir=self.state_dir)
+
+    def test_the_rest_of_a_capped_history_is_paged_and_reduced(self):
+        report = self.scrape_with(CappedChangelogTransport(self.fixture, cap=100))
+
+        self.assertEqual(report["changelogs_completed"], 1)
+        self.assertEqual(report["changelogs_truncated"], 0)
+        # the histories beyond the page are in the events, not silently gone
+        bundle = read_bundle(self.bundle_path)
+        pointed = [e for e in bundle.events
+                   if e["event_key"].startswith("PROJ-101:") and e["activity"] == "pointed"]
+        self.assertGreaterEqual(len(pointed), 100)
+        # and the issue is settled: nothing later needs to ask for it again
+        state = JiraIssueState(self.state_dir / "jira_issues.json")
+        self.assertTrue(state.get(JIRA_SOURCE, "PROJ-101")["done"])
+
+    def test_a_history_that_cannot_be_completed_is_counted_and_left_unsettled(self):
+        report = self.scrape_with(
+            CappedChangelogTransport(self.fixture, cap=100, fail_endpoint=True)
+        )
+
+        self.assertEqual(report["changelogs_truncated"], 1)
+        self.assertEqual(report["changelogs_completed"], 0)
+        self.assertEqual(report["issues_failed"], 0)      # one bad read, not a lost issue
+        self.assertEqual(report["issues_kept"], len(self.fixture["issues"]))
+        # the truncated issue is NOT recorded as settled, so the next run retries
+        state = JiraIssueState(self.state_dir / "jira_issues.json")
+        self.assertFalse(state.get(JIRA_SOURCE, "PROJ-101")["done"])
+        # the page that was read still produced its events
+        bundle = read_bundle(self.bundle_path)
+        self.assertTrue([e for e in bundle.events if e["event_key"].startswith("PROJ-101:")])
+        self.assertIn("changelogs_truncated", bundle.manifest["run"])
+
+
+
+class EmptyPageTransport(FixtureJiraTransport):
+    """A search that hands back an empty page while its own total says more."""
+
+    def __init__(self, bundle: dict, *, at: int = 100):
+        super().__init__(bundle)
+        self.at = at
+
+    def get(self, path, params=None):
+        page = super().get(path, params)
+        if path == "/rest/api/2/search" and int((params or {}).get("startAt", 0)) == self.at:
+            page["issues"] = []
+        return page
+
+
+class TruncatedPageTests(unittest.TestCase):
+    """An empty page before ``total`` is an interruption, not the end of the walk."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.cfg = _config(self.root)
+        self.bundle_path = self.root / "export" / "jira.tgz"
+        self.state_dir = self.root / "export" / "jira.state"
+        self.fixture = _wide_fixture(101)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_an_empty_page_does_not_become_a_green_partial_bundle(self):
+        report = scrape(self.cfg, EmptyPageTransport(self.fixture, at=100),
+                        JIRA_SOURCE, out=self.bundle_path, state_dir=self.state_dir)
+
+        self.assertTrue(report["truncated"], "a short read must never look complete")
+        self.assertEqual(report["pages_failed"], 1)
+        self.assertEqual(report["issues_kept"], 100)
+        self.assertIsNone(report["watermark"], "the cursor must not move past unread rows")
+        self.assertEqual(report["failures"][0]["error"].split(":")[0],
+                         "/rest/api/2/search")
+        self.assertTrue(read_bundle(self.bundle_path).manifest["truncated"])
+
+    def test_the_next_honest_run_reads_the_rest(self):
+        scrape(self.cfg, EmptyPageTransport(self.fixture, at=100), JIRA_SOURCE,
+               out=self.bundle_path, state_dir=self.state_dir)
+        honest = scrape(self.cfg, FixtureJiraTransport(self.fixture), JIRA_SOURCE,
+                        out=self.bundle_path, state_dir=self.state_dir)
+
+        self.assertFalse(honest["truncated"])
+        self.assertEqual(honest["issues_kept"], len(self.fixture["issues"]))
+
+    def test_an_empty_first_page_is_not_an_empty_success(self):
+        report = scrape(self.cfg, EmptyPageTransport(self.fixture, at=0), JIRA_SOURCE,
+                        out=self.bundle_path, state_dir=self.state_dir)
+
+        self.assertTrue(report["truncated"])
+        self.assertEqual(report["issues_kept"], 0)
+        self.assertIsNone(report["watermark"])
+        self.assertIsNotNone(report["failures"])
+        self.assertEqual(report["pages_failed"], 1)
+
+
+class BadAttributeTests(unittest.TestCase):
+    """A value the closed taxonomy refuses must skip one issue, not the run."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.cfg = _config(self.root)
+        self.bundle_path = self.root / "export" / "jira.tgz"
+        self.state_dir = self.root / "export" / "jira.state"
+        self.fixture = jira_fixtures.generate()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_negative_points_change_skips_its_issue_and_keeps_walking(self):
+        issue = next(i for i in self.fixture["issues"] if i["key"] == "PROJ-102")
+        history = json.loads(json.dumps(issue["changelog"]["histories"][-1]))
+        history["id"] = "9001"
+        for item in history.get("items", []):
+            item.update({"field": "Story Points", "fieldId": "customfield_10106",
+                         "from": None, "to": None, "fromString": "2.5", "toString": "-7"})
+        issue["changelog"]["histories"].append(history)
+
+        report = scrape(self.cfg, FixtureJiraTransport(self.fixture), JIRA_SOURCE,
+                        out=self.bundle_path, state_dir=self.state_dir)
+
+        # the walk finished and the other issues are in the bundle
+        self.assertEqual(report["issues_failed"], 1)
+        self.assertEqual(report["failures"][0]["key"], "PROJ-102")
+        self.assertIn("reduction", report["failures"][0]["error"])
+        self.assertIn("points", report["failures"][0]["error"])
+        self.assertEqual(report["issues_kept"], len(self.fixture["issues"]) - 1)
+        bundle = read_bundle(self.bundle_path)
+        self.assertTrue([e for e in bundle.events if e["event_key"].startswith("PROJ-101:")])
+        # and the failed issue is NOT settled, so the next run retries it
+        state = JiraIssueState(self.state_dir / "jira_issues.json")
+        self.assertIsNone(state.get(JIRA_SOURCE, "PROJ-102"))
+        # nothing of the rolled-back issue is in the bundle or in the counts
+        self.assertFalse([e for e in bundle.events if e["event_key"].startswith("PROJ-102:")])
+        self.assertEqual(bundle.manifest["counts"]["events"], len(bundle.events))
+        self.assertEqual(bundle.manifest["counts"]["stories"], report["counts"]["stories"])
+
+
 class IncrementalScrapeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -412,6 +626,30 @@ class IncrementalScrapeTests(unittest.TestCase):
         done = state.done_count(JIRA_SOURCE)
         self.assertGreater(done, 0)
         self.assertLess(done, len(self.fixture["issues"]))
+
+    def test_a_requested_key_that_does_not_exist_is_reported(self):
+        """A typo must not silently shrink the migration.
+
+        ``ticket_keys`` keeps all three (they are what the operator asked for, and
+        import/--verify scope the store the same way), so the run has to say which
+        of them the site does not have -- otherwise the bundle claims a scope it
+        cannot cover.
+        """
+        self.cfg.ticket_keys = ("PROJ-101", "PROJ-102", "PROJ-999")
+        report = self.ingest()
+
+        self.assertEqual(report["issues_kept"], 2)
+        self.assertEqual(report["keys_not_found"], ["PROJ-999"])
+        self.assertEqual(report["failures"], [])
+        bundle = read_bundle(self.bundle_path)
+        self.assertEqual(bundle.manifest["ticket_keys"],
+                         ["PROJ-101", "PROJ-102", "PROJ-999"])
+        self.assertEqual(bundle.manifest["ticket_keys_not_found"], ["PROJ-999"])
+
+    def test_a_key_that_exists_is_not_reported_missing(self):
+        self.cfg.ticket_keys = ("PROJ-101", "PROJ-102")
+        report = self.ingest()
+        self.assertEqual(report["keys_not_found"], [])
 
     def test_an_explicit_key_set_scopes_the_whole_run(self):
         # prd/18: on a shared project a prefix matches everyone's tickets, so a

@@ -21,6 +21,7 @@ from ingest.jira import (
     LIST_PAGE_LIMIT,
     JiraClient,
     JiraError,
+    JiraPageError,
     request_kind,
     sprint_id,
     sprint_state,
@@ -200,6 +201,33 @@ class RequestShapeTests(unittest.TestCase):
         )
         self.assertEqual([s["state"] for s in payload["values"]], ["active"])
 
+    def test_a_short_page_is_consumed_by_its_actual_size(self):
+        """The walk trusts the rows a page returned, not the size it asked for.
+
+        A page shorter than maxResults (a shifting index, a server that caps
+        lower than it says) must not skip rows: startAt advances by what came
+        back, so the next request resumes exactly where this one ended.
+        """
+        class Short:
+            def __init__(self):
+                self.pages = [
+                    {"startAt": 0, "maxResults": 100, "total": 7,
+                     "issues": [{"key": f"PROJ-{n}"} for n in range(3)]},
+                    {"startAt": 3, "maxResults": 100, "total": 7,
+                     "issues": [{"key": f"PROJ-{n}"} for n in range(3, 7)]},
+                ]
+                self.starts = []
+
+            def get(self, path, params=None):
+                self.starts.append(int((params or {}).get("startAt", 0)))
+                return self.pages.pop(0)
+
+        transport = Short()
+        client = JiraClient(transport, min_interval=0, list_page_limit=100)
+        rows = [row["key"] for row in client.search("project = PROJ")]
+        self.assertEqual(rows, [f"PROJ-{n}" for n in range(7)])
+        self.assertEqual(transport.starts, [0, 3])
+
     def test_the_walk_stops_on_islast_without_a_total(self):
         """DC pages agile collections with isLast; a page may carry no total."""
 
@@ -217,6 +245,29 @@ class RequestShapeTests(unittest.TestCase):
 
         client = JiraClient(Agile(), page_limit=2, min_interval=0)
         self.assertEqual([row["id"] for row in client.boards("PROJ")], [1, 2, 3])
+
+    def test_an_empty_page_before_the_total_is_an_error_not_the_end(self):
+        """DC has no isLast: an empty page with rows still owed is truncation."""
+
+        class Truncated:
+            def __init__(self):
+                self.pages = [
+                    {"startAt": 0, "maxResults": 2, "total": 6,
+                     "issues": [{"key": "PROJ-1"}, {"key": "PROJ-2"}]},
+                    {"startAt": 2, "maxResults": 2, "total": 6, "issues": []},
+                ]
+
+            def get(self, path, params=None):
+                return self.pages.pop(0)
+
+        client = JiraClient(Truncated(), page_limit=2, min_interval=0)
+        rows = []
+        with self.assertRaises(JiraPageError) as ctx:
+            for row in client.search("project = PROJ"):
+                rows.append(row["key"])
+        self.assertEqual(rows, ["PROJ-1", "PROJ-2"])   # what was read is kept
+        self.assertIn("startAt=2", str(ctx.exception))
+        self.assertIn("total=6", str(ctx.exception))
 
     def test_the_walk_stops_on_an_empty_page(self):
         """No total, no isLast: the empty page is what ends the walk."""
@@ -244,6 +295,18 @@ class RequestShapeTests(unittest.TestCase):
                          "resolutiondate", "assignee", "reporter", "worklog",
                          "duedate", "issuelinks"):
             self.assertIn(required, ISSUE_FIELDS)
+
+    def test_the_changelog_endpoint_pages_the_whole_history(self):
+        # expand=changelog gives one page; this is the rest of it.
+        client = JiraClient(self.transport, page_limit=2, min_interval=0)
+        histories = client.changelog("PROJ-101")
+        self.assertGreater(len(histories), 2, "the fixture has several histories")
+        self.assertEqual([str(h["id"]) for h in histories],
+                         [str(h["id"]) for h in
+                          next(i for i in self.fixture["issues"]
+                               if i["key"] == "PROJ-101")["changelog"]["histories"]])
+        self.assertGreater(client.requests_by_kind["changelog"], 1)
+        self.assertEqual(request_kind("/rest/api/2/issue/DEL-1/changelog"), "changelog")
 
     def test_count_reads_the_total_dc_reports(self):
         client = JiraClient(self.transport, page_limit=50, min_interval=0)

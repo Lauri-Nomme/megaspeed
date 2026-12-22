@@ -343,6 +343,45 @@ class LostSpoolRecoveryTests(_Base):
         self.assertEqual(re_emitted, staged,
                          f"never re-emitted: {sorted(staged - re_emitted)}")
 
+    def test_a_spool_that_does_not_add_up_rewinds_and_reproduces_the_clean_bundle(self):
+        """The P0: a truncated-but-parseable spool was trusted, and rows vanished.
+
+        A checkpoint writes its rows before its manifest, so the spool may hold
+        more than the manifest counted -- never fewer. Emptying one part file at
+        a line boundary keeps every row JSON-valid while leaving the spool short
+        of what its own manifest claims; the resume used to adopt it, skip the
+        issues that checkpoint had already recorded in ``jira_issues.json`` and
+        emit none of their events: exit 0, ``complete: true``, 135 events gone.
+        """
+        clean_out = self.root / "export" / "clean.tgz"
+        clean_state = self.root / "export" / "clean.state"
+        self.run_scrape(out=clean_out, state_dir=clean_state, overlap_hours=NO_CUTOFF)
+        clean = {event["event_key"] for event in read_bundle(clean_out).events}
+        self.assertGreater(len(clean), 40)
+
+        entry = self.interrupted(position=4)
+        staged = _issue_keys(read_inflight(self.out).events)
+        self.assertEqual(len(staged), 4)
+
+        part = next(self.spool.glob("part-*.events.jsonl"))
+        rows = part.read_text().splitlines()
+        self.assertGreater(len(rows), 4)
+        part.write_text("\n".join(rows[: len(rows) // 2]) + "\n")   # valid, short
+
+        report = self.run_scrape(checkpoint_every=2, overlap_hours=NO_CUTOFF)
+
+        self.assertTrue(report["recovered_from_lost_spool"])
+        self.assertFalse(report["resumed"])
+        self.assertEqual(report["events_carried"], 0)
+        self.assertEqual(report["issues_skipped_resumed"], 0)
+        self.assertIn("the checkpoint lost rows", self.output())
+        self.assertIn(f"({len(staged)} checkpointed issue entries dropped", self.output())
+        # the point of the recovery: the bundle a crash produced is the bundle a
+        # clean run produces, byte-for-byte in what it says happened.
+        self.assertEqual({event["event_key"] for event in read_bundle(self.out).events},
+                         clean)
+        self.assertIs(self.state()["complete"], True)
+
     def test_an_unreadable_spool_is_kept_aside_not_deleted(self):
         self.interrupted(position=4)
         # Torn in the crash window: the parts are there, the manifest is not.

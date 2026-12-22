@@ -117,6 +117,7 @@ from .jira import (
     ISSUE_FIELDS,
     JiraClient,
     JiraError,
+    JiraPageError,
 )
 from .jira_pipeline import DEFAULT_TARGET_END_FIELD, JiraReducer, JiraStats
 from .pipeline import KeyFilter, _object
@@ -378,6 +379,12 @@ class JiraCollected:
     ticket_keys: tuple[str, ...] = ()
     #: The epic keys the operator asked for (prd/27); empty unless epic-scoped.
     epic_keys: tuple[str, ...] = ()
+    #: prd/18: keys that were *requested* (``MEGASPEED_TICKET_KEYS``) and that the
+    #: search never returned -- a typo, a deleted ticket, or a key the account
+    #: cannot see. A bundle must not claim a scope it does not cover, so these ride
+    #: in the report and in the manifest; ``ticket_keys`` deliberately keeps them,
+    #: because they are what was asked for.
+    keys_not_found: tuple[str, ...] = ()
     #: The team values the operator asked for (prd/66); empty unless team-scoped.
     #: ``ticket_keys`` above is the resolved set; this is request provenance.
     team_keys: tuple[str, ...] = ()
@@ -1137,7 +1144,27 @@ def collect(
                 since=cutoff,
                 keys=batch if key_scoped else (),
             )
-            for row in client.search(jql):
+            rows = client.search(jql)
+            while True:
+                try:
+                    row = next(rows)
+                except StopIteration:
+                    break
+                except JiraPageError as exc:
+                    # The page walk stopped before the server's own total (an
+                    # empty page it said would have rows). That is an
+                    # interruption, not an end: treat it exactly like --limit --
+                    # keep the rows read, mark the run truncated so the cursor
+                    # does NOT advance past the unread tail, and say so -- rather
+                    # than signing off a bundle that holds a prefix of the scope.
+                    truncated = True
+                    out.truncated = True
+                    stats.pages_failed += 1
+                    out.failures.append({"key": "", "error": str(exc)})
+                    if progress is not None:
+                        progress.emit(f"[scrape] truncated read: {exc}")
+                    stop = True
+                    break
                 key = str(row.get("key") or "")
                 if not key or key in seen:
                     continue
@@ -1174,6 +1201,7 @@ def collect(
                 # watermark overlap, like a failed PR on the Bitbucket side).
                 try:
                     issue = client.issue(key, fields=issue_fields)
+                    history_complete = _complete_changelog(client, issue, stats)
                     _complete_worklogs(client, issue)
                 except JiraError as exc:
                     stats.issues_failed += 1
@@ -1181,6 +1209,34 @@ def collect(
                     if progress is not None:
                         progress.emit(f"[scrape] skipped {key}: {exc}")
                     continue
+                # Reduce now, not in a final pass: a checkpoint has to carry this
+                # issue's events with its cursor (see the docstring).
+                #
+                # FR-2 applies to the *reduction* too, not only to the fetch. One
+                # value the closed taxonomy refuses (a negative Story Points edit,
+                # a malformed link) used to raise straight out of the walk and
+                # abort a two-hour run with nothing written -- and because the
+                # issue was never recorded, every retry died on the same issue.
+                # The issue is rolled back and counted like a failed fetch: it
+                # keeps no events and no cursor entry, so the next run retries it.
+                snapshot = _reduction_snapshot(stats)
+                try:
+                    reducer.prime([issue], [])
+                    reducer.reduce_issue(
+                        issue,
+                        project=_project_of(issue, project_list),
+                        memberships=memberships,
+                        stats=stats,
+                    )
+                except Exception as exc:  # noqa: BLE001 - never abort the walk
+                    _reduction_restore(stats, snapshot)
+                    stats.issues_failed += 1
+                    out.failures.append({"key": key, "error": f"reduction: {exc}"})
+                    if progress is not None:
+                        progress.emit(f"[scrape] skipped {key}: reduction failed: {exc}")
+                    continue
+                # Only now is the issue *kept*: a failed reduction rolled back
+                # above, and an issue counts once -- either kept or failed.
                 stats.issues_kept += 1
                 if issue_state is not None:
                     resolved = bool((issue.get("fields") or {}).get("resolution"))
@@ -1188,18 +1244,12 @@ def collect(
                         source,
                         key,
                         updated=_updated({"fields": issue.get("fields")}) or updated,
-                        done=resolved,
+                        # A truncated history is not settled: the issue is
+                        # re-read next run instead of being skipped forever with
+                        # changes this run never saw.
+                        done=resolved and history_complete,
                         run_id=run_id,
                     )
-                # Reduce now, not in a final pass: a checkpoint has to carry this
-                # issue's events with its cursor (see the docstring).
-                reducer.prime([issue], [])
-                reducer.reduce_issue(
-                    issue,
-                    project=_project_of(issue, project_list),
-                    memberships=memberships,
-                    stats=stats,
-                )
                 if progress is not None:
                     progress.tick(
                         unit="issue",
@@ -1234,11 +1284,54 @@ def collect(
             pending = 0
             _checkpoint(None)
 
+    if kind == "keys":
+        # Only an explicit key set is a *request* per key. An epic or team scope
+        # resolves to a set the source itself named, so a key the walk did not see
+        # there is not a missing request.
+        requested = tuple(cfg.ticket_keys)
+        out.keys_not_found = tuple(key for key in requested if key not in seen)
     _refresh()
     out.truncated = truncated or out.truncated
     out.requests = client.requests
     out.requests_by_kind = dict(sorted(client.requests_by_kind.items()))
     return out
+
+
+def _reduction_snapshot(stats: JiraStats) -> dict:
+    """What one issue's reduction can change, so a failure can be undone.
+
+    The reducer appends rows and bumps counters as it goes; a value the taxonomy
+    refuses halfway through would otherwise leave half an issue in the bundle
+    *and* in the manifest's counts. Rolling back is what makes "skip this issue,
+    keep the walk" honest: the issue is then exactly as unread as one whose fetch
+    failed, and the next run re-reads it whole.
+    """
+    return {
+        "events": len(stats.events),
+        "objects": len(stats.objects),
+        "relations": len(stats.relations),
+        "activities": dict(stats.activities),
+        "people": set(stats.people),
+        "log_delays": dict(stats.log_delays),
+        "worklogs_dropped": dict(stats.worklogs_dropped),
+        "counters": {
+            name: value
+            for name, value in vars(stats).items()
+            if isinstance(value, int) and not isinstance(value, bool)
+        },
+    }
+
+
+def _reduction_restore(stats: JiraStats, snapshot: dict) -> None:
+    del stats.events[snapshot["events"]:]
+    del stats.objects[snapshot["objects"]:]
+    del stats.relations[snapshot["relations"]:]
+    stats.activities = snapshot["activities"]
+    stats.people = snapshot["people"]
+    stats.log_delays = snapshot["log_delays"]
+    stats.worklogs_dropped = snapshot["worklogs_dropped"]
+    for name, value in snapshot["counters"].items():
+        setattr(stats, name, value)
 
 
 def _people_objects(stats: JiraStats, reducer: JiraReducer) -> list[dict]:
@@ -1357,6 +1450,46 @@ def _unchanged(
     return "watermark" if recorded and updated <= to_naive_utc(recorded) else None
 
 
+def _complete_changelog(client: JiraClient, issue: dict, stats: JiraStats) -> bool:
+    """Page the rest of an issue's history when ``expand=changelog`` capped it.
+
+    ``expand=changelog`` returns one page and says how many entries exist in
+    ``changelog.total`` (DC's cap is 100). Reading only the page and recording the
+    issue as settled loses every later change for good: the issue is below the
+    cursor, so no later run asks for it. Worklogs already get this treatment
+    (:func:`_complete_worklogs`); the history matters more, because it *is* the
+    event stream.
+
+    Returns whether the history is now complete. A failure is counted and leaves
+    the issue unsettled (the caller records ``done=resolved and complete``), so a
+    half-read history can never look finished.
+    """
+    block = issue.get("changelog") or {}
+    histories = list(block.get("histories") or [])
+    total = block.get("total")
+    if total is None or len(histories) >= int(total):
+        return True
+    try:
+        complete = client.changelog(str(issue.get("key")))
+    except Exception as exc:  # noqa: BLE001 - one bad issue never aborts the walk
+        stats.changelogs_truncated += 1
+        issue.setdefault("changelog", {})["truncated"] = {
+            "total": int(total), "read": len(histories), "error": str(exc),
+        }
+        return False
+    if len(complete) < int(total):
+        stats.changelogs_truncated += 1
+        issue.setdefault("changelog", {})["truncated"] = {
+            "total": int(total), "read": len(complete), "error": "endpoint returned fewer",
+        }
+        return False
+    stats.changelogs_completed += 1
+    issue["changelog"] = {**block, "startAt": 0, "maxResults": len(complete),
+                          "total": len(complete), "histories": complete}
+    issue["changelog"].pop("truncated", None)
+    return True
+
+
 def _complete_worklogs(client: JiraClient, issue: dict) -> None:
     """Replace the inline (capped) worklog page with the complete list if needed.
 
@@ -1404,6 +1537,11 @@ def build_manifest(collected: JiraCollected, *, previous: datetime | None,
         "classifier_version": taxonomy.CLASSIFIER_VERSION,
         "ticket_projects": list(collected.ticket_projects),
         "ticket_keys": list(collected.ticket_keys),
+        # prd/18: requested keys that do not exist. ``ticket_keys`` above keeps
+        # them (they are the scope the operator asked for, and import/--verify
+        # must scope the store the same way), so this is the qualifier that stops
+        # a bundle from *claiming* coverage it does not have.
+        "ticket_keys_not_found": list(collected.keys_not_found),
         # prd/27: the epic keys the operator asked for. ``ticket_keys`` above is
         # the *resolved* set (epics + children), which is what import and
         # ``--verify`` enforce; this is provenance for the request.
@@ -1461,6 +1599,10 @@ def build_manifest(collected: JiraCollected, *, previous: datetime | None,
             "assigned_changes": collected.stats.assigned_changes,
             "changelog_items": collected.stats.changelog_items,
             "changelog_ignored": collected.stats.changelog_ignored,
+            "pages_failed": collected.stats.pages_failed,
+            "pages_failed": collected.stats.pages_failed,
+        "changelogs_completed": collected.stats.changelogs_completed,
+            "changelogs_truncated": collected.stats.changelogs_truncated,
         },
         "requests": collected.requests,
         "requests_by_kind": dict(collected.requests_by_kind),
@@ -2030,6 +2172,9 @@ def scrape(
         "requests_by_kind": dict(collected.requests_by_kind),
         "activities_by_activity": dict(sorted(collected.stats.activities.items())),
         "worklogs": collected.stats.worklogs,
+        "worklogs_dropped": dict(sorted(collected.stats.worklogs_dropped.items())),
+        "worklogs_backdated": collected.stats.worklogs_backdated,
+        "unidentified_actors": collected.stats.unidentified_actors,
         "log_delays": dict(sorted(collected.stats.log_delays.items())),
         "transitions": collected.stats.transitions,
         "points_changes": collected.stats.points_changes,
@@ -2039,12 +2184,18 @@ def scrape(
         "assigned_changes": collected.stats.assigned_changes,
         "changelog_items": collected.stats.changelog_items,
         "changelog_ignored": collected.stats.changelog_ignored,
+        "pages_failed": collected.stats.pages_failed,
+        "changelogs_completed": collected.stats.changelogs_completed,
+        "changelogs_truncated": collected.stats.changelogs_truncated,
         "classifier_version": taxonomy.CLASSIFIER_VERSION,
         "ticket_regex": cfg.ticket_regex,
         "ticket_projects": list(cfg.ticket_projects),
         # The scope the run actually used: the explicit set, or the epic set
         # resolved to epics + children (prd/27). Import/--verify use this.
         "ticket_keys": list(collected.ticket_keys),
+        # prd/18: requested keys that do not exist (also in the manifest, where
+        # it qualifies the ``ticket_keys`` scope; see build_manifest).
+        "keys_not_found": list(collected.keys_not_found),
         "jira_epics": list(collected.epic_keys),
         "jira_teams": list(collected.team_keys),
         "jira_team_ids": list(collected.team_ids),

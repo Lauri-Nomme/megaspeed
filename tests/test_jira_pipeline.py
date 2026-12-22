@@ -498,6 +498,94 @@ class ReducerTests(unittest.TestCase):
         referenced = {oid for _k, _t, oid in stats.relations}
         self.assertNotIn("EPIC:DEL-1", referenced)
 
+    # -- worklog accounting (P2: hours must not vanish uncounted) ----------
+    def _worklog_event(self, stats, wid):
+        return next(e for e in stats.events if e["event_key"].endswith(f":worklog:{wid}"))
+
+    def test_a_negative_time_spent_worklog_is_dropped_and_counted(self):
+        worklog = {"id": "70002", "author": DEV, "started": _ts(T0),
+                   "created": _ts(T0), "timeSpentSeconds": -600}
+        stats = self._reduce(_issue(worklogs=[worklog]))
+        self.assertEqual(stats.worklogs, 0)
+        self.assertEqual(stats.worklogs_dropped, {"bad_duration": 1})
+        self.assertFalse([e for e in stats.events if "worklog:70002" in e["event_key"]])
+
+    def test_an_undatable_worklog_is_dropped_and_counted(self):
+        worklog = {"id": "70004", "author": DEV, "started": "not a date",
+                   "timeSpentSeconds": 600}
+        stats = self._reduce(_issue(worklogs=[worklog]))
+        self.assertEqual(stats.worklogs_dropped, {"bad_timestamp": 1})
+
+    def test_a_backdated_worklog_reports_the_gap_its_bucket_describes(self):
+        # created BEFORE started: 0 seconds is "same_day", never "next_day".
+        worklog = {"id": "70001", "author": DEV,
+                   "started": "2026-09-10T09:00:00.000+0000",
+                   "created": "2026-09-05T09:00:00.000+0000",
+                   "timeSpentSeconds": 600}
+        stats = self._reduce(_issue(worklogs=[worklog]))
+        event = self._worklog_event(stats, "70001")
+        self.assertEqual(event["attributes"]["log_delay_seconds"], 0)
+        self.assertEqual(event["attributes"]["log_delay_bucket"], "same_day")
+        self.assertEqual(stats.worklogs_backdated, 1)
+
+    def test_a_normally_late_worklog_keeps_its_real_gap(self):
+        worklog = {"id": "70005", "author": DEV,
+                   "started": "2026-09-01T09:00:00.000+0000",
+                   "created": "2026-09-04T09:00:00.000+0000",
+                   "timeSpentSeconds": 600}
+        stats = self._reduce(_issue(worklogs=[worklog]))
+        event = self._worklog_event(stats, "70005")
+        self.assertEqual(event["attributes"]["log_delay_seconds"], 3 * 86_400)
+        self.assertEqual(event["attributes"]["log_delay_bucket"], "within_week")
+        self.assertEqual(stats.worklogs_backdated, 0)
+
+    # -- identity merge is counted (P2) -----------------------------------
+    def test_a_record_with_nothing_identifying_is_counted_as_a_merge(self):
+        nameless = {"name": "", "displayName": "", "emailAddress": "", "key": ""}
+        issue = _issue()
+        issue["fields"]["reporter"] = nameless
+        issue["fields"]["assignee"] = dict(nameless)
+        stats = self._reduce(issue)
+        # two records, one person: the merge is counted, not hidden behind a
+        # plausible-looking initials slug.
+        self.assertEqual(stats.unidentified_actors, 1)
+        self.assertEqual(len(stats.people), 1, stats.people)
+
+    def test_two_keyed_nameless_accounts_are_two_people(self):
+        issue = _issue()
+        issue["fields"]["reporter"] = {"name": "", "displayName": "", "key": "JIRAUSER10102"}
+        issue["fields"]["assignee"] = {"name": "", "displayName": "", "key": "JIRAUSER10103"}
+        stats = self._reduce(issue)
+        self.assertEqual(len(stats.people), 2, stats.people)
+        self.assertEqual(stats.unidentified_actors, 0)
+
+    # -- decisions the explorer flagged as suspicions ----------------------
+    def test_an_epic_keeps_its_history_but_not_its_worklogs(self):
+        """An epic is a container: its effort lives on its children (prd/03)."""
+        worklog = {"id": "70010", "author": DEV, "started": _ts(T0),
+                   "created": _ts(T0), "timeSpentSeconds": 3600}
+        sprint = {"id": 5, "state": "active", "startDate": _ts(T0),
+                  "name": "Sprint 5"}
+        history = _history(11, T0, [_item("Sprint", None, "Sprint 5")])
+        issue = _issue(itype="Epic", worklogs=[worklog], histories=[history])
+        stats = self._reduce(issue, sprints=[("DEL", sprint)])
+        self.assertTrue([e for e in stats.events if e["activity"] == "created"])
+        self.assertFalse([e for e in stats.events if e["activity"] == "worklogged"],
+                         "an epic's worklogs are not reduced")
+        self.assertFalse([e for e in stats.events if e["activity"] == "sprint_added"],
+                         "an epic has no sprint membership")
+        self.assertEqual(stats.worklogs, 0)
+
+    def test_a_zero_second_worklog_is_still_a_worklog(self):
+        # A real (if odd) log: it is kept and counted, unlike the refused ones.
+        worklog = {"id": "70011", "author": DEV, "started": _ts(T0),
+                   "created": _ts(T0), "timeSpentSeconds": 0}
+        stats = self._reduce(_issue(worklogs=[worklog]))
+        event = self._worklog_event(stats, "70011")
+        self.assertEqual(event["attributes"]["time_spent_seconds"], 0)
+        self.assertEqual(stats.worklogs, 1)
+        self.assertEqual(stats.worklogs_dropped, {})
+
 
 if __name__ == "__main__":
     unittest.main()

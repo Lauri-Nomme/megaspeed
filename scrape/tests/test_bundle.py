@@ -440,6 +440,54 @@ class SpoolTests(unittest.TestCase):
         with self.assertRaises(BundleError):
             read_spool(self.spool.directory)
 
+    def test_a_spool_short_of_the_rows_it_counted_is_refused(self):
+        """Parsing is not adding up: a truncated-but-valid part must not resume.
+
+        A checkpoint writes the rows first and the manifest last, so the parts
+        may legitimately hold MORE than the manifest counted -- never fewer. A
+        part emptied at a line boundary (a torn write that still parses, a
+        pruned part, a full disk) leaves the manifest claiming rows that are
+        gone; adopting it would skip the issues that checkpoint already recorded
+        in ``jira_issues.json`` and emit none of their events.
+        """
+        events, objects, relations = _payload()
+        self.spool.append(manifest=_manifest(counts={"events": 2, "objects": 2}),
+                          events=events, objects=objects, relations=relations)
+        self.assertEqual(len(read_spool(self.spool.directory).events), 2)
+
+        part = next(self.spool.directory.glob("part-*.events.jsonl"))
+        part.write_text("")            # valid JSON-lines: zero rows, wrong content
+        with self.assertRaises(BundleError) as ctx:
+            read_spool(self.spool.directory)
+        self.assertIn("manifest counts 2 event(s)", str(ctx.exception))
+        self.assertIn("hold 0", str(ctx.exception))
+        # and the caller's route: read_inflight must refuse it too, so the resume
+        # takes the lost-spool recovery instead of trusting it.
+        with self.assertRaises(BundleError):
+            read_inflight(self.path)
+
+    def test_a_spool_holding_more_than_it_counted_is_still_readable(self):
+        """The legitimate crash window: a part landed, its manifest did not."""
+        events, objects, relations = _payload()
+        self.spool.append(manifest=_manifest(counts={"events": 1, "objects": 1}),
+                          events=events[:1], objects=objects[:1], relations=relations[:2])
+        # a second part lands, the manifest is not rewritten (the crash)
+        self.spool.append(manifest=_manifest(counts={"events": 1, "objects": 1}),
+                          events=events, objects=objects, relations=relations)
+        carried = read_spool(self.spool.directory)
+        self.assertEqual(len(carried.events), 2)
+        self.assertEqual(len(carried.objects), 2)
+
+    def test_a_spool_without_counts_is_trusted_as_written(self):
+        """A spool from a build that recorded no counts cannot be reconciled."""
+        events, objects, relations = _payload()
+        self.spool.append(manifest=_manifest(), events=events[:1], objects=objects[:1],
+                          relations=relations[:2])
+        manifest = json.loads((self.spool.directory / "manifest.json").read_text())
+        manifest.pop("counts", None)
+        (self.spool.directory / "manifest.json").write_text(json.dumps(manifest))
+        self.assertEqual(len(read_spool(self.spool.directory).events), 1)
+
     def test_a_missing_spool_is_an_error_not_an_empty_run(self):
         with self.assertRaises(BundleError):
             read_spool(self.spool.directory)
