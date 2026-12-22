@@ -1753,7 +1753,17 @@ def _filtered(result: query_facts.EmitResult, metric: MetricRequest) -> list:
 
 
 def _quantile(values: list[float], q: float) -> float | None:
-    """Nearest-rank, ``ceil(q·n) − 1`` — the same rule as ``rules._percentile``."""
+    """Nearest-rank, ``ceil(q·n) − 1`` — the same rule as ``rules._percentile``.
+
+    ``p50`` is therefore the *lower* of the two middle samples when ``n`` is
+    even, while the pages' and digests' "median" (`rules._median`) is the
+    midpoint of the two: on the live store that is 4.07 h against 4.09 h for the
+    same 172 PRs. The difference is stated in the catalogue
+    (``quantiles.p50``, ``GET /api/query/catalog``) rather than removed here,
+    because a ``v: 2`` document is promised to answer byte-identically to the
+    build that answered it when it was written (tests/test_prd103_folded.py) and
+    parity goldens record those answers.
+    """
     if not values:
         return None
     ordered = sorted(values)

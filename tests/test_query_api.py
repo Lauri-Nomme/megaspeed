@@ -233,6 +233,20 @@ class CatalogTests(ApiCase):
         metric = self.get("metric", "review_wait").json()
         self.assertEqual(metric["metric"]["name"], "review_wait")
         self.assertEqual(metric["metric"]["cohorts"], ["completed", "open"])
+        # QA 2026-12-22: the quantile estimator, stated where a caller reads an
+        # aggregate. `p50` is nearest-rank (the lower middle for an even n) and a
+        # page's `median` is the midpoint of the two, so the two can differ by one
+        # sample; a model comparing them is told so here.
+        quantiles = metric["metric"]["quantiles"]
+        self.assertEqual(quantiles["names"], ["p50", "p75", "p85", "p90", "p95"])
+        self.assertIn("nearest-rank", quantiles["estimator"])
+        self.assertIn("lower middle", quantiles["p50_note"])
+        self.assertIn("median", quantiles["p50_note"])
+        # the note travels with every metric that can answer a quantile, and
+        # with none that cannot
+        for name in ("cycle", "review_wait", "segment_hours"):
+            self.assertIn("quantiles", self.get("metric", name).json()["metric"], name)
+        self.assertNotIn("quantiles", self.get("metric", "story_count").json()["metric"])
         self.assertLessEqual(len(self.get("metric", "review_wait").body), 4096)
 
         dims = self.get("dimensions").json()["dimensions"]
