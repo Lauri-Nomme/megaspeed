@@ -3024,9 +3024,21 @@ def sprints(request: Request):
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
     start, end = window
+    bands = payload.get("sprints") or []
+    # prd/26 P6 (QA 2026-12-22): a caller that names a window gets that window's
+    # bands. `days` used to reach `scope` and `portfolio` only, so
+    # ``?days=0`` answered with 136 bands from five years back under a
+    # ``window: {days: 0}`` label, and `/api/digest/sprints` reported 14 for the
+    # same 180 days. With no `days` the answer is still the store's whole list —
+    # the timeline draws every band behind the lanes and asks for exactly that —
+    # and `window.bands` says which of the two a caller received.
+    if days is not None:
+        bands = _sprint_bands_in_window(bands, window)
+        payload["sprints"] = bands
+        payload["count"] = len(bands)
     # prd/60: every sprint band links to the one forecast endpoint, scoped to
     # that sprint — the card never re-implements the model on the sprint payload.
-    for band in payload.get("sprints") or []:
+    for band in bands:
         if band.get("sprint_id") is not None:
             band["forecast_url"] = (
                 f"/api/forecast?target=sprint:{band['sprint_id']}"
@@ -3034,7 +3046,7 @@ def sprints(request: Request):
     # prd/100 §4: the comparison rows, additive to prd/26's payload so the
     # sprint page (prd/85) keeps rendering from the same response.
     payload["portfolio"] = _sprint_portfolio(
-        court, jira, window, payload.get("sprints") or [],
+        court, jira, window, bands,
     )
     payload.update({
         "ok": True,
@@ -3049,9 +3061,38 @@ def sprints(request: Request):
             "start": pstore.iso(start),
             "end": pstore.iso(end),
             "days": round(max(0.0, (end - start).total_seconds()) / 86400.0, 1),
+            "bands": "window" if days is not None else "store",
         },
     })
     return JSONResponse(payload, headers={"X-Tenant": tenant})
+
+
+def _sprint_bands_in_window(bands: list[dict], window) -> list[dict]:
+    """The bands that belong to ``window``, with the portfolio's own rule.
+
+    A band belongs when it overlaps the window: it had started by the window's
+    end and had not ended before its start. A band with no dates cannot be placed
+    on any axis and is kept (the page groups it as "dates unknown"), and a future
+    sprint that carries no work has not run in any window, so it is not counted —
+    which is exactly what ``/api/digest/sprints`` counts, so the two routes can
+    no longer answer the same question with 14 and 136.
+    """
+    start, end = window
+    kept: list[dict] = []
+    for band in bands:
+        if (band.get("state") or "") == "future" and not (
+            band.get("story_count") or band.get("stories")
+        ):
+            continue
+        began = digest_view.sprint_stamp(band.get("start"))
+        if began is None:
+            kept.append(band)  # undated: no window can exclude it
+            continue
+        finished = digest_view.sprint_stamp(band.get("band_end"))
+        if began > end or (finished is not None and finished < start):
+            continue
+        kept.append(band)
+    return kept
 
 
 # --------------------------------------------------------------------------- #
