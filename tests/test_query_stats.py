@@ -21,6 +21,7 @@ import unittest
 from datetime import datetime, timedelta
 
 from analysis import ballcourt, rules
+from server import query_layer
 from ingest.store import connect
 from tests.query_support import AS_OF, REPO, T0, Fixture
 from tests.test_query_api import ApiCase
@@ -586,6 +587,120 @@ class BudgetAndDeterminismTests(StatsCase):
         }
         self.assertEqual(self.post(corr).json()["blocks"],
                          self.post(corr).json()["blocks"])
+
+
+# --------------------------------------------------------------------------- #
+# the pieces the budget and the folded axis are built from
+# --------------------------------------------------------------------------- #
+class _Sample:
+    """The minimum a MetricRequest sample needs: a value, an id, a stamp."""
+
+    def __init__(self, value, sample_id: str, stamp):
+        self.value = value
+        self.sample_id = sample_id
+        self.cohort = "all"
+        self.stamp = stamp
+
+    def timestamp_for(self, _window_kind: str):
+        return self.stamp
+
+
+class AggregationHelperTests(unittest.TestCase):
+    def test_count_distinct_counts_ids_not_rows(self):
+        stamp = datetime(2026, 1, 5, 9, 0)
+        samples = [
+            _Sample(1.0, "PR:demo/widget#1", stamp),
+            _Sample(2.0, "PR:demo/widget#1", stamp),
+            _Sample(3.0, "PR:demo/widget#2", stamp),
+        ]
+        out, suppressed, has_numbers = query_layer._aggregate(
+            samples, ["count", "count_distinct"], None, "calendar")
+        self.assertEqual(out["count_distinct"], 2)
+        self.assertEqual(out["n"], 3)
+        self.assertFalse(suppressed)
+        self.assertTrue(has_numbers)
+
+    def test_an_exact_aggregate_is_never_suppressed(self):
+        # `min_n` protects an *estimate*. A count over three rows is the count;
+        # hiding it would make "who did 0 reviews" unanswerable (prd/99).
+        stamp = datetime(2026, 1, 5, 9, 0)
+        samples = [_Sample(float(index), f"PR:demo/widget#{index}", stamp)
+                   for index in range(3)]
+        out, suppressed, _ = query_layer._aggregate(
+            samples, ["count", "count_distinct", "share_over"], 10, "calendar",
+            reference_value=1.5,
+        )
+        self.assertEqual(out["n"], 3)
+        self.assertEqual(out["count_distinct"], 3)
+        self.assertEqual(out["over"], 1, "0.0 and 1.0 are below 1.5, 2.0 is not")
+        self.assertFalse(suppressed)
+
+        # ... while an estimate over the same three rows is suppressed
+        _out, estimated_suppressed, _ = query_layer._aggregate(
+            samples, ["mean", "p50"], 10, "calendar")
+        self.assertTrue(estimated_suppressed)
+
+    def test_last_is_the_latest_sample_not_the_earliest(self):
+        early = _Sample(1.0, "PR:demo/widget#1", datetime(2026, 1, 1, 9, 0))
+        late = _Sample(9.0, "PR:demo/widget#2", datetime(2026, 2, 1, 9, 0))
+        middle = _Sample(5.0, "PR:demo/widget#3", datetime(2026, 1, 15, 9, 0))
+        self.assertEqual(
+            query_layer._aggregate([late, early, middle], ["last"], None, "calendar")[0]["last"],
+            9.0,
+        )
+        # and the order in the list is not the order in time
+        self.assertEqual(
+            query_layer._aggregate([middle, late, early], ["last"], None, "calendar")[0]["last"],
+            9.0,
+        )
+
+    def test_the_coarser_bucket_hint_follows_the_bucket(self):
+        self.assertEqual(query_layer._coarser("day"), "week")
+        self.assertEqual(query_layer._coarser("week"), "month")
+        self.assertEqual(query_layer._coarser("sprint"), "month",
+                         "a sprint series answers months, not single days")
+        self.assertIsNone(query_layer._coarser("month"))
+
+    def test_the_cohort_dimensions_are_names_a_document_may_use(self):
+        valid = query_layer.dimension_valid()
+        for name in ("sprint_primary", "epic_primary", "state_now"):
+            self.assertIn(name, valid)
+        # and the deprecated aliases resolve to them
+        self.assertEqual(query_layer.resolve_dimension("state")[0], "state_now")
+        self.assertEqual(query_layer.resolve_dimension("sprint")[0], "sprint_primary")
+        self.assertEqual(query_layer.COHORT_VERSION, 1,
+                         "a cohort rename is a versioned move (prd/96 P4)")
+        self.assertEqual(
+            query_layer.catalog_cohort_dimensions()["cohort_version"], 1,
+        )
+
+    def test_a_folded_month_counts_distinct_months_not_positions(self):
+        window = query_layer.Window(
+            start=datetime(2025, 1, 1), end=datetime(2026, 1, 31),
+            days=None, label="all",
+        )
+        rows = query_layer._folded_buckets(window, "monthday")
+        position = {row["position"]: row for row in rows}
+        # thirteen 1sts (Jan 2025 .. Jan 2026) are thirteen observations; a
+        # counter keyed on the month number alone would say twelve.
+        self.assertEqual(position[1]["days"], 13)
+        self.assertEqual(position[1]["months"], 13)
+
+    def test_a_pair_block_with_one_row_is_never_trimmed(self):
+        envelope = {
+            "ok": True, "shape": "aggregate", "tenant": "demo",
+            "blocks": [{
+                "metric": "size_wait", "shape": "aggregate", "pair": True,
+                "rows": [{"size": "S", "wait": 3.0, "n": 4}],
+                "rows_total": 1, "rows_returned": 1,
+            }],
+        }
+        envelope["blocks"][0]["rows"][0]["pad"] = "x" * 4000
+        with self.assertRaises(query_layer.QueryError) as caught:
+            query_layer.trim_to_budget(envelope, 400)
+        self.assertEqual(caught.exception.code, "budget")
+        self.assertEqual(len(envelope["blocks"][0]["rows"]), 1,
+                         "the answer's other half is not trimmed away")
 
 
 if __name__ == "__main__":

@@ -735,6 +735,82 @@ class BudgetTests(ApiCase):
         self.assertLessEqual(body.json()["bytes"], query_layer.WIRE_BYTES)
         self.assertLessEqual(len(body.body), query_layer.WIRE_BYTES)
 
+    def test_the_point_cap_is_sixty_positions(self):
+        """The series cap is a number the plugin's describe quotes.
+
+        The folded-axis tests already prove the *behaviour* (a 31-position fold
+        is never refused, a 91-position day series is); what they pin is the
+        sentence, which any cap re-derives. The number itself is the contract.
+        """
+        self.assertEqual(query_layer.MAX_POINTS, 60,
+                         "the series cap the registry documents")
+
+        # one over the cap is refused for its *points*, before any wire check
+        sixty_one = self.series([{"name": "review_wait", "aggs": ["count"]}],
+                                bucket="month", days=3650)
+        self.assertEqual(sixty_one.status, 400, sixty_one.body)
+        error = sixty_one.json()
+        self.assertEqual(error["code"], "budget")
+        self.assertIn("point", error["error"])
+        self.assertNotIn("wire", error["error"])
+
+    def test_a_rows_page_is_capped_at_twenty_five(self):
+        """MAX_LIMIT is a page size a model pays for: 25 fits, 26 is refused."""
+        self.assertEqual(query_layer.MAX_LIMIT, 25)
+        document = {
+            "shape": "rows", "entity": "pr",
+            "fields": ["pr", "age_hours"], "limit": 26,
+        }
+        refused = self.post(document)
+        self.assertEqual(refused.status, 400, refused.body)
+        self.assertEqual(refused.json()["path"], "limit")
+
+        document["limit"] = 25
+        allowed = self.post(document)
+        self.assertEqual(allowed.status, 200, allowed.body)
+
+    def test_a_series_over_the_wire_cap_is_refused_whole(self):
+        """§7.3: a series is returned whole or refused, never silently cut."""
+        points = [
+            {"at": f"2026-01-{index + 1:02d}T00:00:00Z", "n": index,
+             "value": index * 1.5, "label": "day " + "x" * 60}
+            for index in range(40)
+        ]
+        envelope = {
+            "ok": True, "shape": "series", "tenant": "demo",
+            "blocks": [{"metric": "review_wait", "shape": "series",
+                        "series": [{"group": {}, "points": points}]}],
+        }
+        self.assertGreater(query_layer.json_bytes(envelope), query_layer.WIRE_BYTES)
+        with self.assertRaises(query_layer.QueryError) as caught:
+            query_layer.trim_to_budget(envelope)
+        self.assertEqual(caught.exception.code, "budget")
+        self.assertEqual(query_layer.WIRE_BYTES, 3584,
+                         "the cap the plugin's own 8 KB budget mirrors")
+
+    def test_the_wire_budget_reserves_room_for_the_envelope(self):
+        """The reserve is what keeps the *final* payload inside the wire cap."""
+        rows = [
+            {"person": f"PERSON-{index:02d}", "n": 5, "mean": 1.25,
+             "p50": 1.0, "p85": 2.0}
+            for index in range(60)
+        ]
+        envelope = {
+            "ok": True, "shape": "aggregate", "tenant": "demo",
+            "blocks": [{"metric": "review_wait", "shape": "aggregate",
+                        "rows_total": len(rows), "rows_returned": len(rows),
+                        "truncated": False, "rows": rows}],
+        }
+        # exactly what the endpoint does before the app adds its own fields
+        query_layer.trim_to_budget(
+            envelope, query_layer.WIRE_BYTES - query_layer.ENVELOPE_RESERVE,
+        )
+        final = query_layer.finalize(
+            envelope, query_id="0" * 16, server_ms=9999,
+        )
+        self.assertLessEqual(query_layer.json_bytes(final), query_layer.WIRE_BYTES)
+        self.assertTrue(final.get("truncated"), "it had to trim to get there")
+
     def test_determinism_across_cache_and_cold_runs(self):
         document = {
             "shape": "aggregate",
@@ -748,6 +824,24 @@ class BudgetTests(ApiCase):
             for key in ("query_id", "server_ms", "bytes"):
                 payload.pop(key, None)
         self.assertEqual(first, second)
+
+    def test_the_cache_key_carries_how_the_tenant_was_chosen(self):
+        """A defaulted answer must not be served to a caller who named one."""
+        document = {
+            "shape": "aggregate",
+            "metrics": [{"name": "review_wait", "aggs": ["count"]}],
+            "window": {"days": 28},
+        }
+        app_module._query_result_cache.clear()
+        explicit = self.post(document, tenant="demo").json()
+        self.assertEqual(explicit["tenant_source"], "request")
+        self.assertFalse(any("defaulted" in caveat for caveat in explicit["caveats"]))
+
+        # same document, no ?tenant= - the answer must be the defaulted one
+        defaulted = self.post(document, tenant=None).json()
+        self.assertEqual(defaulted["tenant_source"], "default")
+        self.assertTrue(any("defaulted" in caveat for caveat in defaulted["caveats"]),
+                        defaulted["caveats"])
 
     def test_result_cache_key_includes_catalog_version(self):
         key_one = app_module._query_cache_key(

@@ -7,7 +7,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { annotateRow, epicKeySet } from '../tickets.js';
-import { deliveryTable, detailMarkup, entityMarkdown, impactSentence } from '../tables.js';
+import {
+  deliveryTable, detailMarkup, entityMarkdown, impactSentence, matchesScope,
+  overviewCounts, reviewStateLine, rowState, rowStateText, tabCounts, tabRows, weekLabel,
+} from '../tables.js';
 
 function openRow(overrides = {}) {
   return annotateRow({
@@ -99,4 +102,97 @@ test('the state line says 0/2 approved and names every pending reviewer', async 
   // DEL-183 #66 reads "BoFe + FrMo" on both surfaces, never "author".
   assert.equal(waitingLabel(openRow({ ball: 'author', ball_label: 'author',
     waiting_on: ['BoFe', 'FrMo'] })), 'BoFe + FrMo');
+});
+
+/* ------------------------------------------------------------ status pill */
+
+test('the status pill says what the row is waiting on, in one branch order', () => {
+  // `rowState` renders the first column of the Delivery table and the Overview
+  // card. Its branch order is the whole answer: a blocked row must never reach
+  // the "ready to merge" branch, and a week-old row must be flagged before its
+  // phase is described.
+  const cases = [
+    [{ ball: 'ready' }, /class="pill healthy"/, /ready to merge/],
+    [{ blocked: true, ball: 'review', kind: 'pr_needs_work' }, /class="pill blocked"/, /blocked/],
+    [{ waiting_hours: 41 }, /class="pill waiting"/, /waiting 1w\+/],
+    [{ phase: 'review', waiting_hours: 2 }, /class="pill neutral"/, /in review/],
+    [{ phase: 'active', waiting_hours: 2 }, /class="pill neutral"/, /in progress/],
+    [{ phase: 'waiting', waiting_hours: 2 }, /class="pill neutral"/, /waiting/],
+  ];
+  for (const [row, klass, text] of cases) {
+    const html = rowState(openRow(row));
+    assert.match(html, klass, JSON.stringify(row));
+    assert.match(html, text, JSON.stringify(row));
+  }
+
+  // `ready` is the server's own verdict and outranks the flag, exactly as
+  // `rowStateText` orders it: a ready ball is a merge click, blocked or not.
+  const ready = rowState(openRow({ ball: 'ready', blocked: true }));
+  assert.match(ready, /class="pill healthy"/);
+
+  // and waiting a week outranks the phase it is waiting in
+  const week = rowState(openRow({ waiting_hours: 200, phase: 'review' }));
+  assert.match(week, /class="pill waiting"/);
+  assert.doesNotMatch(week, /in review/);
+});
+
+test('the text state calls a working week 40 hours, not a day', () => {
+  // concepts.md §1: a working week is 5 d = 40 business hours. A 39-hour wait
+  // is still "in review"; one hour later it is "waiting 1w+".
+  assert.equal(rowStateText(openRow({ phase: 'review', waiting_hours: 39 })), 'in review');
+  assert.equal(rowStateText(openRow({ phase: 'review', waiting_hours: 40 })), 'waiting 1w+');
+  assert.equal(rowStateText(openRow({ phase: 'review', waiting_hours: 41 })), 'waiting 1w+');
+});
+
+test('a blocked row never renders the green ready pill in the table', () => {
+  const html = deliveryTable({
+    rows: [openRow({ blocked: true, ball: 'review', waiting_hours: 3 })],
+    counts: { blocked: 1, oldest_waiting: 0, all: 1, waiting_week_hours: 40 },
+  }, 'blocked');
+  assert.match(html, /class="pill blocked"/);
+  assert.doesNotMatch(html, /ready to merge/);
+});
+
+/* ------------------------------------------------------- the exact threshold */
+
+test('a row waiting exactly one working week is past it', () => {
+  // 40 business hours IS the week (concepts.md §1), so `>= week` belongs in
+  // both the tab and the tile; `>` hides the very row the tab is for.
+  const exactly = openRow({ waiting_hours: 40, blocked: false });
+  // `all` is deliberately larger than `oldest_waiting`: the tab badge quotes the
+  // oldest population, not every open row.
+  const data = { rows: [exactly], counts: { blocked: 0, oldest_waiting: 1, all: 3, waiting_week_hours: 40 } };
+  assert.deepEqual(tabRows(data, 'oldest').map((row) => row.number), [52]);
+  assert.deepEqual(tabCounts(data), { blocked: 0, oldest: 1, aging: 0, all: 3 });
+  assert.equal(overviewCounts(data).oldest_waiting, 1);
+});
+
+test('the week threshold falls back to 40 hours, not a calendar day', () => {
+  // A payload from an older server carries no counts.waiting_week_hours, so the
+  // tab falls back to the working week. A 30-hour wait is *under* that week:
+  // a 24-hour fallback would call it "oldest" and put a day-old PR at the top.
+  const short = { rows: [openRow({ waiting_hours: 30, blocked: false })] };
+  assert.deepEqual(tabRows(short, 'oldest').map((row) => row.number), []);
+  const long = { rows: [openRow({ waiting_hours: 41, blocked: false })] };
+  assert.deepEqual(tabRows(long, 'oldest').map((row) => row.number), [52]);
+  assert.equal(weekLabel(long), '5 d = 40 h');
+});
+
+test('an all-scope matches every row', () => {
+  assert.equal(matchesScope(openRow(), null), true);
+  assert.equal(matchesScope(openRow(), { kind: 'all', value: null }), true);
+  // a person scope is "waiting on", never "authored by" (prd/34 §3)
+  assert.equal(matchesScope(openRow(), { kind: 'person', value: 'AlNg' }), false);
+  assert.equal(
+    matchesScope(openRow({ waiting_on: ['BbBb'] }), { kind: 'person', value: 'BbBb' }),
+    true,
+  );
+});
+
+test('a PR with no reviewers never claims a 0/0 approval', () => {
+  const line = reviewStateLine(openRow({
+    ball: 'author', ball_label: 'author', reviewers_total: 0,
+    reviewers_pending: 0, reviewers_approved: 0,
+  }));
+  assert.doesNotMatch(line, /approved/);
 });

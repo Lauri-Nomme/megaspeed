@@ -12,7 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  BUSINESS_DAY, DAY, HOUR, fmtAge, fmtBucket, fmtCalendarDuration, fmtCalendarHours,
+  BUSINESS_DAY, DAY, HOUR, MINUTE, fmtAge, fmtBucket, fmtCalendarDuration, fmtCalendarHours,
   fmtDuration, fmtHours,
 } from '../format.js';
 
@@ -52,4 +52,29 @@ test('freshness and bucket widths also say "calendar"', () => {
   assert.equal(fmtBucket(DAY), '1 calendar day');
   assert.equal(fmtBucket(2 * DAY), '2 calendar days');
   assert.equal(fmtBucket(6 * HOUR), '6 h');
+});
+
+/* ------------------------------------------------- the rounding a reader sees */
+
+test('an hour count is floored, and its minute remainder kept', () => {
+  // 3 h 40 min is 3 h 40 min: rounding the hours up would print "4 h 40 min",
+  // which is a duration that never happened.
+  assert.equal(fmtCalendarDuration(3 * HOUR + 40 * MINUTE), '3 h 40 min');
+  assert.equal(fmtCalendarDuration(23 * HOUR + 59 * MINUTE), '23 h 59 min');
+});
+
+test('fmtAge rounds the minutes and floors the hours', () => {
+  const now = Date.parse('2026-11-22T05:00:00Z');
+  assert.equal(fmtAge(now - 90_000, now), '2 min ago', '1.5 min rounds');
+  assert.equal(fmtAge(now - 65_000, now), '1 min ago');
+  // 3 d 15 h 30 min: whole days plus a rounded hour remainder, never a 4th day
+  assert.equal(fmtAge(now - (3 * DAY + 15.5 * HOUR), now), '3 calendar days 16 h ago');
+});
+
+test('a bucket narrower than a minute still says one minute', () => {
+  // `Math.max(1, ...)`: a 20-second bucket is one minute wide to a reader, not
+  // a zero-width axis.
+  assert.equal(fmtBucket(20_000), '1 min');
+  assert.equal(fmtBucket(50_000), '1 min');
+  assert.equal(fmtBucket(90_000), '2 min');
 });

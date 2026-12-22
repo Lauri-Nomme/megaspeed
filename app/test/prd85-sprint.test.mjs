@@ -21,7 +21,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  SPRINT_GROUPS, SPRINT_UNITS, burnupSeries, riskGroups, riskRows, riskScore,
+  SPRINT_GROUPS, SPRINT_UNITS, burnupCone, burnupFrame, burnupIdealAt, burnupPoints,
+  burnupSeries, riskGroups, riskRows, riskScore,
   sprintBurnup, sprintCarry, sprintCommitment, sprintGantt, sprintGanttGeometry,
   sprintHead, sprintHistory, sprintMarkup, sprintRisk, sprintScopeStrip, sprintText,
 } from '../sprint.js';
@@ -613,4 +614,93 @@ test('prd/85: ?view=sprint&sprint=<id> round-trips, and a bare view is a place',
 test('prd/85: the unit and grouping vocabularies are closed', () => {
   assert.deepEqual(SPRINT_UNITS, ['stories', 'points']);
   assert.deepEqual(SPRINT_GROUPS, ['segment', 'owner']);
+});
+
+/* ------------------------------------------- the chart's numbers and its order */
+
+test('no cone is drawn for a forecast the store refused', () => {
+  // The payload says `available: false` *and still carries numbers* - the
+  // shape a refusal has when the assess block measured something. The flag is
+  // then the only thing between a refusal and three plotted percentiles.
+  const refused = { ...availableForecast(), available: false };
+  const payloadRefused = payload({ forecast: refused });
+  assert.equal(burnupCone(payloadRefused, burnupSeries(payloadRefused)), null);
+  // the same numbers with `available: true` do draw it (the guard, not the
+  // payload, is what the assertion above rests on)
+  const payloadLive = payload({ forecast: availableForecast() });
+  assert.ok(burnupCone(payloadLive, burnupSeries(payloadLive)), 'the cone path works');
+});
+
+test('no cone is drawn when the store delegates the target', () => {
+  const delegated = { ...availableForecast(), delegate: { reason: 'a 3-item set is a risk question' } };
+  const payloadDelegated = payload({ forecast: delegated });
+  assert.equal(burnupCone(payloadDelegated, burnupSeries(payloadDelegated)), null);
+});
+
+test('the burn-up frame is scaled to the whole scope, adoptions included', () => {
+  const series = burnupSeries(payload());
+  const frame = burnupFrame(series);
+  // `total` is the scope after every adoption; `committedTotal` is only the
+  // plan at day 1, so scaling to it would clip the adopted points off the top.
+  assert.ok(series.total > series.committedTotal, 'the fixture adopted work');
+  assert.equal(frame.max, series.total);
+});
+
+test('the ideal line rounds to the nearest whole story', () => {
+  const series = {
+    start: Date.parse('2026-11-13T00:00:00Z'),
+    end: Date.parse('2026-11-23T00:00:00Z'),
+    committedTotal: 43,
+  };
+  // halfway through 43 stories is 21.5: the readout says 22, not 21
+  const middle = series.start + (series.end - series.start) / 2;
+  assert.equal(burnupIdealAt(series, middle), 22);
+  assert.equal(burnupIdealAt(series, series.start), 0);
+  assert.equal(burnupIdealAt(series, series.end), 43);
+});
+
+test('a story done in the same second as an adoption plots after it', () => {
+  const series = {
+    start: Date.parse('2026-11-13T00:00:00Z'),
+    end: Date.parse('2026-11-27T00:00:00Z'),
+    total: 10, committedTotal: 8, unit: 'stories',
+    scope: [
+      { at: Date.parse('2026-11-13T00:00:00Z'), value: 8, key: null },
+      { at: Date.parse('2026-11-18T09:00:00Z'), value: 10, key: 'DEMO-105' },
+    ],
+    done: [
+      { at: Date.parse('2026-11-13T00:00:00Z'), value: 0, key: null },
+      { at: Date.parse('2026-11-18T09:00:00Z'), value: 1, key: 'DEMO-102' },
+    ],
+  };
+  const points = burnupPoints(series);
+  const same = points.filter((point) => point.at === Date.parse('2026-11-18T09:00:00Z'));
+  assert.equal(same.length, 2);
+  assert.equal(same[0].scope, 10, 'the scope step is read first');
+  assert.equal(same[1].done, 1, 'then the story that landed');
+});
+
+test('unassigned risk rows sort first inside their group', () => {
+  const live = payload({ modern: true });
+  const groups = riskGroups(live, { groupBy: 'owner' });
+  const unassigned = groups.find((group) => group.id === 'unassigned');
+  assert.ok(unassigned, 'the fixture has an unowned row');
+  assert.equal(groups[0].id, 'unassigned', 'nobody to chase is the first group');
+
+  // ... and *inside* a segment group that mixes owned and unowned rows, the
+  // unowned row is still first: "nobody to chase" is a different action from
+  // "chase X", so it must not be buried behind an owner.
+  const segments = riskGroups(live, { groupBy: 'segment' });
+  let mixed = 0;
+  for (const group of segments) {
+    const owners = group.rows.map((row) => (row.owner ? 1 : 0));
+    if (!owners.includes(1) || !owners.includes(0)) continue;
+    mixed += 1;
+    assert.equal(owners[0], 0,
+                 `group ${group.id} starts with its unowned row`);
+    assert.equal(owners.slice(1).every((owned) => owned === 1), true,
+                 `group ${group.id} keeps the unowned rows together at the top`);
+  }
+  assert.ok(mixed > 0, 'the fixture has a segment with both kinds of row');
+  assert.ok(riskRows(live).length > 0);
 });

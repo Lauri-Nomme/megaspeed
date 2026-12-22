@@ -406,6 +406,84 @@ class WebsocketTests(BridgeCase):
         await trusted.close()
         await untrusted.close()
 
+    async def test_a_chunked_answer_resolves_only_on_the_last_chunk(self):
+        """A result too big for one frame is joined, and only when it is whole.
+
+        A bridge that completes the join on the *n*th frame instead of after
+        *n* frames either loses the tail of a screenshot or resolves with a
+        truncated JSON body - and the caller sees "chunk decode failed".
+        """
+        trusted = await Socket(
+            app_module.app, headers=[(b"origin", b"http://127.0.0.1:8766")]
+        ).open()
+        await trusted.next_frame()            # hello (harness: true)
+
+        async def drive():
+            return await app_module.bridge.eval("window.__megaspeedShot('.app')", timeout=2.0)
+
+        task = asyncio.create_task(drive())
+        frame = await trusted.next_frame()
+        eid = frame["eval"]
+        payload = json.dumps({"ok": True, "data": {"blob": "x" * 250_000}})
+        size = 100_000
+        chunks = [payload[index:index + size] for index in range(0, len(payload), size)]
+        self.assertGreater(len(chunks), 1, "the fixture needs more than one frame")
+
+        for index, chunk in enumerate(chunks[:-1]):
+            await trusted.send_text(json.dumps({
+                "evalchunk": {"id": eid, "i": index, "n": len(chunks), "data": chunk},
+            }))
+        await asyncio.sleep(0.05)
+        self.assertFalse(task.done(), "a partial chunk set must not resolve")
+
+        await trusted.send_text(json.dumps({
+            "evalchunk": {"id": eid, "i": len(chunks) - 1, "n": len(chunks),
+                          "data": chunks[-1]},
+        }))
+        result = await task
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(result["data"]["blob"]), 250_000, "the whole body arrived")
+        await trusted.close()
+
+    async def test_a_screenshot_takes_a_png_data_url_and_nothing_else(self):
+        """The screenshot path decodes only ``data:image/png;base64,…``.
+
+        The guard is the last thing between a browser answer and a caller that
+        believes it holds an image: an inverted guard hands back the base64 of
+        whatever URL the page returned (an HTML page, a fetch of another host).
+        """
+        trusted = await Socket(
+            app_module.app, headers=[(b"origin", b"http://127.0.0.1:8766")]
+        ).open()
+        await trusted.next_frame()            # hello (harness: true)
+
+        async def drive():
+            return await app_module.bridge.screenshot(".app", timeout=2.0)
+
+        task = asyncio.create_task(drive())
+        frame = await trusted.next_frame()
+        self.assertIn("__megaspeedShot", frame["code"])
+        await trusted.send_text(json.dumps({
+            "evalres": frame["eval"], "ok": True,
+            "data": {"data": "data:image/png;base64,iVBORw0KGgo="},
+        }))
+        result = await task
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["mime"], "image/png")
+        self.assertEqual(result["data"], "iVBORw0KGgo=", "the base64 body, without the prefix")
+        self.assertEqual(result["selector"], ".app")
+
+        task = asyncio.create_task(drive())
+        frame = await trusted.next_frame()
+        await trusted.send_text(json.dumps({
+            "evalres": frame["eval"], "ok": True,
+            "data": {"data": "data:text/html;base64,PHNjcmlwdD4="},
+        }))
+        refused = await task
+        self.assertFalse(refused["ok"], refused)
+        self.assertIn("unexpected data URL", refused["error"])
+        await trusted.close()
+
     async def test_a_token_authenticates_a_non_browser_client(self):
         socket = await Socket(
             app_module.app, query=f"token={TOKEN}".encode()
