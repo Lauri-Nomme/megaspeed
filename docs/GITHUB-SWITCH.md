@@ -117,7 +117,12 @@ Accept when:
 
 - [ ] the import reports `verified: true` and the store verify is green;
 - [ ] no event key changed shape (`--verify` covers it);
-- [ ] `ingest_runs` shows the new source with the expected `as_of`;
+- [ ] `ingest_runs` shows the new source with the expected `as_of`, and the
+      Sources view lists both the old and the new run (that is also where the
+      mixed-forge caveat comes from);
+- [ ] if the run used `--since`, the report says how many open PRs it skipped
+      for being older than the bound — a cross-boundary PR belongs to the cursor
+      handover, not to that filter;
 - [ ] a PR that existed before the switch and moved after it has **both** its
       old and new events, with no duplicates (`select count(*) … group by
       event_key having count(*) > 1` is empty).

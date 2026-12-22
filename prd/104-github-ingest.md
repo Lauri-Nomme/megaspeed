@@ -257,6 +257,12 @@ concurrency = 4
 
 - CLI: `ingest scrape --github` (mirrors `--jira-cloud`), `--repo owner/repo`
   repeatable, `--since`, `--no-push-class`.
+- `--since` filters on **creation** and is the blunt instrument: a PR opened
+  before the bound and updated or merged after it would be skipped entirely. It
+  exists for a repository whose history was imported wholesale; the normal path
+  is the **per-PR cursor handover** (§4), which cuts by observation and therefore
+  keeps a PR that crosses the boundary. Say so in the output: a run with
+  `--since` prints how many open PRs it skipped for being older than the bound.
 - Source label `github`; `SOURCES` gains it; **not** repo-scoped, so the ticket
   key pre-filter applies exactly as it does for a live DC scrape.
 - Provenance (prd/101 §4) prints base URL, repos, since, concurrency, token
