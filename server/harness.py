@@ -27,7 +27,10 @@ import asyncio
 import json
 from typing import Any
 
-CHUNK_THRESHOLD = 200_000  # characters of JSON per frame
+# The frame size is the *browser's* decision: `app/main.js` inlines results up to
+# 150 kB and splits anything larger into 100 kB `evalchunk` frames, so a
+# threshold here would be dead code that reads like policy. The server only
+# reassembles what it is sent (`_accept_chunk`).
 
 
 class BrowserBridge:
