@@ -1,0 +1,68 @@
+[
+  {
+    "id": 7011,
+    "node_id": "PRR_kwDO_b8280e8124b91333e3ef",
+    "user": {
+      "login": "CcCc",
+      "id": 1003,
+      "node_id": "MDQ6VXNlcg_dec129c2d31a10e75c4c",
+      "type": "User",
+      "html_url": "https://github.com/CcCc",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1003?v=4",
+      "site_admin": false
+    },
+    "body": "Pinned bundle looks right.",
+    "state": "DISMISSED",
+    "html_url": "https://github.com/demo/widget/pull/108#pullrequestreview-7011",
+    "pull_request_url": "https://api.github.com/repos/demo/widget/pulls/108",
+    "author_association": "MEMBER",
+    "submitted_at": "2026-12-08T11:00:00Z",
+    "commit_id": "4c7cbe5296bbeb07e9b8fb5359cd5cdb2719ee1f",
+    "is_copilot_code_review": false,
+    "copilot_code_review_effort": null,
+    "_links": {
+      "self": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/108/reviews/7011"
+      },
+      "html": {
+        "href": "https://github.com/demo/widget/pull/108#pullrequestreview-7011"
+      },
+      "pull_request": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/108"
+      }
+    }
+  },
+  {
+    "id": 7012,
+    "node_id": "PRR_kwDO_3c284cefb19d88e55d71",
+    "user": {
+      "login": "review-bot[bot]",
+      "id": 2004,
+      "node_id": "MDQ6VXNlcg_da60e029f92cbcf1d86f",
+      "type": "Bot",
+      "html_url": "https://github.com/review-bot[bot]",
+      "avatar_url": "https://avatars.githubusercontent.com/u/2004?v=4",
+      "site_admin": false
+    },
+    "body": "Reviewed 42 files; no actionable findings.",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/demo/widget/pull/108#pullrequestreview-7012",
+    "pull_request_url": "https://api.github.com/repos/demo/widget/pulls/108",
+    "author_association": "MEMBER",
+    "submitted_at": "2026-12-08T11:05:00Z",
+    "commit_id": "4c7cbe5296bbeb07e9b8fb5359cd5cdb2719ee1f",
+    "is_copilot_code_review": false,
+    "copilot_code_review_effort": null,
+    "_links": {
+      "self": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/108/reviews/7012"
+      },
+      "html": {
+        "href": "https://github.com/demo/widget/pull/108#pullrequestreview-7012"
+      },
+      "pull_request": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/108"
+      }
+    }
+  }
+]

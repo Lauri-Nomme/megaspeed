@@ -1,0 +1,247 @@
+{
+  "number": 105,
+  "title": "DEMO-105 sketch the folded bucket view",
+  "body": "Draft while the bucket maths settles.\n\nDEMO-105.",
+  "url": "https://github.com/demo/widget/pull/105",
+  "state": "OPEN",
+  "isDraft": false,
+  "createdAt": "2026-11-24T09:00:00Z",
+  "updatedAt": "2026-11-28T10:00:00Z",
+  "closedAt": null,
+  "mergedAt": null,
+  "merged": false,
+  "mergedBy": null,
+  "mergeCommit": null,
+  "additions": 168,
+  "deletions": 9,
+  "changedFiles": 5,
+  "baseRefName": "main",
+  "headRefName": "feature/DEMO-105-folded-view",
+  "headRefOid": "08774e9dc7cca961c79e4e7f07e43c80d46bfbf3",
+  "mergeable": true,
+  "mergeStateStatus": "CLEAN",
+  "author": {
+    "login": "AaAa",
+    "databaseId": 1001
+  },
+  "reviewDecision": "REVIEW_REQUIRED",
+  "reviews": {
+    "totalCount": 2,
+    "nodes": [
+      {
+        "databaseId": 7009,
+        "state": "COMMENTED",
+        "submittedAt": "2026-11-26T11:00:00Z",
+        "body": "Happy to look properly once it is ready.",
+        "author": {
+          "login": "CcCc",
+          "databaseId": 1003
+        },
+        "commit": {
+          "oid": "ddacb9d0388d3d973077aceb31834b99873e5709"
+        }
+      },
+      {
+        "databaseId": 7013,
+        "state": "COMMENTED",
+        "submittedAt": "2026-11-26T10:30:00Z",
+        "body": "Reviewed 3 changed files; 1 suggestion about the bucket boundary.",
+        "author": {
+          "login": "demo-copilot[bot]",
+          "databaseId": 2006
+        },
+        "commit": {
+          "oid": "ddacb9d0388d3d973077aceb31834b99873e5709"
+        }
+      }
+    ]
+  },
+  "reviewThreads": {
+    "totalCount": 0,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": []
+  },
+  "comments": {
+    "totalCount": 2,
+    "nodes": [
+      {
+        "id": "IC_kwDO_90befe39fe27b9c52ab6",
+        "databaseId": 908,
+        "body": "Draft until the bucket maths settles.",
+        "createdAt": "2026-11-24T09:05:00Z",
+        "author": {
+          "login": "AaAa",
+          "databaseId": 1001
+        }
+      },
+      {
+        "id": "IC_kwDO_436c9102eee6f5f45388",
+        "databaseId": 909,
+        "body": "Ready reads well now.",
+        "createdAt": "2026-11-28T09:45:00Z",
+        "author": {
+          "login": "CcCc",
+          "databaseId": 1003
+        }
+      }
+    ]
+  },
+  "commits": {
+    "totalCount": 2,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "commit": {
+          "oid": "ddacb9d0388d3d973077aceb31834b99873e5709",
+          "message": "DEMO-105 sketch the bucket maths",
+          "messageHeadline": "DEMO-105 sketch the bucket maths",
+          "authoredDate": "2026-11-24T08:50:00Z",
+          "committedDate": "2026-11-24T08:50:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      },
+      {
+        "commit": {
+          "oid": "08774e9dc7cca961c79e4e7f07e43c80d46bfbf3",
+          "message": "DEMO-105 folded view: reuse the monthday bucket",
+          "messageHeadline": "DEMO-105 folded view: reuse the monthday bucket",
+          "authoredDate": "2026-11-27T09:20:00Z",
+          "committedDate": "2026-11-27T09:20:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      }
+    ]
+  },
+  "headCommit": {
+    "oid": "08774e9dc7cca961c79e4e7f07e43c80d46bfbf3",
+    "checkSuites": {
+      "totalCount": 1,
+      "nodes": [
+        {
+          "databaseId": 9105,
+          "status": "COMPLETED",
+          "conclusion": "NEUTRAL",
+          "app": {
+            "slug": "demo-ci",
+            "name": "Demo CI"
+          },
+          "checkRuns": {
+            "totalCount": 2,
+            "nodes": [
+              {
+                "databaseId": 8106,
+                "name": "unit",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "startedAt": "2026-11-28T09:31:00Z",
+                "completedAt": "2026-11-28T09:37:00Z",
+                "detailsUrl": "https://ci.demo.invalid/demo/widget/8106",
+                "checkSuite": {
+                  "databaseId": 9105
+                }
+              },
+              {
+                "databaseId": 8107,
+                "name": "docs",
+                "status": "COMPLETED",
+                "conclusion": "NEUTRAL",
+                "startedAt": "2026-11-28T09:31:00Z",
+                "completedAt": "2026-11-28T09:34:00Z",
+                "detailsUrl": "https://ci.demo.invalid/demo/widget/8107",
+                "checkSuite": {
+                  "databaseId": 9105
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "statusCheckRollup": {
+      "contexts": {
+        "totalCount": 2,
+        "nodes": [
+          {
+            "__typename": "CheckRun",
+            "databaseId": 8106,
+            "name": "unit",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS"
+          },
+          {
+            "__typename": "CheckRun",
+            "databaseId": 8107,
+            "name": "docs",
+            "status": "COMPLETED",
+            "conclusion": "NEUTRAL"
+          }
+        ]
+      }
+    }
+  },
+  "timelineItems": {
+    "totalCount": 4,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "createdAt": "2026-11-26T10:00:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReadyForReviewEvent"
+      },
+      {
+        "createdAt": "2026-11-26T10:05:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestedEvent",
+        "requestedReviewer": {
+          "login": "CcCc",
+          "databaseId": 1003
+        }
+      },
+      {
+        "createdAt": "2026-11-27T09:00:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ConvertedToDraftEvent"
+      },
+      {
+        "createdAt": "2026-11-28T09:30:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReadyForReviewEvent"
+      }
+    ]
+  }
+}

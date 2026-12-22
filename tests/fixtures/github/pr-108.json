@@ -1,0 +1,144 @@
+{
+  "url": "https://api.github.com/repos/demo/widget/pulls/108",
+  "id": 5108,
+  "node_id": "PR_kwDO_a75903d2698079a31025",
+  "html_url": "https://github.com/demo/widget/pull/108",
+  "diff_url": "https://github.com/demo/widget/pull/108.diff",
+  "patch_url": "https://github.com/demo/widget/pull/108.patch",
+  "issue_url": "https://api.github.com/repos/demo/widget/issues/108",
+  "commits_url": "https://api.github.com/repos/demo/widget/pulls/108/commits",
+  "review_comments_url": "https://api.github.com/repos/demo/widget/pulls/108/comments",
+  "review_comment_url": "https://api.github.com/repos/demo/widget/pulls/comments{/number}",
+  "comments_url": "https://api.github.com/repos/demo/widget/issues/108/comments",
+  "statuses_url": "https://api.github.com/repos/demo/widget/commits/a11955f624978557733390188fca5e53992af9b7/status",
+  "number": 108,
+  "state": "open",
+  "locked": false,
+  "title": "DEMO-108 pin the ingest fixtures",
+  "user": {
+    "login": "AaAa",
+    "id": 1001,
+    "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+    "type": "User",
+    "html_url": "https://github.com/AaAa",
+    "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+    "site_admin": false
+  },
+  "body": "Pins the fixture bundle so the golden cannot drift.\n\nDEMO-108.",
+  "labels": [],
+  "milestone": null,
+  "active_lock_reason": null,
+  "created_at": "2026-12-08T09:00:00Z",
+  "updated_at": "2026-12-11T10:00:00Z",
+  "closed_at": null,
+  "merged_at": null,
+  "merge_commit_sha": null,
+  "assignee": null,
+  "assignees": [],
+  "requested_reviewers": [
+    {
+      "login": "CcCc",
+      "id": 1003,
+      "node_id": "MDQ6VXNlcg_dec129c2d31a10e75c4c",
+      "type": "User",
+      "html_url": "https://github.com/CcCc",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1003?v=4",
+      "site_admin": false
+    },
+    {
+      "login": "review-bot[bot]",
+      "id": 2004,
+      "node_id": "MDQ6VXNlcg_da60e029f92cbcf1d86f",
+      "type": "Bot",
+      "html_url": "https://github.com/review-bot[bot]",
+      "avatar_url": "https://avatars.githubusercontent.com/u/2004?v=4",
+      "site_admin": false
+    }
+  ],
+  "requested_teams": [],
+  "head": {
+    "label": "demo:chore/DEMO-108-pin-fixtures",
+    "ref": "chore/DEMO-108-pin-fixtures",
+    "sha": "a11955f624978557733390188fca5e53992af9b7",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "repo": {
+      "id": 1000,
+      "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+      "name": "widget",
+      "full_name": "demo/widget",
+      "private": false,
+      "html_url": "https://github.com/demo/widget"
+    }
+  },
+  "base": {
+    "label": "demo:main",
+    "ref": "main",
+    "sha": "3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "repo": {
+      "id": 1000,
+      "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+      "name": "widget",
+      "full_name": "demo/widget",
+      "private": false,
+      "html_url": "https://github.com/demo/widget"
+    }
+  },
+  "_links": {
+    "self": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/108"
+    },
+    "html": {
+      "href": "https://github.com/demo/widget/pull/108"
+    },
+    "issue": {
+      "href": "https://api.github.com/repos/demo/widget/issues/108"
+    },
+    "comments": {
+      "href": "https://api.github.com/repos/demo/widget/issues/108/comments"
+    },
+    "review_comments": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/108/comments"
+    },
+    "review_comment": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/comments{/number}"
+    },
+    "commits": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/108/commits"
+    },
+    "statuses": {
+      "href": "https://api.github.com/repos/demo/widget/commits/a11955f624978557733390188fca5e53992af9b7/status"
+    }
+  },
+  "author_association": "MEMBER",
+  "draft": false,
+  "auto_merge": null,
+  "commits": 2,
+  "additions": 71,
+  "deletions": 18,
+  "changed_files": 4,
+  "merged": false,
+  "merged_by": null,
+  "mergeable": true,
+  "rebaseable": false,
+  "mergeable_state": "unstable",
+  "comments": 2,
+  "review_comments": 0,
+  "maintainer_can_modify": false
+}

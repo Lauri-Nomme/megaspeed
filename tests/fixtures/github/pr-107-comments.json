@@ -1,0 +1,36 @@
+[
+  {
+    "url": "https://api.github.com/repos/demo/widget/issues/comments/911",
+    "html_url": "https://github.com/demo/widget/pull/107#issuecomment-911",
+    "issue_url": "https://api.github.com/repos/demo/widget/issues/107",
+    "id": 911,
+    "node_id": "IC_kwDO_651da70bc896a619c45f",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-12-15T17:00:00Z",
+    "updated_at": "2026-12-15T17:00:00Z",
+    "author_association": "MEMBER",
+    "body": "260 commits, all generated; the diff is noise.",
+    "reactions": {
+      "url": "https://api.github.com/repos/demo/widget/issues/comments/911/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "minimized": false
+  }
+]

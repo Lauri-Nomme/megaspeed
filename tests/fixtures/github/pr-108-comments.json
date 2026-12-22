@@ -1,0 +1,70 @@
+[
+  {
+    "url": "https://api.github.com/repos/demo/widget/issues/comments/912",
+    "html_url": "https://github.com/demo/widget/pull/108#issuecomment-912",
+    "issue_url": "https://api.github.com/repos/demo/widget/issues/108",
+    "id": 912,
+    "node_id": "IC_kwDO_c34e748c722dc5ed1a80",
+    "user": {
+      "login": "demo-bot[bot]",
+      "id": 2001,
+      "node_id": "MDQ6VXNlcg_620686fc8df49c44c493",
+      "type": "Bot",
+      "html_url": "https://github.com/demo-bot[bot]",
+      "avatar_url": "https://avatars.githubusercontent.com/u/2001?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-12-08T09:03:00Z",
+    "updated_at": "2026-12-08T09:03:00Z",
+    "author_association": "MEMBER",
+    "body": "Changelog entry drafted for DEMO-108. — demo-bot",
+    "reactions": {
+      "url": "https://api.github.com/repos/demo/widget/issues/comments/912/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "minimized": false
+  },
+  {
+    "url": "https://api.github.com/repos/demo/widget/issues/comments/913",
+    "html_url": "https://github.com/demo/widget/pull/108#issuecomment-913",
+    "issue_url": "https://api.github.com/repos/demo/widget/issues/108",
+    "id": 913,
+    "node_id": "IC_kwDO_f1cc51f2b34b26001c3d",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-12-11T10:00:00Z",
+    "updated_at": "2026-12-11T10:00:00Z",
+    "author_association": "MEMBER",
+    "body": "Pinned to the 2026-11 corpus.",
+    "reactions": {
+      "url": "https://api.github.com/repos/demo/widget/issues/comments/913/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "minimized": false
+  }
+]

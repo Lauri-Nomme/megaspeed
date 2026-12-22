@@ -1,0 +1,135 @@
+{
+  "url": "https://api.github.com/repos/demo/widget/pulls/105",
+  "id": 5105,
+  "node_id": "PR_kwDO_d1ff8ab23c2193ff459d",
+  "html_url": "https://github.com/demo/widget/pull/105",
+  "diff_url": "https://github.com/demo/widget/pull/105.diff",
+  "patch_url": "https://github.com/demo/widget/pull/105.patch",
+  "issue_url": "https://api.github.com/repos/demo/widget/issues/105",
+  "commits_url": "https://api.github.com/repos/demo/widget/pulls/105/commits",
+  "review_comments_url": "https://api.github.com/repos/demo/widget/pulls/105/comments",
+  "review_comment_url": "https://api.github.com/repos/demo/widget/pulls/comments{/number}",
+  "comments_url": "https://api.github.com/repos/demo/widget/issues/105/comments",
+  "statuses_url": "https://api.github.com/repos/demo/widget/commits/08774e9dc7cca961c79e4e7f07e43c80d46bfbf3/status",
+  "number": 105,
+  "state": "open",
+  "locked": false,
+  "title": "DEMO-105 sketch the folded bucket view",
+  "user": {
+    "login": "AaAa",
+    "id": 1001,
+    "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+    "type": "User",
+    "html_url": "https://github.com/AaAa",
+    "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+    "site_admin": false
+  },
+  "body": "Draft while the bucket maths settles.\n\nDEMO-105.",
+  "labels": [],
+  "milestone": null,
+  "active_lock_reason": null,
+  "created_at": "2026-11-24T09:00:00Z",
+  "updated_at": "2026-11-28T10:00:00Z",
+  "closed_at": null,
+  "merged_at": null,
+  "merge_commit_sha": null,
+  "assignee": null,
+  "assignees": [],
+  "requested_reviewers": [
+    {
+      "login": "CcCc",
+      "id": 1003,
+      "node_id": "MDQ6VXNlcg_dec129c2d31a10e75c4c",
+      "type": "User",
+      "html_url": "https://github.com/CcCc",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1003?v=4",
+      "site_admin": false
+    }
+  ],
+  "requested_teams": [],
+  "head": {
+    "label": "demo:feature/DEMO-105-folded-view",
+    "ref": "feature/DEMO-105-folded-view",
+    "sha": "08774e9dc7cca961c79e4e7f07e43c80d46bfbf3",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "repo": {
+      "id": 1000,
+      "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+      "name": "widget",
+      "full_name": "demo/widget",
+      "private": false,
+      "html_url": "https://github.com/demo/widget"
+    }
+  },
+  "base": {
+    "label": "demo:main",
+    "ref": "main",
+    "sha": "3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "repo": {
+      "id": 1000,
+      "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+      "name": "widget",
+      "full_name": "demo/widget",
+      "private": false,
+      "html_url": "https://github.com/demo/widget"
+    }
+  },
+  "_links": {
+    "self": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/105"
+    },
+    "html": {
+      "href": "https://github.com/demo/widget/pull/105"
+    },
+    "issue": {
+      "href": "https://api.github.com/repos/demo/widget/issues/105"
+    },
+    "comments": {
+      "href": "https://api.github.com/repos/demo/widget/issues/105/comments"
+    },
+    "review_comments": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/105/comments"
+    },
+    "review_comment": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/comments{/number}"
+    },
+    "commits": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/105/commits"
+    },
+    "statuses": {
+      "href": "https://api.github.com/repos/demo/widget/commits/08774e9dc7cca961c79e4e7f07e43c80d46bfbf3/status"
+    }
+  },
+  "author_association": "MEMBER",
+  "draft": false,
+  "auto_merge": null,
+  "commits": 2,
+  "additions": 168,
+  "deletions": 9,
+  "changed_files": 5,
+  "merged": false,
+  "merged_by": null,
+  "mergeable": true,
+  "rebaseable": true,
+  "mergeable_state": "clean",
+  "comments": 2,
+  "review_comments": 0,
+  "maintainer_can_modify": false
+}

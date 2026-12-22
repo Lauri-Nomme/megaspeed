@@ -1,0 +1,248 @@
+{
+  "number": 108,
+  "title": "DEMO-108 pin the ingest fixtures",
+  "body": "Pins the fixture bundle so the golden cannot drift.\n\nDEMO-108.",
+  "url": "https://github.com/demo/widget/pull/108",
+  "state": "OPEN",
+  "isDraft": false,
+  "createdAt": "2026-12-08T09:00:00Z",
+  "updatedAt": "2026-12-11T10:00:00Z",
+  "closedAt": null,
+  "mergedAt": null,
+  "merged": false,
+  "mergedBy": null,
+  "mergeCommit": null,
+  "additions": 71,
+  "deletions": 18,
+  "changedFiles": 4,
+  "baseRefName": "main",
+  "headRefName": "chore/DEMO-108-pin-fixtures",
+  "headRefOid": "a11955f624978557733390188fca5e53992af9b7",
+  "mergeable": true,
+  "mergeStateStatus": "UNSTABLE",
+  "author": {
+    "login": "AaAa",
+    "databaseId": 1001
+  },
+  "reviewDecision": null,
+  "reviews": {
+    "totalCount": 2,
+    "nodes": [
+      {
+        "databaseId": 7011,
+        "state": "DISMISSED",
+        "submittedAt": "2026-12-08T11:00:00Z",
+        "body": "Pinned bundle looks right.",
+        "author": {
+          "login": "CcCc",
+          "databaseId": 1003
+        },
+        "commit": {
+          "oid": "4c7cbe5296bbeb07e9b8fb5359cd5cdb2719ee1f"
+        }
+      },
+      {
+        "databaseId": 7012,
+        "state": "COMMENTED",
+        "submittedAt": "2026-12-08T11:05:00Z",
+        "body": "Reviewed 42 files; no actionable findings.",
+        "author": {
+          "login": "review-bot[bot]",
+          "databaseId": 2004
+        },
+        "commit": {
+          "oid": "4c7cbe5296bbeb07e9b8fb5359cd5cdb2719ee1f"
+        }
+      }
+    ]
+  },
+  "reviewThreads": {
+    "totalCount": 0,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": []
+  },
+  "comments": {
+    "totalCount": 2,
+    "nodes": [
+      {
+        "id": "IC_kwDO_c34e748c722dc5ed1a80",
+        "databaseId": 912,
+        "body": "Changelog entry drafted for DEMO-108. — demo-bot",
+        "createdAt": "2026-12-08T09:03:00Z",
+        "author": {
+          "login": "demo-bot[bot]",
+          "databaseId": 2001
+        }
+      },
+      {
+        "id": "IC_kwDO_f1cc51f2b34b26001c3d",
+        "databaseId": 913,
+        "body": "Pinned to the 2026-11 corpus.",
+        "createdAt": "2026-12-11T10:00:00Z",
+        "author": {
+          "login": "AaAa",
+          "databaseId": 1001
+        }
+      }
+    ]
+  },
+  "commits": {
+    "totalCount": 2,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "commit": {
+          "oid": "4c7cbe5296bbeb07e9b8fb5359cd5cdb2719ee1f",
+          "message": "DEMO-108 pin the fixture bundle",
+          "messageHeadline": "DEMO-108 pin the fixture bundle",
+          "authoredDate": "2026-12-08T08:55:00Z",
+          "committedDate": "2026-12-08T08:55:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      },
+      {
+        "commit": {
+          "oid": "a11955f624978557733390188fca5e53992af9b7",
+          "message": "DEMO-108 pin the 2026-11 corpus",
+          "messageHeadline": "DEMO-108 pin the 2026-11 corpus",
+          "authoredDate": "2026-12-10T08:30:00Z",
+          "committedDate": "2026-12-10T08:30:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      }
+    ]
+  },
+  "headCommit": {
+    "oid": "a11955f624978557733390188fca5e53992af9b7",
+    "checkSuites": {
+      "totalCount": 1,
+      "nodes": [
+        {
+          "databaseId": 9107,
+          "status": "COMPLETED",
+          "conclusion": "CANCELLED",
+          "app": {
+            "slug": "demo-ci",
+            "name": "Demo CI"
+          },
+          "checkRuns": {
+            "totalCount": 2,
+            "nodes": [
+              {
+                "databaseId": 8110,
+                "name": "unit",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "startedAt": "2026-12-10T08:31:00Z",
+                "completedAt": "2026-12-10T08:39:00Z",
+                "detailsUrl": "https://ci.demo.invalid/demo/widget/8110",
+                "checkSuite": {
+                  "databaseId": 9107
+                }
+              },
+              {
+                "databaseId": 8111,
+                "name": "docs",
+                "status": "COMPLETED",
+                "conclusion": "CANCELLED",
+                "startedAt": "2026-12-10T08:31:00Z",
+                "completedAt": "2026-12-10T08:33:00Z",
+                "detailsUrl": "https://ci.demo.invalid/demo/widget/8111",
+                "checkSuite": {
+                  "databaseId": 9107
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "statusCheckRollup": {
+      "contexts": {
+        "totalCount": 2,
+        "nodes": [
+          {
+            "__typename": "CheckRun",
+            "databaseId": 8110,
+            "name": "unit",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS"
+          },
+          {
+            "__typename": "CheckRun",
+            "databaseId": 8111,
+            "name": "docs",
+            "status": "COMPLETED",
+            "conclusion": "CANCELLED"
+          }
+        ]
+      }
+    }
+  },
+  "timelineItems": {
+    "totalCount": 3,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "createdAt": "2026-12-08T09:01:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestedEvent",
+        "requestedReviewer": {
+          "login": "CcCc",
+          "databaseId": 1003
+        }
+      },
+      {
+        "createdAt": "2026-12-08T09:01:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestedEvent",
+        "requestedReviewer": {
+          "login": "review-bot[bot]",
+          "databaseId": 2004
+        }
+      },
+      {
+        "createdAt": "2026-12-10T09:00:00Z",
+        "actor": {
+          "login": "stale-bot[bot]",
+          "databaseId": 2003
+        },
+        "__typename": "ReviewDismissedEvent",
+        "previousReviewState": "APPROVED",
+        "dismissalMessage": "Stale approval: the head moved after the review.",
+        "pullRequestReview": {
+          "databaseId": 7011
+        }
+      }
+    ]
+  }
+}

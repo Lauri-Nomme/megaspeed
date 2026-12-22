@@ -1,0 +1,70 @@
+[
+  {
+    "url": "https://api.github.com/repos/demo/widget/issues/comments/908",
+    "html_url": "https://github.com/demo/widget/pull/105#issuecomment-908",
+    "issue_url": "https://api.github.com/repos/demo/widget/issues/105",
+    "id": 908,
+    "node_id": "IC_kwDO_90befe39fe27b9c52ab6",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-11-24T09:05:00Z",
+    "updated_at": "2026-11-24T09:05:00Z",
+    "author_association": "MEMBER",
+    "body": "Draft until the bucket maths settles.",
+    "reactions": {
+      "url": "https://api.github.com/repos/demo/widget/issues/comments/908/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "minimized": false
+  },
+  {
+    "url": "https://api.github.com/repos/demo/widget/issues/comments/909",
+    "html_url": "https://github.com/demo/widget/pull/105#issuecomment-909",
+    "issue_url": "https://api.github.com/repos/demo/widget/issues/105",
+    "id": 909,
+    "node_id": "IC_kwDO_436c9102eee6f5f45388",
+    "user": {
+      "login": "CcCc",
+      "id": 1003,
+      "node_id": "MDQ6VXNlcg_dec129c2d31a10e75c4c",
+      "type": "User",
+      "html_url": "https://github.com/CcCc",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1003?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-11-28T09:45:00Z",
+    "updated_at": "2026-11-28T09:45:00Z",
+    "author_association": "MEMBER",
+    "body": "Ready reads well now.",
+    "reactions": {
+      "url": "https://api.github.com/repos/demo/widget/issues/comments/909/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "minimized": false
+  }
+]

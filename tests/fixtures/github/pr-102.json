@@ -1,0 +1,135 @@
+{
+  "url": "https://api.github.com/repos/demo/widget/pulls/102",
+  "id": 5102,
+  "node_id": "PR_kwDO_3dcbd5f1b851381d4b17",
+  "html_url": "https://github.com/demo/widget/pull/102",
+  "diff_url": "https://github.com/demo/widget/pull/102.diff",
+  "patch_url": "https://github.com/demo/widget/pull/102.patch",
+  "issue_url": "https://api.github.com/repos/demo/widget/issues/102",
+  "commits_url": "https://api.github.com/repos/demo/widget/pulls/102/commits",
+  "review_comments_url": "https://api.github.com/repos/demo/widget/pulls/102/comments",
+  "review_comment_url": "https://api.github.com/repos/demo/widget/pulls/comments{/number}",
+  "comments_url": "https://api.github.com/repos/demo/widget/issues/102/comments",
+  "statuses_url": "https://api.github.com/repos/demo/widget/commits/484075e9d6ccaf617264d39d0725db09e4a1d49a/status",
+  "number": 102,
+  "state": "open",
+  "locked": false,
+  "title": "DEMO-102 tighten the retry budget",
+  "user": {
+    "login": "AaAa",
+    "id": 1001,
+    "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+    "type": "User",
+    "html_url": "https://github.com/AaAa",
+    "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+    "site_admin": false
+  },
+  "body": "Caps the retry budget at 3 attempts and counts them per request.\n\nDEMO-102.",
+  "labels": [],
+  "milestone": null,
+  "active_lock_reason": null,
+  "created_at": "2026-10-30T10:00:00Z",
+  "updated_at": "2026-11-02T08:00:00Z",
+  "closed_at": null,
+  "merged_at": null,
+  "merge_commit_sha": null,
+  "assignee": null,
+  "assignees": [],
+  "requested_reviewers": [
+    {
+      "login": "BbBb",
+      "id": 1002,
+      "node_id": "MDQ6VXNlcg_51e362611064267c5557",
+      "type": "User",
+      "html_url": "https://github.com/BbBb",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1002?v=4",
+      "site_admin": false
+    }
+  ],
+  "requested_teams": [],
+  "head": {
+    "label": "demo:bugfix/DEMO-102-retry",
+    "ref": "bugfix/DEMO-102-retry",
+    "sha": "484075e9d6ccaf617264d39d0725db09e4a1d49a",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "repo": {
+      "id": 1000,
+      "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+      "name": "widget",
+      "full_name": "demo/widget",
+      "private": false,
+      "html_url": "https://github.com/demo/widget"
+    }
+  },
+  "base": {
+    "label": "demo:main",
+    "ref": "main",
+    "sha": "3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "repo": {
+      "id": 1000,
+      "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+      "name": "widget",
+      "full_name": "demo/widget",
+      "private": false,
+      "html_url": "https://github.com/demo/widget"
+    }
+  },
+  "_links": {
+    "self": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/102"
+    },
+    "html": {
+      "href": "https://github.com/demo/widget/pull/102"
+    },
+    "issue": {
+      "href": "https://api.github.com/repos/demo/widget/issues/102"
+    },
+    "comments": {
+      "href": "https://api.github.com/repos/demo/widget/issues/102/comments"
+    },
+    "review_comments": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/102/comments"
+    },
+    "review_comment": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/comments{/number}"
+    },
+    "commits": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/102/commits"
+    },
+    "statuses": {
+      "href": "https://api.github.com/repos/demo/widget/commits/484075e9d6ccaf617264d39d0725db09e4a1d49a/status"
+    }
+  },
+  "author_association": "MEMBER",
+  "draft": false,
+  "auto_merge": null,
+  "commits": 2,
+  "additions": 63,
+  "deletions": 12,
+  "changed_files": 3,
+  "merged": false,
+  "merged_by": null,
+  "mergeable": true,
+  "rebaseable": false,
+  "mergeable_state": "unstable",
+  "comments": 1,
+  "review_comments": 0,
+  "maintainer_can_modify": false
+}

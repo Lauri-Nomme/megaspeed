@@ -1,0 +1,39 @@
+{
+  "total_count": 1,
+  "check_runs": [
+    {
+      "id": 8105,
+      "node_id": "CR_kwDO_9a960a2c0988369fc096",
+      "name": "unit",
+      "head_sha": "9ba3b858826640b24438720652f7e806b0fe5b0a",
+      "external_id": "demo-103-8105",
+      "url": "https://api.github.com/repos/demo/widget/check-runs/8105",
+      "html_url": "https://github.com/demo/widget/runs/8105",
+      "details_url": "https://ci.demo.invalid/demo/widget/8105",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-11-12T15:46:00Z",
+      "completed_at": "2026-11-12T15:52:00Z",
+      "output": {
+        "title": "unit success",
+        "summary": "",
+        "text": "",
+        "annotations_count": 0,
+        "annotations_url": "https://api.github.com/repos/demo/widget/check-runs/8105/annotations"
+      },
+      "check_suite": {
+        "id": 9103
+      },
+      "app": {
+        "id": 4001,
+        "slug": "demo-ci",
+        "name": "Demo CI"
+      },
+      "pull_requests": [
+        {
+          "number": 103
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "repo": "demo/widget",
+  "per_page": 5,
+  "declared_total": 9,
+  "order": "updated_at desc",
+  "pulls": [
+    109,
+    107,
+    108,
+    106,
+    105,
+    104,
+    103,
+    102,
+    101
+  ],
+  "pages": [
+    {
+      "page": 1,
+      "file": "list-page-1.json",
+      "count": 5
+    },
+    {
+      "page": 2,
+      "file": "list-page-2.json",
+      "count": 4
+    }
+  ]
+}

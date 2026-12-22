@@ -1,0 +1,155 @@
+{
+  "number": 106,
+  "title": "DEMO-106 retire the old exporter",
+  "body": "",
+  "url": "https://github.com/demo/widget/pull/106",
+  "state": "OPEN",
+  "isDraft": false,
+  "createdAt": "2026-11-28T09:00:00Z",
+  "updatedAt": "2026-12-02T08:00:00Z",
+  "closedAt": null,
+  "mergedAt": null,
+  "merged": false,
+  "mergedBy": null,
+  "mergeCommit": null,
+  "additions": 12,
+  "deletions": 377,
+  "changedFiles": 7,
+  "baseRefName": "main",
+  "headRefName": "feature/DEMO-106-retire-exporter",
+  "headRefOid": "ea6313ee8eb53c837c82d4ee5e5c38bd56ef43be",
+  "mergeable": false,
+  "mergeStateStatus": "DIRTY",
+  "author": {
+    "login": "AaAa",
+    "databaseId": 1001
+  },
+  "reviewDecision": "REVIEW_REQUIRED",
+  "reviews": {
+    "totalCount": 0,
+    "nodes": []
+  },
+  "reviewThreads": {
+    "totalCount": 0,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": []
+  },
+  "comments": {
+    "totalCount": 1,
+    "nodes": [
+      {
+        "id": "IC_kwDO_b4281b4e5cc5269928cc",
+        "databaseId": 910,
+        "body": "Reopened — the importer still calls the exporter.",
+        "createdAt": "2026-12-02T08:05:00Z",
+        "author": {
+          "login": "BbBb",
+          "databaseId": 1002
+        }
+      }
+    ]
+  },
+  "commits": {
+    "totalCount": 1,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "commit": {
+          "oid": "ea6313ee8eb53c837c82d4ee5e5c38bd56ef43be",
+          "message": "DEMO-106 drop the exporter module",
+          "messageHeadline": "DEMO-106 drop the exporter module",
+          "authoredDate": "2026-11-28T08:50:00Z",
+          "committedDate": "2026-11-28T08:50:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      }
+    ]
+  },
+  "headCommit": {
+    "oid": "ea6313ee8eb53c837c82d4ee5e5c38bd56ef43be",
+    "checkSuites": {
+      "totalCount": 0,
+      "nodes": []
+    },
+    "statusCheckRollup": {
+      "contexts": {
+        "totalCount": 1,
+        "nodes": [
+          {
+            "__typename": "StatusContext",
+            "context": "demo/legacy-ci",
+            "state": "PENDING",
+            "targetUrl": "https://ci.demo.invalid/legacy/6102"
+          }
+        ]
+      }
+    }
+  },
+  "timelineItems": {
+    "totalCount": 5,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "createdAt": "2026-11-30T16:00:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ClosedEvent",
+        "stateReason": "NOT PLANNED"
+      },
+      {
+        "createdAt": "2026-11-30T16:01:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "HeadRefDeletedEvent"
+      },
+      {
+        "createdAt": "2026-12-02T08:00:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReopenedEvent"
+      },
+      {
+        "createdAt": "2026-12-02T08:01:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "HeadRefRestoredEvent"
+      },
+      {
+        "createdAt": "2026-12-02T08:01:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestedEvent",
+        "requestedReviewer": {
+          "login": "BbBb",
+          "databaseId": 1002
+        }
+      }
+    ]
+  }
+}

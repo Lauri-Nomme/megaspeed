@@ -1,0 +1,16 @@
+{
+  "state": "pending",
+  "statuses": [],
+  "sha": "a11955f624978557733390188fca5e53992af9b7",
+  "total_count": 0,
+  "repository": {
+    "id": 1000,
+    "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+    "name": "widget",
+    "full_name": "demo/widget",
+    "private": false,
+    "html_url": "https://github.com/demo/widget"
+  },
+  "commit_url": "https://api.github.com/repos/demo/widget/commits/a11955f624978557733390188fca5e53992af9b7",
+  "url": "https://api.github.com/repos/demo/widget/commits/a11955f624978557733390188fca5e53992af9b7/status"
+}

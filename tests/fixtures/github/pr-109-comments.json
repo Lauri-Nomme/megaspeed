@@ -1,0 +1,36 @@
+[
+  {
+    "url": "https://api.github.com/repos/demo/widget/issues/comments/914",
+    "html_url": "https://github.com/demo/widget/pull/109#issuecomment-914",
+    "issue_url": "https://api.github.com/repos/demo/widget/issues/109",
+    "id": 914,
+    "node_id": "IC_kwDO_d6869c447a9eb1bdf020",
+    "user": {
+      "login": "BbBb",
+      "id": 1002,
+      "node_id": "MDQ6VXNlcg_51e362611064267c5557",
+      "type": "User",
+      "html_url": "https://github.com/BbBb",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1002?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-12-18T09:00:00Z",
+    "updated_at": "2026-12-18T09:00:00Z",
+    "author_association": "MEMBER",
+    "body": "Parking this until the benchmark lands.",
+    "reactions": {
+      "url": "https://api.github.com/repos/demo/widget/issues/comments/914/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "minimized": false
+  }
+]

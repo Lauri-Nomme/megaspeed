@@ -1,0 +1,60 @@
+[
+  {
+    "sha": "ea6313ee8eb53c837c82d4ee5e5c38bd56ef43be",
+    "node_id": "MDY6Q29tbWl0_325555cfe08def159401",
+    "commit": {
+      "author": {
+        "name": "AaAa",
+        "email": "aaaa@demo.invalid",
+        "date": "2026-11-28T08:50:00Z"
+      },
+      "committer": {
+        "name": "AaAa",
+        "email": "aaaa@demo.invalid",
+        "date": "2026-11-28T08:50:00Z"
+      },
+      "message": "DEMO-106 drop the exporter module",
+      "tree": {
+        "sha": "71cd723def3417c8503cea8abc556e745671b3de",
+        "url": "https://api.github.com/repos/demo/widget/git/trees/71cd723def3417c8503cea8abc556e745671b3de"
+      },
+      "url": "https://api.github.com/repos/demo/widget/commits/ea6313ee8eb53c837c82d4ee5e5c38bd56ef43be",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/demo/widget/commits/ea6313ee8eb53c837c82d4ee5e5c38bd56ef43be",
+    "html_url": "https://github.com/demo/widget/commit/ea6313ee8eb53c837c82d4ee5e5c38bd56ef43be",
+    "comments_url": "https://api.github.com/repos/demo/widget/commits/ea6313ee8eb53c837c82d4ee5e5c38bd56ef43be/comments",
+    "author": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+        "url": "https://api.github.com/repos/demo/widget/commits/3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+        "html_url": "https://github.com/demo/widget/commit/3eafc54c41e67c6f1d350b71bf1fa6f96259576c"
+      }
+    ]
+  }
+]

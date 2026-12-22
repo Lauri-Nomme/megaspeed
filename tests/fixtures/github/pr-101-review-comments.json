@@ -1,0 +1,115 @@
+[
+  {
+    "url": "https://api.github.com/repos/demo/widget/pulls/comments/501",
+    "id": 501,
+    "node_id": "PRRC_kwDO_3f2429af1964907aa5a7",
+    "pull_request_review_id": 7001,
+    "pull_request_url": "https://api.github.com/repos/demo/widget/pulls/101",
+    "diff_hunk": "@@ -38,7 +38,9 @@ class Cache:\n     def load(self, key):\n-        with self._lock:\n-            return self._read(key)\n+        with self._lock:\n+            value = self._read(key)\n+        return value\n",
+    "path": "ingest/cache.py",
+    "position": 5,
+    "original_position": 5,
+    "line": 42,
+    "original_line": 42,
+    "side": "RIGHT",
+    "start_line": null,
+    "start_side": null,
+    "subject_type": "line",
+    "commit_id": "c30fb40c1a2e84a8692f4dc42b12ddfc0ae375de",
+    "original_commit_id": "c30fb40c1a2e84a8692f4dc42b12ddfc0ae375de",
+    "body": "This takes the lock twice — hoist it above the read.",
+    "user": {
+      "login": "BbBb",
+      "id": 1002,
+      "node_id": "MDQ6VXNlcg_51e362611064267c5557",
+      "type": "User",
+      "html_url": "https://github.com/BbBb",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1002?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-10-21T10:04:00Z",
+    "updated_at": "2026-10-21T10:04:00Z",
+    "html_url": "https://github.com/demo/widget/pull/101#discussion_r501",
+    "author_association": "MEMBER",
+    "reactions": {
+      "url": "https://api.github.com/repos/demo/widget/pulls/comments/501/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "_links": {
+      "self": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/comments/501"
+      },
+      "html": {
+        "href": "https://github.com/demo/widget/pull/101#discussion_r501"
+      },
+      "pull_request": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/101"
+      }
+    }
+  },
+  {
+    "url": "https://api.github.com/repos/demo/widget/pulls/comments/502",
+    "id": 502,
+    "node_id": "PRRC_kwDO_e1b18fbc3f577d3e1544",
+    "pull_request_review_id": null,
+    "pull_request_url": "https://api.github.com/repos/demo/widget/pulls/101",
+    "diff_hunk": "@@ -38,7 +38,9 @@ class Cache:\n     def load(self, key):\n-        with self._lock:\n-            return self._read(key)\n+        with self._lock:\n+            value = self._read(key)\n+        return value\n",
+    "path": "ingest/cache.py",
+    "position": 6,
+    "original_position": 5,
+    "line": 42,
+    "original_line": 42,
+    "side": "RIGHT",
+    "start_line": null,
+    "start_side": null,
+    "subject_type": "line",
+    "commit_id": "026a25a65d5d33ef1e3b9a7b977699039115f967",
+    "original_commit_id": "026a25a65d5d33ef1e3b9a7b977699039115f967",
+    "body": "Hoisted; the second lock is gone. Resolving.",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-10-23T08:45:00Z",
+    "updated_at": "2026-10-23T08:45:00Z",
+    "html_url": "https://github.com/demo/widget/pull/101#discussion_r502",
+    "author_association": "MEMBER",
+    "reactions": {
+      "url": "https://api.github.com/repos/demo/widget/pulls/comments/502/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "_links": {
+      "self": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/comments/502"
+      },
+      "html": {
+        "href": "https://github.com/demo/widget/pull/101#discussion_r502"
+      },
+      "pull_request": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/101"
+      }
+    },
+    "in_reply_to_id": 501
+  }
+]

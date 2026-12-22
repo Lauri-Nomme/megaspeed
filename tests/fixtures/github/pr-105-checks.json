@@ -1,0 +1,73 @@
+{
+  "total_count": 2,
+  "check_runs": [
+    {
+      "id": 8106,
+      "node_id": "CR_kwDO_a7005899f09a0f4a8d32",
+      "name": "unit",
+      "head_sha": "08774e9dc7cca961c79e4e7f07e43c80d46bfbf3",
+      "external_id": "demo-105-8106",
+      "url": "https://api.github.com/repos/demo/widget/check-runs/8106",
+      "html_url": "https://github.com/demo/widget/runs/8106",
+      "details_url": "https://ci.demo.invalid/demo/widget/8106",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-11-28T09:31:00Z",
+      "completed_at": "2026-11-28T09:37:00Z",
+      "output": {
+        "title": "unit success",
+        "summary": "",
+        "text": "",
+        "annotations_count": 0,
+        "annotations_url": "https://api.github.com/repos/demo/widget/check-runs/8106/annotations"
+      },
+      "check_suite": {
+        "id": 9105
+      },
+      "app": {
+        "id": 4001,
+        "slug": "demo-ci",
+        "name": "Demo CI"
+      },
+      "pull_requests": [
+        {
+          "number": 105
+        }
+      ]
+    },
+    {
+      "id": 8107,
+      "node_id": "CR_kwDO_57a53cb0a6cdbcfc224b",
+      "name": "docs",
+      "head_sha": "08774e9dc7cca961c79e4e7f07e43c80d46bfbf3",
+      "external_id": "demo-105-8107",
+      "url": "https://api.github.com/repos/demo/widget/check-runs/8107",
+      "html_url": "https://github.com/demo/widget/runs/8107",
+      "details_url": "https://ci.demo.invalid/demo/widget/8107",
+      "status": "completed",
+      "conclusion": "neutral",
+      "started_at": "2026-11-28T09:31:00Z",
+      "completed_at": "2026-11-28T09:34:00Z",
+      "output": {
+        "title": "docs neutral",
+        "summary": "",
+        "text": "",
+        "annotations_count": 0,
+        "annotations_url": "https://api.github.com/repos/demo/widget/check-runs/8107/annotations"
+      },
+      "check_suite": {
+        "id": 9105
+      },
+      "app": {
+        "id": 4001,
+        "slug": "demo-ci",
+        "name": "Demo CI"
+      },
+      "pull_requests": [
+        {
+          "number": 105
+        }
+      ]
+    }
+  ]
+}

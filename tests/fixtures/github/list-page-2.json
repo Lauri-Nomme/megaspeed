@@ -1,0 +1,537 @@
+[
+  {
+    "url": "https://api.github.com/repos/demo/widget/pulls/104",
+    "id": 5104,
+    "node_id": "PR_kwDO_0fe0aa78a4399b834330",
+    "html_url": "https://github.com/demo/widget/pull/104",
+    "diff_url": "https://github.com/demo/widget/pull/104.diff",
+    "patch_url": "https://github.com/demo/widget/pull/104.patch",
+    "issue_url": "https://api.github.com/repos/demo/widget/issues/104",
+    "commits_url": "https://api.github.com/repos/demo/widget/pulls/104/commits",
+    "review_comments_url": "https://api.github.com/repos/demo/widget/pulls/104/comments",
+    "review_comment_url": "https://api.github.com/repos/demo/widget/pulls/comments{/number}",
+    "comments_url": "https://api.github.com/repos/demo/widget/issues/104/comments",
+    "statuses_url": "https://api.github.com/repos/demo/widget/commits/79a0e81034a05faf3f8cddb3ee3579c063966279/status",
+    "number": 104,
+    "state": "open",
+    "locked": false,
+    "title": "DEMO-104 handle empty widget payloads",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "body": "An empty payload used to raise. It now returns an empty result, and a payload with a null `rows` key still raises.\n\nDEMO-104.",
+    "labels": [],
+    "milestone": null,
+    "active_lock_reason": null,
+    "created_at": "2026-11-13T09:00:00Z",
+    "updated_at": "2026-11-19T14:00:00Z",
+    "closed_at": null,
+    "merged_at": null,
+    "merge_commit_sha": null,
+    "assignee": null,
+    "assignees": [],
+    "requested_reviewers": [
+      {
+        "login": "BbBb",
+        "id": 1002,
+        "node_id": "MDQ6VXNlcg_51e362611064267c5557",
+        "type": "User",
+        "html_url": "https://github.com/BbBb",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1002?v=4",
+        "site_admin": false
+      },
+      {
+        "login": "CcCc",
+        "id": 1003,
+        "node_id": "MDQ6VXNlcg_dec129c2d31a10e75c4c",
+        "type": "User",
+        "html_url": "https://github.com/CcCc",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1003?v=4",
+        "site_admin": false
+      }
+    ],
+    "requested_teams": [
+      {
+        "id": 3001,
+        "node_id": "MDQ6VGVhbQ_b2bf5d3a5420ec07a23d",
+        "name": "Widget core",
+        "slug": "widget-core",
+        "description": "Owners of the widget pipeline"
+      }
+    ],
+    "head": {
+      "label": "demo:bugfix/DEMO-104-empty-payload",
+      "ref": "bugfix/DEMO-104-empty-payload",
+      "sha": "79a0e81034a05faf3f8cddb3ee3579c063966279",
+      "user": {
+        "login": "AaAa",
+        "id": 1001,
+        "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+        "type": "User",
+        "html_url": "https://github.com/AaAa",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+        "site_admin": false
+      },
+      "repo": {
+        "id": 1000,
+        "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+        "name": "widget",
+        "full_name": "demo/widget",
+        "private": false,
+        "html_url": "https://github.com/demo/widget"
+      }
+    },
+    "base": {
+      "label": "demo:main",
+      "ref": "main",
+      "sha": "3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+      "user": {
+        "login": "AaAa",
+        "id": 1001,
+        "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+        "type": "User",
+        "html_url": "https://github.com/AaAa",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+        "site_admin": false
+      },
+      "repo": {
+        "id": 1000,
+        "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+        "name": "widget",
+        "full_name": "demo/widget",
+        "private": false,
+        "html_url": "https://github.com/demo/widget"
+      }
+    },
+    "_links": {
+      "self": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/104"
+      },
+      "html": {
+        "href": "https://github.com/demo/widget/pull/104"
+      },
+      "issue": {
+        "href": "https://api.github.com/repos/demo/widget/issues/104"
+      },
+      "comments": {
+        "href": "https://api.github.com/repos/demo/widget/issues/104/comments"
+      },
+      "review_comments": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/104/comments"
+      },
+      "review_comment": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/comments{/number}"
+      },
+      "commits": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/104/commits"
+      },
+      "statuses": {
+        "href": "https://api.github.com/repos/demo/widget/commits/79a0e81034a05faf3f8cddb3ee3579c063966279/status"
+      }
+    },
+    "author_association": "MEMBER",
+    "draft": false,
+    "auto_merge": null
+  },
+  {
+    "url": "https://api.github.com/repos/demo/widget/pulls/103",
+    "id": 5103,
+    "node_id": "PR_kwDO_164393135c1827d2f51b",
+    "html_url": "https://github.com/demo/widget/pull/103",
+    "diff_url": "https://github.com/demo/widget/pull/103.diff",
+    "patch_url": "https://github.com/demo/widget/pull/103.patch",
+    "issue_url": "https://api.github.com/repos/demo/widget/issues/103",
+    "commits_url": "https://api.github.com/repos/demo/widget/pulls/103/commits",
+    "review_comments_url": "https://api.github.com/repos/demo/widget/pulls/103/comments",
+    "review_comment_url": "https://api.github.com/repos/demo/widget/pulls/comments{/number}",
+    "comments_url": "https://api.github.com/repos/demo/widget/issues/103/comments",
+    "statuses_url": "https://api.github.com/repos/demo/widget/commits/9ba3b858826640b24438720652f7e806b0fe5b0a/status",
+    "number": 103,
+    "state": "open",
+    "locked": false,
+    "title": "DEMO-103 rework the loader",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "body": "Splits the loader into batches and drops the whole-file read.\n\nDEMO-103.",
+    "labels": [],
+    "milestone": null,
+    "active_lock_reason": null,
+    "created_at": "2026-11-05T09:00:00Z",
+    "updated_at": "2026-11-12T16:00:00Z",
+    "closed_at": null,
+    "merged_at": null,
+    "merge_commit_sha": null,
+    "assignee": null,
+    "assignees": [],
+    "requested_reviewers": [
+      {
+        "login": "BbBb",
+        "id": 1002,
+        "node_id": "MDQ6VXNlcg_51e362611064267c5557",
+        "type": "User",
+        "html_url": "https://github.com/BbBb",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1002?v=4",
+        "site_admin": false
+      },
+      {
+        "login": "CcCc",
+        "id": 1003,
+        "node_id": "MDQ6VXNlcg_dec129c2d31a10e75c4c",
+        "type": "User",
+        "html_url": "https://github.com/CcCc",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1003?v=4",
+        "site_admin": false
+      }
+    ],
+    "requested_teams": [],
+    "head": {
+      "label": "demo:feature/DEMO-103-loader",
+      "ref": "feature/DEMO-103-loader",
+      "sha": "9ba3b858826640b24438720652f7e806b0fe5b0a",
+      "user": {
+        "login": "AaAa",
+        "id": 1001,
+        "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+        "type": "User",
+        "html_url": "https://github.com/AaAa",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+        "site_admin": false
+      },
+      "repo": {
+        "id": 1000,
+        "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+        "name": "widget",
+        "full_name": "demo/widget",
+        "private": false,
+        "html_url": "https://github.com/demo/widget"
+      }
+    },
+    "base": {
+      "label": "demo:main",
+      "ref": "main",
+      "sha": "3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+      "user": {
+        "login": "AaAa",
+        "id": 1001,
+        "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+        "type": "User",
+        "html_url": "https://github.com/AaAa",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+        "site_admin": false
+      },
+      "repo": {
+        "id": 1000,
+        "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+        "name": "widget",
+        "full_name": "demo/widget",
+        "private": false,
+        "html_url": "https://github.com/demo/widget"
+      }
+    },
+    "_links": {
+      "self": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/103"
+      },
+      "html": {
+        "href": "https://github.com/demo/widget/pull/103"
+      },
+      "issue": {
+        "href": "https://api.github.com/repos/demo/widget/issues/103"
+      },
+      "comments": {
+        "href": "https://api.github.com/repos/demo/widget/issues/103/comments"
+      },
+      "review_comments": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/103/comments"
+      },
+      "review_comment": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/comments{/number}"
+      },
+      "commits": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/103/commits"
+      },
+      "statuses": {
+        "href": "https://api.github.com/repos/demo/widget/commits/9ba3b858826640b24438720652f7e806b0fe5b0a/status"
+      }
+    },
+    "author_association": "MEMBER",
+    "draft": false,
+    "auto_merge": null
+  },
+  {
+    "url": "https://api.github.com/repos/demo/widget/pulls/102",
+    "id": 5102,
+    "node_id": "PR_kwDO_3dcbd5f1b851381d4b17",
+    "html_url": "https://github.com/demo/widget/pull/102",
+    "diff_url": "https://github.com/demo/widget/pull/102.diff",
+    "patch_url": "https://github.com/demo/widget/pull/102.patch",
+    "issue_url": "https://api.github.com/repos/demo/widget/issues/102",
+    "commits_url": "https://api.github.com/repos/demo/widget/pulls/102/commits",
+    "review_comments_url": "https://api.github.com/repos/demo/widget/pulls/102/comments",
+    "review_comment_url": "https://api.github.com/repos/demo/widget/pulls/comments{/number}",
+    "comments_url": "https://api.github.com/repos/demo/widget/issues/102/comments",
+    "statuses_url": "https://api.github.com/repos/demo/widget/commits/484075e9d6ccaf617264d39d0725db09e4a1d49a/status",
+    "number": 102,
+    "state": "open",
+    "locked": false,
+    "title": "DEMO-102 tighten the retry budget",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "body": "Caps the retry budget at 3 attempts and counts them per request.\n\nDEMO-102.",
+    "labels": [],
+    "milestone": null,
+    "active_lock_reason": null,
+    "created_at": "2026-10-30T10:00:00Z",
+    "updated_at": "2026-11-02T08:00:00Z",
+    "closed_at": null,
+    "merged_at": null,
+    "merge_commit_sha": null,
+    "assignee": null,
+    "assignees": [],
+    "requested_reviewers": [
+      {
+        "login": "BbBb",
+        "id": 1002,
+        "node_id": "MDQ6VXNlcg_51e362611064267c5557",
+        "type": "User",
+        "html_url": "https://github.com/BbBb",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1002?v=4",
+        "site_admin": false
+      }
+    ],
+    "requested_teams": [],
+    "head": {
+      "label": "demo:bugfix/DEMO-102-retry",
+      "ref": "bugfix/DEMO-102-retry",
+      "sha": "484075e9d6ccaf617264d39d0725db09e4a1d49a",
+      "user": {
+        "login": "AaAa",
+        "id": 1001,
+        "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+        "type": "User",
+        "html_url": "https://github.com/AaAa",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+        "site_admin": false
+      },
+      "repo": {
+        "id": 1000,
+        "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+        "name": "widget",
+        "full_name": "demo/widget",
+        "private": false,
+        "html_url": "https://github.com/demo/widget"
+      }
+    },
+    "base": {
+      "label": "demo:main",
+      "ref": "main",
+      "sha": "3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+      "user": {
+        "login": "AaAa",
+        "id": 1001,
+        "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+        "type": "User",
+        "html_url": "https://github.com/AaAa",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+        "site_admin": false
+      },
+      "repo": {
+        "id": 1000,
+        "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+        "name": "widget",
+        "full_name": "demo/widget",
+        "private": false,
+        "html_url": "https://github.com/demo/widget"
+      }
+    },
+    "_links": {
+      "self": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/102"
+      },
+      "html": {
+        "href": "https://github.com/demo/widget/pull/102"
+      },
+      "issue": {
+        "href": "https://api.github.com/repos/demo/widget/issues/102"
+      },
+      "comments": {
+        "href": "https://api.github.com/repos/demo/widget/issues/102/comments"
+      },
+      "review_comments": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/102/comments"
+      },
+      "review_comment": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/comments{/number}"
+      },
+      "commits": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/102/commits"
+      },
+      "statuses": {
+        "href": "https://api.github.com/repos/demo/widget/commits/484075e9d6ccaf617264d39d0725db09e4a1d49a/status"
+      }
+    },
+    "author_association": "MEMBER",
+    "draft": false,
+    "auto_merge": null
+  },
+  {
+    "url": "https://api.github.com/repos/demo/widget/pulls/101",
+    "id": 5101,
+    "node_id": "PR_kwDO_02aabb34e89d604a88f4",
+    "html_url": "https://github.com/demo/widget/pull/101",
+    "diff_url": "https://github.com/demo/widget/pull/101.diff",
+    "patch_url": "https://github.com/demo/widget/pull/101.patch",
+    "issue_url": "https://api.github.com/repos/demo/widget/issues/101",
+    "commits_url": "https://api.github.com/repos/demo/widget/pulls/101/commits",
+    "review_comments_url": "https://api.github.com/repos/demo/widget/pulls/101/comments",
+    "review_comment_url": "https://api.github.com/repos/demo/widget/pulls/comments{/number}",
+    "comments_url": "https://api.github.com/repos/demo/widget/issues/101/comments",
+    "statuses_url": "https://api.github.com/repos/demo/widget/commits/026a25a65d5d33ef1e3b9a7b977699039115f967/status",
+    "number": 101,
+    "state": "closed",
+    "locked": false,
+    "title": "DEMO-101 add the widget cache layer",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "body": "Adds a small on-disk cache in front of the widget loader.\n\nDEMO-101 tracks the cache work; nothing else moves.",
+    "labels": [],
+    "milestone": null,
+    "active_lock_reason": null,
+    "created_at": "2026-10-20T09:12:00Z",
+    "updated_at": "2026-10-28T15:31:00Z",
+    "closed_at": "2026-10-28T15:30:00Z",
+    "merged_at": "2026-10-28T15:30:00Z",
+    "merge_commit_sha": "2a1d579f9604d15d947050619a10bcdea7e40ace",
+    "assignee": null,
+    "assignees": [],
+    "requested_reviewers": [
+      {
+        "login": "BbBb",
+        "id": 1002,
+        "node_id": "MDQ6VXNlcg_51e362611064267c5557",
+        "type": "User",
+        "html_url": "https://github.com/BbBb",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1002?v=4",
+        "site_admin": false
+      },
+      {
+        "login": "CcCc",
+        "id": 1003,
+        "node_id": "MDQ6VXNlcg_dec129c2d31a10e75c4c",
+        "type": "User",
+        "html_url": "https://github.com/CcCc",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1003?v=4",
+        "site_admin": false
+      }
+    ],
+    "requested_teams": [
+      {
+        "id": 3001,
+        "node_id": "MDQ6VGVhbQ_b2bf5d3a5420ec07a23d",
+        "name": "Widget core",
+        "slug": "widget-core",
+        "description": "Owners of the widget pipeline"
+      }
+    ],
+    "head": {
+      "label": "demo:feature/DEMO-101-cache",
+      "ref": "feature/DEMO-101-cache",
+      "sha": "026a25a65d5d33ef1e3b9a7b977699039115f967",
+      "user": {
+        "login": "AaAa",
+        "id": 1001,
+        "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+        "type": "User",
+        "html_url": "https://github.com/AaAa",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+        "site_admin": false
+      },
+      "repo": {
+        "id": 1000,
+        "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+        "name": "widget",
+        "full_name": "demo/widget",
+        "private": false,
+        "html_url": "https://github.com/demo/widget"
+      }
+    },
+    "base": {
+      "label": "demo:main",
+      "ref": "main",
+      "sha": "3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+      "user": {
+        "login": "AaAa",
+        "id": 1001,
+        "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+        "type": "User",
+        "html_url": "https://github.com/AaAa",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+        "site_admin": false
+      },
+      "repo": {
+        "id": 1000,
+        "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+        "name": "widget",
+        "full_name": "demo/widget",
+        "private": false,
+        "html_url": "https://github.com/demo/widget"
+      }
+    },
+    "_links": {
+      "self": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/101"
+      },
+      "html": {
+        "href": "https://github.com/demo/widget/pull/101"
+      },
+      "issue": {
+        "href": "https://api.github.com/repos/demo/widget/issues/101"
+      },
+      "comments": {
+        "href": "https://api.github.com/repos/demo/widget/issues/101/comments"
+      },
+      "review_comments": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/101/comments"
+      },
+      "review_comment": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/comments{/number}"
+      },
+      "commits": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/101/commits"
+      },
+      "statuses": {
+        "href": "https://api.github.com/repos/demo/widget/commits/026a25a65d5d33ef1e3b9a7b977699039115f967/status"
+      }
+    },
+    "author_association": "MEMBER",
+    "draft": false,
+    "auto_merge": null
+  }
+]

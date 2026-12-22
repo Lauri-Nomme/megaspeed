@@ -1,0 +1,36 @@
+[
+  {
+    "url": "https://api.github.com/repos/demo/widget/issues/comments/905",
+    "html_url": "https://github.com/demo/widget/pull/103#issuecomment-905",
+    "issue_url": "https://api.github.com/repos/demo/widget/issues/103",
+    "id": 905,
+    "node_id": "IC_kwDO_bd32625cd5a20e8efd1b",
+    "user": {
+      "login": "BbBb",
+      "id": 1002,
+      "node_id": "MDQ6VXNlcg_51e362611064267c5557",
+      "type": "User",
+      "html_url": "https://github.com/BbBb",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1002?v=4",
+      "site_admin": false
+    },
+    "created_at": "2026-11-12T16:00:00Z",
+    "updated_at": "2026-11-12T16:00:00Z",
+    "author_association": "MEMBER",
+    "body": "The rebase made the diff unreadable — please merge main in instead of rebasing next time.",
+    "reactions": {
+      "url": "https://api.github.com/repos/demo/widget/issues/comments/905/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "minimized": false
+  }
+]

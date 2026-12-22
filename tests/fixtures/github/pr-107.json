@@ -1,0 +1,135 @@
+{
+  "url": "https://api.github.com/repos/demo/widget/pulls/107",
+  "id": 5107,
+  "node_id": "PR_kwDO_fe2a8c7c081dc2c3c3c0",
+  "html_url": "https://github.com/demo/widget/pull/107",
+  "diff_url": "https://github.com/demo/widget/pull/107.diff",
+  "patch_url": "https://github.com/demo/widget/pull/107.patch",
+  "issue_url": "https://api.github.com/repos/demo/widget/issues/107",
+  "commits_url": "https://api.github.com/repos/demo/widget/pulls/107/commits",
+  "review_comments_url": "https://api.github.com/repos/demo/widget/pulls/107/comments",
+  "review_comment_url": "https://api.github.com/repos/demo/widget/pulls/comments{/number}",
+  "comments_url": "https://api.github.com/repos/demo/widget/issues/107/comments",
+  "statuses_url": "https://api.github.com/repos/demo/widget/commits/60ac1fdc2da60af930409ba8fd1904a28dbc1cce/status",
+  "number": 107,
+  "state": "open",
+  "locked": false,
+  "title": "DEMO-107 regenerate the vendored corpus",
+  "user": {
+    "login": "AaAa",
+    "id": 1001,
+    "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+    "type": "User",
+    "html_url": "https://github.com/AaAa",
+    "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+    "site_admin": false
+  },
+  "body": "Mechanical regeneration: 260 commits, one per vendored record.\n\nDEMO-107.",
+  "labels": [],
+  "milestone": null,
+  "active_lock_reason": null,
+  "created_at": "2026-12-01T09:00:00Z",
+  "updated_at": "2026-12-15T17:00:00Z",
+  "closed_at": null,
+  "merged_at": null,
+  "merge_commit_sha": null,
+  "assignee": null,
+  "assignees": [],
+  "requested_reviewers": [
+    {
+      "login": "EeEe",
+      "id": 1005,
+      "node_id": "MDQ6VXNlcg_241eb3a821a342c39c83",
+      "type": "User",
+      "html_url": "https://github.com/EeEe",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1005?v=4",
+      "site_admin": false
+    }
+  ],
+  "requested_teams": [],
+  "head": {
+    "label": "demo:chore/DEMO-107-regenerate-corpus",
+    "ref": "chore/DEMO-107-regenerate-corpus",
+    "sha": "60ac1fdc2da60af930409ba8fd1904a28dbc1cce",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "repo": {
+      "id": 1000,
+      "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+      "name": "widget",
+      "full_name": "demo/widget",
+      "private": false,
+      "html_url": "https://github.com/demo/widget"
+    }
+  },
+  "base": {
+    "label": "demo:main",
+    "ref": "main",
+    "sha": "3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+    "user": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "repo": {
+      "id": 1000,
+      "node_id": "MDEwOlJlcG9zaXRvcnk_274396d1633b28fc8507",
+      "name": "widget",
+      "full_name": "demo/widget",
+      "private": false,
+      "html_url": "https://github.com/demo/widget"
+    }
+  },
+  "_links": {
+    "self": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/107"
+    },
+    "html": {
+      "href": "https://github.com/demo/widget/pull/107"
+    },
+    "issue": {
+      "href": "https://api.github.com/repos/demo/widget/issues/107"
+    },
+    "comments": {
+      "href": "https://api.github.com/repos/demo/widget/issues/107/comments"
+    },
+    "review_comments": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/107/comments"
+    },
+    "review_comment": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/comments{/number}"
+    },
+    "commits": {
+      "href": "https://api.github.com/repos/demo/widget/pulls/107/commits"
+    },
+    "statuses": {
+      "href": "https://api.github.com/repos/demo/widget/commits/60ac1fdc2da60af930409ba8fd1904a28dbc1cce/status"
+    }
+  },
+  "author_association": "MEMBER",
+  "draft": false,
+  "auto_merge": null,
+  "commits": 260,
+  "additions": 18240,
+  "deletions": 8130,
+  "changed_files": 212,
+  "merged": false,
+  "merged_by": null,
+  "mergeable": true,
+  "rebaseable": true,
+  "mergeable_state": "clean",
+  "comments": 1,
+  "review_comments": 2,
+  "maintainer_can_modify": false
+}

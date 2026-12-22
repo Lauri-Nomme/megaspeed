@@ -1,0 +1,60 @@
+[
+  {
+    "sha": "db91174f2c888d69ce7406d9540f510a560f8ad0",
+    "node_id": "MDY6Q29tbWl0_21aec8606cfad7648613",
+    "commit": {
+      "author": {
+        "name": "AaAa",
+        "email": "aaaa@demo.invalid",
+        "date": "2026-12-18T07:55:00Z"
+      },
+      "committer": {
+        "name": "AaAa",
+        "email": "aaaa@demo.invalid",
+        "date": "2026-12-18T07:55:00Z"
+      },
+      "message": "scratch: try a smaller record header",
+      "tree": {
+        "sha": "a4e80c997ade123f8799465c8159d97b676d6c33",
+        "url": "https://api.github.com/repos/demo/widget/git/trees/a4e80c997ade123f8799465c8159d97b676d6c33"
+      },
+      "url": "https://api.github.com/repos/demo/widget/commits/db91174f2c888d69ce7406d9540f510a560f8ad0",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/demo/widget/commits/db91174f2c888d69ce7406d9540f510a560f8ad0",
+    "html_url": "https://github.com/demo/widget/commit/db91174f2c888d69ce7406d9540f510a560f8ad0",
+    "comments_url": "https://api.github.com/repos/demo/widget/commits/db91174f2c888d69ce7406d9540f510a560f8ad0/comments",
+    "author": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "AaAa",
+      "id": 1001,
+      "node_id": "MDQ6VXNlcg_2e6639ec7a45e44bfb56",
+      "type": "User",
+      "html_url": "https://github.com/AaAa",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+        "url": "https://api.github.com/repos/demo/widget/commits/3eafc54c41e67c6f1d350b71bf1fa6f96259576c",
+        "html_url": "https://github.com/demo/widget/commit/3eafc54c41e67c6f1d350b71bf1fa6f96259576c"
+      }
+    ]
+  }
+]

@@ -1,0 +1,35 @@
+[
+  {
+    "id": 7010,
+    "node_id": "PRR_kwDO_9d3dfef17c6cf68f9ab5",
+    "user": {
+      "login": "EeEe",
+      "id": 1005,
+      "node_id": "MDQ6VXNlcg_241eb3a821a342c39c83",
+      "type": "User",
+      "html_url": "https://github.com/EeEe",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1005?v=4",
+      "site_admin": false
+    },
+    "body": "Bulk change; spot-checked twenty records and they are mechanical.",
+    "state": "APPROVED",
+    "html_url": "https://github.com/demo/widget/pull/107#pullrequestreview-7010",
+    "pull_request_url": "https://api.github.com/repos/demo/widget/pulls/107",
+    "author_association": "MEMBER",
+    "submitted_at": "2026-12-14T12:00:00Z",
+    "commit_id": "60ac1fdc2da60af930409ba8fd1904a28dbc1cce",
+    "is_copilot_code_review": false,
+    "copilot_code_review_effort": null,
+    "_links": {
+      "self": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/107/reviews/7010"
+      },
+      "html": {
+        "href": "https://github.com/demo/widget/pull/107#pullrequestreview-7010"
+      },
+      "pull_request": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/107"
+      }
+    }
+  }
+]

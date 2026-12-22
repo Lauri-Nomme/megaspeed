@@ -1,0 +1,68 @@
+[
+  {
+    "id": 7009,
+    "node_id": "PRR_kwDO_5d192902ac7f494bb8a8",
+    "user": {
+      "login": "CcCc",
+      "id": 1003,
+      "node_id": "MDQ6VXNlcg_dec129c2d31a10e75c4c",
+      "type": "User",
+      "html_url": "https://github.com/CcCc",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1003?v=4",
+      "site_admin": false
+    },
+    "body": "Happy to look properly once it is ready.",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/demo/widget/pull/105#pullrequestreview-7009",
+    "pull_request_url": "https://api.github.com/repos/demo/widget/pulls/105",
+    "author_association": "MEMBER",
+    "submitted_at": "2026-11-26T11:00:00Z",
+    "commit_id": "ddacb9d0388d3d973077aceb31834b99873e5709",
+    "is_copilot_code_review": false,
+    "copilot_code_review_effort": null,
+    "_links": {
+      "self": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/105/reviews/7009"
+      },
+      "html": {
+        "href": "https://github.com/demo/widget/pull/105#pullrequestreview-7009"
+      },
+      "pull_request": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/105"
+      }
+    }
+  },
+  {
+    "id": 7013,
+    "node_id": "PRR_kwDO_2f696c33a08479ba2bd4",
+    "user": {
+      "login": "demo-copilot[bot]",
+      "id": 2006,
+      "node_id": "MDQ6VXNlcg_a5bff9d2d25a56b374d9",
+      "type": "Bot",
+      "html_url": "https://github.com/demo-copilot[bot]",
+      "avatar_url": "https://avatars.githubusercontent.com/u/2006?v=4",
+      "site_admin": false
+    },
+    "body": "Reviewed 3 changed files; 1 suggestion about the bucket boundary.",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/demo/widget/pull/105#pullrequestreview-7013",
+    "pull_request_url": "https://api.github.com/repos/demo/widget/pulls/105",
+    "author_association": "MEMBER",
+    "submitted_at": "2026-11-26T10:30:00Z",
+    "commit_id": "ddacb9d0388d3d973077aceb31834b99873e5709",
+    "is_copilot_code_review": true,
+    "copilot_code_review_effort": "low",
+    "_links": {
+      "self": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/105/reviews/7013"
+      },
+      "html": {
+        "href": "https://github.com/demo/widget/pull/105#pullrequestreview-7013"
+      },
+      "pull_request": {
+        "href": "https://api.github.com/repos/demo/widget/pulls/105"
+      }
+    }
+  }
+]

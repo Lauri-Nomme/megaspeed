@@ -1,0 +1,283 @@
+{
+  "number": 107,
+  "title": "DEMO-107 regenerate the vendored corpus",
+  "body": "Mechanical regeneration: 260 commits, one per vendored record.\n\nDEMO-107.",
+  "url": "https://github.com/demo/widget/pull/107",
+  "state": "OPEN",
+  "isDraft": false,
+  "createdAt": "2026-12-01T09:00:00Z",
+  "updatedAt": "2026-12-15T17:00:00Z",
+  "closedAt": null,
+  "mergedAt": null,
+  "merged": false,
+  "mergedBy": null,
+  "mergeCommit": null,
+  "additions": 18240,
+  "deletions": 8130,
+  "changedFiles": 212,
+  "baseRefName": "main",
+  "headRefName": "chore/DEMO-107-regenerate-corpus",
+  "headRefOid": "60ac1fdc2da60af930409ba8fd1904a28dbc1cce",
+  "mergeable": true,
+  "mergeStateStatus": "CLEAN",
+  "author": {
+    "login": "AaAa",
+    "databaseId": 1001
+  },
+  "reviewDecision": "APPROVED",
+  "reviews": {
+    "totalCount": 1,
+    "nodes": [
+      {
+        "databaseId": 7010,
+        "state": "APPROVED",
+        "submittedAt": "2026-12-14T12:00:00Z",
+        "body": "Bulk change; spot-checked twenty records and they are mechanical.",
+        "author": {
+          "login": "EeEe",
+          "databaseId": 1005
+        },
+        "commit": {
+          "oid": "60ac1fdc2da60af930409ba8fd1904a28dbc1cce"
+        }
+      }
+    ]
+  },
+  "reviewThreads": {
+    "totalCount": 1,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "id": "PRRT_kwDO_5913b56661e2f5c9086f",
+        "isResolved": true,
+        "isOutdated": false,
+        "path": "fixtures/vendor/manifest.json",
+        "line": 12,
+        "resolvedAt": "2026-12-14T13:00:00Z",
+        "resolvedBy": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "comments": {
+          "totalCount": 2,
+          "nodes": [
+            {
+              "id": "PRRC_kwDO_e441471522a99b928f6b",
+              "body": "The manifest still points at the October corpus.",
+              "path": "fixtures/vendor/manifest.json",
+              "createdAt": "2026-12-14T11:58:00Z",
+              "author": {
+                "login": "EeEe",
+                "databaseId": 1005
+              },
+              "replyTo": null
+            },
+            {
+              "id": "PRRC_kwDO_acf4e78eeed5a1858c64",
+              "body": "Regenerated; it points at 2026-11 now.",
+              "path": "fixtures/vendor/manifest.json",
+              "createdAt": "2026-12-14T12:58:00Z",
+              "author": {
+                "login": "AaAa",
+                "databaseId": 1001
+              },
+              "replyTo": {
+                "id": "PRRC_kwDO_e441471522a99b928f6b"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "comments": {
+    "totalCount": 1,
+    "nodes": [
+      {
+        "id": "IC_kwDO_651da70bc896a619c45f",
+        "databaseId": 911,
+        "body": "260 commits, all generated; the diff is noise.",
+        "createdAt": "2026-12-15T17:00:00Z",
+        "author": {
+          "login": "AaAa",
+          "databaseId": 1001
+        }
+      }
+    ]
+  },
+  "commits": {
+    "totalCount": 260,
+    "pageInfo": {
+      "hasNextPage": true,
+      "endCursor": "c3"
+    },
+    "nodes": [
+      {
+        "commit": {
+          "oid": "4571d7afe18b36ebb02576afbf5733757a422f30",
+          "message": "DEMO-107 regenerate record 258",
+          "messageHeadline": "DEMO-107 regenerate record 258",
+          "authoredDate": "2026-12-15T16:40:00Z",
+          "committedDate": "2026-12-15T16:40:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      },
+      {
+        "commit": {
+          "oid": "2d0f3931307da7144204df47d8cef537e47f4f2f",
+          "message": "DEMO-107 regenerate record 259",
+          "messageHeadline": "DEMO-107 regenerate record 259",
+          "authoredDate": "2026-12-15T16:50:00Z",
+          "committedDate": "2026-12-15T16:50:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      },
+      {
+        "commit": {
+          "oid": "60ac1fdc2da60af930409ba8fd1904a28dbc1cce",
+          "message": "DEMO-107 regenerate record 260",
+          "messageHeadline": "DEMO-107 regenerate record 260",
+          "authoredDate": "2026-12-15T17:00:00Z",
+          "committedDate": "2026-12-15T17:00:00Z",
+          "author": {
+            "name": "AaAa",
+            "email": "aaaa@demo.invalid",
+            "user": {
+              "login": "AaAa",
+              "databaseId": 1001
+            }
+          }
+        }
+      }
+    ]
+  },
+  "headCommit": {
+    "oid": "60ac1fdc2da60af930409ba8fd1904a28dbc1cce",
+    "checkSuites": {
+      "totalCount": 1,
+      "nodes": [
+        {
+          "databaseId": 9106,
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "app": {
+            "slug": "demo-ci",
+            "name": "Demo CI"
+          },
+          "checkRuns": {
+            "totalCount": 2,
+            "nodes": [
+              {
+                "databaseId": 8108,
+                "name": "unit",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "startedAt": "2026-12-15T17:01:00Z",
+                "completedAt": "2026-12-15T17:12:00Z",
+                "detailsUrl": "https://ci.demo.invalid/demo/widget/8108",
+                "checkSuite": {
+                  "databaseId": 9106
+                }
+              },
+              {
+                "databaseId": 8109,
+                "name": "corpus",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "startedAt": "2026-12-15T17:01:00Z",
+                "completedAt": "2026-12-15T17:20:00Z",
+                "detailsUrl": "https://ci.demo.invalid/demo/widget/8109",
+                "checkSuite": {
+                  "databaseId": 9106
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "statusCheckRollup": {
+      "contexts": {
+        "totalCount": 2,
+        "nodes": [
+          {
+            "__typename": "CheckRun",
+            "databaseId": 8108,
+            "name": "unit",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS"
+          },
+          {
+            "__typename": "CheckRun",
+            "databaseId": 8109,
+            "name": "corpus",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS"
+          }
+        ]
+      }
+    }
+  },
+  "timelineItems": {
+    "totalCount": 3,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "createdAt": "2026-12-01T09:05:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestedEvent",
+        "requestedReviewer": {
+          "login": "EeEe",
+          "databaseId": 1005
+        }
+      },
+      {
+        "createdAt": "2026-12-01T09:05:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestedEvent",
+        "requestedReviewer": {
+          "login": "CcCc",
+          "databaseId": 1003
+        }
+      },
+      {
+        "createdAt": "2026-12-13T10:00:00Z",
+        "actor": {
+          "login": "AaAa",
+          "databaseId": 1001
+        },
+        "__typename": "ReviewRequestRemovedEvent",
+        "requestedReviewer": {
+          "login": "CcCc",
+          "databaseId": 1003
+        }
+      }
+    ]
+  }
+}
