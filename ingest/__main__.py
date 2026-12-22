@@ -11,9 +11,12 @@ The ingest is split into the two sides of the airgap (prd/11 §7):
     # identity maintenance (prd/71): one auditable merge, dry run by default
     python3 -m ingest rekey --db data/del.duckdb --map MaPa2=MaPa
 
-    # operator verbs for the forge change (prd/104 §4): one repo label, one cursor
+    # operator verbs for the forge change (prd/104 §4, §5): one repo label, one
+    # cursor, one pseudonym per human
     python3 -m ingest rename-repo --from ENG/platform --to ENG/widget --db data/del.duckdb
     python3 -m ingest cursor-adopt --from bitbucket-dc --to github --state-dir export/del.state
+    python3 -m ingest pseudonym-rebind --identity export/del.state/identity.json \
+        --users github-users.json [--apply]
 
 The older one-shot form is still supported and is the dev shortcut
 (``--live`` = scrape + import back-to-back, through a real bundle file):
@@ -145,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     # side is also its own artifact (scrape/build.sh -> megaspeed-scrape).
     if argv and argv[0] in (
         "scrape", "import", "relabel", "rekey", "recategorize", "backfill-replies",
-        "rename-repo", "cursor-adopt",
+        "rename-repo", "cursor-adopt", "pseudonym-rebind",
     ):
         command, rest = argv[0], argv[1:]
         if command == "scrape":
@@ -176,6 +179,10 @@ def main(argv: list[str] | None = None) -> int:
             from .cursor import main as cursor_main
 
             return cursor_main(rest)
+        if command == "pseudonym-rebind":
+            from .rebind import main as rebind_main
+
+            return rebind_main(rest)
         from .importer import main as import_main
 
         return import_main(rest)
