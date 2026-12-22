@@ -281,6 +281,18 @@ class CappedChangelogTransport(FixtureJiraTransport):
         return payload
 
 
+def _wide_fixture(issues: int = 101) -> dict:
+    """The stock corpus widened past one 100-row search page."""
+    bundle = jira_fixtures.generate()
+    template = next(i for i in bundle["issues"] if i["key"] == "PROJ-105")
+    for number in range(200, 200 + (issues - len(bundle["issues"]))):
+        row = json.loads(json.dumps(template))
+        row["key"] = f"PROJ-{number}"
+        row["id"] = str(20000 + number)
+        bundle["issues"].append(row)
+    return bundle
+
+
 def _long_history_fixture(histories: int = 150) -> dict:
     """PROJ-101 with ``histories`` Story-Points changes (DC would cap the page)."""
     bundle = jira_fixtures.generate()
@@ -345,6 +357,67 @@ class ChangelogCompletenessTests(unittest.TestCase):
         bundle = read_bundle(self.bundle_path)
         self.assertTrue([e for e in bundle.events if e["event_key"].startswith("PROJ-101:")])
         self.assertIn("changelogs_truncated", bundle.manifest["run"])
+
+
+
+class EmptyPageTransport(FixtureJiraTransport):
+    """A search that hands back an empty page while its own total says more."""
+
+    def __init__(self, bundle: dict, *, at: int = 100):
+        super().__init__(bundle)
+        self.at = at
+
+    def get(self, path, params=None):
+        page = super().get(path, params)
+        if path == "/rest/api/2/search" and int((params or {}).get("startAt", 0)) == self.at:
+            page["issues"] = []
+        return page
+
+
+class TruncatedPageTests(unittest.TestCase):
+    """An empty page before ``total`` is an interruption, not the end of the walk."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.cfg = _config(self.root)
+        self.bundle_path = self.root / "export" / "jira.tgz"
+        self.state_dir = self.root / "export" / "jira.state"
+        self.fixture = _wide_fixture(101)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_an_empty_page_does_not_become_a_green_partial_bundle(self):
+        report = scrape(self.cfg, EmptyPageTransport(self.fixture, at=100),
+                        JIRA_SOURCE, out=self.bundle_path, state_dir=self.state_dir)
+
+        self.assertTrue(report["truncated"], "a short read must never look complete")
+        self.assertEqual(report["pages_failed"], 1)
+        self.assertEqual(report["issues_kept"], 100)
+        self.assertIsNone(report["watermark"], "the cursor must not move past unread rows")
+        self.assertEqual(report["failures"][0]["error"].split(":")[0],
+                         "/rest/api/2/search")
+        self.assertTrue(read_bundle(self.bundle_path).manifest["truncated"])
+
+    def test_the_next_honest_run_reads_the_rest(self):
+        scrape(self.cfg, EmptyPageTransport(self.fixture, at=100), JIRA_SOURCE,
+               out=self.bundle_path, state_dir=self.state_dir)
+        honest = scrape(self.cfg, FixtureJiraTransport(self.fixture), JIRA_SOURCE,
+                        out=self.bundle_path, state_dir=self.state_dir)
+
+        self.assertFalse(honest["truncated"])
+        self.assertEqual(honest["issues_kept"], len(self.fixture["issues"]))
+
+    def test_an_empty_first_page_is_not_an_empty_success(self):
+        report = scrape(self.cfg, EmptyPageTransport(self.fixture, at=0), JIRA_SOURCE,
+                        out=self.bundle_path, state_dir=self.state_dir)
+
+        self.assertTrue(report["truncated"])
+        self.assertEqual(report["issues_kept"], 0)
+        self.assertIsNone(report["watermark"])
+        self.assertIsNotNone(report["failures"])
+        self.assertEqual(report["pages_failed"], 1)
 
 
 class IncrementalScrapeTests(unittest.TestCase):

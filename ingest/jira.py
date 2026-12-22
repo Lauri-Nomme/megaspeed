@@ -81,6 +81,17 @@ class JiraError(RuntimeError):
     pass
 
 
+class JiraPageError(JiraError):
+    """A paged collection ended before the server said it would.
+
+    ``/search`` (and the agile lists) declare ``total``; a page that comes back
+    empty while ``startAt < total`` is a *truncated response*, not the end of the
+    collection. Treating it as the end turns a partial read into a green run --
+    the walk stops, the bundle is short, and the cursor moves past rows nobody
+    read.
+    """
+
+
 def request_kind(path: str) -> str:
     """Classify a request path for the scrape cost report (prd/14)."""
     if path.endswith("/field"):
@@ -225,6 +236,16 @@ class JiraClient:
             if total is not None and start >= int(total):
                 return
             if not values:
+                if total is not None and start < int(total):
+                    # The server says there is more, and handed back nothing.
+                    # That is an interruption (a shifting index, a proxy that
+                    # swallowed the page, a JQL that timed out server-side),
+                    # never a complete collection: say so instead of ending the
+                    # walk as if it had finished.
+                    raise JiraPageError(
+                        f"{path}: empty page at startAt={start} but total={total};"
+                        " the collection is truncated, not finished"
+                    )
                 return
 
     # -- metadata --------------------------------------------------------

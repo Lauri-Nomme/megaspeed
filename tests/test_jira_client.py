@@ -21,6 +21,7 @@ from ingest.jira import (
     LIST_PAGE_LIMIT,
     JiraClient,
     JiraError,
+    JiraPageError,
     request_kind,
     sprint_id,
     sprint_state,
@@ -217,6 +218,29 @@ class RequestShapeTests(unittest.TestCase):
 
         client = JiraClient(Agile(), page_limit=2, min_interval=0)
         self.assertEqual([row["id"] for row in client.boards("PROJ")], [1, 2, 3])
+
+    def test_an_empty_page_before_the_total_is_an_error_not_the_end(self):
+        """DC has no isLast: an empty page with rows still owed is truncation."""
+
+        class Truncated:
+            def __init__(self):
+                self.pages = [
+                    {"startAt": 0, "maxResults": 2, "total": 6,
+                     "issues": [{"key": "PROJ-1"}, {"key": "PROJ-2"}]},
+                    {"startAt": 2, "maxResults": 2, "total": 6, "issues": []},
+                ]
+
+            def get(self, path, params=None):
+                return self.pages.pop(0)
+
+        client = JiraClient(Truncated(), page_limit=2, min_interval=0)
+        rows = []
+        with self.assertRaises(JiraPageError) as ctx:
+            for row in client.search("project = PROJ"):
+                rows.append(row["key"])
+        self.assertEqual(rows, ["PROJ-1", "PROJ-2"])   # what was read is kept
+        self.assertIn("startAt=2", str(ctx.exception))
+        self.assertIn("total=6", str(ctx.exception))
 
     def test_the_walk_stops_on_an_empty_page(self):
         """No total, no isLast: the empty page is what ends the walk."""

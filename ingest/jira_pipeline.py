@@ -323,6 +323,11 @@ class JiraStats:
     issues_failed: int = 0
     #: Issues skipped because an interrupted run already checkpointed them.
     issues_skipped_resumed: int = 0
+    #: A paged collection that ended before the server's own ``total`` (an empty
+    #: page where rows were promised). The run is marked truncated: the rows read
+    #: are kept, the cursor does not move, and a bundle can never claim a scope it
+    #: only read a prefix of.
+    pages_failed: int = 0
     #: prd/04: issues whose ``expand=changelog`` page was truncated and whose
     #: remaining history was paged from ``/issue/{key}/changelog``. Counted so a
     #: payload that needed the second read is visible, not silent.
@@ -378,6 +383,7 @@ class JiraStats:
             "issues_kept": self.issues_kept,
             "issues_skipped": self.issues_skipped,
             "issues_failed": self.issues_failed,
+            "pages_failed": self.pages_failed,
             "changelogs_completed": self.changelogs_completed,
             "changelogs_truncated": self.changelogs_truncated,
             # prd/86/87: what was dropped instead of stored (never silent).

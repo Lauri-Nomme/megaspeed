@@ -117,6 +117,7 @@ from .jira import (
     ISSUE_FIELDS,
     JiraClient,
     JiraError,
+    JiraPageError,
 )
 from .jira_pipeline import DEFAULT_TARGET_END_FIELD, JiraReducer, JiraStats
 from .pipeline import KeyFilter, _object
@@ -1137,7 +1138,27 @@ def collect(
                 since=cutoff,
                 keys=batch if key_scoped else (),
             )
-            for row in client.search(jql):
+            rows = client.search(jql)
+            while True:
+                try:
+                    row = next(rows)
+                except StopIteration:
+                    break
+                except JiraPageError as exc:
+                    # The page walk stopped before the server's own total (an
+                    # empty page it said would have rows). That is an
+                    # interruption, not an end: treat it exactly like --limit --
+                    # keep the rows read, mark the run truncated so the cursor
+                    # does NOT advance past the unread tail, and say so -- rather
+                    # than signing off a bundle that holds a prefix of the scope.
+                    truncated = True
+                    out.truncated = True
+                    stats.pages_failed += 1
+                    out.failures.append({"key": "", "error": str(exc)})
+                    if progress is not None:
+                        progress.emit(f"[scrape] truncated read: {exc}")
+                    stop = True
+                    break
                 key = str(row.get("key") or "")
                 if not key or key in seen:
                     continue
@@ -1505,7 +1526,9 @@ def build_manifest(collected: JiraCollected, *, previous: datetime | None,
             "assigned_changes": collected.stats.assigned_changes,
             "changelog_items": collected.stats.changelog_items,
             "changelog_ignored": collected.stats.changelog_ignored,
-            "changelogs_completed": collected.stats.changelogs_completed,
+            "pages_failed": collected.stats.pages_failed,
+            "pages_failed": collected.stats.pages_failed,
+        "changelogs_completed": collected.stats.changelogs_completed,
             "changelogs_truncated": collected.stats.changelogs_truncated,
         },
         "requests": collected.requests,
@@ -2085,6 +2108,7 @@ def scrape(
         "assigned_changes": collected.stats.assigned_changes,
         "changelog_items": collected.stats.changelog_items,
         "changelog_ignored": collected.stats.changelog_ignored,
+        "pages_failed": collected.stats.pages_failed,
         "changelogs_completed": collected.stats.changelogs_completed,
         "changelogs_truncated": collected.stats.changelogs_truncated,
         "classifier_version": taxonomy.CLASSIFIER_VERSION,
