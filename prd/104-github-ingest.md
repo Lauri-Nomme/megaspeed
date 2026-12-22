@@ -115,7 +115,7 @@ prints field names and counts only):
 | the list row carries diff size | **false** — 36 fields, no `additions`/`deletions`; the detail has both |
 | a conditional list request is free | **true** — `ETag` present, `If-None-Match` answered `304` |
 | the event stream carries reviewer changes | **true** — `review_requested`, `review_request_removed`, `reviewed`, `merged`, `closed`, `committed`, `commented` observed |
-| a force push is exposed | **true** — `head_ref_force_pushed` carries `created_at`, `actor` and the **new** `commit_id`; it does **not** carry the old sha |
+| a force push is exposed | **true, both heads** — the REST timeline event carries only the new sha, but the GraphQL `HeadRefForcePushedEvent` carries `beforeCommit` **and** `afterCommit`, plus `id`, `actor` and `createdAt` |
 | the batched detail entry point | `Query.pullRequest` **does not exist**; the query must go through `repository(owner:, name:) { pullRequest(number:) }` |
 | the batch cost | **5 points for 5 PRs** (1/PR) in **1.0 s** — see §6 |
 | bot detection | `user.type == "Bot"` plus a review-level `is_copilot_code_review` flag |
@@ -140,9 +140,9 @@ collision impossible.
 
 | DC fact | GitHub | decision |
 |---|---|---|
-| every push, with the old head | a **force** push is an exact event (time, actor, new sha) but carries no old sha; a fast-forward push is not an event at all | `pushed` carries `observed: "timeline"` for a force push and `"snapshot"` otherwise. `old` is the last head we saw: both shas are reachable for a fast-forward, so classification is exact for a single push between runs; several pushes collapse into one and the report exposes `pushes_force` (exact) beside `pushes_inferred` (snapshot deltas) and `pushes_unobserved_h` |
+| every push, with the old head | a **force** push is an exact event with **both** heads (`beforeCommit`/`afterCommit`); a fast-forward push is not an event at all | `pushed` carries `observed: "timeline"` with `old = beforeCommit` and `new = afterCommit` for a force push; a head move with no event is `"snapshot"` with `old` = the head we recorded. The report exposes `pushes_force` (both heads known) beside `pushes_inferred` (snapshot deltas) and `pushes_unobserved_h` |
 | push classification (`pure_rebase`/`content`/`conflict`) | needs the old sha, often unreachable after a force push | classify when the old sha is fetchable from the mirror, else `other` with `reason: "old_head_unreachable"` |
-| approvals cleared on push | only if the repo dismisses stale approvals; the timeline then carries `review_dismissed` | `approval_lost(cause="manual")` with the dismissal's own timestamp and actor; a repo that keeps approvals emits none — the truth about that repo |
+| approvals cleared on push | only if the repo dismisses stale approvals; the event then carries the dismissed `review` and the `pullRequestCommit` | `approval_lost` with `cause` derived from `pullRequestCommit.oid` vs the current head (equal → push, different → manual), the review id, the timestamp and the actor; a repo that keeps approvals emits none — the truth about that repo |
 | `NEEDS_WORK` severity | none | `changes_requested` is `mandatory` by definition |
 | comment `severity: BLOCKER` | absent | `comment_type` from the text classifier is the only severity-like label |
 | conversation comments resolvable | not resolvable, no anchor | `anchor_class=general`; outcome from the classifier or `unresolved` |
@@ -411,15 +411,20 @@ produces a THREAD row, so its resolution, `question_answered` and
 
 ### 8.3 A snapshot delta is suppressed when a timeline event explains it (F7)
 
-A force push arrives twice unless suppressed: as the exact
-`head_ref_force_pushed` (`observed: "timeline"`) and as a head change between
-runs (`observed: "snapshot"`). The adapter therefore records the **last head it
-saw** in the per-PR state (new additive field in `prs.json`) and:
+A force push arrives twice unless suppressed: as the exact event
+(`observed: "timeline"`) and as a head change between runs
+(`observed: "snapshot"`). The adapter records the **last head it saw** in the
+per-PR state (new additive field in `prs.json`) and:
 
-- timeline event present → emit once, `observed: "timeline"`, `old` = recorded head;
-- head moved with no event → emit once, `observed: "snapshot"`;
+- timeline event present → emit once, `observed: "timeline"`, and because the
+  GraphQL event carries **both** heads it uses `beforeCommit`/`afterCommit`
+  rather than the recorded head (the recorded head is only a fallback);
+- head moved with no event → emit once, `observed: "snapshot"`, `old` = recorded head;
 - first sight of a PR (no recorded head) → **no push event at all**, just record
   the head.
+
+The same event node's `id` is the natural id (`gh:<type>:<id>`), so a re-run is
+idempotent without hashing a tuple of fields.
 
 ### 8.4 Object-id grammar needs two widenings (F5)
 
