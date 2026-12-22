@@ -775,6 +775,17 @@ def calibrate(court, window=None, conn=None, bots=None,
     """
     bots = set() if include_bots else (set(bots or ()) | _store_bots(conn))
     start, end = window or ballcourt.window_from_events(court, None)
+    # The rates below divide by *observed* time. A store younger than the
+    # requested window has no arrivals for the missing days, and charging them
+    # would understate every rate (prd/55 §6: the window is not the dataset).
+    # The calibration therefore starts at its first PR, and its payload reports
+    # that span — the page window is unchanged.
+    first = min(
+        (state.pr["created_ts"] for state in court.prs
+         if state.pr["created_ts"] is not None),
+        default=start,
+    )
+    start = min(max(start, first), end)
     business_hours = court.business_hours(None, start, end)
     bh_per_day = _bh_per_day(court.calendar)
     business_days = max(1.0, business_hours / bh_per_day)

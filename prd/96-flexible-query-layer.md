@@ -811,6 +811,20 @@ block reports the policy and `n_basis`; `primary` undercounts and says so.
 
 ### 11.2 Windows and clipping
 
+**One window rule.** A window has two bounds, and **both are inclusive**: an
+event, episode or sample stamped exactly at `start` or exactly at `end`
+belongs to the window, and the point one microsecond outside does not. A
+relative window (`{days: N}`) is the **requested** interval
+`[snapshot − N days, snapshot]` — the store's first event does not shorten it,
+because a store younger than the request still answered the question that was
+asked; "all time" runs from the first observation to the snapshot. A window
+must have positive length (`end > start`), so a zero-length window is a
+`bad_window`; an event *range* (`/api/events?from=&to=`) is not a window and
+may be degenerate, selecting the single instant. Every route that resolves a
+window (`/api/query`, `/api/insights`, `/api/aging`, `/api/digest/*`,
+`/api/queues`) uses `analysis.ballcourt.window_bounds`, so the same request
+names the same interval everywhere.
+
 `window_kind` per metric; relative windows end at the **snapshot**, never at
 request time:
 

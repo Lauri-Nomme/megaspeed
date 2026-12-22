@@ -373,6 +373,19 @@ def _truncation_note(kept: int, total, budget: int) -> str:
     )
 
 
+def _cap_caveat(kept: int, total: int, noun: str, order: str) -> str | None:
+    """State a page-level top-N slice, in the reader's sentence.
+
+    ``rows_total`` is the population, but a model reading the digest never
+    sees the page's ``[:N]``; a list shorter than its own total must say why.
+    The budget fitter's own note (``_truncation_note``) is a different cut —
+    this one is the route's deliberate order.
+    """
+    if total <= kept:
+        return None
+    return f"rows are {kept} of {total} {noun}, {order}"
+
+
 def _fit(payload: dict, budget: int = BUDGET_BYTES) -> dict:
     """Drop tail rows until the payload fits; never drop a number or the answer.
 
@@ -570,6 +583,11 @@ def overview(*, tenant: str, court, verdict: dict, insights: dict, jira,
         note,
         "levers are ranked by impact × confidence in the same window as the pages",
     ]
+    capped = _cap_caveat(
+        len(rows), len(suggestions), "ranked levers", "impact × confidence first",
+    )
+    if capped:
+        caveats.insert(0, capped)
     gaps = store_gaps(jira)
     if rolled_gap is not None:
         gaps.insert(0, rolled_gap)
@@ -865,6 +883,11 @@ def epics(*, tenant: str, court, payload: dict, jira, days: float | None) -> dic
         "rank = open points × oldest current wait, the portfolio table's own "
         "order; only open epics are ranked",
     ]
+    capped = _cap_caveat(
+        len(rows), len(open_epics), "open epics", "open points × oldest wait first",
+    )
+    if capped:
+        caveats.insert(0, capped)
     gaps = store_gaps(jira)
     if not payload.get("target_known"):
         gaps.insert(0, {"field": "target_end", "why": "not ingested yet"})
@@ -976,6 +999,11 @@ def epic(*, tenant: str, court, payload: dict, jira, key: str) -> dict:
         _top(notes.get("target")),
         "story segment hours overlap PR hours; the two-bar view is never summed",
     ]
+    capped = _cap_caveat(
+        len(rows), len(stuck), "stuck stories", "longest current wait first",
+    )
+    if capped:
+        caveats.append(capped)
     gaps = store_gaps(jira)
     if notes.get("target"):
         gaps.insert(0, {"field": "target_end", "why": "not ingested yet"})
@@ -1674,6 +1702,12 @@ def sprint(*, tenant: str, court, payload: dict, jira, days: float | None = None
                 "the store did not keep this sprint's close instant; closed_on "
                 "is null and the length stops at the snapshot"
             )
+    capped = _cap_caveat(
+        len(rows), len(risk.get("rows") or ()), "at-risk stories",
+        "the sprint page's own order",
+    )
+    if capped:
+        caveats.append(capped)
     gaps = store_gaps(jira)
     if refused:
         gaps.insert(0, {"field": "forecast", "why": _top(refused, 100)})
@@ -1764,6 +1798,11 @@ def sprints(*, tenant: str, court, portfolio: dict, jira, days: float | None = N
         "cycle columns are the PRs opened in the sprint (open→merged); the "
         "single-sprint digest's p50 is the closed-in cohort",
     ]
+    capped = _cap_caveat(
+        len(rows[-8:]), len(rows), "sprints in the window", "newest last",
+    )
+    if capped:
+        caveats.append(capped)
     gaps = store_gaps(jira)
     gaps.insert(0, {
         "field": "forecast",
@@ -2026,6 +2065,12 @@ def people(*, tenant: str, court, delivery: dict, queues: dict, aging: dict,
         "hours since their current enlistment or the sentinel gate), never the "
         "PR's waiting_hours — a handover around them does not reset it",
     ]
+    capped = _cap_caveat(
+        len(visible), len(rows), "people active in the window",
+        "most review slots first",
+    )
+    if capped:
+        caveats.append(capped)
     return _envelope(
         tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
         rows=visible, rows_total=len(rows), caveats=caveats,
@@ -2454,6 +2499,11 @@ def reviews(*, tenant: str, court, jira, sizes: dict, window,
         })
     if (pr_size.get("diff_size") or {}).get("pending"):
         gaps.insert(0, {"field": "diff_size", "why": "not captured yet"})
+    capped = _cap_caveat(
+        len(rows), len(large), "oversize PRs", "most commits first",
+    )
+    if capped:
+        caveats.append(capped)
     return _envelope(
         tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
         rows=rows, rows_total=pr_size.get("large_prs") or 0,
@@ -2506,6 +2556,12 @@ def worklog(*, tenant: str, court, jira, window, days: float | None) -> dict:
         "active (PR) counts only PR intervals in an active/rebasing phase; a "
         "story with no PR adds nothing to the denominator",
     ]
+    capped = _cap_caveat(
+        len(rows), len(check.get("rows") or ()), "stories with a logged delay",
+        "longest mean delay first",
+    )
+    if capped:
+        caveats.append(capped)
     gaps = store_gaps(jira)
     if not check.get("available"):
         gaps.insert(0, {"field": "worklogs", "why": _top(check.get("note"), 100)})

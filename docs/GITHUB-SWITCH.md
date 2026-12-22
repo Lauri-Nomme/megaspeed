@@ -64,9 +64,11 @@ Accept when:
 - [ ] every count is non-zero except the ones that legitimately are (`COMMIT`
       ids carry no repo, so they are untouched);
 - [ ] the command's own `--verify` is green;
-- [ ] `curl '…/api/flow?repo=$NEW'` returns the same numbers as
-      `curl '…/api/flow?repo=$OLD'` did before, and the old label now returns
-      nothing.
+- [ ] `curl '…/api/insights?repo=$NEW'` and `curl '…/api/queues?repo=$NEW'`
+      return the same cycle and throughput numbers as the `$OLD` calls did
+      before, and the old label now returns nothing. (There is no `/api/flow`:
+      the cycle is `/api/insights`, the throughput series is `/api/queues`, and
+      the tool-facing summary is `/api/digest/flow`, which takes no `repo`.)
 
 Rollback: restore the backup taken in step 0.
 
@@ -155,7 +157,8 @@ Accept when:
 
 ## 6. Post-switch checks
 
-- [ ] `/api/flow?repo=$NEW` — cycle/throughput unchanged in population, one repo.
+- [ ] `/api/insights?repo=$NEW` and `/api/queues?repo=$NEW` — cycle and
+      throughput unchanged in population, one repo.
 - [ ] `/api/digest/sprints` — the current sprint still resolves its PRs.
 - [ ] `what_next` — no person duplicated; no blocker reading "no live PR" for a
       PR that is open on the new forge.

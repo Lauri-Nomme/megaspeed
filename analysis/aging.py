@@ -889,7 +889,12 @@ def rule_thresholds(court: ballcourt.BallCourt, data: jira.JiraData | None,
 # --------------------------------------------------------------------------- #
 def window_for(court: ballcourt.BallCourt, data: jira.JiraData | None,
                days: float | None = None) -> tuple[datetime, datetime]:
-    """The window, extended to the first story (a Jira-only store has no PRs)."""
+    """The window, extended to the first story (a Jira-only store has no PRs).
+
+    The rule itself is :func:`ballcourt.window_bounds` (prd/96 11.2), so the
+    Aging page, the Rules page and the query layer cannot disagree about where
+    the window starts.
+    """
     first_pr = min((state.pr["created_ts"] for state in court.prs), default=None)
     first_interval = min((interval.start for interval in court.intervals), default=None)
     first_story = min(
@@ -900,9 +905,7 @@ def window_for(court: ballcourt.BallCourt, data: jira.JiraData | None,
         (stamp for stamp in (first_pr, first_interval, first_story) if stamp is not None),
         default=court.snapshot,
     )
-    if not days:
-        return first, court.snapshot
-    return max(first, court.snapshot - timedelta(days=float(days))), court.snapshot
+    return ballcourt.window_bounds(court.snapshot, days, first)
 
 
 def hidden_note(outside_window: int, no_live_pr: int) -> str | None:

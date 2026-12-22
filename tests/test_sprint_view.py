@@ -697,8 +697,17 @@ class SprintApiTests(unittest.TestCase):
         whole = get("/api/sprints", tenant="del").json()
         self.assertEqual(whole["count"], 3)
         self.assertEqual(whole["window"]["bands"], "store")
-        self.assertEqual(whole["window"]["start"],
-                         get("/api/sprints", tenant="del", days=3650).json()["window"]["start"])
+        # round 3: days=3650 is the requested ten-year window, not the store's
+        # own extent; it still contains every band, but it must say which window
+        # answered (the two starts differ by the store's age)
+        long = get("/api/sprints", tenant="del", days=3650).json()
+        self.assertEqual(long["count"], whole["count"])
+        self.assertEqual(
+            [row.get("sprint_id") for row in long["sprints"]],
+            [row.get("sprint_id") for row in whole["sprints"]],
+        )
+        self.assertEqual(long["window"]["days"], 3650.0)
+        self.assertEqual(long["window"]["bands"], "window")
 
     def test_a_dateless_band_is_not_in_a_window_and_is_labelled(self):
         """QA 2026-12-22: the live store answers `days=28` with 32 bands, 29 of

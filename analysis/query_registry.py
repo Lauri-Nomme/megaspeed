@@ -1326,7 +1326,11 @@ def metric_projection(record: dict, *, full: bool = False) -> dict:
             # of the two — 4.07 h against 4.09 h for the same 172 PRs on the live
             # store. A block already says `page_equal: false`; this says *how*.
             # Not in the index: that section has a pinned 4 KB budget.
-            out["quantiles"] = quantiles_projection()
+            #
+            # The names are the metric's own, never the whole vocabulary: this
+            # block sits beside `aggs`, and a caller that read `p95` here used to
+            # ask for one no metric declares (QA round 3: listed but unanswerable).
+            out["quantiles"] = quantiles_projection(record["aggs"])
     else:
         out["dims"] = list(record["dims"])
         out["default_aggs"] = list(record["default_aggs"])
@@ -1461,8 +1465,12 @@ def buckets_projection() -> list:
     return rows
 
 
-def quantiles_projection() -> dict:
-    """The quantile estimators, named — because two of them exist in this product.
+def quantiles_projection(aggs) -> dict:
+    """The quantile estimators this metric declares, named — and the two rules.
+
+    ``names`` is intersected with the record's own ``aggs``: the full vocabulary
+    is not a promise that every metric accepts every quantile (no metric
+    declares ``p95`` today, so it must not appear beside ``aggs`` that refuse it).
 
     ``p50`` is nearest-rank: the sample at ``ceil(0.5·n) − 1``, which for an even
     ``n`` is the *lower* of the two middle samples. The pages and the digests
@@ -1476,7 +1484,7 @@ def quantiles_projection() -> dict:
     Kept short: the index section has a 4 KB budget.
     """
     return {
-        "names": list(QUANTILES),
+        "names": [name for name in QUANTILES if name in aggs],
         "estimator": "nearest-rank: the sample at ceil(q*n)-1",
         "p50_note": (
             "nearest-rank, so for an even n it is the lower middle sample; a "

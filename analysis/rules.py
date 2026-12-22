@@ -351,12 +351,17 @@ def window_for(
 ) -> tuple[datetime, datetime]:
     """The analysis window: items *created* inside it are the cohort.
 
-    Unlike ``ballcourt.window_from_events`` this includes the earliest PR
-    creation, so a PR with no events yet still belongs to an "all time" window.
-    ``jira`` extends the earliest edge to the first story: a Jira-only store has
-    no PRs and no intervals, so without it "all time" would collapse to the
-    snapshot and the ticket metrics would report an empty window on a full
-    store.
+    The rule lives in :func:`ballcourt.window_bounds` (prd/96 11.2): both ends
+    are inclusive; an explicit ``days`` is the **requested** length anchored at
+    the snapshot, so a young store still reports the window that was asked for;
+    "all time" runs from the first observation to the snapshot.
+
+    Unlike ``ballcourt.window_from_events`` the all-time floor also includes the
+    earliest PR creation, so a PR with no events yet still belongs to an
+    "all time" window. ``jira`` extends the earliest edge to the first story: a
+    Jira-only store has no PRs and no intervals, so without it "all time" would
+    collapse to the snapshot and the ticket metrics would report an empty window
+    on a full store.
     """
     first_pr = min((s.pr["created_ts"] for s in court.prs), default=None)
     first_interval = min((i.start for i in court.intervals), default=None)
@@ -368,9 +373,7 @@ def window_for(
         (t for t in (first_pr, first_interval, first_story) if t is not None),
         default=court.snapshot,
     )
-    if not days:
-        return first, court.snapshot
-    return max(first, court.snapshot - timedelta(days=float(days))), court.snapshot
+    return ballcourt.window_bounds(court.snapshot, days, first)
 
 
 def cohort(court: ballcourt.BallCourt, window: tuple[datetime, datetime]) -> list:
