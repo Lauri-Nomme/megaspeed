@@ -458,10 +458,11 @@ def read_spool(directory: str | Path) -> Bundle:
     """Read + validate an in-flight spool as if it were a bundle.
 
     Every row goes through the same validators :func:`read_bundle` uses, so a
-    resumed run cannot be handed junk. The manifest's ``counts`` are *not*
-    enforced: the manifest is written after the parts it describes, so a crash
-    in that window legitimately leaves more rows on disk than the last manifest
-    counted.
+    resumed run cannot be handed junk. The counts the manifest declares are a
+    **lower bound**, not an equality: the manifest is written after the parts it
+    describes, so a crash in that window legitimately leaves more rows on disk
+    than the last manifest counted. Fewer rows than it counted is not
+    legitimate -- see :func:`_reconcile_counts`.
     """
     directory = Path(directory)
     manifest_path = directory / MANIFEST
@@ -496,6 +497,7 @@ def read_spool(directory: str | Path) -> Bundle:
 
     event_list = list(events.values())
     object_list = list(objects.values())
+    _reconcile_counts(directory, manifest, event_list, object_list)
     relations = [
         (event["event_key"], object_id.split(":", 1)[0], object_id)
         for event in event_list
@@ -508,6 +510,56 @@ def read_spool(directory: str | Path) -> Bundle:
         objects=object_list,
         relations=relations,
     )
+
+
+def _reconcile_counts(
+    directory: Path, manifest: dict, events: list[dict], objects: list[dict]
+) -> None:
+    """A spool must be able to account for the rows its manifest counted.
+
+    "It parses" is not the same as "it adds up". A checkpoint's manifest records
+    the *total* events and objects the run had produced when it was written, and
+    every one of those rows was staged into a part before the manifest landed.
+    So the parts must hold **at least** what the manifest counted:
+
+    * more is legitimate -- a crash between a part and its manifest leaves the
+      manifest one checkpoint behind;
+    * fewer means part of the artifact is gone -- a torn write that still parses,
+      a pruned or truncated ``part-*.jsonl``, a full disk -- and adopting it
+      would skip the issues that checkpoint already claimed in
+      ``jira_issues.json`` while emitting none of their rows. The run would then
+      finish with ``complete: true``, a bundle short of events, and a watermark
+      moved past the issues whose rows vanished.
+
+    This is the same invariant as prd/104's "a run that read nothing must not
+    advance anything", one layer down: an artifact that cannot account for what
+    it claims must not be trusted. The caller treats this exactly like an
+    unreadable spool (quarantine it, forget the chain's issue claims, rewind,
+    reprocess), so the failure is raised as :class:`BundleError` -- never
+    repaired in place, because the missing rows are not recoverable from here.
+    """
+    counts = manifest.get("counts") or {}
+    for label, declared, actual in (
+        ("event", counts.get("events"), len(events)),
+        ("object", counts.get("objects"), len(objects)),
+    ):
+        if declared is None:
+            # A spool from a build that did not record counts: nothing to
+            # reconcile against, and guessing would be worse than trusting the
+            # parts (the import side still enforces equality on the final tgz).
+            continue
+        try:
+            declared = int(declared)
+        except (TypeError, ValueError):
+            raise BundleError(
+                f"{directory}: manifest counts.{label}s is not an integer"
+                f" ({counts.get(label + 's')!r})"
+            ) from None
+        if actual < declared:
+            raise BundleError(
+                f"{directory}: manifest counts {declared} {label}(s) but the parts"
+                f" hold {actual} -- the checkpoint lost rows"
+            )
 
 
 def inflight_path(path: str | Path) -> Path | None:
