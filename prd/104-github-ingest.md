@@ -367,3 +367,118 @@ or user names.
 5. **Timeline item types.** `timelineItems` needs an explicit `itemTypes` list;
    the adapter should request only the types it maps (and say which it skipped),
    rather than `*`, so a new forge event type cannot silently change the cost.
+
+## 8. Corrections accepted from `docs/review-104.md`
+
+Each finding is either a change to this design or an explicit decision to accept
+the loss. The findings themselves carry the `file:line` evidence.
+
+### 8.1 Identity is impossible without a forge-specific key (F4)
+
+`ingest/pseudonym.py::actor_key` is DC-shaped (`name` → `emailAddress` →
+`displayName`), so a GitHub user record (`login`, `id`, `type`) collapses to
+`bb:unknown` — **one pseudonym for every GitHub human** — or, with `name=login`,
+to `bb:<login>`, which the cross-source linker then skips because it only links
+across sources. The fix is part of the design, not a detail:
+
+- `github_actor_key(user)` → `gh:{id}` (the numeric id; never the login);
+- `Identity.pseudonym(user, source="gh")` routes to it;
+- `_user_tokens` reads `login` and an explicit `email` for a GitHub record;
+- `_identity_tokens` **rejects numeric-only tokens**, otherwise `gh:1042`'s token
+  intersects any legacy numeric token and two humans merge silently;
+- linking is by commit-author email (the only address a PR API will ever give
+  us), plus a unique normalised display name; ambiguity still allocates a new
+  person.
+
+### 8.2 The per-PR cutoff applies to pushes only (F3)
+
+"Emit nothing before the cursor" deletes *observations*, not just events: a
+thread whose opener predates the cursor and whose resolution follows it never
+produces a THREAD row, so its resolution, `question_answered` and
+`thread_outcome` are lost permanently. Corrected rule:
+
+- the cutoff filters **`pushed` snapshot deltas** (they are the only activity
+  whose meaning depends on what we saw last);
+- reviews, comments, timelines and threads are **always observed in full** and
+  upsert by natural key, so an object's state is always current;
+- labels are as-of-first-read after the handover, and the run report says so.
+
+### 8.3 A snapshot delta is suppressed when a timeline event explains it (F7)
+
+A force push arrives twice unless suppressed: as the exact
+`head_ref_force_pushed` (`observed: "timeline"`) and as a head change between
+runs (`observed: "snapshot"`). The adapter therefore records the **last head it
+saw** in the per-PR state (new additive field in `prs.json`) and:
+
+- timeline event present → emit once, `observed: "timeline"`, `old` = recorded head;
+- head moved with no event → emit once, `observed: "snapshot"`;
+- first sight of a PR (no recorded head) → **no push event at all**, just record
+  the head.
+
+### 8.4 Object-id grammar needs two widenings (F5)
+
+- `PRREV:{repo}#{pr}:{index}` uses `rounds + 1`, which restarts at 1 after the
+  handover and *replaces* the earlier revision (`INSERT OR REPLACE`). The index
+  must continue from the stored maximum (or be content-addressed on the head sha).
+- `THREAD:{repo}#{pr}:{int}` cannot be built from a GraphQL node id
+  (`PRRT_…`), and an issue-comment id can equal a review-comment id. Threads are
+  therefore keyed by the **numeric REST comment id** with a kind marker
+  (`:r<int>` for a review comment, `:c<int>` for a conversation comment), and the
+  store's id shape widens to `#\d+:[rc]?\d+`.
+
+### 8.5 `head_commit` comes from the PR, not from the commit list (F8)
+
+`commits[-1]` on a truncated list is the wrong head (shape-valid, verify-silent).
+`head_commit` is `headRefOid` from the PR node; a build links to `COMMIT:{sha}`
+unconditionally, not only when the sha happens to be in the fetched window.
+
+### 8.6 Ref digests must survive the label change (F6)
+
+`ref_digest` is `HMAC(pepper, "repo|branch")`, and the branch name is not stored,
+so a rename cannot recompute it. The digest is therefore keyed on a **stable
+digest label** that does not follow the forge (`MEGASPEED_REF_DIGEST_REPO`,
+defaulting to the PR's own repo): the new source is configured with the old
+label for the HMAC message, and stack edges keep working across the handover.
+
+### 8.7 `rename-repo` verifies content, not counts (F1)
+
+GitHub numbers issues and PRs from one sequence, so "same number" is a premise,
+not a fact. The verb accepts `--map numbers.txt` (`dc_number gh_number`), refuses
+an unmapped number, and phase 3's acceptance compares **per PR** —
+`created_at`, `closed_at`, `ticket_keys` — not aggregate metrics, which cannot
+see a swap.
+
+### 8.8 Two metrics change meaning at the handover, and say so (F2, F9)
+
+- `approval_lost`: DC resets an approval on every push; GitHub does so only when
+  branch protection dismisses stale approvals, and the probe saw no
+  `review_dismissed` at all. The run report carries
+  `dismissal_setting_unknown` / `pushes_without_dismissal`, the digest that reads
+  approval loss refuses a rate that spans the handover, and `cause` is derived
+  from **the dismissed review's commit vs the current head**, not from reducer
+  state; the dismisser is recorded as `dismissed_by`.
+- `review_rounds`: a manual dismissal is a round in one source and not the other
+  unless the cause is derived correctly (above). The definition is restated in
+  the digest caveat rather than silently changing.
+
+### 8.9 The budget has a tail (F12)
+
+1 point/PR is measured for ordinary PRs; a comment-heavy PR costs
+`ceil(resources/100)` **per pagination round**, so 10% of 2.7k PRs at 300
+comments is ≈4,000 points — 80% of an hour's budget. The run report prints the
+measured points per batch, the budget test asserts the tail explicitly, and the
+resume chain (not a bigger batch) is the answer.
+
+### 8.10 State safety (F13)
+
+`prs.json` is written atomically (temp + `os.replace`) and a truncated file is a
+**hard error**, not an empty state; the scrape refuses to run when another
+process holds the state dir (a lock file), because the cursor chain assumes one
+writer.
+
+### 8.11 Parity covers what the adapter will actually use (F10)
+
+The goldens gain a second capture exercising `BUILD_STATUS`, a manual
+unapproval, a resolved thread whose anchor moved, a rescope-shaped `UPDATED`, and
+`content_hash`; without those, "row for row" is a claim the fixtures cannot
+support.
