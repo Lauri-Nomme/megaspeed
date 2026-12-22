@@ -1082,6 +1082,17 @@ def build_manifest(collected: Collected, *, previous: datetime | None, watermark
             "prs_skipped_settled": collected.stats.prs_skipped_settled,
             "prs_skipped_watermark": collected.stats.prs_skipped_watermark,
             "prs_skipped_resumed": collected.stats.prs_skipped_resumed,
+            # prd/104 §8.9: how many pushes this run saw with no review dismissal
+            # beside them, and the verdict that follows. ``None`` for a source
+            # that does not report it (a store then reads "not measured").
+            "pushes_without_dismissal": (
+                collected.github.get("pushes_without_dismissal")
+                if getattr(collected, "github", None) else None
+            ),
+            "dismissal_setting_unknown": (
+                collected.github.get("dismissal_setting_unknown")
+                if getattr(collected, "github", None) else None
+            ),
             # Provenance for the crash-safety machinery: this tgz is an
             # in-flight checkpoint, and/or continues an interrupted run.
             "checkpoint": bool(checkpoint),

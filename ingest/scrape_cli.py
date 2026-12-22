@@ -868,6 +868,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.github and args.hans_scrape:
         print("--github and --hans-scrape read different forges: pick one", file=sys.stderr)
         return 2
+    if args.github and args.no_prefilter:
+        # The GitHub source is ticket-filtered by contract: only a *capture*
+        # (``hans``) is its own scope, so a bundle of keyless PRs is refused by
+        # the import gate. Failing here beats producing an artifact that can
+        # never be imported.
+        print(
+            "--no-prefilter is not available for --github: only a capture is"
+            " repo-scoped, and a GitHub bundle with keyless PRs is refused by the"
+            " import gate (set MEGASPEED_TICKET_PROJECTS/KEYS to the tenant's scope)",
+            file=sys.stderr,
+        )
+        return 2
     # prd/66: --team / --team-field override the environment for one run.
     if args.team:
         try:

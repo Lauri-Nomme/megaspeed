@@ -440,6 +440,14 @@ def import_bundle(cfg: Config, path: str | Path, *, verify_contract: bool = True
                         "prs_seen": int(run_info.get("prs_seen") or 0),
                         "prs_kept": int(run_info.get("prs_kept") or 0),
                         "prs_dropped": int(run_info.get("prs_dropped") or 0),
+                        # prd/104 §8.9: absent in a pre-phase-2 bundle is
+                        # ``None`` (not measured), never zero.
+                        "pushes_without_dismissal": run_info.get(
+                            "pushes_without_dismissal"
+                        ),
+                        "dismissal_setting_unknown": run_info.get(
+                            "dismissal_setting_unknown"
+                        ),
                         "issues_seen": int(run_info.get("issues_seen") or 0),
                         "issues_kept": int(run_info.get("issues_kept") or 0),
                         "issues_skipped": int(run_info.get("issues_skipped") or 0),

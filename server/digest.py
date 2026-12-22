@@ -177,29 +177,76 @@ def _verdict_note(verdict: dict) -> str:
 #: prd/104: which forges a store holds, and what that does to a metric whose
 #: meaning changes with the source. The mirror of ``store_gaps``: a gap is "the
 #: store cannot answer", this is "the store answers two different questions".
+#:
+#: Every sentence is behavioural — a reader can act on it — and none of them
+#: names a product. A caveat that cannot change a decision is noise, so
+#: ``pr_size`` and ``cycle`` get none: their definitions did not move.
 def source_gaps(court) -> list[dict]:
     sources = getattr(court, "sources", frozenset()) or frozenset()
     if "github" not in sources:
         return []
-    return [
+    gaps: list[dict] = [
         {
             "field": "push history",
             "why": (
-                "this store mixes forges: a GitHub force push is an exact event "
-                "but carries no old head, and a fast-forward push is only seen "
-                "as a head change between runs, so a push-derived count is a "
-                "floor on the GitHub side"
+                "this store mixes forges: a force push reported by the newer "
+                "forge is an exact event with both heads, but a fast-forward "
+                "push is only seen as a head change between runs, so a "
+                "push-derived count is a floor on that side"
             ),
         },
         {
-            "field": "approval loss",
+            "field": "review rounds",
             "why": (
-                "a forge resets an approval on push only when branch protection "
-                "dismisses stale approvals; a rate that spans the change of "
-                "forge compares two repository settings, not two behaviours"
+                "a round is a push after the first review plus an unapproval "
+                "that was not caused by one; one side resets an approval on "
+                "every push and the other only when the repository dismisses "
+                "stale approvals, so the round count is comparable within a "
+                "forge and a floor across the change — read the two windows "
+                "separately rather than one trend"
+            ),
+        },
+        {
+            "field": "first review",
+            "why": (
+                "time to first review is measured from PR creation, and one side "
+                "can keep a PR unreviewable for a while (opened as a draft, made "
+                "ready later), so the cohort that could have been reviewed "
+                "differs between the two sides of the change"
             ),
         },
     ]
+    gaps.append(_approval_loss_gap(court))
+    return gaps
+
+
+def _approval_loss_gap(court) -> dict:
+    """Is approval loss measurable on this repo, or only on the older side?"""
+    facts = getattr(court, "source_facts", {}) or {}
+    github = facts.get("github") or {}
+    measured = int(github.get("measured_runs") or 0)
+    without = github.get("pushes_without_dismissal")
+    if not measured or without is None:
+        why = (
+            "a rate that spans the change compares two repository settings "
+            "rather than two behaviours, and this store's runs did not record "
+            "whether the newer side dismisses stale approvals — re-scrape to "
+            "measure it before quoting a cross-forge rate"
+        )
+    elif without:
+        why = (
+            f"{_fmt(without)} push(es) were seen on the newer side with no "
+            "review dismissal beside them, so that repository probably keeps "
+            "approvals through a push: approval loss is not measurable there, "
+            "and a rate that includes it understates loss"
+        )
+    else:
+        why = (
+            "every push on the newer side came with a review dismissal, so "
+            "approval loss is measurable there and the two sides can be "
+            "compared"
+        )
+    return {"field": "approval loss", "why": why}
 
 
 def store_gaps(jira) -> list[dict]:
@@ -591,7 +638,22 @@ def flow(*, tenant: str, court, jira, window, previous_window, days: float | Non
         ))
     current_rounds_mean = rounds.get("mean_rounds")
     previous_rounds_mean = previous_rounds.get("mean_rounds")
-    if (current_rounds_mean is not None and previous_rounds_mean is not None
+    mixed_sources = len(getattr(court, "sources", frozenset()) or ()) > 1
+    if mixed_sources:
+        # prd/104 §8.8: the round *definition* did not change, the population
+        # did. A delta between two windows cannot be shown to sit inside one
+        # forge, so it is refused rather than printed with a caveat beside it
+        # (a reader cannot un-read a number).
+        gaps.insert(0, {
+            "field": "flow.delta_rounds",
+            "why": (
+                "the review-round delta is withheld: this store mixes forges and "
+                "a push that dismisses a stale approval counts as a round on one "
+                "side and not on the other, so a delta across the change would "
+                "measure a repository setting"
+            ),
+        })
+    elif (current_rounds_mean is not None and previous_rounds_mean is not None
             and int(rounds.get("n") or 0) >= MIN_DELTA_N
             and int(previous_rounds.get("n") or 0) >= MIN_DELTA_N):
         kpis.append(_k(

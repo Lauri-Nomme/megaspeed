@@ -84,5 +84,12 @@ CREATE TABLE IF NOT EXISTS ingest_runs (
     events_skipped     INTEGER,
     issues_seen        INTEGER,               -- jira sources (epic + story count)
     issues_kept        INTEGER,
-    issues_skipped     INTEGER
+    issues_skipped     INTEGER,
+    -- prd/104 §8.9: is approval loss measurable on this repo at all? A forge
+    -- resets an approval on push only when branch protection dismisses stale
+    -- approvals, so a run records how many pushes it saw with no dismissal
+    -- beside it. ``NULL`` (an older bundle) means "the run did not say", which
+    -- reads differently from "said zero".
+    pushes_without_dismissal INTEGER,
+    dismissal_setting_unknown BOOLEAN
 );

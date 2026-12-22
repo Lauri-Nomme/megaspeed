@@ -732,34 +732,51 @@ def detail_batch(
     if not numbers:
         return {}, [], {}
     payload = client.graphql(detail_query(numbers), {"owner": owner, "name": repo})
-    nodes, failed, broken_fields, fatal = _detail_outcome(payload, numbers)
+    nodes, failed, broken_fields, messages, fatal = _detail_outcome(payload, numbers)
     if fatal is not None:
         raise GithubError(f"graphql detail query rejected: {fatal}")
     for number in sorted(failed):
         alone = client.graphql(detail_query([number]), {"owner": owner, "name": repo})
-        retried, _still, retry_broken, retry_fatal = _detail_outcome(alone, [number])
+        retried, _still, retry_broken, retry_messages, retry_fatal = _detail_outcome(
+            alone, [number]
+        )
         if retry_fatal is not None:
             raise GithubError(f"graphql detail query rejected: {retry_fatal}")
         # A retry only counts when the *errored field* came back: an alias that
         # resolves with the field still null is a half-read PR, and reducing it
-        # would freeze that half into the store (review F6).
-        broken = [field for field in retry_broken.get(number, []) if not _has_field(
-            retried.get(number), field
-        )]
+        # would freeze that half into the store (review F6). The first pass's
+        # errored fields are checked too -- the retry may simply answer without
+        # an error and with the field still null.
+        wanted = list(broken_fields.get(number) or ()) + list(
+            retry_broken.get(number) or ()
+        )
+        broken = [field for field in wanted if not _has_field(retried.get(number), field)]
         if number in retried and not broken:
             nodes[number] = retried[number]
             failed.discard(number)
             broken_fields.pop(number, None)
+            messages.pop(number, None)
+        elif number in retried:
+            broken_fields[number] = broken
+            messages[number] = retry_messages.get(number) or messages.get(number, "")
     reasons = {
         int(number): (
             "graphql: field(s) "
             + ", ".join(broken_fields.get(number) or ())
             + " returned null"
             if broken_fields.get(number)
-            else "graphql: no node returned for this PR"
+            else (
+                "graphql: " + messages[number]
+                if messages.get(number)
+                else "graphql: no node returned for this PR"
+            )
         )
         for number in failed
     }
+    # A failed PR's node is not returned: half a PR is not a read, and a caller
+    # that takes "node present" as "read" would freeze the half into the store.
+    for number in failed:
+        nodes.pop(number, None)
     return nodes, sorted(failed), reasons
 
 
@@ -778,8 +795,8 @@ def _has_field(node: Mapping[str, Any] | None, field: str) -> bool:
 
 def _detail_outcome(
     payload: dict, numbers: Sequence[int]
-) -> tuple[dict[int, dict], set[int], dict[int, list[str]], str | None]:
-    """Parse one detail response: ``(nodes, failed aliases, broken fields, fatal)``."""
+) -> tuple[dict[int, dict], set[int], dict[int, list[str]], dict[int, str], str | None]:
+    """Parse a response: ``(nodes, failed aliases, broken fields, messages, fatal)``."""
     errors = payload.get("errors") or []
     repository = (payload.get("data") or {}).get("repository")
     nodes: dict[int, dict] = {}
@@ -789,6 +806,7 @@ def _detail_outcome(
             nodes[number] = dict(node)
     named: set[int] = set()
     broken: dict[int, list[str]] = {}
+    messages_by_number: dict[int, str] = {}
     pathless = False
     messages: list[str] = []
     for error in errors:
@@ -803,18 +821,20 @@ def _detail_outcome(
             continue
         number = int(aliases[0][1:])
         named.add(number)
-        # A path deeper than the alias names the *field* that failed; a path
-        # that stops at the alias is the PR itself (deleted, transferred).
-        if len(steps) > 1 and steps[1] != aliases[0]:
-            broken.setdefault(number, []).append(steps[1])
+        messages_by_number.setdefault(number, message)
+        # Everything after the alias in the path is the *field* that failed; a
+        # path that stops at the alias is the PR itself (deleted, transferred).
+        index = steps.index(aliases[0])
+        for field_name in steps[index + 1:]:
+            broken.setdefault(number, []).append(field_name)
     if errors and not nodes and pathless:
         # No data and an error that blames no alias: the query itself was
         # refused. Never "these PRs do not exist".
-        return {}, set(), {}, "; ".join(messages[:3]) or "unknown graphql error"
+        return {}, set(), {}, {}, "; ".join(messages[:3]) or "unknown graphql error"
     if repository is None and errors:
-        return {}, set(), {}, "; ".join(messages[:3]) or "no repository in the response"
+        return {}, set(), {}, {}, "; ".join(messages[:3]) or "no repository in the response"
     failed = {int(number) for number in numbers if int(number) not in nodes}
-    return nodes, failed | named, broken, None
+    return nodes, failed | named, broken, messages_by_number, None
 
 
 # --------------------------------------------------------------------------- #
@@ -1347,7 +1367,7 @@ def collect_github(
             nodes, missing, reasons = detail_batch(client, owner, repo, numbers)
             fetched = []
             for pr, keys, row in batch:
-                node = nodes.get(pr.id)
+                node = None if pr.id in missing else nodes.get(pr.id)
                 if node is None:
                     fetched.append(
                         (pr, keys, row, None, None,

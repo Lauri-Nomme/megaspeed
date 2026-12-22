@@ -592,27 +592,57 @@ class FidelityTests(unittest.TestCase):
 # the cost
 # --------------------------------------------------------------------------- #
 class CostTests(unittest.TestCase):
-    #: The full corpus, measured: 2 list pages (the corpus's page size is 5),
-    #: 2 batched detail queries for 8 kept PRs, 2 CI requests per changed head,
-    #: and the two append-only comment resources only for the PRs that have
-    #: them (101, 103, 104, 107 have review comments), plus #107's truncated
-    #: commit list fallback.
-    FULL_RUN = {
-        "list": 2,
-        "detail": 2,
-        "checks": 8,
-        "statuses": 8,
-        "review_comments": 4,
-        "issue_comments": 8,
-        "commits": 1,
-    }
+    def expected_requests(self, kept_numbers) -> dict[str, int]:
+        """The budget, derived from the corpus instead of frozen beside it.
+
+        A hard-coded dict breaks on any fixture edit with no behaviour change;
+        this says *why* each number is what it is, so a corpus change updates the
+        expectation with it.
+        """
+        replay = GithubReplay()
+        manifest = replay.manifest
+        pages = len(manifest["pages"])
+        with_review_comments = sum(
+            1 for number in kept_numbers if replay.pr(number).get("review_comments")
+        )
+        with_comments = sum(
+            1 for number in kept_numbers if replay.pr(number).get("comments")
+        )
+        truncated = sum(1 for number in kept_numbers if replay.truncated(number))
+        return {
+            "list": pages,
+            "detail": -(-len(kept_numbers) // BATCH_SIZE),
+            # two CI resources per changed head
+            "checks": len(kept_numbers),
+            "statuses": len(kept_numbers),
+            "review_comments": with_review_comments,
+            "issue_comments": with_comments,
+            "commits": truncated,
+        }
 
     def test_the_corpus_costs_what_the_budget_says(self):
+        replay = GithubReplay()
+        # Exactly the walk's pre-filter: the key must appear in the branch, the
+        # title or the body of the list row.
+        from ingest.pipeline import KeyFilter
+
+        key_filter = KeyFilter.build(
+            r"\b[A-Z]+-\d+\b", r"^[A-Z][A-Z0-9_]{0,9}-\d{1,6}$", ("DEMO",)
+        )
+        kept = [
+            number for number in replay.pr_numbers
+            if key_filter.keys(
+                ((replay.pr(number).get("head") or {}).get("ref")),
+                replay.pr(number).get("title"),
+                replay.pr(number).get("body"),
+            )
+        ]
         with tempfile.TemporaryDirectory() as tmp:
             report = _scrape(Path(tmp))
+        expected = self.expected_requests(kept)
         counted = {kind: count for kind, count in report["requests_by_kind"].items() if count}
-        self.assertEqual(counted, self.FULL_RUN)
-        self.assertEqual(report["requests"], sum(self.FULL_RUN.values()))
+        self.assertEqual(counted, expected)
+        self.assertEqual(report["requests"], sum(expected.values()))
         self.assertEqual(report["github"]["budget"]["batch_size"], BATCH_SIZE)
         self.assertEqual(
             report["github"]["budget"]["predicted_detail_queries"],
@@ -622,15 +652,16 @@ class CostTests(unittest.TestCase):
     def test_an_unchanged_repo_costs_one_list_page_per_page_and_nothing_else(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            first = GithubReplay()
-            _scrape(root, first)
+            _scrape(root, GithubReplay())
+            # A *fresh* replay: the ETag that answers the second run must come
+            # from the state dir's cache, not from the transport's memory.
             second = GithubReplay()
-            second.etags = dict(first.etags)  # the replay's own cache is per-instance
+            pages = len(second.manifest["pages"])
             report = _scrape(root, second)
             not_modified = len(second.not_modified)
-        self.assertEqual(report["requests"], second.page_size and 2)  # two pages, both 304
-        self.assertEqual(report["requests_by_kind"], {"list": 2})
-        self.assertEqual(not_modified, 2, "both list pages answered 304")
+        self.assertEqual(report["requests"], pages)
+        self.assertEqual(report["requests_by_kind"], {"list": pages})
+        self.assertEqual(not_modified, pages, "every list page answered 304")
         self.assertEqual(report["events"], 0)
         self.assertEqual(report["prs_kept"], 0)
 
@@ -711,17 +742,300 @@ class _StubResponse:
 
 
 class _StubTransport:
-    def __init__(self, responses):
+    """A transport that answers from a list, then repeats ``default``.
+
+    The default keeps a test independent of *how many* incidental requests a
+    read makes (the CI pair, a pagination follow-up), which is not what it is
+    asserting.
+    """
+
+    def __init__(self, responses, default=None, router=None):
         self.responses = list(responses)
         self.calls = []
+        self.bodies = []
+        self._default = default
+        #: ``router(method, path, body) -> Response | None``: answer a request by
+        #: its content instead of by order, so a test does not depend on how many
+        #: incidental requests a read makes before the one it cares about.
+        self._router = router
+
+    def _next(self, method: str, path: str, body):
+        if self._router is not None:
+            routed = self._router(method, path, body)
+            if routed is not None:
+                return routed
+        if self.responses:
+            return self.responses.pop(0)
+        if self._default is not None:
+            return self._default
+        raise IndexError("the stub transport ran out of answers")
 
     def get(self, path, params=None, headers=None):
         self.calls.append((path, dict(headers or {})))
-        return self.responses.pop(0)
+        return self._next("GET", path, None)
 
     def post(self, path, body=None, headers=None):
         self.calls.append((path, dict(headers or {})))
-        return self.responses.pop(0)
+        self.bodies.append(body)
+        return self._next("POST", path, body)
+
+
+class FailureTests(unittest.TestCase):
+    """A run that read nothing must not advance anything (review F2)."""
+
+    class _Rejecting(GithubReplay):
+        """The corpus, answering /graphql with the live schema's rejection."""
+
+        def _graphql(self, body):  # noqa: D401 - a replay override
+            return {
+                "data": None,
+                "errors": [{"message": "Field 'databaseId' doesn't exist on type 'Actor'"}],
+            }
+
+    def test_a_rejected_query_aborts_without_advancing_state(self):
+        from ingest.github import GithubError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _config(root, name="rejected")
+            state_dir = root / "rejected.state"
+            seed_pepper(state_dir)
+            with self.assertRaises(GithubError):
+                scrape(cfg, self._Rejecting(), "github", out=root / "r.tgz",
+                       state_dir=state_dir, verify_quiet=False)
+            prs_path = state_dir / "prs.json"
+            prs = (
+                json.loads(prs_path.read_text())["sources"].get("github", {})
+                if prs_path.exists() else {}
+            )
+            watermark_path = state_dir / "watermark.json"
+            watermark = (
+                json.loads(watermark_path.read_text())["sources"].get("github", {})
+                if watermark_path.exists() else {}
+            )
+        self.assertEqual(prs, {}, "a PR was cursored by a run that read nothing")
+        self.assertNotIn("repos", watermark)
+
+    def test_a_null_alias_is_counted_and_not_cursored(self):
+        class _OneMissing(GithubReplay):
+            """The corpus, with one PR's alias answered null."""
+
+            def __init__(self, number: int, *a, **kw):
+                super().__init__(*a, **kw)
+                self.missing = number
+
+            def _graphql(self, body):
+                answer = super()._graphql(body)
+                data = (answer.get("data") or {}).get("repository") or {}
+                if f"p{self.missing}" in data:
+                    data[f"p{self.missing}"] = None
+                    answer["errors"] = [{
+                        "message": "Could not resolve to a PullRequest",
+                        "path": ["repository", f"p{self.missing}"],
+                    }]
+                return answer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _config(root, name="missing")
+            state_dir = root / "missing.state"
+            seed_pepper(state_dir)
+            report = scrape(cfg, _OneMissing(101), "github", out=root / "m.tgz",
+                            state_dir=state_dir, verify_quiet=False)
+            prs = json.loads((state_dir / "prs.json").read_text())["sources"]["github"]
+            watermark = json.loads((state_dir / "watermark.json").read_text())["sources"]["github"]
+        self.assertEqual(report["prs_failed"], 1)
+        self.assertTrue(report["partial"]["prs_failed"])
+        self.assertTrue(report["partial"]["suspicious"])
+        self.assertIn("Could not resolve", report["failures"][0]["error"])
+        self.assertNotIn("demo/widget#101", prs, "an unread PR must not be cursored")
+        self.assertIn("demo/widget#107", prs)
+        # The repo cursor did not advance: the failed PR is at the top of the walk.
+        self.assertFalse(watermark["repos"]["demo/widget"]["watermark_advanced"])
+
+    def test_full_ignores_the_conditional_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = GithubReplay()
+            _scrape(root, first, out="one.tgz", state="one.state")
+            second = GithubReplay()
+            second.etags = dict(first.etags)
+            report = _scrape(root, second, out="two.tgz", state="one.state", full=True)
+            not_modified = len(second.not_modified)
+        self.assertEqual(not_modified, 0, "--full answered from a 304")
+        self.assertEqual(report["prs_kept"], 8)
+        self.assertGreater(report["events"], 60)
+
+
+class PaginationTests(unittest.TestCase):
+    """A page is not a limit (review F4)."""
+
+    def test_a_timeline_past_the_first_page_is_followed(self):
+        from ingest.github import MAX_CONNECTION, read_pull
+
+        first = {
+            "number": 101, "headRefOid": HEAD_101, "createdAt": "2026-10-01T00:00:00Z",
+            "reviews": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}},
+            "comments": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}},
+            "reviewThreads": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}},
+            "commits": {"totalCount": 0, "nodes": []},
+            "timelineItems": {
+                "nodes": [{"__typename": "ReviewRequestedEvent", "id": "1",
+                           "createdAt": "2026-10-01T00:00:00Z", "actor": {"login": "AaAa"}}],
+                "pageInfo": {"hasNextPage": True, "endCursor": "c1"},
+                "totalCount": 2,
+            },
+        }
+        second = {
+            "repository": {"pullRequest": {
+                "timelineItems": {
+                    "nodes": [{"__typename": "MergedEvent", "id": "2",
+                               "createdAt": "2026-10-02T00:00:00Z", "actor": {"login": "AaAa"},
+                               "commit": {"oid": "f" * 40}}],
+                    "pageInfo": {"hasNextPage": False, "endCursor": "c2"},
+                    "totalCount": 2,
+                }
+            }}
+        }
+        def route(method, path, body):
+            # The follow-up page is recognised by its ``after`` cursor: the read
+            # also asks for CI, and the order of those requests is not the point.
+            if method == "POST" and body and (body.get("variables") or {}).get("after"):
+                return _StubResponse(200, {}, {"data": second})
+            if method == "POST":
+                return _StubResponse(200, {}, {"data": {"repository": {"p101": first}}})
+            if path.endswith("/check-runs"):
+                return _StubResponse(200, {}, [])
+            return _StubResponse(200, {}, {"statuses": []})
+
+        transport = _StubTransport([], router=route)
+        client = GithubClient(transport, base_url=API_ROOT)
+        nodes, missing, reasons = detail_batch(client, "demo", "widget", [101])
+        payloads = read_pull(client, "demo", "widget", 101, nodes[101],
+                             {"number": 101, "head": {"sha": HEAD_101}}, observed_at=OBSERVED)
+        kinds = [a.kind for a in forge.github_activities({"head": ""}, payloads)]
+        # The merge is on page two and must still be there.
+        self.assertIn("merged", kinds)
+        self.assertEqual(payloads["truncated"], [])
+        self.assertEqual(MAX_CONNECTION, 1000)
+        # The second query asked for the next page of *that* connection.
+        followups = [b for b in transport.bodies if b and "after" in str(b.get("variables"))]
+        self.assertTrue(followups, "no follow-up page was requested")
+        self.assertEqual(followups[0]["variables"]["after"], "c1")
+
+    def test_a_connection_cut_at_the_cap_is_reported(self):
+        from ingest.github import MAX_CONNECTION, _paginate
+
+        class _Endless:
+            def __init__(self):
+                self.calls = 0
+
+            def graphql(self, query, variables=None):
+                self.calls += 1
+                return {"data": {"repository": {"pullRequest": {"timelineItems": {
+                    "nodes": [{"__typename": "ClosedEvent", "id": f"n{self.calls}"}] * 100,
+                    "pageInfo": {"hasNextPage": True, "endCursor": "x"},
+                }}}}}
+
+        node = {"timelineItems": {"nodes": [{"__typename": "ClosedEvent", "id": "0"}] * 100,
+                                  "pageInfo": {"hasNextPage": True, "endCursor": "x"}}}
+        client = _Endless()
+        nodes, truncated = _paginate(client, "demo", "widget", 1, node, "timelineItems")
+        self.assertTrue(truncated)
+        self.assertGreaterEqual(len(nodes), MAX_CONNECTION)
+
+
+class FieldErrorTests(unittest.TestCase):
+    """A half-read PR is a failure, not a read (review F6)."""
+
+    def test_a_null_connection_on_a_present_alias_fails_the_pr(self):
+        from ingest.github import GithubError, detail_batch
+
+        node = {"number": 103, "timelineItems": None}
+        transport = _StubTransport([
+            _StubResponse(200, {}, {
+                "data": {"repository": {"p103": node}},
+                "errors": [{"message": "timeout", "path": ["repository", "p103", "timelineItems"]}],
+            }),
+            # the retry resolves the alias but the field is still null
+            _StubResponse(200, {}, {"data": {"repository": {"p103": node}}, "errors": []}),
+        ])
+        client = GithubClient(transport, base_url=API_ROOT)
+        nodes, missing, reasons = detail_batch(client, "demo", "widget", [103])
+        self.assertEqual(missing, [103])
+        self.assertIn("timelineItems", reasons[103])
+        self.assertNotIn(103, nodes)
+
+
+class TeamRequestTests(unittest.TestCase):
+    """A team is not a person (review F10)."""
+
+    def test_a_team_request_emits_no_person_object(self):
+        from ingest.github import pull_request
+        from ingest.pipeline import KeyFilter, Reducer, Stats
+        from ingest.pseudonym import IdentityTable
+
+        payloads = {
+            "node": {"number": 7, "createdAt": "2026-10-01T00:00:00Z",
+                     "author": {"login": "AaAa", "databaseId": 1001},
+                     "headRefOid": HEAD_101},
+            "timeline": [{
+                "__typename": "ReviewRequestedEvent", "id": "t1",
+                "createdAt": "2026-10-02T00:00:00Z",
+                "actor": {"login": "AaAa", "databaseId": 1001},
+                "requestedReviewer": {"__typename": "Team", "slug": "core", "name": "Core"},
+            }],
+            "reviews": [], "review_threads": [], "review_comments": [],
+            "issue_comments": [], "checks": [], "statuses": [],
+            "observed_at": OBSERVED,
+        }
+        activities = forge.github_activities({"head": ""}, payloads)
+        request = next(a for a in activities if a.kind == "review_requested")
+        self.assertIsNone(request.payload["person"])
+        self.assertEqual(request.payload["team"]["slug"], "core")
+        self.assertEqual(forge.github_report(payloads)["team_requests"], 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = Config(
+                db_path=root / "t.duckdb", identity_path=root / "i.json",
+                ticket_regex=r"\b[A-Z]+-\d+\b",
+                key_shape=r"^[A-Z][A-Z0-9_]{0,9}-\d{1,6}$", repos=[("demo", "widget")],
+                ticket_projects=("DEMO",),
+            )
+            reducer = Reducer(
+                cfg, IdentityTable(cfg.identity_path),
+                KeyFilter.build(cfg.ticket_regex, cfg.key_shape, cfg.ticket_projects),
+                OBSERVED, actor_source="gh",
+            )
+            stats = Stats()
+            pr = pull_request("demo", "widget", {"number": 7, "head": {"ref": "b", "sha": HEAD_101},
+                                                 "title": "t", "created_at": "2026-10-01T00:00:00Z"})
+            pr.pr["fromRef"]["latestCommit"] = HEAD_101
+            reducer.reduce(pr, ["DEMO-7"], activities, stats)
+        roster = [e for e in stats.events if e["activity"] == "reviewer_changed"]
+        self.assertEqual(len(roster), 1)
+        objects = [oid for key, _kind, oid in stats.relations if key == roster[0]["event_key"]]
+        self.assertFalse([oid for oid in objects if oid.startswith("PERSON:")], objects)
+        self.assertIn("PR:demo/widget#7", objects)
+        self.assertIn("TICKET:DEMO-7", objects)
+
+
+class NotMappedVocabularyTests(unittest.TestCase):
+    """The report speaks the query's vocabulary (review F9)."""
+
+    def test_an_unhandled_timeline_type_is_counted_by_its_enum_name(self):
+        payloads = {"timeline": [
+            {"__typename": "HeadRefDeletedEvent", "id": "e1"},
+            {"__typename": "HeadRefRestoredEvent", "id": "e2"},
+            {"__typename": "MergedEvent", "id": "e3"},
+        ]}
+        report = forge.github_report(payloads)
+        self.assertEqual(report["not_mapped"],
+                         {"HEAD_REF_DELETED_EVENT": 1, "HEAD_REF_RESTORED_EVENT": 1})
+        self.assertEqual(
+            report["requested_not_mapped"],
+            ["HEAD_REF_DELETED_EVENT", "HEAD_REF_RESTORED_EVENT"],
+        )
 
 
 class DetailQueryGuardTests(unittest.TestCase):
@@ -794,7 +1108,8 @@ class DetailQueryGuardTests(unittest.TestCase):
         nodes, missing, reasons = detail_batch(client, "demo", "widget", [101, 102])
         self.assertEqual(sorted(nodes), [101])
         self.assertEqual(missing, [102])
-        self.assertIn("no node", reasons[102])
+        # The message GitHub sent is carried, not replaced by a generic sentence.
+        self.assertIn("Could not resolve", reasons[102])
 
 
 class ClientTests(unittest.TestCase):
@@ -914,6 +1229,16 @@ class RateLimitRunTests(unittest.TestCase):
 class CliTests(unittest.TestCase):
     """``ingest scrape --github``: the flags, the provenance, the report."""
 
+    def test_no_prefilter_is_refused_for_github(self):
+        from ingest.scrape_cli import main as scrape_main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            code = scrape_main([
+                "--github", "--repo", "demo/widget", "--no-prefilter",
+                "--out", str(Path(tmp) / "x.tgz"), "--quiet",
+            ])
+        self.assertEqual(code, 2)
+
     def test_the_cli_names_the_forge_and_reports_the_fidelity_split(self):
         import contextlib
         import io
@@ -956,6 +1281,7 @@ class CliTests(unittest.TestCase):
                     "not_read", "not_mapped", "dismissal_setting_unknown",
                     "requests_by_kind", "github"):
             self.assertIn(key, report)
+        self.assertNotIn("test-token-not-a-secret", json.dumps(report))
         meta = report["meta"]["github"]
         self.assertEqual(meta["base_url"], "https://api.github.com")
         self.assertEqual(meta["repos"], ["demo/widget"])

@@ -80,7 +80,7 @@ class SourceCaveatTests(unittest.TestCase):
         self.assertEqual(set(court.sources), {"fixture"})
         self.assertEqual(digest_view.source_gaps(court), [])
 
-    def test_a_mixed_store_declares_the_two_metrics_that_change(self):
+    def test_a_mixed_store_declares_every_metric_that_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = _store(Path(tmp), github_run=True)
             con = connect(db, read_only=True)
@@ -89,11 +89,19 @@ class SourceCaveatTests(unittest.TestCase):
             finally:
                 con.close()
         fields = {gap["field"] for gap in digest_view.source_gaps(court)}
-        self.assertEqual(fields, {"push history", "approval loss"})
+        # prd/104 phase 2 §8.8: the round definition and the first-review cohort
+        # join the push history and approval loss. ``pr_size``/``cycle`` are
+        # deliberately absent -- their definitions did not move.
+        self.assertEqual(
+            fields, {"push history", "review rounds", "first review", "approval loss"}
+        )
         for gap in digest_view.source_gaps(court):
             self.assertTrue(gap["why"])
             # the caveat must describe the behaviour, not just name a product
-            self.assertRegex(gap["why"], r"force push|branch protection")
+            self.assertRegex(
+                gap["why"],
+                r"force push|dismiss|approval|round|draft|review",
+            )
 
 
 if __name__ == "__main__":
