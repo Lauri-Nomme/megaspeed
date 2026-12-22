@@ -72,3 +72,47 @@ class ElapsedTests(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+    # -- prd/104: progress with a denominator --------------------------------
+    def test_a_known_total_adds_a_share_and_an_eta(self):
+        text = self.reporter().line(
+            prs_seen=120, prs_kept=6, prs_skipped=114, requests=14, events=31,
+            elapsed=60, done=3, total=10,
+        )
+        self.assertIn("3/10 (30%)", text)
+        # 7 left at 3 per minute = 140 s
+        self.assertIn("ETA ~02:20", text)
+
+    def test_no_total_means_no_percentage_and_no_eta(self):
+        text = self.reporter().line(
+            prs_seen=120, prs_kept=6, prs_skipped=114, requests=14, events=31,
+            elapsed=60,
+        )
+        self.assertNotIn("%", text)
+        self.assertNotIn("ETA", text)
+
+    def test_a_stale_done_cannot_claim_more_than_the_total(self):
+        text = self.reporter().line(
+            prs_seen=1, prs_kept=1, prs_skipped=0, requests=1, events=1,
+            elapsed=10, done=12, total=10,
+        )
+        self.assertIn("10/10 (100%)", text)
+        self.assertNotIn("ETA", text)
+
+    def test_nothing_done_yet_has_no_eta_to_show(self):
+        text = self.reporter().line(
+            prs_seen=1, prs_kept=0, prs_skipped=1, requests=1, events=0,
+            elapsed=5, done=0, total=10,
+        )
+        self.assertIn("0/10 (0%)", text)
+        self.assertNotIn("ETA", text)
+
+    def test_tick_forwards_the_denominator(self):
+        stream = io.StringIO()
+        reporter = ProgressReporter(stream=stream, interval=0)
+        reporter.tick(
+            prs_seen=2, prs_kept=1, prs_skipped=1, requests=2, events=3,
+            done=1, total=4,
+        )
+        self.assertIn("1/4 (25%)", stream.getvalue())
+

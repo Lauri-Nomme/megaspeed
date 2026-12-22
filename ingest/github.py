@@ -1292,6 +1292,20 @@ def collect_github(
                 and page.count >= page_size
                 and all((_row_stamp(r) or datetime.min) < previous for r in rows)
             )
+            if progress is not None:
+                # A `--limit` is the only denominator a walk has: without one the
+                # line reports the rate and the totals, never a made-up ETA.
+                progress.tick(
+                    prs_seen=repo_seen,
+                    prs_kept=stats.prs_kept - kept_before,
+                    prs_skipped=repo_skipped + repo_dropped,
+                    requests=client.requests,
+                    events=len(stats.events),
+                    # `--limit` is global, so the denominator is the global
+                    # count; on a single-repo run the two are the same number.
+                    done=stats.prs_seen,
+                    total=limit,
+                )
             for row in rows:
                 if limit is not None and stats.prs_seen >= limit:
                     truncated = True
@@ -1470,6 +1484,18 @@ def collect_github(
                 stats.prs_settled += 1
                 repo_settled += 1
             pending += 1
+            if progress is not None:
+                # The walk has enumerated the plan, so this phase *does* have a
+                # denominator: PRs read out of the PRs planned for this repo.
+                progress.tick(
+                    prs_seen=repo_seen,
+                    prs_kept=stats.prs_kept - kept_before,
+                    prs_skipped=repo_skipped + repo_dropped,
+                    requests=client.requests,
+                    events=len(stats.events),
+                    done=stats.prs_kept - kept_before + repo_failed,
+                    total=len(planned),
+                )
             if checkpoint is not None and checkpoint_every > 0 and pending >= checkpoint_every:
                 pending = 0
                 _reflect(out, stats, reducer, carry_events, carry_objects)

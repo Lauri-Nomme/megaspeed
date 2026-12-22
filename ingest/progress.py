@@ -74,6 +74,8 @@ class ProgressReporter:
         events: int,
         elapsed: float | None = None,
         unit: str = "PR",
+        done: int | None = None,
+        total: int | None = None,
     ) -> str:
         """One progress line. Pure formatting, so it is testable on its own.
 
@@ -86,7 +88,7 @@ class ProgressReporter:
         def rate(count: int) -> str:
             return f"{count / seconds:.1f}" if seconds > 0 else "—"
 
-        return (
+        line = (
             f"[scrape] {format_elapsed(seconds)} elapsed"
             f" · {prs_seen:,} {plural} seen"
             f" · {prs_kept:,} kept"
@@ -96,8 +98,20 @@ class ProgressReporter:
             f" · {rate(prs_seen)} {unit}/s"
             f" · {rate(requests)} req/s"
         )
+        # A percentage and an ETA need a denominator. Where the caller has one
+        # (a `--limit`, or a plan the walk already enumerated), say how far the
+        # run has got and when it expects to finish; where it does not, print
+        # nothing rather than a guess.
+        if done is not None and total and total > 0:
+            share = min(100.0, 100.0 * float(done) / float(total))
+            line += f" · {min(done, total):,}/{total:,} ({share:.0f}%)"
+            if done > 0 and seconds > 0:
+                remaining = max(0.0, (total - done) * (seconds / float(done)))
+                line += f" · ETA ~{format_elapsed(remaining)}"
+        return line
 
-    def tick(self, *, unit: str = "PR", **counts: int) -> bool:
+    def tick(self, *, unit: str = "PR", done: int | None = None,
+             total: int | None = None, **counts: int) -> bool:
         """Print a line if the interval elapsed. Returns True when it printed.
 
         Callers invoke this at loop boundaries; the interval gate means a fast
@@ -110,7 +124,7 @@ class ProgressReporter:
         if now - self.last < self.interval:
             return False
         self.last = now
-        return self.emit(self.line(unit=unit, **counts))
+        return self.emit(self.line(unit=unit, done=done, total=total, **counts))
 
     def emit(self, text: str) -> bool:
         """Write one ``[stamp] text`` line. Every line carries its wall-clock

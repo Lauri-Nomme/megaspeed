@@ -607,6 +607,10 @@ def collect(
             ),
             requests=client.requests,
             events=len(stats.events),
+            # A bounded walk (fixture, `--limit`) knows where it is going; an
+            # unbounded one does not and prints no share.
+            done=stats.prs_seen,
+            total=limit,
         )
 
     def _refresh(collected_now: Collected) -> None:
