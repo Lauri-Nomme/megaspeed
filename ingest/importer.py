@@ -476,6 +476,31 @@ def rewrite_renamed_labels(bundle: Bundle, mapping: dict[str, str]) -> dict:
     return counts
 
 
+def _scope_disagreement(bundle: Bundle, cfg) -> str:
+    '''Say it when the artifact's declared scope and this import's config differ.
+
+    The pre-write gate judges the bundle against **its own** declared scope
+    (prd/101 §2), so a bundle that lists another project passes that gate. The
+    post-merge audit judges the **store** against the configured scope, so the
+    same bundle is then rejected -- correctly (its rows are outside this store
+    project set), but the audit's own words are ``objects.ticket_keys: N value(s)
+    outside the configured projects ['OTHER']``, which reads as if the rows were
+    malformed. They are not: the two scopes name different projects, and that is
+    what an operator needs to see.
+    '''
+    declared = tuple(sorted({str(p).upper() for p in bundle.ticket_projects or () if p}))
+    configured = tuple(sorted({str(p).upper() for p in cfg.ticket_projects or () if p}))
+    if not declared or not configured or set(declared) == set(configured):
+        return ""
+    return (
+        f"\nthe bundle declares ticket_projects {list(declared)}; this import is"
+        f" configured for {list(configured)}: the artifact's own rows passed the"
+        " gate above, so the disagreement is in the configuration, not in the"
+        " artifact. Import it into the store (and config) that owns"
+        f" {list(declared)}, or re-scrape with --project."
+    )
+
+
 def import_bundle(cfg: Config, path: str | Path, *, verify_contract: bool = True) -> dict:
     """Validate ``path`` and load it into ``cfg.db_path``.
 
@@ -609,6 +634,7 @@ def import_bundle(cfg: Config, path: str | Path, *, verify_contract: bool = True
                     "bundle merged but the store failed the pseudonymisation"
                     " contract; rolled back:\n  - "
                     + "\n  - ".join(report["problems"])
+                    + _scope_disagreement(bundle, cfg)
                 )
             con.execute("COMMIT")
         except Exception:
