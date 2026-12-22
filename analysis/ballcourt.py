@@ -479,6 +479,11 @@ class BallCourt:
     #: read an author (``_episodes(kind="author")``, the ``by`` side of an edge)
     #: can skip them too.
     bots: set[str] = field(default_factory=set)
+    #: prd/104: the ingest sources this store was built from (``bitbucket-dc``,
+    #: ``hans``, ``jira-cloud``, ``github``…). A projection that changes meaning
+    #: with the forge reads it to declare the change instead of reporting a
+    #: confident number across a boundary.
+    sources: frozenset[str] = frozenset()
 
     @property
     def open_prs(self) -> list[PRState]:
@@ -1158,6 +1163,19 @@ def load(
             kind = thread_kind.get(object_id)
             if kind:
                 kind_by_event[event_key] = kind
+    # prd/104: which forges built this store. One cheap DISTINCT; an old store
+    # without the table simply reports none, so nothing else changes.
+    sources: frozenset[str] = frozenset()
+    try:
+        sources = frozenset(
+            str(row[0]) for row in conn.execute(
+                "SELECT DISTINCT source FROM ingest_runs"
+            ).fetchall()
+            if row and row[0]
+        )
+    except Exception:  # noqa: BLE001 - a store predating ingest_runs
+        sources = frozenset()
+
     events = []
     for key, ts, activity, actor, repo, pr_id, attrs in conn.execute(EVENT_SQL).fetchall():
         attributes = json.loads(attrs) if attrs else {}
@@ -1269,7 +1287,7 @@ def load(
     return BallCourt(
         intervals=intervals, prs=states, snapshot=snapshot, sentinels=sentinels,
         events=len(events), calendar=calendar, calendar_error=calendar_error,
-        sentinel_after_peers=sentinel_after_peers, bots=bots,
+        sentinel_after_peers=sentinel_after_peers, bots=bots, sources=sources,
     )
 
 
