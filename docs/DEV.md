@@ -522,6 +522,47 @@ curl -s -X POST localhost:8766/api/eval -H 'content-type: application/json' -d '
 
 ---
 
+### Host safety: cap what a test run may allocate
+
+This host has **no swap**. A test, a mutation shard or a fan-out that allocates
+without bound does not degrade — it consumes the machine until the kernel starts
+killing processes, which is how a long build becomes a reboot with a half-written
+store behind it. A cgroup cap bounds the damage to the command: when the cap is
+hit, the kernel kills that scope and the shell sees **exit 137**, and everything
+else on the box keeps running.
+
+```bash
+# one test run
+tools/memcap .venv/bin/python -m pytest tests -n 8 --dist loadfile -o addopts=''
+
+# a different cap (MEMCAP=0 opts out explicitly)
+MEMCAP=6G tools/memcap node --test app/test/*.mjs
+
+# the long form, if you would rather not use the wrapper
+systemd-run --user --scope --quiet -p MemoryMax=8G -p MemorySwapMax=0 -- \
+  .venv/bin/python -m pytest tests -n 8
+```
+
+Rules that keep this useful:
+
+- **The cap is per invocation, so N parallel shards can use N x MEMCAP.** Eight
+  gigabytes times four shards fits comfortably in a 94 GB host; eight times
+  twenty does not. Size the shard count and the cap together.
+- **A `-n 8` pytest fan-out lives inside one cap** — the scope covers the process
+  tree, and the xdist workers die with it. Cap the parent, not each worker.
+- **A mutation harness must wrap every test invocation**, not only the harness
+  itself: the harness is small and the tests it launches are not.
+- **A kill is visible**: exit 137 (SIGKILL), and
+  `journalctl --user --since -10min | grep -i -e oom -e killed` names the unit.
+  A legitimate OOM in a test is usually a fixture that loads the whole corpus
+  instead of a slice — fix the fixture, do not raise the cap.
+- **Do not** put a cap on the service unit (`systemd --user megaspeed.service`):
+  it serves the API and has its own budget; this is for build and test work.
+
+`tools/memcap` is a four-line wrapper around `systemd-run`; it falls back to an
+uncapped run when `systemd-run` is absent, so a script that uses it still works
+in a container.
+
 ## 6. Layout
 
 ```

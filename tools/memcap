@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Run a command inside a cgroup memory cap.
+#
+#   tools/memcap .venv/bin/python -m pytest tests -n 8
+#   MEMCAP=6G tools/memcap node --test app/test/*.mjs
+#   MEMCAP=0  tools/memcap ...          # no cap (explicit opt-out)
+#
+# Why: this host has no swap. A test or a mutation shard that allocates without
+# bound does not slow down -- it takes the machine's memory and the kernel starts
+# killing whatever it finds, which is how a "long build" becomes a reboot with a
+# corrupted store behind it. A scope bounds the damage: when the cap is hit, the
+# kernel kills *this* cgroup and nothing else, and the shell sees exit 137.
+#
+# The cap is per invocation, so N parallel shards can use up to N x MEMCAP.
+# Size it deliberately: 8G x 4 shards fits comfortably in a 94G host; 8G x 20
+# does not.
+#
+# A kill is visible as exit code 137 (SIGKILL) or "oom" in the unit's journal:
+#   journalctl --user --since -10min | grep -i -e oom -e killed
+
+set -euo pipefail
+
+cap="${MEMCAP:-8G}"
+
+if [ "$cap" = "0" ] || [ -z "$cap" ]; then
+    exec "$@"
+fi
+
+if ! command -v systemd-run >/dev/null 2>&1; then
+    echo "memcap: systemd-run not found, running without a cap" >&2
+    exec "$@"
+fi
+
+# `--scope` keeps the command in the caller's terminal (stdin/stdout/stderr are
+# inherited) and only creates a unit to hang the limits on; `--quiet` keeps
+# systemd's own chatter out of the test output.
+exec systemd-run --user --scope --quiet \
+    -p MemoryMax="$cap" -p MemorySwapMax=0 \
+    -- "$@"
