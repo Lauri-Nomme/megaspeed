@@ -74,6 +74,18 @@ class ApprovalLossCaveatTests(unittest.TestCase):
         why = self.why(self.court(measured_runs=0, runs=3))
         self.assertIn("did not record", why["approval loss"])
 
+    def test_counters_without_a_push_count_are_not_a_measurement(self):
+        # The runs exist and say how many they measured, but the push count is
+        # ``NULL``: "we did not record it" is not "we saw zero". Claiming the
+        # newer side is measurable here is the false assurance §8.9 exists to
+        # prevent.
+        why = self.why(self.court(
+            pushes_without_dismissal=None, dismissal_setting_unknown=True,
+            measured_runs=2, runs=2,
+        ))
+        self.assertIn("did not record", why["approval loss"])
+        self.assertNotIn("measurable there", why["approval loss"])
+
     def test_the_round_definition_and_the_first_review_cohort_are_declared(self):
         why = self.why(self.court())
         self.assertIn("review rounds", why)
