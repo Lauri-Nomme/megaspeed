@@ -1,6 +1,6 @@
 # 72 — Sprint metadata refresh
 
-Status: ready to dispatch (unit **U72**)
+Status: **implemented** — `python3 -m ingest scrape --sprints-only`; `sprint_no` is set on 104 of the live store's 107 SPRINT objects. Residual: the story-referenced sprints with no SPRINT object behind them, counted at ingest since v0.55.0.
 
 ## Problem
 

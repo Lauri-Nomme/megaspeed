@@ -1,6 +1,6 @@
 # 93 — The timeline canvas shows the window, and only the window
 
-Status: **queued** (same unit as prd/92; both touch `app/timeline.js`).
+Status: **implemented** — `laneWindow` in `app/timeline.js` builds the object and story lanes from the window, and states the hidden count.
 
 ## Defect 1 — the PR and story lanes are not windowed
 

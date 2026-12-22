@@ -1,6 +1,6 @@
 # 92 — Filters never push the data off-screen
 
-Status: **queued** (dispatch now; `app/timeline.js`, `app/main.js`, `app/style.css`).
+Status: **implemented** — the legend collapses to a single line (`.legend-toggle`, "prd/92 / UI-16" in `app/style.css`).
 
 ## Problem
 

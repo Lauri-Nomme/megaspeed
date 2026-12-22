@@ -1,6 +1,6 @@
 # 71 — Identity maintenance: one `rekey` command
 
-Status: ready to dispatch (unit **U71**)
+Status: **implemented** — `ingest/rekey.py`, wired as `python3 -m ingest rekey` (dry-run evidence table, one transaction).
 
 ## Problem
 
