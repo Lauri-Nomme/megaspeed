@@ -21,10 +21,10 @@
  * a blocker.
  */
 
-import { byteLength, getJson } from './client.js';
+import { READ_SLACK, byteLength, getJson } from './client.js';
 import { annotateObject, failurePayload, openForLoader, titleState } from './query.js';
 
-/** prd/98 §B3: the digest's explicit 8 KB budget, an exception to the 4 KB rule. */
+/** prd/98 §B3: the brief's own 16 KB budget, an exception to the 4 KB digest rule. */
 export const WHAT_NEXT_CAP = 16 * 1024;
 
 /** prd/98 §B2: the documented defaults and bounds. */
@@ -388,6 +388,7 @@ export function whatNextTool({
           timeoutMs,
           signal: context && context.signal,
           fetchImpl,
+          maxBytes: WHAT_NEXT_CAP * READ_SLACK,
         });
         if (!result.ok) {
           return {

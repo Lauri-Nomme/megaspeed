@@ -41,7 +41,9 @@ async function stub(routes) {
       return;
     }
     const send = () => {
-      res.writeHead(reply.status || 200, { 'content-type': 'application/json' });
+      res.writeHead(reply.status || 200, {
+        'content-type': 'application/json', ...(reply.headers || {}),
+      });
       res.end(typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body));
     };
     if (reply.delay) setTimeout(send, reply.delay);
@@ -226,7 +228,10 @@ test('a non-200 becomes a readable failure, never a throw', async (t) => {
   assert.equal(body.ok, false);
   assert.match(body.error, /HTTP 500/);
   assert.match(body.error, /store locked/);
-  assert.match(body.hint, /server answered 500/);
+  // a 500 is the server failing, not a missing store: say so and say retry
+  assert.match(body.hint, /\(500\)/);
+  assert.match(body.hint, /Retry once/);
+  assert.doesNotMatch(body.hint, /tenant/);
   assert.equal(result.metadata.ok, false);
 });
 
@@ -542,4 +547,112 @@ test('an unknown person is the server sentence plus the address-hint, never HTTP
   assert.equal(body.code, 'unaddressable');
   assert.match(body.error, /not an actor in this store/);
   assert.match(body.hint, /pseudonym/);
+});
+
+/* QA 2026-12-22: a transport failure names its cause, not the same sentence. */
+
+test('a redirect is refused and named, never reported as a dead server', async (t) => {
+  const served = await stub({
+    '*': { status: 302, headers: { location: 'http://evil.example/api/health' } },
+  });
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, titles: null });
+
+  const body = parse(await call(tools, 'overview', {}));
+  assert.equal(body.ok, false, 'a redirect is a failure, not an answer');
+  assert.match(body.error, /redirected to http:\/\/evil\.example/);
+  assert.match(body.hint, /never followed/);
+  assert.doesNotMatch(body.hint, /is the megaspeed server running/,
+    'a 302 is not a dead server');
+  assert.deepEqual(served.requests, ['/api/digest/overview'],
+    'the redirect target is never requested');
+});
+
+test('a 429 names the wait the server asked for and says it is transient', async (t) => {
+  const served = await stub({
+    '*': {
+      status: 429,
+      headers: { 'retry-after': '1' },
+      body: { ok: false, code: 'busy', error: 'two queries are already running', retry_after_ms: 250 },
+    },
+  });
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, titles: null });
+
+  const body = parse(await call(tools, 'overview', {}));
+  assert.equal(body.ok, false);
+  assert.match(body.error, /two queries are already running/);
+  assert.match(body.hint, /Retry the same call in about 250 ms/);
+  assert.match(body.hint, /not a tenant or store problem/);
+  assert.doesNotMatch(body.hint, /may be unavailable for this tenant/);
+  assert.equal(body.retry_after_ms, 250, 'the wait reaches the model');
+});
+
+test('a Retry-After header alone carries the wait through', async (t) => {
+  // the server may answer a bare 503 with only the header, no body fields
+  const served = await stub({
+    '*': { status: 503, headers: { 'retry-after': '2' }, body: 'busy' },
+  });
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, titles: null });
+  const body = parse(await call(tools, 'overview', {}));
+  assert.equal(body.ok, false);
+  assert.equal(body.retry_after_ms, 2000);
+  assert.match(body.hint, /Retry once/);
+});
+
+test('an oversized body is stopped at the socket, not buffered then refused', async (t) => {
+  // The display cap (16 KB) is applied after the read; the *read* cap is what
+  // bounds memory. Before, `await response.text()` buffered the whole body and
+  // only then measured it, so a broken or hostile server could make the plugin
+  // allocate without bound.
+  const total = 4 * 1024 * 1024;
+  const chunk = 'x'.repeat(64 * 1024);
+  let written = 0;
+  let aborted = false;
+  const server = http.createServer((req, res) => {
+    req.on('aborted', () => { aborted = true; });
+    res.on('close', () => { if (!res.writableEnded) aborted = true; });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    const push = () => {
+      if (res.writableEnded || aborted) return;
+      while (written < total) {
+        written += chunk.length;
+        if (!res.write(chunk)) { setTimeout(push, 1); return; }
+      }
+      res.end();
+    };
+    push();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const { tools } = catalog({ url, titles: null });
+  const started = Date.now();
+  const result = await call(tools, 'overview', {});
+  const body = parse(result);
+  assert.equal(body.ok, false);
+  assert.match(body.error, /exceeded the 64 KB the plugin reads/);
+  assert.ok(Date.now() - started < 5000, 'it did not wait for 4 MB to arrive');
+  // the old `await response.text()` drained all 4 MB before measuring it, so
+  // "far less than everything was written" is exactly what the fix buys
+  assert.ok(written < total / 4,
+    `the server was cut off (${written} of ${total} bytes)`);
+  void aborted;
+});
+
+test('a body under the read cap is still trimmed to the display cap', async (t) => {
+  // the guard must not turn a trimmable payload into an error
+  const rows = Array.from({ length: 400 }, (_, index) => ({
+    key: `DEMO-${index + 1}`, segment: 'review', note: 'x'.repeat(100),
+  }));
+  const served = await stub({ '*': { body: { ...ENVELOPE, rows, rows_total: rows.length } } });
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, titles: null });
+  const body = parse(await call(tools, 'epics', {}));
+  assert.equal(body.ok, true);
+  assert.equal(body.truncated, true);
+  assert.ok(body.rows_dropped > 0);
+  assert.ok(byteLength(JSON.stringify(body)) <= DIGEST_CAP);
 });

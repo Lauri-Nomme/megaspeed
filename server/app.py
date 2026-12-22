@@ -336,6 +336,20 @@ def _int_param(request: Request, name: str, default=None, minimum: int = 0,
     return value
 
 
+def _days_param(request: Request, *, default=None):
+    """The one ``days`` rule, for every route that takes a window.
+
+    A window is a span, so ``days=0`` is a point in time rather than a cohort.
+    It used to be three answers to one question: an empty window on
+    ``/api/digest/overview`` ("only 0 completed stories"), the store's whole
+    history on ``/api/sprints`` (136 bands back to 2022), and a 400 on
+    ``/api/digest/what-next``. Zero is refused here, once, with the same rule
+    and words every route uses; omit ``days`` for all time, or use
+    ``/api/query``'s ``point`` shape for a snapshot.
+    """
+    return _num_param(request, "days", default=default, minimum=1, maximum=3650)
+
+
 def _num_param(request: Request, name: str, default=None, minimum: float | None = None,
                maximum: float | None = None) -> float | None:
     raw = request.query_params.get(name)
@@ -706,6 +720,13 @@ def events(request: Request):
     match so a client never has to download them to count them. Filters are
     real: ``repo``, ``actor``, ``activity``, ``ticket`` and ``pr_id`` are
     applied in SQL, and anything not listed is a 400 (BUG-13).
+
+    QA 2026-12-22: the page was unbounded by default and accepted
+    ``limit=200000``, so a bare GET answered with the whole log (85 895 rows,
+    ~26 MB on the live store) — a size no browser or model turn should carry.
+    ``limit`` now defaults to one page and refuses more than ``EVENT_MAX_ROWS``;
+    the true total is still in ``X-Total-Count``, so paging is the way to the
+    whole log and counting never needs it.
     """
     unknown = _unknown_params(request, _params(query.EVENT_PARAMS))
     if unknown is not None:
@@ -714,7 +735,10 @@ def events(request: Request):
         start, end = query.parse_range(
             request.query_params.get("from"), request.query_params.get("to")
         )
-        limit = _int_param(request, "limit", default=None, minimum=1, maximum=200_000)
+        limit = _int_param(
+            request, "limit", default=query.EVENT_PAGE_ROWS,
+            minimum=1, maximum=query.EVENT_MAX_ROWS,
+        )
         offset = _int_param(request, "offset", default=0, minimum=0, maximum=1_000_000_000)
         pr_id = _int_param(request, "pr_id", default=None, minimum=0)
     except ValueError as exc:
@@ -1139,7 +1163,7 @@ def epics_index(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(("days",))))
     try:
@@ -1323,7 +1347,7 @@ def digest_overview(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
     tenant, path, error = _digest_tenant(request)
@@ -1359,7 +1383,7 @@ def digest_flow(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
     tenant, path, error = _digest_tenant(request)
@@ -1394,7 +1418,7 @@ def digest_epics(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
     tenant, path, error = _digest_tenant(request)
@@ -1503,7 +1527,7 @@ def digest_sprints(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
     tenant, path, error = _digest_tenant(request)
@@ -1574,7 +1598,7 @@ def digest_people(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
     tenant, path, error = _digest_tenant(request)
@@ -1615,7 +1639,7 @@ def digest_person(pseudonym: str, request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
     tenant, path, error = _digest_tenant(request)
@@ -1645,7 +1669,7 @@ def digest_reviews(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
     tenant, path, error = _digest_tenant(request)
@@ -1673,7 +1697,7 @@ def digest_worklog(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
     tenant, path, error = _digest_tenant(request)
@@ -1700,7 +1724,7 @@ def digest_hygiene(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(DIGEST_DAYS)))
     tenant, path, error = _digest_tenant(request)
@@ -2077,7 +2101,7 @@ def blocking(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
         level = _level(request.query_params.get("level") or "queue")
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["blocking"])))
@@ -2111,7 +2135,7 @@ def queues(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
         bucket_hours = _num_param(request, "bucket_hours", minimum=1, maximum=720)
         level = _level(request.query_params.get("level") or "person")
     except ValueError as exc:
@@ -2215,7 +2239,7 @@ def delivery(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
         person = (request.query_params.get("person") or "").strip() or None
         direction = (request.query_params.get("direction") or "").strip().lower()
         if direction and direction not in ("owes", "waits"):
@@ -2298,7 +2322,7 @@ def aging(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
         limit = _int_param(request, "limit", default=None, minimum=1, maximum=1000)
         kind = (request.query_params.get("kind") or "story").strip()
         if kind not in aging_view.KINDS:
@@ -2607,7 +2631,7 @@ def insights(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
         level = _insight_level(request.query_params.get("level") or "team")
         caps = _size_caps(request)
     except ValueError as exc:
@@ -2738,7 +2762,7 @@ def verdict(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["verdict"])))
     try:
@@ -3007,7 +3031,7 @@ def sprints(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["sprints"])))
     try:
@@ -3024,9 +3048,21 @@ def sprints(request: Request):
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
     start, end = window
+    bands = payload.get("sprints") or []
+    # prd/26 P6 (QA 2026-12-22): a caller that names a window gets that window's
+    # bands. `days` used to reach `scope` and `portfolio` only, so
+    # ``?days=0`` answered with 136 bands from five years back under a
+    # ``window: {days: 0}`` label, and `/api/digest/sprints` reported 14 for the
+    # same 180 days. With no `days` the answer is still the store's whole list —
+    # the timeline draws every band behind the lanes and asks for exactly that —
+    # and `window.bands` says which of the two a caller received.
+    if days is not None:
+        bands = _sprint_bands_in_window(bands, window)
+        payload["sprints"] = bands
+        payload["count"] = len(bands)
     # prd/60: every sprint band links to the one forecast endpoint, scoped to
     # that sprint — the card never re-implements the model on the sprint payload.
-    for band in payload.get("sprints") or []:
+    for band in bands:
         if band.get("sprint_id") is not None:
             band["forecast_url"] = (
                 f"/api/forecast?target=sprint:{band['sprint_id']}"
@@ -3034,7 +3070,7 @@ def sprints(request: Request):
     # prd/100 §4: the comparison rows, additive to prd/26's payload so the
     # sprint page (prd/85) keeps rendering from the same response.
     payload["portfolio"] = _sprint_portfolio(
-        court, jira, window, payload.get("sprints") or [],
+        court, jira, window, bands,
     )
     payload.update({
         "ok": True,
@@ -3049,9 +3085,38 @@ def sprints(request: Request):
             "start": pstore.iso(start),
             "end": pstore.iso(end),
             "days": round(max(0.0, (end - start).total_seconds()) / 86400.0, 1),
+            "bands": "window" if days is not None else "store",
         },
     })
     return JSONResponse(payload, headers={"X-Tenant": tenant})
+
+
+def _sprint_bands_in_window(bands: list[dict], window) -> list[dict]:
+    """The bands that belong to ``window``, with the portfolio's own rule.
+
+    A band belongs when it overlaps the window: it had started by the window's
+    end and had not ended before its start. A band with no dates cannot be placed
+    on any axis and is kept (the page groups it as "dates unknown"), and a future
+    sprint that carries no work has not run in any window, so it is not counted —
+    which is exactly what ``/api/digest/sprints`` counts, so the two routes can
+    no longer answer the same question with 14 and 136.
+    """
+    start, end = window
+    kept: list[dict] = []
+    for band in bands:
+        if (band.get("state") or "") == "future" and not (
+            band.get("story_count") or band.get("stories")
+        ):
+            continue
+        began = digest_view.sprint_stamp(band.get("start"))
+        if began is None:
+            kept.append(band)  # undated: no window can exclude it
+            continue
+        finished = digest_view.sprint_stamp(band.get("band_end"))
+        if began > end or (finished is not None and finished < start):
+            continue
+        kept.append(band)
+    return kept
 
 
 # --------------------------------------------------------------------------- #
@@ -3179,7 +3244,7 @@ def forecast(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
         n = _int_param(request, "n", default=None, minimum=0, maximum=100_000)
         horizon_weeks = _int_param(
             request, "horizon_weeks", default=forecast_view.DEFAULT_HORIZON_WEEKS,
@@ -3265,7 +3330,7 @@ def trend(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
         metric = (
             request.query_params.get("metric") or trend_view.DEFAULT_METRIC
         ).strip()
@@ -3357,7 +3422,7 @@ def trend_compare(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
         metric = (
             request.query_params.get("metric") or "story_cycle"
         ).strip()
@@ -3601,7 +3666,7 @@ def simulate(request: Request):
     if unknown is not None:
         return unknown
     try:
-        days = _num_param(request, "days", minimum=0, maximum=3650)
+        days = _days_param(request)
         seed = _int_param(request, "seed", default=policy_lab.DEFAULT_SEED, minimum=0)
         replications = _int_param(
             request, "replications", default=policy_lab.DEFAULT_REPLICATIONS,

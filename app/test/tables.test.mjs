@@ -196,3 +196,40 @@ test('a PR with no reviewers never claims a 0/0 approval', () => {
   }));
   assert.doesNotMatch(line, /approved/);
 });
+
+/* QA 2026-12-22: one status, two renderings — they used to disagree. */
+
+test('the pill and the copied text agree on every state, stale included', () => {
+  // `rowState` renders the table's status cell; `rowStateText` renders the same
+  // row in the copy-as-markdown table. `rowState` had no `stale` branch, so a
+  // stale PR was badged "in review" on screen and "stale" when copied.
+  const cases = [
+    { ball: 'ready' },
+    { blocked: true, kind: 'pr_needs_work' },
+    { stale: true, phase: 'review', waiting_hours: 2 },
+    { stale: true, stale_reasons: ['no commit', 'no review'], phase: 'review' },
+    { waiting_hours: 40, phase: 'review' },
+    { phase: 'review', waiting_hours: 39 },
+    { phase: 'active' },
+    {},
+  ];
+  for (const row of cases) {
+    const pillText = rowState(openRow(row)).replace(/<[^>]*>/g, '');
+    assert.equal(pillText, rowStateText(openRow(row)),
+      `the pill and the text disagree for ${JSON.stringify(row)}`);
+  }
+  // and the stale branch is the one that used to be missing
+  assert.match(rowState(openRow({ stale: true, phase: 'review' })), /class="pill waiting"/);
+  assert.match(rowState(openRow({ stale: true, phase: 'review' })), />stale</);
+});
+
+test('a missing row is the defined state unknown, not a TypeError', () => {
+  for (const absent of [null, undefined]) {
+    assert.equal(rowStateText(absent), 'unknown');
+    assert.match(rowState(absent), />unknown</);
+  }
+  // a row with no phase is not a blank pill
+  assert.equal(rowStateText({}), 'unknown');
+  assert.match(rowState({}), />unknown</);
+  assert.doesNotMatch(rowState({}), /<span class="pill neutral"><\/span>/);
+});

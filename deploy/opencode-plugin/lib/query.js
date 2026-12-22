@@ -17,7 +17,7 @@
  */
 
 import {
-  DEFAULT_TIMEOUT_MS, byteLength, getJson, postJson,
+  DEFAULT_TIMEOUT_MS, READ_SLACK, byteLength, getJson, postJson,
 } from './client.js';
 import { TITLE_CAP, normalizeTitleKey, parseTitlesFilename } from './titles.js';
 
@@ -1360,6 +1360,9 @@ export function failurePayload(tool, result) {
     ? body.hint.trim()
     : defaultHint(code, status);
   if (status) out.status = status;
+  // the wait the server asked for (a 429 busy), so the model can honour it
+  const wait = Number(result && result.retryAfterMs);
+  if (Number.isFinite(wait) && wait >= 0) out.retry_after_ms = Math.round(wait);
   return out;
 }
 
@@ -1469,6 +1472,7 @@ export function createProtocolTools({
             timeoutMs,
             signal: context && context.signal,
             fetchImpl,
+            maxBytes: DESCRIBE_CAP * READ_SLACK,
           });
           if (!result.ok) {
             const out = failurePayload('describe', result);
@@ -1570,6 +1574,7 @@ export function createProtocolTools({
           timeoutMs,
           signal: context && context.signal,
           fetchImpl,
+          maxBytes: QUERY_CAP * READ_SLACK,
         });
         if (!result.ok) {
           const out = failurePayload('query', result);

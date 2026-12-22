@@ -19,6 +19,24 @@ export const DAY = 24 * HOUR;
 export const BUSINESS_HOURS_PER_DAY = 8;
 export const BUSINESS_DAY = BUSINESS_HOURS_PER_DAY * HOUR;
 
+/**
+ * The mark for a value the store does not have — the same one the server's
+ * ``human_hours`` uses (prd/95 "a percentage/duration KPI without a value is
+ * not a measurement").
+ *
+ * A missing duration must never render as `0 min`: a zero is a measurement (the
+ * thing arrived instantly) and an absent one is the opposite claim. Before this
+ * existed, `null`, `NaN` and `-1` all came out as `0 min`, so `impactCell` could
+ * print "≈0 min = 3 other open PRs × 0 min current wait" from two nulls.
+ */
+export const UNKNOWN = '—';
+
+/** True when the number a formatter was handed is absent rather than zero. */
+function missing(value) {
+  if (value === null || value === undefined || value === '') return true;
+  return !Number.isFinite(Number(value));
+}
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 export const pad = (n) => String(n).padStart(2, '0');
@@ -103,8 +121,11 @@ export function fmtTick(ms, step) {
  * `fmtCalendarDuration` so the label says "calendar".
  */
 export function fmtDuration(ms) {
-  if (!isFinite(ms) || ms < MINUTE) return '0 min';
-  const mins = Math.round(ms / MINUTE);
+  const value = Number(ms);
+  // an absent or negative span is not a fast one
+  if (missing(ms) || value < 0) return UNKNOWN;
+  if (value < MINUTE) return '0 min';
+  const mins = Math.round(value / MINUTE);
   if (mins < 60) return `${mins} min`;
   const hours = Math.floor(mins / 60);
   if (hours < BUSINESS_HOURS_PER_DAY) {
@@ -117,7 +138,8 @@ export function fmtDuration(ms) {
 
 /** Duration from hours (the analysis API's unit, already business hours). */
 export function fmtHours(hours) {
-  return fmtDuration((Number(hours) || 0) * HOUR);
+  if (missing(hours)) return UNKNOWN;
+  return fmtDuration(Number(hours) * HOUR);
 }
 
 /**
@@ -128,8 +150,10 @@ export function fmtHours(hours) {
  * time between two timestamps; business-hour durations use `fmtDuration`.
  */
 export function fmtCalendarDuration(ms) {
-  if (!isFinite(ms) || ms < MINUTE) return '0 min';
-  const mins = Math.round(ms / MINUTE);
+  const value = Number(ms);
+  if (missing(ms) || value < 0) return UNKNOWN;
+  if (value < MINUTE) return '0 min';
+  const mins = Math.round(value / MINUTE);
   if (mins < 60) return `${mins} min`;
   const hours = Math.floor(mins / 60);
   if (hours < 24) return `${hours} h${mins % 60 ? ` ${mins % 60} min` : ''}`;
@@ -150,17 +174,20 @@ export function fmtCalendarDuration(ms) {
  * duration is never divided by 24 outside this file (prd/45 conformance).
  */
 export function fmtCalendarDays(days) {
-  const value = Math.max(0, Math.round(Number(days) || 0));
+  if (missing(days)) return UNKNOWN;
+  const value = Math.max(0, Math.round(Number(days)));
   return `${value} calendar day${value === 1 ? '' : 's'}`;
 }
 
 /** Elapsed wall-clock hours (the timeline's unit) as a calendar duration. */
 export function fmtCalendarHours(hours) {
-  return fmtCalendarDuration((Number(hours) || 0) * HOUR);
+  if (missing(hours)) return UNKNOWN;
+  return fmtCalendarDuration(Number(hours) * HOUR);
 }
 
 export function fmtAge(ms, now = Date.now()) {
-  const delta = Math.max(0, now - ms);
+  if (missing(ms) || missing(now)) return UNKNOWN;
+  const delta = Math.max(0, Number(now) - Number(ms));
   if (delta < MINUTE) return 'just now';
   if (delta < HOUR) return `${Math.round(delta / MINUTE)} min ago`;
   if (delta < DAY) return `${Math.round(delta / HOUR)} h ago`;
@@ -183,17 +210,39 @@ export function fmtBucket(ms) {
   return `${days} calendar day${days === 1 ? '' : 's'}`;
 }
 
-/** Whole count with thousands separators: 76213 → "76,213" (prd/70 F-08/F-15). */
-export function fmtCount(n) {
-  const value = Math.round(Number(n) || 0);
-  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+/**
+ * `1e21` reads back as "1e+21": `String` switches to exponent form at 10^21, and
+ * a population is never written as a power. Expand it to digits.
+ */
+function expandExponent(value) {
+  const text = String(value);
+  const match = /^(-?)(\d)(?:\.(\d+))?e([+-]\d+)$/.exec(text);
+  if (!match) return text;
+  const [, sign, lead, fraction = '', exponent] = match;
+  const digits = lead + fraction;
+  const point = 1 + Number(exponent);
+  if (point <= 0) return `${sign}0.${'0'.repeat(-point)}${digits}`;
+  if (point >= digits.length) return `${sign}${digits}${'0'.repeat(point - digits.length)}`;
+  return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
 }
 
-/** Honest compact notation: 20.4k, ≈5.9M. */
+/** Whole count with thousands separators: 76213 → "76,213" (prd/70 F-08/F-15). */
+export function fmtCount(n) {
+  if (missing(n)) return UNKNOWN;
+  const value = Math.round(Number(n));
+  const plain = Math.abs(value) >= 1e21 ? expandExponent(value) : String(value);
+  return plain.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+/** Honest compact notation: 20.4k, ≈5.9M, 3.1B, 1.4T. */
 export function fmtCompact(n) {
-  const value = Number(n) || 0;
-  if (Math.abs(value) >= 1e6) return `${(value / 1e6).toFixed(1).replace(/\.0$/, '')}M`;
-  if (Math.abs(value) >= 1e4) return `${(value / 1e3).toFixed(1).replace(/\.0$/, '')}k`;
+  if (missing(n)) return UNKNOWN;
+  const value = Number(n);
+  const unit = (size, suffix) => `${(value / size).toFixed(1).replace(/\.0$/, '')}${suffix}`;
+  if (Math.abs(value) >= 1e12) return unit(1e12, 'T');
+  if (Math.abs(value) >= 1e9) return unit(1e9, 'B');
+  if (Math.abs(value) >= 1e6) return unit(1e6, 'M');
+  if (Math.abs(value) >= 1e4) return unit(1e3, 'k');
   return String(Math.round(value));
 }
 

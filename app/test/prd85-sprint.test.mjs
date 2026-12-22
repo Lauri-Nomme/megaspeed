@@ -704,3 +704,23 @@ test('unassigned risk rows sort first inside their group', () => {
   assert.ok(mixed > 0, 'the fixture has a segment with both kinds of row');
   assert.ok(riskRows(live).length > 0);
 });
+
+/* QA 2026-12-22: an absent state is not "closed". */
+
+test('a sprint payload with no state renders unknown, never closed', () => {
+  // The header's one claim about whether the work is over was invented from an
+  // absent field: `sprint.state || (sprint.open ? 'active' : 'closed')` made a
+  // payload with no state read as finished.
+  const bare = payload();
+  delete bare.sprint.state;
+  delete bare.sprint.open;
+  delete bare.sprint.closed;
+  const head = sprintHead(bare);
+  assert.match(head, /· unknown ·|unknown/);
+  assert.doesNotMatch(head, /closed/);
+  assert.doesNotMatch(sprintText(bare), /· closed ·/);
+
+  // the store's own boolean still decides when it is present
+  assert.match(sprintHead({ ...payload(), sprint: { ...bare.sprint, open: true } }), /active/);
+  assert.match(sprintHead({ ...payload(), sprint: { ...bare.sprint, state: 'closed' } }), /closed/);
+});

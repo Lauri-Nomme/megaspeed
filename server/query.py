@@ -38,6 +38,13 @@ COUNT_PARAMS: tuple[str, ...] = (
     "from", "to", "repo", "actor", "ticket", "activity", "pr_id", "granularity",
 )
 
+#: One page of the event log, and the most one request will carry (QA
+#: 2026-12-22: the page was unbounded, so a bare GET answered with the whole log
+#: — 85 895 rows, ~26 MB on the live store). 2 000 is the UI's own page size;
+#: `X-Total-Count` still reports the population, so paging is never a guess.
+EVENT_PAGE_ROWS = 2_000
+EVENT_MAX_ROWS = 10_000
+
 GRANULARITIES = {"hour": "hour", "day": "day", "week": "week"}
 _BUCKET_MS = {"hour": 3_600_000, "day": 86_400_000, "week": 604_800_000}
 
@@ -70,6 +77,11 @@ def parse_range(from_: str | None, to: str | None) -> tuple[datetime | None, dat
         end = pstore.to_naive_utc(to) + timedelta(days=1) - timedelta(microseconds=1)
     else:
         end = pstore.to_naive_utc(to)
+    # QA 2026-12-22: `from` after `to` is an empty range, and every other bad
+    # bound on this route is a 400. Returning [] made "no events in a range that
+    # cannot exist" look like a measurement.
+    if start is not None and end < start:
+        raise ValueError(f"from ({from_.strip()}) is after to ({to.strip()})")
     return start, end
 
 

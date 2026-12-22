@@ -168,25 +168,47 @@ export function pill(kind, text, title = '') {
   return `<span class="pill ${kind}"${title ? ` title="${esc(title)}"` : ''}>${esc(text)}</span>`;
 }
 
+/**
+ * The one status decision, shared by the pill and its text twin.
+ *
+ * `rowState` (the HTML table) and `rowStateText` (the copy-as-markdown table)
+ * decided separately, and `rowState` had no `stale` branch: the screen badged a
+ * stale PR "in review" while the copied table beside it said "stale". One
+ * classifier, two renderings, so they cannot drift again. A null row is the
+ * defined state `unknown`, not a TypeError.
+ */
+function rowStateOf(row) {
+  if (!row || typeof row !== 'object') {
+    return { kind: 'neutral', text: 'unknown', title: 'no row data' };
+  }
+  if (row.ball === 'ready') {
+    return { kind: 'healthy', text: 'ready to merge', title: 'all reviewers answered; the merge click is the author\'s' };
+  }
+  if (row.blocked) {
+    return { kind: 'blocked', text: 'blocked', title: blockedReason(row) };
+  }
+  if (row.stale) {
+    const reasons = Array.isArray(row.stale_reasons) && row.stale_reasons.length
+      ? `: ${row.stale_reasons.map(String).join(', ')}` : '';
+    return { kind: 'waiting', text: 'stale', title: `no activity past the store's stale threshold${reasons}` };
+  }
+  // concepts.md §1: one working week is 5 d = 40 business hours.
+  if (row.waiting_hours >= 40) {
+    return { kind: 'waiting', text: 'waiting 1w+', title: 'waiting more than a working week (40 business hours)' };
+  }
+  if (row.phase === 'review') return { kind: 'neutral', text: 'in review', title: '' };
+  if (row.phase === 'active') return { kind: 'neutral', text: 'in progress', title: '' };
+  return { kind: 'neutral', text: row.phase ? String(row.phase) : 'unknown', title: '' };
+}
+
 /** The status column: what the item is waiting on, in words. */
 export function rowStateText(row) {
-  if (row.ball === 'ready') return 'ready to merge';
-  if (row.blocked) return 'blocked';
-  if (row.stale) return 'stale';
-  // concepts.md §1: one working week is 5 d = 40 business hours.
-  if (row.waiting_hours >= 40) return 'waiting 1w+';
-  if (row.phase === 'review') return 'in review';
-  if (row.phase === 'active') return 'in progress';
-  return row.phase;
+  return rowStateOf(row).text;
 }
 
 export function rowState(row) {
-  if (row.ball === 'ready') return pill('healthy', 'ready to merge', 'all reviewers answered; the merge click is the author\'s');
-  if (row.blocked) return pill('blocked', 'blocked', blockedReason(row));
-  if (row.waiting_hours >= 40) return pill('waiting', 'waiting 1w+', 'waiting more than a working week (40 business hours)');
-  if (row.phase === 'review') return pill('neutral', 'in review');
-  if (row.phase === 'active') return pill('neutral', 'in progress');
-  return pill('neutral', row.phase);
+  const state = rowStateOf(row);
+  return pill(state.kind, state.text, state.title);
 }
 
 function blockedReason(row) {
@@ -209,6 +231,12 @@ export function impactCell(row) {
   const dependents = Number(row.dependents) || 0;
   if (!dependents) {
     return '<span class="muted" title="impact = other open PRs on the same story ticket × current wait; no other open PR shares this ticket">none</span>';
+  }
+  // An estimate whose factor is missing is not an estimate: "≈— × 3 dependents"
+  // would put a dash where the column promises a number (UI-7).
+  if (row.impact_hours === null || row.impact_hours === undefined
+      || !Number.isFinite(Number(row.impact_hours))) {
+    return '<span class="muted" title="impact = other open PRs on the same story ticket × current wait; the current wait is not measured, so there is no estimate">unknown</span>';
   }
   return `<span class="num" title="${esc(`≈${fmtHours(row.impact_hours)} = ${dependents} other open PR${dependents === 1 ? '' : 's'} sharing the ticket × ${fmtHours(row.waiting_hours)} current wait`)}">`
     + `≈${esc(fmtHours(row.impact_hours))}</span>`;

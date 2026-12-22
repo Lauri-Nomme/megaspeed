@@ -14,8 +14,8 @@
 import fs from 'node:fs';
 
 import {
-  DEFAULT_TIMEOUT_MS, DIGEST_CAP, RAW_CAP, byteLength, digestPath, failure, fitRows, getJson,
-  serverFailure, validateBase,
+  DEFAULT_TIMEOUT_MS, DIGEST_CAP, RAW_CAP, READ_SLACK, byteLength, digestPath, failure, fitRows,
+  getJson, serverFailure, validateBase,
 } from './client.js';
 import { createProtocolTools, failurePayload, openForLoader, validateArgs } from './query.js';
 import { createTitleSource } from './titles.js';
@@ -175,6 +175,16 @@ export function rawPath(value) {
   }
   if (url.origin !== 'http://megaspeed.local') return null;
   if (!RAW_PATHS.some((pattern) => pattern.test(url.pathname))) return null;
+  // **No rewriting.** `new URL` resolves `.`, `..` and `%2e%2e` before the
+  // allowlist sees the path, so a request whose normalised pathname is not the
+  // path the caller wrote is a request for a path the caller never named:
+  // `/api/digest/A/../health` used to be answered as `/api/digest/health`. The
+  // allowlist is a boundary, not a rewriter — anything that does not already
+  // look exactly like an allowlisted GET is refused, not repaired.
+  const sent = raw.split(/[?#]/, 1)[0];
+  if ((sent.startsWith('/') ? sent : `/${sent}`) !== url.pathname) return null;
+  // The query is the caller's own and reaches the server verbatim; a fragment
+  // is never sent, so it cannot change which route answers.
   return `${url.pathname}${url.search}`;
 }
 
@@ -357,6 +367,9 @@ export function catalog(options = {}) {
           const path = def.path(args);
           const result = await getJson({
             base, path, tenant, timeoutMs, signal: context && context.signal, fetchImpl,
+            // stop reading at the socket, not after `response.text()` has held
+            // a megabyte; the display cap is still DIGEST_CAP below
+            maxBytes: DIGEST_CAP * READ_SLACK,
           });
           if (!result.ok) {
             return {
@@ -430,6 +443,7 @@ export function catalog(options = {}) {
         }
         const result = await getJson({
           base, path: wanted, tenant, timeoutMs, signal: context && context.signal, fetchImpl,
+          maxBytes: RAW_CAP * READ_SLACK,
         });
         if (!result.ok) {
           return {

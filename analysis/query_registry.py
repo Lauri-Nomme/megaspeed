@@ -1319,6 +1319,14 @@ def metric_projection(record: dict, *, full: bool = False) -> dict:
             "computes": record["computes"],
             "examples": _examples(record["name"]),
         })
+        if any(agg in QUANTILES for agg in record["aggs"]):
+            # QA 2026-12-22: the estimator, stated where a caller reads an
+            # aggregate. `p50` here is nearest-rank (the lower middle sample for
+            # an even n) while the pages' and digests' "median" is the midpoint
+            # of the two — 4.07 h against 4.09 h for the same 172 PRs on the live
+            # store. A block already says `page_equal: false`; this says *how*.
+            # Not in the index: that section has a pinned 4 KB budget.
+            out["quantiles"] = quantiles_projection()
     else:
         out["dims"] = list(record["dims"])
         out["default_aggs"] = list(record["default_aggs"])
@@ -1451,6 +1459,31 @@ def buckets_projection() -> list:
     for name, positions in FOLDED_BUCKETS.items():
         rows.append({"name": name, "kind": "folded", "positions": positions})
     return rows
+
+
+def quantiles_projection() -> dict:
+    """The quantile estimators, named — because two of them exist in this product.
+
+    ``p50`` is nearest-rank: the sample at ``ceil(0.5·n) − 1``, which for an even
+    ``n`` is the *lower* of the two middle samples. The pages and the digests
+    call their number "median" and take the midpoint of the two middle samples
+    (`analysis.rules._median`), so a query ``p50`` and a page median of the same
+    population can differ by one sample — 4.07 h against 4.09 h for the same 172
+    PRs on the live store. The estimator is stated here rather than changed
+    because a ``v: 2`` document is promised to answer byte-identically to the
+    build that answered it when it was written.
+
+    Kept short: the index section has a 4 KB budget.
+    """
+    return {
+        "names": list(QUANTILES),
+        "estimator": "nearest-rank: the sample at ceil(q*n)-1",
+        "p50_note": (
+            "nearest-rank, so for an even n it is the lower middle sample; a "
+            "page's `median` is the midpoint of the two, so the two can differ "
+            "by one sample"
+        ),
+    }
 
 
 def shapes_projection() -> dict:

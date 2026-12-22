@@ -640,6 +640,26 @@ class AggregationHelperTests(unittest.TestCase):
             samples, ["mean", "p50"], 10, "calendar")
         self.assertTrue(estimated_suppressed)
 
+    def test_p50_is_the_lower_middle_sample_and_says_so_in_the_catalogue(self):
+        """QA 2026-12-22: `p50` and the pages' "median" are two estimators.
+
+        `_quantile` is nearest-rank, so for an even n it returns the *lower* of
+        the two middle samples while `rules._median` averages them. The numbers
+        therefore differ by up to one sample (4.07 h against 4.09 h for the same
+        172 PRs on the live store). It is stated in the metric catalogue rather
+        than changed, because a `v: 2` document is promised to answer
+        byte-identically to the build that first answered it.
+        """
+        self.assertEqual(query_layer._quantile([1.0, 2.0, 3.0, 4.0], 0.50), 2.0)
+        self.assertEqual(rules._median([1.0, 2.0, 3.0, 4.0]), 2.5)
+        self.assertEqual(query_layer._quantile([1.0, 2.0, 3.0, 4.0], 0.85), 4.0)
+
+        from analysis import query_registry as registry
+        note = registry.catalog("metric", "cycle")["metric"]["quantiles"]
+        self.assertIn("nearest-rank", note["estimator"])
+        self.assertIn("lower middle", note["p50_note"])
+        self.assertIn("median", note["p50_note"])
+
     def test_last_is_the_latest_sample_not_the_earliest(self):
         early = _Sample(1.0, "PR:demo/widget#1", datetime(2026, 1, 1, 9, 0))
         late = _Sample(9.0, "PR:demo/widget#2", datetime(2026, 2, 1, 9, 0))

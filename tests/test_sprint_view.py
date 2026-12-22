@@ -664,5 +664,66 @@ class SprintApiTests(unittest.TestCase):
         self.assertIn("days", reply.json()["valid"])
 
 
+
+    # -- QA 2026-12-22: `days` reaches the bands, and the two routes agree -----
+
+    def test_a_named_window_reaches_the_bands(self):
+        """`/api/sprints?days=180` used to answer with every band, byte-identical
+        for ``days=0`` and ``days=365``, under a ``window: {days: 0}`` label while
+        ``/api/digest/sprints`` reported 14 for the same window."""
+        every = get("/api/sprints", tenant="del", days=3650).json()
+        self.assertEqual(every["count"], 3, "a wide window keeps all three")
+        self.assertEqual(every["window"]["bands"], "window")
+
+        narrow = get("/api/sprints", tenant="del", days=1).json()
+        self.assertLess(narrow["count"], every["count"],
+                        "one day cannot hold three sprints; the window is applied")
+        self.assertEqual(narrow["count"], len(narrow["sprints"]),
+                         "`count` is the list it returns")
+        self.assertEqual(narrow["count"], 1, "only the sprint in flight overlaps a day")
+        self.assertEqual(narrow["window"]["days"], 1.0)
+
+    def test_the_route_and_the_digest_count_the_same_window(self):
+        for days in (1, 30, 365, 3650):
+            with self.subTest(days=days):
+                bands = get("/api/sprints", tenant="del", days=days).json()
+                digest = get("/api/digest/sprints", tenant="del", days=days).json()
+                self.assertEqual(bands["count"], digest["rows_total"],
+                                 f"days={days}: two routes, two counts")
+
+    def test_no_days_is_the_stores_whole_list_and_says_so(self):
+        # The timeline draws every band behind the lanes and asks for exactly
+        # this; the payload names which list a caller received.
+        whole = get("/api/sprints", tenant="del").json()
+        self.assertEqual(whole["count"], 3)
+        self.assertEqual(whole["window"]["bands"], "store")
+        self.assertEqual(whole["window"]["start"],
+                         get("/api/sprints", tenant="del", days=3650).json()["window"]["start"])
+
+    def test_a_zero_day_window_is_refused_by_every_route_that_takes_days(self):
+        """QA 2026-12-22: days=0 was an empty window, the whole store, and a 400
+        depending on the route. A window is a span; zero is refused once."""
+        for path in ("/api/sprints", "/api/digest/sprints", "/api/digest/overview",
+                     "/api/digest/flow"):
+            with self.subTest(path=path):
+                reply = get(path, tenant="del", days=0)
+                self.assertEqual(reply.status, 400, reply.body)
+                body = reply.json()
+                self.assertFalse(body["ok"])
+                self.assertIn("days", body["error"], "the message names the parameter")
+                self.assertIn("days", body["valid"], "the valid list names the parameter")
+
+    def test_a_future_sprint_is_not_in_a_window(self):
+        with_future = fixture()
+        with_future.sprint(4, datetime(2030, 1, 7, 9, 0),
+                           planned_end="2030-01-21", state="future")
+        path = self.dir / "future.duckdb"
+        with_future.write(path)
+        # another tenant in the same directory would change the `valid` list of
+        # the 404 test, so the file goes as soon as this case is done
+        self.addCleanup(path.unlink, missing_ok=True)
+        bands = get("/api/sprints", tenant="future", days=3650).json()
+        self.assertEqual([row["sprint_id"] for row in bands["sprints"]], [1, 2, 3])
+
 if __name__ == "__main__":
     unittest.main()

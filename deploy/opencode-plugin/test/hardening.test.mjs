@@ -169,10 +169,9 @@ test('the /raw allowlist is anchored: a path with a suffix is refused', () => {
   // Each of these matches a RAW_PATHS pattern *as a prefix*; only the `$`
   // anchor refuses it. The shapes are the ones a proxy or a hand-written
   // route would happily serve.
-  // (`..` is normalised away by `new URL` before the allowlist sees the path,
-  // so traversal is tested by the normalised result in the next test; here the
-  // shape is a legitimate pathname with something appended, which only the `$`
-  // anchor refuses.)
+  // (a `..` is refused outright by the next-but-one test; here the shape is a
+  // legitimate pathname with something appended, which only the `$` anchor
+  // refuses.)
   for (const refused of [
     '/api/sprint/18568/admin',
     '/api/epics/more',
@@ -218,6 +217,32 @@ test('traversal shapes are refused, however they are encoded', () => {
   ]) {
     assert.equal(rawPath(refused), null, `${JSON.stringify(refused)} is refused`);
   }
+});
+
+test('a path is never rewritten into a different allowlisted route', () => {
+  // `new URL` resolves `.`/`..`/`%2e%2e` *before* the allowlist runs, so these
+  // used to be normalised onto a route the caller never named and answered
+  // from it: `/api/digest/A/../health` came back as `/api/digest/health` with
+  // `raw: true` and no note. A rewritten path is refused, not repaired.
+  for (const rewritten of [
+    '/api/../api/health',
+    '/api/%2e%2e/api/health',
+    '/api/./health',
+    '/api/tenants/../tenants',
+    '/api/digest/A/../health',
+    '/api/digest/sprint/1/../overview',
+    '/api/events/../health',
+  ]) {
+    assert.equal(rawPath(rewritten), null,
+      `${JSON.stringify(rewritten)} is refused, not answered as another route`);
+  }
+  // the shape a caller actually meant still passes, with and without the slash
+  assert.equal(rawPath('/api/health'), '/api/health');
+  assert.equal(rawPath('api/health'), '/api/health');
+  assert.equal(rawPath('  /api/health  '), '/api/health');
+  // a trailing slash is a different pathname, and it is not silently removed
+  assert.equal(rawPath('/api/health/'), null);
+  assert.equal(rawPath('/api/sprint/18568/'), null);
 });
 
 /* -------------------------------------------------------------- validateBase */
