@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ingest import fixtures                      # noqa: E402
 from ingest.bundle import read_bundle            # noqa: E402
 from ingest.config import Config                 # noqa: E402
+from ingest import gitclass                     # noqa: E402
 from ingest.hans import HansTransport            # noqa: E402
 from ingest.scrape import scrape                 # noqa: E402
 from tests.parity_support import rows_from, seed_pepper  # noqa: E402
@@ -60,10 +61,33 @@ def main() -> int:
         out2 = root / "hans.tgz"
         seed_pepper(root / "hans.state")
         scrape(cfg2, HansTransport(capture), "hans", out=out2,
-               state_dir=root / "hans.state")
+               state_dir=root / "hans.state",
+               push_classifier=gitclass.PushClassifier.for_mirror(capture / "git"))
         data2 = rows_from(out2)
         (OUT / "hans-capture.json").write_text(json.dumps(data2, indent=1, sort_keys=True) + "\n")
         print("hans-capture", len(data2["events"]), "events", len(data2["objects"]), "objects")
+
+        # 3. the rich capture: the branches the default corpus misses
+        from tests.parity_capture import build_rich_capture  # noqa: PLC0415
+
+        rich = build_rich_capture(root / "rich-capture")
+        cfg3 = Config(
+            db_path=root / "store3.duckdb",
+            identity_path=root / "identity3.json",
+            ticket_regex=r"\b[A-Z]+-\d+\b",
+            key_shape=r"^[A-Z][A-Z0-9_]{0,9}-\d{1,6}$",
+            repos=[("DEMO", "widget")],
+            ticket_projects=("DEMO",),
+            text_backend="mock",
+        )
+        out3 = root / "rich.tgz"
+        seed_pepper(root / "rich.state")
+        scrape(cfg3, HansTransport(rich), "hans", out=out3,
+               state_dir=root / "rich.state",
+               push_classifier=gitclass.PushClassifier.for_mirror(rich / "git"))
+        data3 = rows_from(out3)
+        (OUT / "hans-rich.json").write_text(json.dumps(data3, indent=1, sort_keys=True) + "\n")
+        print("hans-rich", len(data3["events"]), "events", len(data3["objects"]), "objects")
     return 0
 
 

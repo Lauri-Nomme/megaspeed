@@ -1,0 +1,471 @@
+{
+ "events": [
+  {
+   "activity": "pr_opened",
+   "actor": "AdLo",
+   "attributes": {
+    "actor_kind": "human"
+   },
+   "classifier_version": "deterministic-v2",
+   "event_key": "DEMO/widget#1:act:11",
+   "objects": [
+    "PR:DEMO/widget#1",
+    "TICKET:DEMO-1"
+   ],
+   "pr_id": 1,
+   "repo": "DEMO/widget",
+   "ts": "2026-09-21 14:13:20"
+  },
+  {
+   "activity": "comment_added",
+   "actor": "GrHo",
+   "attributes": {
+    "actor_kind": "human",
+    "anchor_class": "file",
+    "replies": 0,
+    "severity": "suggestion",
+    "thread_state": "open"
+   },
+   "classifier_version": "deterministic-v2",
+   "event_key": "DEMO/widget#1:act:12",
+   "objects": [
+    "PR:DEMO/widget#1",
+    "THREAD:DEMO/widget#1:100",
+    "TICKET:DEMO-1"
+   ],
+   "pr_id": 1,
+   "repo": "DEMO/widget",
+   "ts": "2026-09-21 14:14:20"
+  },
+  {
+   "activity": "pr_approved",
+   "actor": "GrHo",
+   "attributes": {
+    "actor_kind": "human",
+    "sentinel": false
+   },
+   "classifier_version": "deterministic-v2",
+   "event_key": "DEMO/widget#1:act:13",
+   "objects": [
+    "PERSON:GrHo",
+    "PR:DEMO/widget#1",
+    "TICKET:DEMO-1"
+   ],
+   "pr_id": 1,
+   "repo": "DEMO/widget",
+   "ts": "2026-09-21 14:15:20"
+  },
+  {
+   "activity": "pr_pushed",
+   "actor": "AdLo",
+   "attributes": {
+    "actor_kind": "human",
+    "commits_added": 1,
+    "commits_removed": 0,
+    "push_class": "content",
+    "push_index": 1
+   },
+   "classifier_version": "deterministic-v2",
+   "event_key": "DEMO/widget#1:act:14",
+   "objects": [
+    "COMMIT:0da6875fcc9bde786f7d5673592885895363082e",
+    "PR:DEMO/widget#1",
+    "PRREV:DEMO/widget#1:1",
+    "TICKET:DEMO-1"
+   ],
+   "pr_id": 1,
+   "repo": "DEMO/widget",
+   "ts": "2026-09-21 14:16:20"
+  },
+  {
+   "activity": "pr_approved",
+   "actor": "GrHo",
+   "attributes": {
+    "actor_kind": "human",
+    "sentinel": false
+   },
+   "classifier_version": "deterministic-v2",
+   "event_key": "DEMO/widget#1:act:90",
+   "objects": [
+    "PERSON:GrHo",
+    "PR:DEMO/widget#1",
+    "TICKET:DEMO-1"
+   ],
+   "pr_id": 1,
+   "repo": "DEMO/widget",
+   "ts": "2026-09-21 14:33:20"
+  },
+  {
+   "activity": "pr_unapproved",
+   "actor": "GrHo",
+   "attributes": {
+    "actor_kind": "human",
+    "cause": "manual"
+   },
+   "classifier_version": "deterministic-v2",
+   "event_key": "DEMO/widget#1:act:91",
+   "objects": [
+    "PR:DEMO/widget#1",
+    "TICKET:DEMO-1"
+   ],
+   "pr_id": 1,
+   "repo": "DEMO/widget",
+   "ts": "2026-09-21 14:34:20"
+  },
+  {
+   "activity": "pr_pushed",
+   "actor": "AdLo",
+   "attributes": {
+    "actor_kind": "human",
+    "commits_added": 1,
+    "commits_removed": 0,
+    "push_class": "content",
+    "push_index": 2
+   },
+   "classifier_version": "deterministic-v2",
+   "event_key": "DEMO/widget#1:act:92",
+   "objects": [
+    "COMMIT:10bfe6df9638c529134b06764d39dc1c190f15cc",
+    "PR:DEMO/widget#1",
+    "PRREV:DEMO/widget#1:2",
+    "TICKET:DEMO-1"
+   ],
+   "pr_id": 1,
+   "repo": "DEMO/widget",
+   "ts": "2026-09-21 14:35:20"
+  },
+  {
+   "activity": "build_status",
+   "actor": "CI",
+   "attributes": {
+    "actor_kind": "bot",
+    "result": "failed"
+   },
+   "classifier_version": "deterministic-v2",
+   "event_key": "DEMO/widget#1:act:95",
+   "objects": [
+    "COMMIT:0da6875fcc9bde786f7d5673592885895363082e",
+    "PR:DEMO/widget#1",
+    "TICKET:DEMO-1"
+   ],
+   "pr_id": 1,
+   "repo": "DEMO/widget",
+   "ts": "2026-09-21 14:38:20"
+  },
+  {
+   "activity": "build_status",
+   "actor": "CI",
+   "attributes": {
+    "actor_kind": "bot",
+    "result": "success"
+   },
+   "classifier_version": "deterministic-v2",
+   "event_key": "DEMO/widget#1:build:1",
+   "objects": [
+    "COMMIT:0da6875fcc9bde786f7d5673592885895363082e",
+    "PR:DEMO/widget#1",
+    "TICKET:DEMO-1"
+   ],
+   "pr_id": 1,
+   "repo": "DEMO/widget",
+   "ts": "2026-09-21 14:39:20"
+  },
+  {
+   "activity": "pr_opened",
+   "actor": "AdLo",
+   "attributes": {
+    "actor_kind": "human"
+   },
+   "classifier_version": "deterministic-v2",
+   "event_key": "DEMO/widget#2:act:21",
+   "objects": [
+    "PR:DEMO/widget#2"
+   ],
+   "pr_id": 2,
+   "repo": "DEMO/widget",
+   "ts": "2026-09-21 14:18:20"
+  },
+  {
+   "activity": "comment_added",
+   "actor": "GrHo",
+   "attributes": {
+    "actor_kind": "human",
+    "anchor_class": "general",
+    "replies": 0,
+    "severity": "suggestion",
+    "thread_state": "open"
+   },
+   "classifier_version": "deterministic-v2",
+   "event_key": "DEMO/widget#2:act:22",
+   "objects": [
+    "PR:DEMO/widget#2",
+    "THREAD:DEMO/widget#2:200"
+   ],
+   "pr_id": 2,
+   "repo": "DEMO/widget",
+   "ts": "2026-09-21 14:19:20"
+  },
+  {
+   "activity": "pr_merged",
+   "actor": "AdLo",
+   "attributes": {
+    "actor_kind": "human",
+    "review_rounds": 0
+   },
+   "classifier_version": "deterministic-v2",
+   "event_key": "DEMO/widget#2:act:23",
+   "objects": [
+    "COMMIT:6ef10ee916752e607cc6d70efe30d1e24a656bda",
+    "PR:DEMO/widget#2"
+   ],
+   "pr_id": 2,
+   "repo": "DEMO/widget",
+   "ts": "2026-09-21 14:21:20"
+  }
+ ],
+ "objects": [
+  {
+   "attributes": {},
+   "closed_at": "None",
+   "created_at": "2026-11-01 10:00:00",
+   "head_commit": "0da6875fcc9bde786f7d5673592885895363082e",
+   "message_class": "other",
+   "object_id": "COMMIT:0da6875fcc9bde786f7d5673592885895363082e",
+   "object_type": "COMMIT",
+   "pr_id": 1,
+   "repo": "DEMO/widget",
+   "state": null,
+   "ticket_keys": [
+    "DEMO-1"
+   ]
+  },
+  {
+   "attributes": {},
+   "closed_at": "None",
+   "created_at": "2026-11-01 10:00:00",
+   "head_commit": "10bfe6df9638c529134b06764d39dc1c190f15cc",
+   "message_class": "other",
+   "object_id": "COMMIT:10bfe6df9638c529134b06764d39dc1c190f15cc",
+   "object_type": "COMMIT",
+   "pr_id": 1,
+   "repo": "DEMO/widget",
+   "state": null,
+   "ticket_keys": [
+    "DEMO-1"
+   ]
+  },
+  {
+   "attributes": {},
+   "closed_at": "None",
+   "created_at": "2026-09-21 14:21:20",
+   "head_commit": "6ef10ee916752e607cc6d70efe30d1e24a656bda",
+   "message_class": "merge",
+   "object_id": "COMMIT:6ef10ee916752e607cc6d70efe30d1e24a656bda",
+   "object_type": "COMMIT",
+   "pr_id": 2,
+   "repo": "DEMO/widget",
+   "state": null,
+   "ticket_keys": []
+  },
+  {
+   "attributes": {},
+   "closed_at": "None",
+   "created_at": "2026-11-01 10:00:00",
+   "head_commit": "7f2c474f42e034f0b508525cd6f6b1408ec316e3",
+   "message_class": "other",
+   "object_id": "COMMIT:7f2c474f42e034f0b508525cd6f6b1408ec316e3",
+   "object_type": "COMMIT",
+   "pr_id": 1,
+   "repo": "DEMO/widget",
+   "state": null,
+   "ticket_keys": [
+    "DEMO-1"
+   ]
+  },
+  {
+   "attributes": {},
+   "closed_at": "None",
+   "created_at": "2026-11-01 10:00:00",
+   "head_commit": "ff8fb90c3fd1fe91633e8bb8be9e2f744288bf9e",
+   "message_class": "docs",
+   "object_id": "COMMIT:ff8fb90c3fd1fe91633e8bb8be9e2f744288bf9e",
+   "object_type": "COMMIT",
+   "pr_id": 2,
+   "repo": "DEMO/widget",
+   "state": null,
+   "ticket_keys": []
+  },
+  {
+   "attributes": {
+    "actor_kind": "human"
+   },
+   "closed_at": "None",
+   "created_at": "None",
+   "head_commit": null,
+   "message_class": null,
+   "object_id": "PERSON:AdLo",
+   "object_type": "PERSON",
+   "pr_id": null,
+   "repo": null,
+   "state": null,
+   "ticket_keys": []
+  },
+  {
+   "attributes": {
+    "actor_kind": "human"
+   },
+   "closed_at": "None",
+   "created_at": "None",
+   "head_commit": null,
+   "message_class": null,
+   "object_id": "PERSON:GrHo",
+   "object_type": "PERSON",
+   "pr_id": null,
+   "repo": null,
+   "state": null,
+   "ticket_keys": []
+  },
+  {
+   "attributes": {
+    "lines_added": 2,
+    "lines_removed": 0,
+    "source_ref": "e32a0481b5db35f6a5f63da70ab1cc78",
+    "target_ref": "def89ffbe1382f7ab5c03130e8d51eec"
+   },
+   "closed_at": "None",
+   "created_at": "2026-09-21 14:13:20",
+   "head_commit": "0da6875fcc9bde786f7d5673592885895363082e",
+   "message_class": null,
+   "object_id": "PR:DEMO/widget#1",
+   "object_type": "PR",
+   "pr_id": 1,
+   "repo": "DEMO/widget",
+   "state": "open",
+   "ticket_keys": [
+    "DEMO-1"
+   ]
+  },
+  {
+   "attributes": {
+    "lines_added": 2,
+    "lines_removed": 0,
+    "merge_commit": "6ef10ee916752e607cc6d70efe30d1e24a656bda",
+    "source_ref": "2b70f137e4beedf5f83ed06f865cf825",
+    "target_ref": "def89ffbe1382f7ab5c03130e8d51eec"
+   },
+   "closed_at": "2026-09-21 14:21:20",
+   "created_at": "2026-09-21 14:18:20",
+   "head_commit": "ff8fb90c3fd1fe91633e8bb8be9e2f744288bf9e",
+   "message_class": null,
+   "object_id": "PR:DEMO/widget#2",
+   "object_type": "PR",
+   "pr_id": 2,
+   "repo": "DEMO/widget",
+   "state": "merged",
+   "ticket_keys": []
+  },
+  {
+   "attributes": {
+    "commits_added": 1,
+    "commits_removed": 0,
+    "push_class": "content",
+    "push_index": 1
+   },
+   "closed_at": "None",
+   "created_at": "2026-09-21 14:16:20",
+   "head_commit": "0da6875fcc9bde786f7d5673592885895363082e",
+   "message_class": null,
+   "object_id": "PRREV:DEMO/widget#1:1",
+   "object_type": "PRREV",
+   "pr_id": 1,
+   "repo": "DEMO/widget",
+   "state": null,
+   "ticket_keys": [
+    "DEMO-1"
+   ]
+  },
+  {
+   "attributes": {
+    "commits_added": 1,
+    "commits_removed": 0,
+    "push_class": "content",
+    "push_index": 2
+   },
+   "closed_at": "None",
+   "created_at": "2026-09-21 14:35:20",
+   "head_commit": "10bfe6df9638c529134b06764d39dc1c190f15cc",
+   "message_class": null,
+   "object_id": "PRREV:DEMO/widget#1:2",
+   "object_type": "PRREV",
+   "pr_id": 1,
+   "repo": "DEMO/widget",
+   "state": null,
+   "ticket_keys": [
+    "DEMO-1"
+   ]
+  },
+  {
+   "attributes": {
+    "anchor_changed": false,
+    "anchor_class": "file",
+    "classifier_version": "mock-v1",
+    "comment_kind": "review",
+    "comment_type": "suggestion",
+    "label_source": "opener",
+    "resolver_is_commenter": true,
+    "severity": "suggestion",
+    "thread_outcome": "walked_back"
+   },
+   "closed_at": "2026-09-21 14:36:20",
+   "created_at": "2026-09-21 14:14:20",
+   "head_commit": null,
+   "message_class": null,
+   "object_id": "THREAD:DEMO/widget#1:100",
+   "object_type": "THREAD",
+   "pr_id": 1,
+   "repo": "DEMO/widget",
+   "state": "resolved",
+   "ticket_keys": [
+    "DEMO-1"
+   ]
+  },
+  {
+   "attributes": {
+    "anchor_class": "general",
+    "classifier_version": "mock-v1",
+    "comment_kind": "review",
+    "comment_type": "suggestion",
+    "label_source": "opener",
+    "resolver_is_commenter": false,
+    "severity": "suggestion",
+    "thread_outcome": "unresolved"
+   },
+   "closed_at": "None",
+   "created_at": "2026-09-21 14:19:20",
+   "head_commit": null,
+   "message_class": null,
+   "object_id": "THREAD:DEMO/widget#2:200",
+   "object_type": "THREAD",
+   "pr_id": 2,
+   "repo": "DEMO/widget",
+   "state": "open",
+   "ticket_keys": []
+  },
+  {
+   "attributes": {},
+   "closed_at": "None",
+   "created_at": "None",
+   "head_commit": null,
+   "message_class": null,
+   "object_id": "TICKET:DEMO-1",
+   "object_type": "TICKET",
+   "pr_id": null,
+   "repo": null,
+   "state": null,
+   "ticket_keys": [
+    "DEMO-1"
+   ]
+  }
+ ],
+ "source": "hans"
+}

@@ -17,11 +17,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ingest import fixtures
+from ingest import fixtures, gitclass
 from ingest.config import Config
 from ingest.hans import HansTransport
 from ingest.scrape import scrape
 from ingest.transport import FixtureTransport
+from tests.parity_capture import build_rich_capture
 from tests.parity_support import rows_from, seed_pepper
 from tests.test_hans_import import build_scrape
 
@@ -69,9 +70,33 @@ class ParityGoldenTests(unittest.TestCase):
             out = root / "hans.tgz"
             seed_pepper(root / "hans.state")
             scrape(cfg, HansTransport(capture), "hans", out=out,
-                   state_dir=root / "hans.state")
+                   state_dir=root / "hans.state",
+                   push_classifier=gitclass.PushClassifier.for_mirror(capture / "git"))
             got = rows_from(out)
         want = _golden("hans-capture.json")
+        self.assertEqual(got["source"], want["source"])
+        self.assertEqual(got["events"], want["events"])
+        self.assertEqual(got["objects"], want["objects"])
+
+    def test_the_rich_capture_matches_the_golden(self):
+        """The branches the default corpus misses (review F10).
+
+        A manual unapproval, an inline and a PR-level build status, a
+        rescope-shaped `UPDATED`, a thread resolved after a push whose anchor
+        moved, and a deleted comment.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            capture = build_rich_capture(root / "capture")
+            cfg = _config(root, repos=[("DEMO", "widget")],
+                          projects=("DEMO",), name="rich")
+            out = root / "rich.tgz"
+            seed_pepper(root / "rich.state")
+            scrape(cfg, HansTransport(capture), "hans", out=out,
+                   state_dir=root / "rich.state",
+                   push_classifier=gitclass.PushClassifier.for_mirror(capture / "git"))
+            got = rows_from(out)
+        want = _golden("hans-rich.json")
         self.assertEqual(got["source"], want["source"])
         self.assertEqual(got["events"], want["events"])
         self.assertEqual(got["objects"], want["objects"])
