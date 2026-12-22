@@ -73,8 +73,14 @@ def _resolve(base: Path, value: str | None, *, default: str | None = None) -> Pa
     return p if p.is_absolute() else (base / p)
 
 
-def load_config(path: Path) -> dict:
-    """Parse and validate the local config; return resolved paths and values."""
+def load_config(path: Path, *, require_jira: bool = True) -> dict:
+    """Parse and validate the local config; return resolved paths and values.
+
+    ``require_jira`` is false for a ``--only github`` run: the key filter still
+    needs ``jira.ticket_projects``, but the site URL and the credential belong to
+    a scrape that will not run, and refusing a github-only run for a missing
+    Jira token is noise.
+    """
     raw = _read_toml(path)
     paths = raw.get("paths") or {}
     jira = raw.get("jira") or {}
@@ -94,16 +100,17 @@ def load_config(path: Path) -> dict:
     keys_file = _resolve(base, paths.get("keys_file"))
 
     problems: list[str] = []
-    if not jira.get("base_url"):
-        problems.append("jira.base_url is required (the Atlassian site URL)")
-    if not jira.get("token") and not jira.get("token_env") and not (
-        jira.get("user") and jira.get("api_token")
-    ):
-        problems.append(
-            "jira credentials: set jira.token (or jira.token_env), or jira.user + jira.api_token"
-        )
-    if not jira.get("project"):
-        problems.append("jira.project is required (e.g. \"DEMO\")")
+    if require_jira:
+        if not jira.get("base_url"):
+            problems.append("jira.base_url is required (the Atlassian site URL)")
+        if not jira.get("token") and not jira.get("token_env") and not (
+            jira.get("user") and jira.get("api_token")
+        ):
+            problems.append(
+                "jira credentials: set jira.token (or jira.token_env), or jira.user + jira.api_token"
+            )
+        if not jira.get("project"):
+            problems.append("jira.project is required (e.g. \"DEMO\")")
     if not jira.get("ticket_projects"):
         problems.append(
             "jira.ticket_projects is required (the key prefixes the store knows, e.g. \"DEMO\")"
@@ -111,7 +118,7 @@ def load_config(path: Path) -> dict:
     token = str(jira.get("token") or "")
     if not token and jira.get("token_env"):
         token = os.environ.get(str(jira["token_env"]), "")
-        if not token:
+        if not token and require_jira:
             problems.append(f"jira.token_env names {jira['token_env']!r} but it is not set")
     if identity is None:
         problems.append("paths.identity is required (the raw-zone identity.json, never transferred)")
@@ -131,11 +138,11 @@ def load_config(path: Path) -> dict:
         "hans_state_dir": hans_state,
         "keys_file": keys_file,
         "jira": {
-            "base_url": str(jira["base_url"]).rstrip("/"),
+            "base_url": str(jira.get("base_url") or "").rstrip("/"),
             "token": token,
             "user": str(jira.get("user") or ""),
             "api_token": str(jira.get("api_token") or ""),
-            "project": str(jira["project"]).strip().upper(),
+            "project": str(jira.get("project") or "").strip().upper(),
             "ticket_projects": str(jira["ticket_projects"]),
             "team": str(jira.get("team") or "").strip(),
             "team_field": str(jira.get("team_field") or "").strip(),
@@ -274,7 +281,8 @@ def _plan_transfer_dir(export_dir: Path, stamp: str, *, dry: bool) -> Path:
 # --------------------------------------------------------------------------- #
 def cmd_check(args: argparse.Namespace) -> int:
     try:
-        cfg = load_config(Path(args.config).expanduser())
+        cfg = load_config(Path(args.config).expanduser(),
+                          require_jira=getattr(args, "only", None) != "github")
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
@@ -292,12 +300,17 @@ def cmd_check(args: argparse.Namespace) -> int:
         rows.append(("github state", True, f"{gs}" + ("" if gs.is_dir() else "  (will be created)")))
 
     j = cfg["jira"]
-    rows.append(("jira auth", True, f"{j['base_url']}  " + ("token" if j["token"] else f"user {j['user']} + api token")))
+    if j["base_url"]:
+        rows.append(("jira auth", True, f"{j['base_url']}  "
+                     + ("token" if j["token"] else f"user {j['user']} + api token")))
     rows.append(("jira scope", True,
                  f"project {j['project']}  team {j['team'] or '(none)'}  field {j['team_field'] or '(discover)'}"))
     rows.append(("jira keys", True, f"ticket_projects {j['ticket_projects']}"))
 
     hans_ok, hans_note = False, "(no capture given: pass --hans DIR or set hans.capture)"
+    only = getattr(args, "only", None)
+    if only == "github":
+        capture = None          # a github-only run reads no capture
     if capture is not None:
         try:
             info = _capture_info(capture)
@@ -307,7 +320,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         except ConfigError as exc:
             hans_note = str(exc)
         rows.append(("hans capture", hans_ok, hans_note))
-    else:
+    elif only != "github":
         rows.append(("hans capture", False, hans_note))
 
     if cfg["hans"]["keys_only"] and capture is not None:
@@ -340,7 +353,8 @@ def cmd_check(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------- #
 def cmd_run(args: argparse.Namespace) -> int:
     try:
-        cfg = load_config(Path(args.config).expanduser())
+        cfg = load_config(Path(args.config).expanduser(),
+                          require_jira=getattr(args, "only", None) != "github")
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
@@ -744,6 +758,8 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("check", help="validate the config, identity and capture; no network")
     c.add_argument("-c", "--config", required=True, help="local airgap.toml (never committed)")
     c.add_argument("--hans", metavar="DIR", help="hans capture directory (overrides [hans].capture)")
+    c.add_argument("--only", choices=("jira", "hans", "github"),
+                   help="check only what that run would need")
     c.set_defaults(func=cmd_check)
 
     r = sub.add_parser("run", help="prepare the bundles on the laptop")

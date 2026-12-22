@@ -126,6 +126,26 @@ class AirgapToolTests(unittest.TestCase):
         self.assertIn("jira.project is required", err)
         self.assertIn("credentials", err)
 
+    def test_a_github_only_check_does_not_need_jira_credentials(self):
+        cfg = self.root / "gh-only.toml"
+        cfg.write_text(f"""
+[paths]
+base = "{self.root.as_posix()}"
+identity = "identity.json"
+github_state_dir = "export/gh.state"
+
+[jira]
+ticket_projects = "DEMO"
+
+[github]
+token = "ghp-secret-token-value"
+repos = ["demo-org/demo-repo"]
+""")
+        code, out, err = _call(self.tool, ["check", "-c", str(cfg), "--only", "github"])
+        self.assertEqual(code, 0, err + out)
+        self.assertIn("[ok  ] github", out)
+        self.assertNotIn("jira auth", out)
+
     def test_the_check_reports_the_github_source(self):
         code, out, err = _call(self.tool, ["check", "-c", str(self.cfg)])
         self.assertEqual(code, 0, err + out)
