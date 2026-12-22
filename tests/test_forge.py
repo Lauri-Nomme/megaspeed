@@ -663,6 +663,13 @@ class PayloadValidationTests(unittest.TestCase):
             Activity("pushed", AS_OF, ADA, "gh:pushed:x",
                      {"old": "a", "new": "b", "push_class": "other"}, {})
 
+    def test_a_merged_activity_without_a_commit_is_refused(self):
+        # ``merged`` is the one kind whose payload the reducer *dereferences*
+        # (the merge commit it classifies); a missing key would be a
+        # ``None``-valued COMMIT, not a defaulted field.
+        with self.assertRaises(forge.ForgeError):
+            Activity("merged", AS_OF, ADA, "gh:merged:1", {}, {})
+
 
 class PushProvenanceTests(unittest.TestCase):
     """F5: ``observed`` has a producer and reaches the event attributes."""
