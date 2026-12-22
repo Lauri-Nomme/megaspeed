@@ -1,7 +1,8 @@
 # 104 — GitHub as an ingest source
 
-Status: **design, not implemented.** GitHub support for the PR side of the
-ingest; the Jira side is unchanged.
+Status: **implemented (v0.54.0)** after three adversarial review rounds
+(`docs/review-104.md`, `-phase0`, `-phase1`, `-phase1-fixes`). GitHub support for
+the PR side of the ingest; the Jira side is unchanged.
 
 ## Problem
 

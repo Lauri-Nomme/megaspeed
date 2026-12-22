@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2208** (2,182 passed, 26 skipped, 533 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **104** (`deploy/opencode-plugin`) green.
+Tests: **2492** (2,466 passed, 26 skipped, 572 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **104** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -93,6 +93,46 @@ are ignored, an unavailable report is not written.
 - Tests: `tests/test_airgap_tool.py` drives the real script against a synthetic
   hans capture: check, dry-run redaction, a real run → manifest, apply → store
   verified, tampered bundle refused before import. 2,208 pytest / 533 subtests.
+
+## v0.54.0 — GitHub as an ingest source
+
+- **A forge-neutral activity contract.** The reducer no longer reads a forge:
+  `ingest/forge.py` defines `Activity` (kind, at, actor, natural, payload, raw)
+  and a closed `KINDS` set, with an adapter per source. Parity is a test, not a
+  claim: three goldens (a synthetic pipeline, a DC capture, and a *rich* capture
+  with a manual unapproval, an inline and a PR-level build status, a
+  rescope-shaped `UPDATED`, a resolved thread and a deleted comment) were frozen
+  on the pre-refactor code and must reproduce row for row.
+- **The GitHub read path** (`ingest/scrape --github`): a REST list walk with
+  early stop and an ETag cache (304 costs nothing), a batched GraphQL detail read
+  (five PRs per request, ~1 point/PR at 0.9 s), the PR's own event stream
+  (reviewer add/remove, draft/ready, reopen, dismissal, merge), reviews, both
+  comment kinds, commits, check runs and legacy statuses. Pagination follows
+  every connection; a schema or per-alias error is a **failure**, never "the PR
+  does not exist"; a failed PR writes no cursor and does not advance the
+  watermark (the run exits non-zero), and `--full` really re-reads.
+- **Fidelity is labelled, not guessed.** A force push is exact in both
+  directions (`HeadRefForcePushedEvent` carries `beforeCommit`/`afterCommit`); a
+  fast-forward push is a snapshot delta; approval loss is derived from the
+  dismissed review's commit vs the head; thread resolution has no timestamp, so
+  `closed_at` is the observation instant with `observed: "snapshot"`. The run
+  report counts `pushes_force`/`pushes_inferred`/`pushes_unobserved_h`,
+  `not_read`, `not_mapped`, `truncated_connections`, `team_requests`,
+  `dismissals_out_of_window`, and checks the counter identity at run time.
+- **Identity** is keyed `gh:<id>` (never the login), with commit-email linking
+  and a ban on numeric tokens; `pseudonym-rebind` reports matched/ambiguous/new.
+- **One repo, one person across the change of forge**: `rename-repo` (with
+  `--map` for a renumbered PR and `--verify-content` for a per-PR check),
+  `cursor-adopt` for the per-PR cursor, and ref digests keyed on a label that
+  does not follow the forge.
+- **The digests say what changed meaning.** A mixed-forge store declares the
+  push-history and approval-loss caveats, withholds a cross-forge review-rounds
+  delta, and carries the run's dismissal counters through `ingest_runs`.
+- **Gates**: `tools/gh_probe.py --schema` (is the query legal today?) and
+  `tools/gh_smoke.py` (real scrape → import → verify, asserting the counters
+  reconcile). Measured on a public repository: `prs_kept=3`, `events=31`,
+  14 requests, `contract OK`. `docs/GITHUB-SWITCH.md` is the operator runbook.
+- Tests: 2,492 pytest / 572 subtests, 99 scrape, 957 node, 104 plugin.
 
 ## v0.52.0 — folded series buckets (`monthday`, `monthweek`)
 
