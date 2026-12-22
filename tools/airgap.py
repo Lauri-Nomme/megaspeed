@@ -79,6 +79,7 @@ def load_config(path: Path) -> dict:
     paths = raw.get("paths") or {}
     jira = raw.get("jira") or {}
     hans = raw.get("hans") or {}
+    github = raw.get("github") or {}
     transfer = raw.get("transfer") or {}
 
     base_raw = paths.get("base")
@@ -89,6 +90,7 @@ def load_config(path: Path) -> dict:
     state_dir = _resolve(base, paths.get("state_dir"), default="export/state")
     identity = _resolve(base, paths.get("identity"))
     hans_state = _resolve(base, paths.get("hans_state_dir"), default="export/hans.state")
+    github_state = _resolve(base, paths.get("github_state_dir"), default="export/github.state")
     keys_file = _resolve(base, paths.get("keys_file"))
 
     problems: list[str] = []
@@ -115,6 +117,10 @@ def load_config(path: Path) -> dict:
         problems.append("paths.identity is required (the raw-zone identity.json, never transferred)")
     if problems:
         raise ConfigError("; ".join(problems))
+
+    gh_token = str(github.get("token") or "")
+    if not gh_token and github.get("token_env"):
+        gh_token = os.environ.get(str(github["token_env"]), "")
 
     return {
         "config_path": path.resolve(),
@@ -146,6 +152,15 @@ def load_config(path: Path) -> dict:
             "repo": str(hans.get("repo") or "").strip(),
             "ticket_projects": str(hans.get("ticket_projects") or jira["ticket_projects"]),
         },
+        "github": {
+            "base_url": str(github.get("base_url") or "https://api.github.com").rstrip("/"),
+            "token": gh_token,
+            "token_env": str(github.get("token_env") or "GH_TOKEN"),
+            "repos": [r.strip() for r in (github.get("repos") or []) if str(r).strip()],
+            "since": str(github.get("since") or "").strip(),
+            "concurrency": int(github.get("concurrency", 4)),
+        },
+        "github_state": github_state,
         "transfer": {
             "target": str(transfer.get("target") or "").strip(),
         },
@@ -296,6 +311,14 @@ def cmd_check(args: argparse.Namespace) -> int:
         keys = cfg["keys_file"] or _latest_keys(cfg["export_dir"])
         rows.append(("hans keys", keys is not None,
                      str(keys) if keys else "none yet (a jira run writes export/keys-<stamp>.txt)"))
+    gh = cfg["github"]
+    if gh["repos"]:
+        rows.append((
+            "github", bool(gh["token"]),
+            f"{gh['base_url']}  {len(gh['repos'])} repo(s)  "
+            + ("token" if gh["token"] else "NO TOKEN (set token or token_env)")
+            + (f"  since {gh['since']}" if gh["since"] else ""),
+        ))
     rows.append(("transfer", True, cfg["transfer"]["target"] or "(set transfer.target for a ready scp line)"))
     rows.append(("megaspeed", True, _version()))
 
@@ -470,13 +493,74 @@ def cmd_run(args: argparse.Namespace) -> int:
             print(f"   prs kept {report.get('prs_kept')}  events {report.get('events')}  "
                   f"objects {report.get('objects')}  as_of {report.get('as_of')}")
 
+    # ---- github ------------------------------------------------------------
+    if only == "github":
+        gh = cfg["github"]
+        print("\n== github scrape (incremental, ticket-key filtered)")
+        if not gh["repos"]:
+            print("no github repos configured: set [github].repos", file=sys.stderr)
+            return 2
+        if not gh["token"]:
+            print(f"no github token: set [github].token or export {gh['token_env']}", file=sys.stderr)
+            return 2
+        env = dict(base_env)
+        env["MEGASPEED_GH_BASE_URL"] = gh["base_url"]
+        env["MEGASPEED_GH_TOKEN"] = gh["token"]
+        env["MEGASPEED_GH_REPOS"] = ",".join(gh["repos"])
+        env["MEGASPEED_GH_CONCURRENCY"] = str(gh["concurrency"])
+        env["MEGASPEED_TICKET_PROJECTS"] = j["ticket_projects"]
+        if gh["since"]:
+            env["MEGASPEED_GH_SINCE"] = gh["since"]
+        gh_bundle = out_dir / f"github-{stamp}.tgz"
+        cmd = [
+            sys.executable, "-m", "ingest", "scrape", "--github",
+            "--state-dir", str(cfg["github_state"]),
+            "--identity", str(cfg["identity"]),
+            "--out", str(gh_bundle),
+            "--checkpoint-every", str(j["checkpoint_every"]),
+            "--json",
+        ]
+        for repo in gh["repos"]:
+            cmd += ["--repo", repo]
+        if gh["since"]:
+            cmd += ["--since", gh["since"]]
+        if dry:
+            print("   " + _redacted(cmd, {k: v for k, v in env.items()
+                                           if k not in base_env or base_env.get(k) != v}))
+        else:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            proc = _run(cmd, env)
+            if proc.returncode != 0:
+                print(proc.stderr.strip()[-1500:], file=sys.stderr)
+                print(f"github scrape failed (exit {proc.returncode}); nothing to transfer", file=sys.stderr)
+                return 1
+            try:
+                report = _parse_report(proc.stdout)
+            except (ValueError, json.JSONDecodeError) as exc:
+                print(f"could not read the github report: {exc}\n{proc.stdout[-800:]}", file=sys.stderr)
+                return 1
+            (out_dir / f"github-{stamp}.report.json").write_text(json.dumps(report, indent=2))
+            if not gh_bundle.is_file():
+                print(f"github scrape reported success but wrote no {gh_bundle}", file=sys.stderr)
+                return 1
+            print(f"   prs kept {report.get('prs_kept')}  events {report.get('events')}  "
+                  f"objects {report.get('objects')}  as_of {report.get('as_of')}  "
+                  f"pushes force/inferred {report.get('pushes_force')}/{report.get('pushes_inferred')}")
+
     if dry:
         print("\n(dry run: nothing was written)")
         return 0
 
     # ---- manifest ----------------------------------------------------------
     for b in sorted(out_dir.glob("*.tgz")):
-        kind = "jira" if b.name.startswith("jira-") else ("hans" if b.name.startswith("hans-") else "bundle")
+        if b.name.startswith("jira-"):
+            kind = "jira"
+        elif b.name.startswith("hans-"):
+            kind = "hans"
+        elif b.name.startswith("github-"):
+            kind = "github"
+        else:
+            kind = "bundle"
         rep_path = b.with_name(b.name.replace(".tgz", ".report.json"))
         rep = json.loads(rep_path.read_text()) if rep_path.is_file() else {}
         bundles.append({
@@ -662,7 +746,7 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("run", help="prepare the bundles on the laptop")
     r.add_argument("-c", "--config", required=True, help="local airgap.toml (never committed)")
     r.add_argument("--hans", metavar="DIR", help="hans capture directory (overrides [hans].capture)")
-    r.add_argument("--only", choices=("jira", "hans"), help="run one source only")
+    r.add_argument("--only", choices=("jira", "hans", "github"), help="run one source only")
     r.add_argument("--keys-file", help="ticket keys for --keys-only (hans-only runs)")
     r.add_argument("--label", help="name for the transfer dir (default: UTC timestamp)")
     r.add_argument("--dry-run", action="store_true", help="print the planned commands only")

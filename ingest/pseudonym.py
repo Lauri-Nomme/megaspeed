@@ -31,6 +31,10 @@ GIVEN_NAME, SURNAME, DISPLAY, EMAIL = "given", "surname", "display", "email"
 
 BITBUCKET = "bb"
 JIRA = "jira"
+#: prd/104: a forge whose user record has neither a display name nor an email,
+#: only an immutable numeric id. Keying it as a Bitbucket actor made every such
+#: user the single identity ``bb:unknown``.
+GITHUB = "gh"
 
 
 def base_pseudonym(given: str, surname: str) -> str:
@@ -52,7 +56,12 @@ def split_name(user: dict) -> tuple[str, str]:
     pseudonym is reversed (``NoLa`` instead of ``LaNo``) and one human becomes
     two identities -- which the analysis then counts twice.
     """
-    for candidate in (user.get("displayName"), user.get("name"), str(user.get("emailAddress") or "").split("@")[0]):
+    for candidate in (
+        user.get("displayName"),
+        user.get("name"),
+        user.get("login"),          # prd/104: a GitHub actor has only this
+        str(user.get("emailAddress") or user.get("email") or "").split("@")[0],
+    ):
         raw = str(candidate or "").strip()
         if not raw:
             continue
@@ -84,6 +93,23 @@ def actor_key(user: dict) -> str:
     if email:
         return f"{BITBUCKET}:" + email.split("@", 1)[0]
     return f"{BITBUCKET}:" + (str(user.get("displayName") or "").strip() or "unknown")
+
+
+def github_actor_key(user: dict) -> str:
+    """Stable raw-zone identity key for a GitHub-shaped actor: ``gh:<id>``.
+
+    The numeric id is immutable and survives a rename; the login is a display
+    name that can change (and an enterprise may prefix it), so it is never the
+    key. The login is kept as ``name`` on the entry so the rest of the pipeline
+    (which needs *some* handle for ``classify_actor``) keeps working.
+    """
+    ident = user.get("id")
+    login = str(user.get("login") or user.get("name") or "").strip()
+    if ident not in (None, ""):
+        return f"{GITHUB}:{ident}"
+    if login:
+        return f"{GITHUB}:{login.lower()}"
+    return f"{GITHUB}:unknown"
 
 
 def jira_actor_key(user: dict) -> str:
@@ -124,7 +150,9 @@ def _identity_tokens(key: str, entry: dict) -> set[str]:
     name = _name_token(entry.get("display"))
     if name:
         tokens.add(name)
-    return {token for token in tokens if token}
+    # A bare number identifies nothing (prd/104): ``gh:1042``'s key token would
+    # otherwise intersect any legacy numeric token and silently merge two people.
+    return {token for token in tokens if token and not token.isdigit()}
 
 
 def _name_token(value: object) -> str:
@@ -141,16 +169,24 @@ def _name_token(value: object) -> str:
 
 
 def _user_tokens(user: dict) -> set[str]:
-    """The same tokens, computed for the actor we are resolving."""
+    """The same tokens, computed for the actor we are resolving.
+
+    A GitHub record carries ``login`` (and only sometimes an explicit ``email``,
+    e.g. a commit author); a bare ``id`` is deliberately **not** a token, and
+    ``_identity_tokens`` rejects numeric tokens for the same reason: a numeric
+    token would match any other numeric key and merge two humans.
+    """
     tokens: set[str] = set()
-    username = str(user.get("name") or user.get("accountId") or "").strip().lower()
+    username = str(
+        user.get("name") or user.get("accountId") or user.get("login") or ""
+    ).strip().lower()
     if username:
         tokens.add(username)
-    email = str(user.get("emailAddress") or "").strip().lower()
+    email = str(user.get("emailAddress") or user.get("email") or "").strip().lower()
     if email:
         tokens.add(email)
         tokens.add(email.split("@", 1)[0])
-    display = _normalise(user.get("displayName"))
+    display = _normalise(user.get("displayName") or user.get("name"))
     if display:
         tokens.add(display)
     name = _name_token(user.get("displayName"))
@@ -187,7 +223,12 @@ class IdentityTable:
         run behaves exactly as it did before the Jira source existed -- and the
         order in which the two scrapes happen does not matter.
         """
-        key = jira_actor_key(user) if source == JIRA else actor_key(user)
+        if source == JIRA:
+            key = jira_actor_key(user)
+        elif source == GITHUB:
+            key = github_actor_key(user)
+        else:
+            key = actor_key(user)
         existing = self.entries.get(key)
         if existing:
             return existing["pseudonym"]
@@ -198,6 +239,10 @@ class IdentityTable:
 
     def pseudonym_jira(self, user: dict) -> str:
         return self.pseudonym(user, source=JIRA)
+
+    def pseudonym_github(self, user: dict) -> str:
+        """prd/104: a GitHub actor, keyed ``gh:<id>`` (never the login)."""
+        return self.pseudonym(user, source=GITHUB)
 
     def _link(self, user: dict, key: str) -> str | None:
         """Link ``key`` to exactly one existing identity from the other source."""

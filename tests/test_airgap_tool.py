@@ -66,6 +66,13 @@ checkpoint_every = 10
 capture = "{capture.as_posix()}"
 keys_only = {str(keys_only).lower()}
 full = false
+
+[github]
+base_url = "https://api.github.invalid"
+token = "ghp-secret-token-value"
+repos = ["demo-org/demo-repo"]
+since = "2026-12-15"
+concurrency = 2
 """
     )
     return path
@@ -118,6 +125,22 @@ class AirgapToolTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("jira.project is required", err)
         self.assertIn("credentials", err)
+
+    def test_the_check_reports_the_github_source(self):
+        code, out, err = _call(self.tool, ["check", "-c", str(self.cfg)])
+        self.assertEqual(code, 0, err + out)
+        self.assertIn("[ok  ] github", out)
+        self.assertIn("1 repo(s)", out)
+        self.assertNotIn("ghp-secret-token-value", out)
+
+    def test_a_github_dry_run_names_the_source_and_hides_the_token(self):
+        code, out, err = _call(self.tool, ["run", "-c", str(self.cfg), "--only", "github", "--dry-run"])
+        self.assertEqual(code, 0, err + out)
+        self.assertIn("scrape --github", out)
+        self.assertIn("MEGASPEED_GH_REPOS=demo-org/demo-repo", out)
+        self.assertIn("MEGASPEED_GH_CONCURRENCY=2", out)
+        self.assertNotIn("ghp-secret-token-value", out)
+        self.assertIn("MEGASPEED_GH_TOKEN=***", out)
 
     def test_dry_run_plans_without_writing_or_leaking_the_token(self):
         code, out, _ = _call(self.tool, ["run", "-c", str(self.cfg), "--only", "jira", "--dry-run"])
