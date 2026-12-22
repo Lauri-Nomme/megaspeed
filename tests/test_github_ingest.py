@@ -874,6 +874,77 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("test-token-not-a-secret", json.dumps(report))
 
 
+class ConfigTests(unittest.TestCase):
+    """The env names the airgap tool is written against (prd/104 §7)."""
+
+    def test_the_github_environment_names_are_the_documented_ones(self):
+        import os
+        from unittest import mock
+
+        from ingest.config import load_config
+
+        with mock.patch.dict(os.environ, {
+            "MEGASPEED_GH_BASE_URL": "https://ghe.invalid/api/v3/",
+            "MEGASPEED_GH_TOKEN": "t",
+            "MEGASPEED_GH_REPOS": "demo/widget,demo/other",
+            "MEGASPEED_GH_SINCE": "2026-01-01",
+            "MEGASPEED_GH_CONCURRENCY": "6",
+            "MEGASPEED_REF_DIGEST_REPO": "DEMO/widget",
+            "MEGASPEED_TICKET_PROJECTS": "DEMO",
+        }, clear=False):
+            cfg = load_config()
+        self.assertEqual(cfg.gh_base_url, "https://ghe.invalid/api/v3")
+        self.assertEqual(cfg.gh_token, "t")
+        self.assertEqual(cfg.gh_repos, (("demo", "widget"), ("demo", "other")))
+        self.assertEqual(cfg.gh_since, "2026-01-01")
+        self.assertEqual(cfg.gh_concurrency, 6)
+        self.assertEqual(cfg.ref_digest_repo, "DEMO/widget")
+        self.assertTrue(cfg.github_live)
+        self.assertTrue(cfg.has_github_credentials)
+
+    def test_a_bad_concurrency_or_repo_is_an_operator_error(self):
+        import os
+        from unittest import mock
+
+        from ingest.config import load_config
+
+        for env, value in (("MEGASPEED_GH_CONCURRENCY", "99"),
+                           ("MEGASPEED_GH_REPOS", "not-a-repo")):
+            with self.subTest(env=env):
+                with mock.patch.dict(os.environ, {env: value}, clear=False):
+                    with self.assertRaises(SystemExit):
+                        load_config()
+
+
+class RefDigestLabelTests(unittest.TestCase):
+    """§8.8: the digest is keyed on a label that does not follow the rename."""
+
+    def test_the_configured_label_keys_the_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _config(root, name="digest")
+            cfg.ref_digest_repo = "DEMO/legacy"
+            seed_pepper(root / "digest.state")
+            report = scrape(cfg, GithubReplay(), "github", out=root / "d.tgz",
+                            state_dir=root / "digest.state", verify_quiet=False)
+            import_bundle(cfg, report["bundle"], verify_contract=False)
+            con = connect(cfg.db_path)
+            try:
+                attributes = json.loads(con.execute(
+                    "SELECT CAST(attributes AS VARCHAR) FROM objects"
+                    " WHERE object_id = 'PR:demo/widget#101'"
+                ).fetchone()[0])
+            finally:
+                con.close()
+        from ingest.pipeline import ref_digest
+        from tests.parity_support import PARITY_PEPPER_HEX
+
+        pepper = bytes.fromhex(PARITY_PEPPER_HEX)
+        head_ref = {"displayId": "feature/DEMO-101-cache"}
+        self.assertEqual(attributes["source_ref"], ref_digest("DEMO/legacy", head_ref, pepper))
+        self.assertNotEqual(attributes["source_ref"], ref_digest("demo/widget", head_ref, pepper))
+
+
 def _rows(cfg: Config) -> list[tuple]:
     """The store's rows a resume must reproduce exactly (no as_of)."""
     con = connect(cfg.db_path)

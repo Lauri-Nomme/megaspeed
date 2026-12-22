@@ -989,6 +989,10 @@ def collect_github(
                             0.0, (as_of - cutoff).total_seconds() / 3600.0
                         )
                 reason = activity.payload.get("push_class_reason")
+                if not cfg.push_class:
+                    # The classifier is off for this run, so "unreachable" is not
+                    # the reason a push has no class: nothing tried.
+                    reason = "push_class_off"
                 if reason:
                     bump(fidelity["push_reasons"], str(reason))
             pushes = sum(1 for activity in activities if activity.kind == "pushed")
