@@ -228,6 +228,32 @@ class CorpusShapeTests(unittest.TestCase):
             for comment in rest(number, "-comments"):
                 self.assertEqual(set(comment), CONVERSATION_FIELDS, f"#{number}/{comment['id']}")
 
+    def test_thread_resolution_is_a_boolean_with_no_timestamp_or_resolver(self):
+        """The API answers resolved/not-resolved; it never names a time or a person.
+
+        A fixture that carried one would teach the client to read a field that
+        does not exist. THREAD.closed_at therefore comes from the observation
+        instant (prd/104 §8.6), not from the forge.
+        """
+        forbidden = {"resolvedAt", "resolved_at", "resolvedBy", "resolved_by"}
+        resolved: set[bool] = set()
+        outdated: set[bool] = set()
+        for number in pr_numbers():
+            for thread in node(number)["reviewThreads"]["nodes"]:
+                self.assertFalse(set(thread) & forbidden,
+                                 f"#{number} thread invents {sorted(set(thread) & forbidden)}")
+                self.assertIn("isResolved", thread, f"#{number}")
+                self.assertEqual({key for key in thread if key.startswith("resolv")},
+                                 set(), f"#{number}")
+                resolved.add(thread["isResolved"])
+                outdated.add(thread["isOutdated"])
+        self.assertEqual(resolved, {True, False}, "both thread outcomes must stay testable")
+        self.assertEqual(outdated, {True, False}, "and outdating too")
+        for path in sorted((ROOT / "graphql").glob("*.json")):
+            text = path.read_text(encoding="utf-8")
+            for name in forbidden:
+                self.assertNotIn(name, text, f"{path.name} carries {name}")
+
     def test_the_timeline_event_shape_is_the_measured_one(self):
         for number in pr_numbers():
             for event in rest(number, "-timeline"):
@@ -412,16 +438,9 @@ class RestGraphqlParityTests(unittest.TestCase):
                 self.assertIsInstance(thread["isResolved"], bool, f"#{number}")
                 self.assertIsInstance(thread["isOutdated"], bool, f"#{number}")
                 self.assertEqual(set(thread), {"id", "isResolved", "isOutdated", "path",
-                                               "line", "resolvedAt", "resolvedBy",
-                                               "comments"}, f"#{number}")
+                                               "line", "comments"}, f"#{number}")
                 nodes = thread["comments"]["nodes"]
                 self.assertIsNone(nodes[0]["replyTo"], f"#{number} thread root")
-                if thread["isResolved"]:
-                    self.assertIsNotNone(thread["resolvedAt"], f"#{number}")
-                    self.assertIsNotNone(thread["resolvedBy"], f"#{number}")
-                else:
-                    self.assertIsNone(thread["resolvedAt"], f"#{number}")
-                    self.assertIsNone(thread["resolvedBy"], f"#{number}")
                 for comment in nodes[1:]:
                     self.assertIsNotNone(comment["replyTo"], f"#{number} reply")
 
@@ -544,7 +563,7 @@ class StoryTests(unittest.TestCase):
         self.assertEqual([r["state"] for r in rest(101, "-reviews")], ["APPROVED", "COMMENTED"])
         threads = node(101)["reviewThreads"]["nodes"]
         self.assertEqual([(t["isResolved"], t["isOutdated"]) for t in threads], [(True, True)])
-        self.assertEqual(threads[0]["resolvedBy"]["login"], "AaAa")
+        self.assertIs(threads[0]["isResolved"], True, "resolution is a boolean, nothing more")
         self.assertEqual(len(threads[0]["comments"]["nodes"]), 2)
 
         kinds = [event["event"] for event in rest(101, "-timeline")]

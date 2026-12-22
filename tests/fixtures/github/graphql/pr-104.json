@@ -69,8 +69,6 @@
         "isOutdated": false,
         "path": "ingest/widget.py",
         "line": 31,
-        "resolvedAt": null,
-        "resolvedBy": null,
         "comments": {
           "totalCount": 1,
           "nodes": [
@@ -94,11 +92,6 @@
         "isOutdated": false,
         "path": "ingest/widget.py",
         "line": 57,
-        "resolvedAt": "2026-11-17T09:00:00Z",
-        "resolvedBy": {
-          "login": "AaAa",
-          "databaseId": 1001
-        },
         "comments": {
           "totalCount": 2,
           "nodes": [
