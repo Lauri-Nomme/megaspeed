@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2668** (2,642 passed, 26 skipped, 580 subtests) + **116** (`scrape/tests`) + **979** (node `app/test`) + **124** (`deploy/opencode-plugin`) green.
+Tests: **2739** (2,713 passed, 26 skipped, 580 subtests) + **126** (`scrape/tests`) + **995** (node `app/test`) + **134** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,59 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.55.0 — exploratory testing, round two: five charters, one data-integrity P0
+
+Round two attacked the same surfaces from different angles: interruption and
+idempotence, identity and time, agreement between routes, and the copy path as a
+contract. Each finding was reproduced before it was fixed and carries a test that
+fails on the pre-fix code.
+
+- **GitHub ingest — P0: a torn identity map re-allocated every pseudonym.** A
+  half-written `identity.json` was read as "no map yet", so the scrape invented a
+  fresh pseudonym for every actor and exited 0 with a bundle that looked fine: one
+  person became many, silently, for the whole run. Every other verb that reads the
+  map already refused a bad file; the scrape, which is its writer, was the one that
+  accepted it. It now refuses by name, and `save()` is tmp-file + `os.replace`, so
+  this build cannot produce the torn file. `cursor-adopt` also refuses an entry
+  that is not an object instead of dying inside `dict()`. Seven kill points (torn
+  `.part`, events-without-objects, spool-without-cursor, mid-PR, mid-page, mid-tgz)
+  each resumed exactly once; prd/104 §8.12 now records what lived only in the code.
+- **Jira ingest — P1: an event could be stamped before the ticket it belongs to.**
+  `link_added` took `min` of the two ends' creation where a link exists only once
+  both exist (`max`). "Membership at start" was stamped at the sprint's start even
+  when the ticket did not exist yet, labelled `at_start: true`: on the live store
+  **170 `sprint_added` events sit up to 34.6 days before their own ticket's
+  creation, all 170 claiming committed-at-start** — the number that separates
+  committed from adopted work. Both are clamped now, and the clamp is counted.
+  Identity drift is recorded rather than guessed: an email on two raw keys links
+  neither (it used to merge a third account in), a renumbered account with a stable
+  email records `alias_of`, and the report prints the `rekey --map` line. A
+  repeated natural key in a bundle — two overlapping changelog pages — used to
+  abort the whole import on a PRIMARY KEY conflict; it is dropped and counted.
+  Unresolved sprint references are counted at write time: the 29 dateless bands
+  the server round previously had to discover after the fact.
+- **Server — P1: the `days` window collapsed to the first event, and inverted.**
+  On a nine-day-old store `/api/insights?days=28` answered
+  `window {start: as_of-5d, days: 5}` while `/api/query` answered `as_of-28d`; with
+  an ingest watermark before the events it produced `start > end` and `days: 0`;
+  a story-only store answered 0 epics for `days=3650` where 12 exist. One inclusive
+  rule now, and the two callers that had come to depend on the clamp were fixed
+  with it (simulation calibration would have moved arrivals from 4.0 to 0.022 per
+  day). The catalogue no longer advertises `p95` beside an `aggs` list that refuses
+  it, and a digest that caps rows says "rows are K of N, order first" (live:
+  reviews 6 of 77, worklog 6 of 54).
+- **UI and plugin — the copy path is a contract.** `impactCell` had been fixed to
+  say `none` for zero dependents; the export still printed `—`, which reads as
+  unknown, on 19 of 20 live rows. A pipe in a value added a column and a newline
+  split a row in every Markdown export; `mdCell` now escapes each cell and
+  `mdLink` escapes a link's label and destination (a GFM table splits the row
+  before it parses the link), across the eight exporters that emit pipe rows. A 304
+  was classified as a redirect with advice to fix a working proxy config; an absent
+  `retry_after_ms` became "retry in 0 ms" and shadowed the server's own
+  `Retry-After`; a 204 was "response is not JSON"; an id already starting with `S`
+  got a second prefix (`S1` -> `SS1`). Each is now named for what happened.
+- Tests: 2,739 pytest / 580 subtests, 126 scrape, 995 node, 134 plugin.
 
 ## v0.53.0 — the repeatable airgap loop (`tools/airgap.py`)
 
