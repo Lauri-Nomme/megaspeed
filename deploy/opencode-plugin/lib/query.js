@@ -1360,6 +1360,9 @@ export function failurePayload(tool, result) {
     ? body.hint.trim()
     : defaultHint(code, status);
   if (status) out.status = status;
+  // the wait the server asked for (a 429 busy), so the model can honour it
+  const wait = Number(result && result.retryAfterMs);
+  if (Number.isFinite(wait) && wait >= 0) out.retry_after_ms = Math.round(wait);
   return out;
 }
 

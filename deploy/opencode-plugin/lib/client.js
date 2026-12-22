@@ -29,6 +29,28 @@ export function byteLength(text) {
 }
 
 /**
+ * How long the server asked the caller to wait, in ms.
+ *
+ * `POST /api/query` answers a `429 busy` with `retry_after_ms` in the body and a
+ * `Retry-After` header; both used to be dropped on the floor, so the one
+ * transient status on the whole surface read like a missing store.
+ */
+export function retryAfterMs(json, headers) {
+  const body = json && typeof json === 'object' ? json : null;
+  const fromBody = body ? Number(body.retry_after_ms) : NaN;
+  if (Number.isFinite(fromBody) && fromBody >= 0) return Math.round(fromBody);
+  const header = headers && typeof headers.get === 'function'
+    ? headers.get('retry-after')
+    : null;
+  if (header === null || header === undefined || header === '') return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
+  const at = Date.parse(String(header));  // Retry-After may be an HTTP date
+  if (Number.isFinite(at)) return Math.max(0, at - Date.now());
+  return null;
+}
+
+/**
  * The base URL this plugin may call. It must be http(s), must not carry
  * credentials, and keeps its path prefix (a reverse proxy may mount the API
  * below `/`). A bad value is the operator's configuration error, so it throws
@@ -136,9 +158,38 @@ async function requestJson({
       method,
       headers,
       body: method === 'POST' ? JSON.stringify(body === undefined ? {} : body) : undefined,
-      redirect: 'error',
+      // `manual`, not `error`: a refused redirect is a fact the model can act on
+      // ("the url points at a proxy"), while `error` collapses it into the
+      // anonymous "fetch failed" that reads as a dead server. Nothing is
+      // followed either way.
+      redirect: 'manual',
       signal: controller.signal,
     });
+    // A browser hides a manual redirect behind an opaque response; Node hands
+    // back the 3xx itself. Both are the same fact and the same refusal.
+    const status = Number(response.status) || 0;
+    const redirected = response.type === 'opaqueredirect'
+      || (status >= 300 && status < 400);
+    if (redirected) {
+      const location = response.headers && response.headers.get
+        ? response.headers.get('location')
+        : null;
+      return {
+        ok: false,
+        status,
+        bytes: 0,
+        redirected: true,
+        location: location || null,
+        text: '',
+        json: null,
+        timedOut: false,
+        tenantOverride,
+        url: `${url.pathname}${url.search}`,
+        error: location
+          ? `the server redirected to ${location}`
+          : 'the server redirected and its target is not visible from here',
+      };
+    }
     const text = await response.text();
     let json = null;
     let parseError = null;
@@ -149,14 +200,15 @@ async function requestJson({
     }
     return {
       ok: response.ok && !parseError,
-      status: response.status,
+      status,
       bytes: byteLength(text),
       text,
       json,
       timedOut,
       tenantOverride,
+      retryAfterMs: retryAfterMs(json, response.headers),
       url: `${url.pathname}${url.search}`,
-      error: parseError || (response.ok ? null : `HTTP ${response.status}`),
+      error: parseError || (response.ok ? null : `HTTP ${status}`),
     };
   } catch (error) {
     const message = timedOut
@@ -235,6 +287,11 @@ export function failure(tool, error, hint) {
  * (`unknown sprint S999`, `sprint S400 matches 2 sprints`). Replacing that with
  * "HTTP 404" throws away the only sentence that can tell a model what to do
  * next, so it is kept and paired with `valid`/`hint`.
+ *
+ * A *transport* failure has no such sentence, and a generic one lies about the
+ * cause: a refused redirect is not a dead server and a `429 busy` is not a
+ * missing store. Each status gets its own advice, and `retry_after_ms` — the
+ * wait the server asked for — travels with it when the server sent one.
  */
 export function serverFailure(result) {
   const body = result && result.json && typeof result.json === 'object' ? result.json : null;
@@ -249,17 +306,49 @@ export function serverFailure(result) {
     parts.push(`valid: ${body.valid.map((value) => String(value)).join(' ')}`);
   }
   if (body && typeof body.hint === 'string' && body.hint.trim()) parts.push(body.hint.trim());
-  if (!parts.length) {
-    const status = result && result.status;
-    parts.push(result && result.hint ? String(result.hint) : (
-      status === 0
-        ? 'Is the megaspeed server running on the configured url?'
-        : status === 400
-          ? 'The server rejected the arguments; the error above is its reason.'
-          : status === 404
-            ? 'The store does not hold that object; check the key or window.'
-            : `The server answered ${status}; the digest may be unavailable for this tenant.`
-    ));
+  if (!parts.length) parts.push(failureHint(result, body));
+  const out = { error, hint: parts.join(' ') };
+  const wait = result ? Number(result.retryAfterMs) : NaN;
+  if (Number.isFinite(wait) && wait >= 0) out.retry_after_ms = Math.round(wait);
+  return out;
+}
+
+/** Advice for a failure the server did not explain, keyed on what actually happened. */
+function failureHint(result, body) {
+  const status = result && typeof result.status === 'number' ? result.status : 0;
+  // the transport already knows why (timeout, refused tenant, bad origin): its
+  // sentence is more specific than any status-based guess
+  if (result && typeof result.hint === 'string' && result.hint.trim()) {
+    return result.hint.trim();
   }
-  return { error, hint: parts.join(' ') };
+  if (result && result.redirected) {
+    return 'megaspeed answers its own API directly, so a redirect means the configured url points '
+      + 'at a proxy or the wrong scheme/port. The redirect is never followed, so nothing was '
+      + 'fetched from its target — fix the url rather than retrying this call.';
+  }
+  // the server's own transient status: say it is transient, and for how long
+  const code = body && typeof body.code === 'string' ? body.code : '';
+  if (status === 429 || code === 'busy') {
+    const wait = result ? Number(result.retryAfterMs) : NaN;
+    const when = Number.isFinite(wait) && wait >= 0 ? ` in about ${Math.round(wait)} ms` : ' shortly';
+    return `Another query is already running (the server runs two at a time). Retry the same call${when}; `
+      + 'this is not a tenant or store problem.';
+  }
+  if (status === 401 || status === 403) {
+    return 'The server refused the request before answering; call through this plugin, not by hand.';
+  }
+  if (status >= 500) {
+    return `The server failed while building this answer (${status}). Retry once; if it repeats, the `
+      + 'store or the window is the problem, and the operator should look at the server log.';
+  }
+  if (status === 400) {
+    return 'The server rejected the arguments; the error above is its reason.';
+  }
+  if (status === 404) {
+    return 'The store does not hold that object; check the key or window.';
+  }
+  if (status === 0) {
+    return 'No response arrived: is the megaspeed server running on the configured url?';
+  }
+  return `The server answered ${status}; the digest may be unavailable for this tenant.`;
 }
