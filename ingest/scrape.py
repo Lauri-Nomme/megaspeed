@@ -124,7 +124,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import bundle as bundle_mod
-from . import classify, gitclass, labelcache, llmtrace, pepper as pepper_mod, taxonomy
+from . import classify, forge, gitclass, labelcache, llmtrace, pepper as pepper_mod, taxonomy
 from .bitbucket import BitbucketClient, PullRequest
 from .config import Config
 from .pipeline import KeyFilter, Reducer, Stats, _object
@@ -753,7 +753,7 @@ def collect(
                         progress.emit(
                             f"[scrape] {pr.label}: classifying text with {text_classifier.version}…"
                         )
-                    reducer.reduce(pr, keys, pr.activities, stats)
+                    reducer.reduce(pr, keys, forge.dc_activities(pr, fallback=as_of), stats)
                     if pr_state is not None:
                         pr_state.record(
                             source, pr.label, state=pr.state, updated=stamp,
@@ -1059,7 +1059,7 @@ def build_manifest(collected: Collected, *, previous: datetime | None, watermark
         "requests": collected.requests,
         "requests_by_kind": dict(collected.requests_by_kind),
         "keys_by_placement": collected.keys_by_placement,
-        "activities_by_action": dict(sorted(collected.stats.activities_by_action.items())),
+        "activities_by_kind": dict(sorted(collected.stats.activities_by_kind.items())),
     }
 
 
@@ -1816,7 +1816,7 @@ def scrape(
         "ticket_projects": list(cfg.ticket_projects),
         "ticket_keys": list(cfg.ticket_keys),
         "keys_by_placement": collected.keys_by_placement,
-        "activities_by_action": dict(sorted(collected.stats.activities_by_action.items())),
+        "activities_by_kind": dict(sorted(collected.stats.activities_by_kind.items())),
         "push_class": (
             collected.push_classifier.report()
             if collected.push_classifier is not None

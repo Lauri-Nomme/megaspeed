@@ -26,9 +26,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable
 
-from . import citext, classify, taxonomy
+from . import citext, classify, forge, taxonomy
 from .bitbucket import PullRequest
 from .config import Config
+from .forge import Activity
 from .pseudonym import IdentityTable
 from .timeutil import iso, to_naive_utc
 
@@ -213,7 +214,7 @@ def reply_events(
 
 
 def last_human_reply(
-    comment: dict,
+    replies: list[dict],
     actor_kind_for: Callable[[dict | None], str],
     opener_ts: datetime,
 ) -> tuple[str, Any, datetime] | None:
@@ -227,7 +228,7 @@ def last_human_reply(
     all. The text goes back to the reduction for one model call and is dropped.
     """
     candidate = None
-    for reply in comment.get("comments") or []:
+    for reply in replies:
         reply = reply or {}
         body = str(reply.get("text") or "").strip()
         if not body:
@@ -331,7 +332,10 @@ class Stats:
     #: Commit build-status records turned into events (prd/44 DES-2).
     build_statuses: int = 0
     watermark: datetime | None = None
-    activities_by_action: dict[str, int] = field(default_factory=dict)
+    #: Neutral activity kinds this run consumed (``forge.KINDS``), for the run
+    #: report. The source's own action names are deliberately not exposed here:
+    #: they are the adapter's business (prd/104 §1).
+    activities_by_kind: dict[str, int] = field(default_factory=dict)
 
 
 class Reducer:
@@ -421,16 +425,31 @@ class Reducer:
             stats.relations.append((key, oid.split(":", 1)[0], oid))
 
     # -- the reduction ---------------------------------------------------
-    def reduce(self, pr: PullRequest, keys: list[str], activities: list[dict], stats: Stats) -> None:
+    def reduce(
+        self,
+        pr: PullRequest,
+        keys: list[str],
+        activities: list[Activity] | list[dict],
+        stats: Stats,
+    ) -> None:
+        """One PR's neutral activity list -> its events and objects.
+
+        ``activities`` is ``list[Activity]`` from a forge adapter
+        (:mod:`ingest.forge`). A list of raw DC dicts is still accepted and
+        routed through the DC adapter in :func:`ingest.forge.as_activities`:
+        the read-only probe and the reducer's DC-shape tests pass those
+        directly, and they must keep pinning the real payload shapes.
+        """
         repo_label = f"{pr.project}/{pr.repo}"
         pr_object_id = f"PR:{repo_label}#{pr.id}"
         ticket_objects = [f"TICKET:{k}" for k in keys]
 
-        commits = self._collect_commits(pr)
+        created = _ts(pr.pr.get("createdDate"), self.as_of)
+        ordered = forge.as_activities(pr, activities, fallback=created)
+        commits = self._collect_commits(pr, ordered)
         commit_ids = {str(commit["id"]) for commit in commits if commit.get("id")}
         head = (pr.pr.get("fromRef") or {}).get("latestCommit") or (commits[-1]["id"] if commits else None)
         author = self._actor((pr.pr.get("author") or {}).get("user") or {}, stats)
-        created = _ts(pr.pr.get("createdDate"), self.as_of)
         closed_ts = _ts(pr.pr["closedDate"]) if pr.pr.get("closedDate") else None
         state = {"MERGED": "merged", "DECLINED": "declined"}.get(pr.pr.get("state"), "open")
 
@@ -476,7 +495,6 @@ class Reducer:
         # bottleneck (one in-flight request, 4.4 h per 8k comments at 2 s); the
         # batch returns the same labels in the same order, so nothing below
         # changes -- it just no longer waits for one comment at a time.
-        ordered = sorted(activities, key=lambda a: (a.get("createdDate") or 0, a.get("id") or 0))
         self._labels = self._classify_batch(pr, ordered, commit_ids, keys, author)
 
         # prd/16: the PR description is read *here*, classified, and dropped.
@@ -503,85 +521,84 @@ class Reducer:
             )
 
         # ---- activities -> events --------------------------------------
+        # The dispatcher is neutral: one branch per ``forge.KINDS`` label. What
+        # each branch does is the pre-contract body, unchanged.
         approvals: dict[str, dict] = {}
-        pushed_since = False
         rounds = 0
         threads: dict[str, dict] = {}
-        for index, activity in enumerate(ordered):
-            action = str(activity.get("action") or "")
-            stats.activities_by_action[action] = stats.activities_by_action.get(action, 0) + 1
-            ts = _ts(activity.get("createdDate"), created)
-            user = activity.get("user") or {}
+        for activity in ordered:
+            kind = activity.kind
+            stats.activities_by_kind[kind] = stats.activities_by_kind.get(kind, 0) + 1
+            ts = activity.at
+            user = activity.actor or {}
             actor = self._actor(user, stats)
-            natural = f"act:{activity.get('id') or index}"
+            natural = activity.natural
+            payload = activity.payload
+            # The source record: the event's ``content_hash`` is its digest, so
+            # an unchanged PR is not rewritten.
+            raw = activity.raw
 
-            if action == "OPENED":
+            if kind == "opened":
                 self._event(stats, pr, natural, ts, "pr_opened", actor,
-                            [pr_object_id, *ticket_objects], {}, activity)
+                            [pr_object_id, *ticket_objects], {}, raw)
 
-            elif action == "RESCOPED":
-                self._push(stats, pr, natural, ts, activity, actor,
-                           pr_object_id, ticket_objects, rounds + 1)
+            elif kind == "pushed":
+                self._push(stats, pr, natural, ts, payload, actor,
+                           pr_object_id, ticket_objects, rounds + 1, raw)
                 approvals.clear()
-                pushed_since = True
                 rounds += 1
 
-            elif action == "COMMENTED":
-                comment = activity.get("comment") or {}
-                comment_action = activity.get("commentAction")
-                if comment_action not in (None, "ADDED", "UPDATED"):
-                    continue  # deleted comments are not dialogue
-                severity = "mandatory" if str(comment.get("severity") or "").upper() == "BLOCKER" else "suggestion"
-                # Real DC 9.x puts the anchor on the *activity* (``commentAnchor``),
-                # not inside the comment; accept both shapes.
-                anchor = activity.get("commentAnchor") or comment.get("anchor")
-                anchor_class = "file" if anchor else "general"
-                resolved = bool(comment.get("threadResolved")) or str(comment.get("state") or "OPEN").upper() != "OPEN"
+            elif kind == "commented":
+                comment_id = payload.get("thread")
+                # An edit or a thread-state update changes the ReviewThread
+                # object, not the dialogue log.
+                edited = bool(payload.get("edited"))
+                severity = str(payload.get("severity") or "suggestion")
+                anchor_class = str(payload.get("anchor_class") or "general")
+                resolved = bool(payload.get("resolved"))
+                replies = list(payload.get("replies") or [])
                 thread_objects: list[str] = []
                 labels: dict | None = None
                 classifier_version: str | None = None
-                if comment.get("id") is not None:
-                    thread_id = f"THREAD:{repo_label}#{pr.id}:{comment['id']}"
+                if comment_id is not None:
+                    thread_id = f"THREAD:{repo_label}#{pr.id}:{comment_id}"
                     thread_objects.append(thread_id)
                     # A thread's state is cumulative: ADDED opens it, a later
                     # COMMENTED/UPDATED activity may resolve it. Keep the
                     # earliest timestamp and the latest resolution.
                     entry = threads.setdefault(
-                        thread_id, {"created": ts, "cid": comment["id"]}
+                        thread_id, {"created": ts, "cid": comment_id}
                     )
                     entry.setdefault("commenter", actor)
                     entry["severity"] = severity
                     entry["anchor_class"] = anchor_class
                     entry["resolved"] = resolved
-                    entry["resolved_at"] = (
-                        _ts(comment["resolvedDate"]) if resolved and comment.get("resolvedDate")
-                        else (ts if resolved else None)
-                    )
-                    entry["resolver"] = (comment.get("resolver") or {}) if resolved else {}
+                    entry["resolved_at"] = payload.get("resolved_at")
+                    entry["resolver"] = (payload.get("resolver") or {}) if resolved else {}
                     # prd/75: a thread with an unknown diff is judged by what the
                     # last human reply says became of it, and that reply is exempt
                     # from the no-fit filter (prd/78). Only the candidate is kept
                     # here -- the text lives no longer than this PR's reduction --
                     # and the one model call happens in the thread loop below,
                     # once the final state and the missing diff are both known.
-                    candidate = last_human_reply(comment, self._actor_kind, ts)
+                    candidate = last_human_reply(replies, self._actor_kind, ts)
                     if candidate is not None:
                         entry["reply_candidate"] = candidate
                     # prd/75: what this thread *is*, decided deterministically
                     # from the author and the text before any model call.
-                    if comment_action != "UPDATED":
+                    if not edited:
                         self._comment_kind(
-                            entry, actor, str(comment.get("text") or ""), author
+                            entry, actor, str(payload.get("body") or ""), author
                         )
                     # prd/16: one label set per thread, taken from the comment
                     # that opened it. The raw body never leaves this branch.
-                    if comment_action != "UPDATED" and self.classifier is not None:
+                    if not edited and self.classifier is not None:
                         labels, classifier_version = self._comment_labels(
-                            actor, comment.get("text"), severity, stats, author=author,
+                            actor, payload.get("body"), severity, stats, author=author,
                             context=self._text_context(
                                 pr, role="opener", keys=keys, commit_ids=commit_ids,
-                                thread_id=thread_id, comment_id=comment["id"],
-                                activity_id=activity.get("id"), ts=ts,
+                                thread_id=thread_id, comment_id=comment_id,
+                                activity_id=activity.source_id, ts=ts,
                             ),
                         )
                     if labels is not None:
@@ -591,13 +608,10 @@ class Reducer:
                         entry.setdefault("thread_intent", labels["thread_intent"])
                         entry.setdefault("question", labels["question"])
                         entry["phase"] = labels["phase"]
-                        if activity.get("megaspeedThreadChange"):
+                        if payload.get("anchor_changed") is not None:
                             # The scrape's git cache diffed the anchor path
                             # between this comment and the next push (prd/16).
-                            entry.setdefault(
-                                "anchor_changed",
-                                (activity["megaspeedThreadChange"] or {}).get("changed"),
-                            )
+                            entry.setdefault("anchor_changed", payload["anchor_changed"])
                         if labels["answered"]:
                             entry.setdefault("answer", (ts, actor))
                         if labels["question"]:
@@ -605,7 +619,7 @@ class Reducer:
                             # classify only those replies (one call per thread,
                             # not one per reply everywhere).
                             answer = self._reply_answer(
-                                comment, ts, stats, pr=pr, thread_id=thread_id,
+                                replies, ts, stats, pr=pr, thread_id=thread_id,
                                 keys=keys, commit_ids=commit_ids,
                             )
                             if answer is not None:
@@ -614,13 +628,13 @@ class Reducer:
                     # human replied, that reply is the review remark -- one call
                     # per such thread, not per reply.
                     if (
-                        comment_action != "UPDATED"
+                        not edited
                         and self.classifier is not None
                         and not entry.get("label_source")
                         and entry.get("comment_kind") in ("bot", "ci_notice", "ci_finding")
                     ):
                         reply = self._first_human_reply(
-                            comment, ts, stats, pr=pr, thread_id=thread_id,
+                            replies, ts, stats, pr=pr, thread_id=thread_id,
                             keys=keys, commit_ids=commit_ids,
                         )
                         if reply is not None:
@@ -629,9 +643,7 @@ class Reducer:
                             entry["classifier_version"] = version
                             entry["label_source"] = source
                             entry["commenter"] = reply_actor
-                if comment_action == "UPDATED":
-                    # Edits and thread-resolution updates change the ReviewThread
-                    # object, not the dialogue log.
+                if edited:
                     continue
                 self._event(
                     stats, pr, natural, ts, "comment_added", actor,
@@ -640,24 +652,22 @@ class Reducer:
                         "severity": severity,
                         "anchor_class": anchor_class,
                         "thread_state": "resolved" if resolved else "open",
-                        "replies": len(comment.get("comments") or []),
+                        "replies": len(replies),
                     },
-                    activity,
+                    raw,
                 )
                 # prd/76: every nested reply is an event of its own, on the same
                 # object set as the opener. No label, no question, no change to
                 # the opener: the ``reply`` attribute is what separates them.
-                if comment.get("id") is not None:
+                if comment_id is not None:
                     reply_objects = [pr_object_id, *ticket_objects, *thread_objects]
                     for event in reply_events(
                         repo=repo_label,
                         pr_id=pr.id,
                         parent_natural=natural,
                         opener_ts=ts,
-                        parent_comment_id=int(comment["id"]),
-                        replies=list(
-                            enumerate(comment.get("comments") or [], start=1)
-                        ),
+                        parent_comment_id=int(comment_id),
+                        replies=list(enumerate(replies, start=1)),
                         actor_for=lambda user: self._actor(user, stats),
                         actor_kind_for=self.actor_kind,
                         as_of=self.as_of,
@@ -675,57 +685,50 @@ class Reducer:
                         {"phase": labels["phase"]}, {"kind": classify.KIND_COMMENT},
                     )
 
-            elif action == "APPROVED":
+            elif kind == "approved":
                 approvals[actor] = {"ts": ts, "user": user}
                 self._event(stats, pr, natural, ts, "pr_approved", actor,
                             [pr_object_id, *ticket_objects, f"PERSON:{actor}"],
-                            {"sentinel": self._is_sentinel(user)}, activity)
-                pushed_since = False
+                            {"sentinel": self._is_sentinel(user)}, raw)
 
-            elif action == "UNAPPROVED":
-                cause = "push" if pushed_since else "manual"
+            elif kind == "approval_lost":
+                # ``cause`` is the adapter's verdict on the source's stream: a
+                # push since the last approval cost it, otherwise someone
+                # removed it (DC ``UNAPPROVED``, GitHub a review dismissal).
                 approvals.pop(actor, None)
                 self._event(stats, pr, natural, ts, "pr_unapproved", actor,
-                            [pr_object_id, *ticket_objects], {"cause": cause}, activity)
-                pushed_since = False
+                            [pr_object_id, *ticket_objects],
+                            {"cause": payload.get("cause") or "manual"}, raw)
 
-            elif action == "NEEDS_WORK":
+            elif kind == "changes_requested":
                 approvals.pop(actor, None)
                 self._event(stats, pr, natural, ts, "pr_needs_work", actor,
-                            [pr_object_id, *ticket_objects], {"severity": "mandatory"}, activity)
+                            [pr_object_id, *ticket_objects], {"severity": "mandatory"}, raw)
 
-            elif action == "UPDATED":
-                # DC 9.x: reviewer roster changes. Some versions/forges also
-                # report a raw rescope through UPDATED instead of RESCOPED.
-                changed = False
-                for change, field_name in (("added", "addedReviewers"), ("removed", "removedReviewers")):
-                    for offset, reviewer in enumerate(activity.get(field_name) or []):
-                        changed = True
-                        pseudonym = self._actor(reviewer, stats)
-                        self._event(
-                            stats, pr, f"{natural}:{change}{offset}", ts,
-                            "reviewer_changed", actor,
-                            [pr_object_id, *ticket_objects, f"PERSON:{pseudonym}"],
-                            {"change": change}, activity,
-                        )
-                if not changed and self._has_rescope(activity):
-                    self._push(stats, pr, natural, ts, activity, actor,
-                               pr_object_id, ticket_objects, rounds + 1)
-                    approvals.clear()
-                    pushed_since = True
-                    rounds += 1
+            elif kind in ("review_requested", "review_unrequested"):
+                # The roster moved. ``actor`` is whoever moved it (DC: the
+                # person who edited the reviewers; GitHub: the requester); the
+                # person added or removed is the event's second object.
+                person = payload.get("person") or {}
+                pseudonym = self._actor(person, stats)
+                self._event(
+                    stats, pr, natural, ts, "reviewer_changed", actor,
+                    [pr_object_id, *ticket_objects, f"PERSON:{pseudonym}"],
+                    {"change": "added" if kind == "review_requested" else "removed"},
+                    raw,
+                )
 
-            elif action == "REVIEWED":
+            elif kind == "review_submitted":
                 # A reviewer completed their review (DC: PUT .../review). The
                 # closed vocabulary has no ``pr_reviewed``, so this is carried as
                 # a reviewer-state change; the ReviewThread object (a later
                 # slice) breaks it down per thread.
                 self._event(stats, pr, natural, ts, "reviewer_changed", actor,
                             [pr_object_id, *ticket_objects, f"PERSON:{actor}"],
-                            {"change": "reviewed"}, activity)
+                            {"change": "reviewed"}, raw)
 
-            elif action == "MERGED":
-                commit = activity.get("commit") or {}
+            elif kind == "merged":
+                commit = payload.get("commit") or {}
                 merge_objects = [f"COMMIT:{commit['id']}"] if commit.get("id") else []
                 if commit.get("id"):
                     pr_record["attributes"]["merge_commit"] = str(commit["id"])
@@ -744,26 +747,28 @@ class Reducer:
                     )
                 self._event(stats, pr, natural, ts, "pr_merged", actor,
                             [pr_object_id, *ticket_objects, *merge_objects],
-                            {"review_rounds": rounds}, activity)
+                            {"review_rounds": rounds}, raw)
 
-            elif action == "DECLINED":
+            elif kind == "declined":
                 self._event(stats, pr, natural, ts, "pr_declined", actor,
-                            [pr_object_id, *ticket_objects], {}, activity)
+                            [pr_object_id, *ticket_objects], {}, raw)
 
-            elif action == "BUILD_STATUS":
+            elif kind == "build":
                 # A forge that reports the build inline (the DC build-status
                 # resource is the usual source, fetched as ``pr.build_statuses``
                 # below). Same closed result label either way.
-                commit = activity.get("commit") or {}
-                record = activity.get("buildStatus") or activity.get("build") or activity
                 self._build_status(
-                    stats, pr, natural, ts, record, commit_ids,
+                    stats, pr, natural, ts, payload, commit_ids,
                     [pr_object_id, *ticket_objects],
-                    commit_id=str(commit.get("id") or record.get("commitId") or ""),
+                    commit_id=str(payload.get("commit") or ""),
+                    raw=payload.get("record") or payload,
                 )
 
-            # Unknown actions are ignored on purpose: the vocabulary is closed,
-            # so an unknown label is a taxonomy task, never a free-text fallback.
+            # Kinds with no store vocabulary yet are ignored on purpose. The set
+            # is closed, so an unmapped kind is a taxonomy task, never a
+            # free-text fallback: ``reopened``/``drafted``/``ready`` arrive with
+            # the GitHub adapter (prd/104 phase 2), which is when the events
+            # that read them land.
 
         # -- commit build statuses -> build_status events -------------------
         # prd/44 DES-2: DC reports CI on its own build-status resource, not in
@@ -943,20 +948,23 @@ class Reducer:
                 )
             )
         for activity in ordered:
-            if str(activity.get("action") or "") != "COMMENTED":
+            if activity.kind != "commented":
                 continue
-            if activity.get("commentAction") not in (None, "ADDED"):
-                continue  # a deleted comment, or an edit we never label
-            comment = activity.get("comment") or {}
-            if comment.get("id") is None:
+            payload = activity.payload
+            # An edit we never label, and a deleted comment (which the adapter
+            # already dropped): neither is a body the walk will use.
+            if payload.get("edited"):
+                continue
+            thread = payload.get("thread")
+            if thread is None:
                 continue
             # Bot-vs-human is deterministic (prd/02) and decided *before* the
             # model is asked. ``_actor_kind`` reads the user record only, so the
             # batch does not assign a pseudonym ahead of the walk.
-            if self._actor_kind(activity.get("user") or {}) == "bot":
+            if self._actor_kind(activity.actor or {}) == "bot":
                 continue
-            body = str(comment.get("text") or "").strip()
-            opener_actor = self.ident.pseudonym(activity.get("user") or {})
+            body = str(payload.get("body") or "").strip()
+            opener_actor = self.ident.pseudonym(activity.actor or {})
             if (
                 citext.is_bot_request(body, self.cfg.bot_aliases)
                 or (
@@ -986,10 +994,10 @@ class Reducer:
                             role="opener",
                             keys=keys,
                             commit_ids=commit_ids,
-                            thread_id=f"THREAD:{repo_label}#{pr.id}:{comment['id']}",
-                            comment_id=comment["id"],
-                            activity_id=activity.get("id"),
-                            ts=_ts(activity.get("createdDate"), self.as_of),
+                            thread_id=f"THREAD:{repo_label}#{pr.id}:{thread}",
+                            comment_id=thread,
+                            activity_id=activity.source_id,
+                            ts=activity.at,
                             actor=opener_actor,
                         ),
                     )
@@ -1062,7 +1070,7 @@ class Reducer:
 
     def _first_human_reply(
         self,
-        comment: dict,
+        replies: list[dict],
         ts: datetime,
         stats: Stats,
         *,
@@ -1083,7 +1091,7 @@ class Reducer:
         ``is_notice``.
         """
         assert self.classifier is not None
-        for reply in comment.get("comments") or []:
+        for reply in replies:
             reply = reply or {}
             body = str(reply.get("text") or "").strip()
             # prd/78: keep the old is_admin skip for the *review label* only; do
@@ -1213,7 +1221,7 @@ class Reducer:
 
     def _reply_answer(
         self,
-        comment: dict,
+        replies: list[dict],
         ts: datetime,
         stats: Stats,
         *,
@@ -1224,7 +1232,7 @@ class Reducer:
     ) -> tuple[datetime, str] | None:
         """The first reply the classifier reads as an answer, or ``None``."""
         assert self.classifier is not None
-        for reply in comment.get("comments") or []:
+        for reply in replies:
             reply = reply or {}
             body = str(reply.get("text") or "").strip()
             if not body:
@@ -1319,36 +1327,42 @@ class Reducer:
         )
 
     def _build_status(self, stats: Stats, pr: PullRequest, natural: str,
-                      ts: datetime, record: dict, commit_ids: set[str],
-                      objects: list[str], *, commit_id: str = "") -> None:
-        """One commit build-status record -> one ``build_status`` event (prd/44).
+                      ts: datetime, payload: dict, commit_ids: set[str],
+                      objects: list[str], *, commit_id: str = "",
+                      raw: Any = None) -> None:
+        """One build report -> one ``build_status`` event (prd/44).
 
         The state is normalised to the closed ``BUILD_RESULT`` set; the actor is
         the synthetic ``CI`` (a bot, never a person), and the COMMIT object is
         linked only when the store actually has it (no dangling relation).
+
+        ``payload`` is the neutral build description (``forge``'s ``build``
+        kind) *or* a raw DC build-status record -- the PR-level stream of those
+        (``pr.build_statuses``) is still reduced here, unchanged.
         """
-        result = build_result(record.get("state") or record.get("result")
-                              or record.get("status"))
+        result = build_result(payload.get("state") or payload.get("result")
+                              or payload.get("status"))
         target = list(objects)
         if commit_id and commit_id in commit_ids:
             target.append(f"COMMIT:{commit_id}")
         self._event(stats, pr, natural, ts, "build_status", CI_ACTOR,
-                    target, {"result": result}, record)
+                    target, {"result": result},
+                    raw if raw is not None else payload)
         stats.build_statuses += 1
 
-    def _push(self, stats: Stats, pr: PullRequest, natural: str, ts: datetime, activity: dict,
-              actor: str, pr_object_id: str, ticket_objects: list[str], push_index: int) -> None:
-        """RESCOPED (or a rescope-shaped UPDATED) -> pr_pushed + PRRevision.
+    def _push(self, stats: Stats, pr: PullRequest, natural: str, ts: datetime,
+              payload: dict, actor: str, pr_object_id: str, ticket_objects: list[str],
+              push_index: int, raw: Any = None) -> None:
+        """``pushed`` -> pr_pushed + PRRevision.
 
         ``approvals_lost`` is deliberately *not* computed here: whether the push
         cost an approval depends on events that may only arrive in a later
         ingest run, so it is derived from the stored event log after writing
         (see :func:`derive_approvals_lost`).
         """
-        added = (activity.get("added") or {}).get("commits") or []
-        removed = (activity.get("removed") or {}).get("commits") or []
-        patch = activity.get("megaspeedPatchId") or {}
-        push_class = patch.get("push_class") or "other"
+        added = payload.get("commits_added") or []
+        removed = payload.get("commits_removed") or []
+        push_class = payload.get("push_class") or "other"
         repo_label = f"{pr.project}/{pr.repo}"
         revision_id = f"PRREV:{repo_label}#{pr.id}:{push_index}"
         stats.objects.append(
@@ -1360,7 +1374,7 @@ class Reducer:
                 ticket_keys=[oid.partition(":")[2] for oid in ticket_objects],
                 actor=actor,
                 created_at=ts,
-                head_commit=str(activity.get("fromHash") or ""),
+                head_commit=str(payload.get("new") or ""),
                 attributes={
                     "push_index": push_index,
                     "push_class": push_class,
@@ -1383,38 +1397,26 @@ class Reducer:
                 "commits_added": len(added),
                 "commits_removed": len(removed),
             },
-            activity,
+            raw,
         )
 
-    @staticmethod
-    def _has_rescope(activity: dict) -> bool:
-        """True when the activity reports a moved source/target head.
-
-        DC's RESCOPED shape is ``previousFromHash -> fromHash`` (source) and
-        ``previousToHash -> toHash`` (target). A reviewer-only UPDATED carries
-        none of these.
-        """
-        previous_from = activity.get("previousFromHash")
-        new_from = activity.get("fromHash")
-        if previous_from and new_from:
-            return previous_from != new_from
-        previous_to = activity.get("previousToHash")
-        new_to = activity.get("toHash")
-        if previous_to and new_to:
-            return previous_to != new_to
-        return bool(new_from and new_to)
-
     # -- internals -------------------------------------------------------
-    def _collect_commits(self, pr: PullRequest) -> list[dict]:
+    def _collect_commits(self, pr: PullRequest, activities: list[Activity]) -> list[dict]:
+        """Every commit the PR ever carried: its own list plus the pushes'.
+
+        A force push can drop a commit from ``/commits`` while the rescope
+        activity still names it, and the COMMIT object (and the build-status
+        relation) is worth keeping either way.
+        """
         seen: dict[str, dict] = {}
         for commit in pr.commits:
             if commit.get("id"):
                 seen[str(commit["id"])] = commit
-        for activity in pr.activities:
-            if activity.get("action") != "RESCOPED":
+        for activity in activities:
+            if activity.kind != "pushed":
                 continue
-            for bucket in ("added", "removed"):
-                for commit in (activity.get(bucket) or {}).get("commits") or []:
+            for bucket in ("commits_added", "commits_removed"):
+                for commit in activity.payload.get(bucket) or []:
                     if commit.get("id"):
                         seen.setdefault(str(commit["id"]), commit)
         return sorted(seen.values(), key=lambda c: (c.get("authorTimestamp") or 0, c.get("id") or ""))

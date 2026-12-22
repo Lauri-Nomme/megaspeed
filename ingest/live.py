@@ -81,7 +81,7 @@ def run(
         "events_derived": import_report["events_derived"],
         "objects": scrape_report["objects"],
         "watermark": scrape_report["watermark"],
-        "activities_by_action": scrape_report["activities_by_action"],
+        "activities_by_kind": scrape_report["activities_by_kind"],
         "keys_by_placement": scrape_report["keys_by_placement"],
         "verified": import_report["verified"],
         "problems": import_report["problems"],
