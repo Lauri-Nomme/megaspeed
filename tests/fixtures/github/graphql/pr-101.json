@@ -74,11 +74,6 @@
         "isOutdated": true,
         "path": "ingest/cache.py",
         "line": 42,
-        "resolvedAt": "2026-10-24T08:05:00Z",
-        "resolvedBy": {
-          "login": "AaAa",
-          "databaseId": 1001
-        },
         "comments": {
           "totalCount": 2,
           "nodes": [

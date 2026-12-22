@@ -56,11 +56,6 @@
         "isOutdated": false,
         "path": "fixtures/vendor/manifest.json",
         "line": 12,
-        "resolvedAt": "2026-12-14T13:00:00Z",
-        "resolvedBy": {
-          "login": "AaAa",
-          "databaseId": 1001
-        },
         "comments": {
           "totalCount": 2,
           "nodes": [

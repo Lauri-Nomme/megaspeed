@@ -69,8 +69,6 @@
         "isOutdated": true,
         "path": "ingest/loader.py",
         "line": 88,
-        "resolvedAt": null,
-        "resolvedBy": null,
         "comments": {
           "totalCount": 1,
           "nodes": [

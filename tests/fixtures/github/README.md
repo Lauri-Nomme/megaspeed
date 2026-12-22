@@ -100,6 +100,17 @@ replay.graphql(query, {"owner": "demo", "repo": "widget"})
   `truncated(n)`, `unreachable_shas(n)`, `manifest`, `pr_numbers`,
   `declared_total`, `page_size`, `request_count`, `reset()`.
 
+## What the API does not give us
+
+Thread resolution is a **boolean**. `isResolved` says whether a thread was
+resolved; there is no resolution timestamp and no resolver, and the REST review
+comments carry neither. So `THREAD.state=resolved` is the boolean, and
+`THREAD.closed_at` is **the observation instant**, with
+`attributes.observed = "snapshot"` — the same rule the reducer applies to a head
+that moved between runs (prd/104 §8.6). The corpus therefore contains no
+`resolvedAt`/`resolvedBy` anywhere, and a test fails if either appears: a fixture
+must not teach the client to read a field that does not exist.
+
 ## Fields the corpus adds because nothing else names them
 
 Flagged so the client author knows what is fixture truth and what is API truth:
@@ -107,7 +118,7 @@ Flagged so the client author knows what is fixture truth and what is API truth:
 | field | where | why |
 |---|---|---|
 | `commits_total`, `truncated` | `pr-107-commits.json` | the API has no "we stopped serving" marker; GraphQL's `totalCount` has no REST twin |
-| `resolvedAt`, `resolvedBy`, `path`, `line` | GraphQL thread node | the reducer needs `resolved_at`/`anchor_class=file`; the documented thread node exposes `isResolved`/`isOutdated` only |
+| `path`, `line` | GraphQL thread node | the thread's file anchor, which the reducer needs for `anchor_class=file`; the documented node otherwise exposes `isResolved`/`isOutdated` only |
 | `commit { oid }` on `HeadRefForcePushedEvent` | GraphQL timeline | only the new head: `beforeCommit` is omitted on purpose (§3) |
 | `PullRequestReview` node in `timelineItems` | GraphQL timeline | mirrors REST's `reviewed` event; the adapter requests an explicit `itemTypes` list and will not see it |
 | `reviewDecision`, `mergeStateStatus`, `checkSuites` | GraphQL node | the fields the detail query needs; `mergeable_state` is REST-only, so the corpus maps the two |
