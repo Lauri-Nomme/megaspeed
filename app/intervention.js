@@ -15,7 +15,7 @@
  * before/after copy always names the cohort basis.
  */
 
-import { esc, fmtHours } from './format.js';
+import { esc, fmtHours, mdCell } from './format.js';
 
 /** The four outcomes, exactly (concepts.md §6, prd/61). */
 export const OUTCOMES = {
@@ -177,8 +177,10 @@ export function beforeAfterMarkdown(compare) {
     '',
     `| | n | p50 | p85 |`,
     `| --- | --- | --- | --- |`,
-    `| before | ${compare.before?.n ?? '–'} | ${compareValue(compare.before?.p50, unit)} | ${compareValue(compare.before?.p85, unit)} |`,
-    `| after | ${compare.after?.n ?? '–'} | ${compareValue(compare.after?.p50, unit)} | ${compareValue(compare.after?.p85, unit)} |`,
+    // The two n cells are the payload's own fields and are interpolated raw;
+    // the percentiles are `compareValue` output (format.js).
+    `| before | ${mdCell(compare.before?.n ?? '–')} | ${compareValue(compare.before?.p50, unit)} | ${compareValue(compare.before?.p85, unit)} |`,
+    `| after | ${mdCell(compare.after?.n ?? '–')} | ${compareValue(compare.after?.p50, unit)} | ${compareValue(compare.after?.p85, unit)} |`,
     '',
     `**${OUTCOMES[compare.outcome]?.label || compare.outcome}** — ${verdictSentence(compare)}`,
     compare.ci

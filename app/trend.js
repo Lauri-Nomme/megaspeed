@@ -10,7 +10,7 @@
  * --test` can assert the whole chart.
  */
 
-import { esc, fmtHours } from './format.js';
+import { esc, fmtHours, mdCell } from './format.js';
 import { color } from './theme.js';
 import { crosshairReadoutMarkup, crosshairSvgMarkup } from './crosshair.js';
 import {
@@ -536,12 +536,18 @@ export function trendMarkdown(payload, { compare = null } = {}) {
     '',
     `${payload.definition || ''}`,
     '',
-    `| bucket | ${payload.label || 'value'} | ${cohortHead} |`,
+    `| bucket | ${mdCell(payload.label || 'value')} | ${cohortHead} |`,
     '| --- | --- | --- |',
-    ...(payload.points || []).map((point) =>
-      `| ${point.label}${point.in_progress ? ' (in progress)' : ''}${
-        point.censored ? ` (right-censored${point.censored ? `: ${point.censored} still open` : ''})` : ''} | ` +
-      `${trendValue(point.value, payload.unit)} | ${esc(pointCohortText(point, payload))} |`),
+    // The header's own middle cell names the metric, so it is data too. A
+    // bucket label carries its two suffixes and is escaped as one string; the
+    // cohort cell is a count pair that was HTML-escaped, which is the page's
+    // escape, not the table's (format.js).
+    ...(payload.points || []).map((point) => {
+      const label = `${point.label}${point.in_progress ? ' (in progress)' : ''}${
+        point.censored ? ` (right-censored${point.censored ? `: ${point.censored} still open` : ''})` : ''}`;
+      return `| ${mdCell(label)} | ${trendValue(point.value, payload.unit)} | ${
+        mdCell(pointCohortText(point, payload))} |`;
+    }),
   ];
   const extra = [
     annotationMarkdown(payload),

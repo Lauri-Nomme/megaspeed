@@ -22,7 +22,7 @@
  */
 
 import {
-  esc, fmtHours, fmtCalendarDays, fmtDayYear, BUSINESS_HOURS_PER_DAY,
+  esc, fmtHours, fmtCalendarDays, fmtDayYear, mdCell, mdLink, BUSINESS_HOURS_PER_DAY,
 } from './format.js';
 import { ticketHref, ticketLink, rowTicket } from './tickets.js';
 
@@ -561,12 +561,25 @@ export function agingMarkdown(payload, {
     '| band | kind | ticket / PR | stage | age | ×p85 | holder | state |',
     '| --- | --- | --- | --- | --- | --- | --- | --- |',
   ];
+  // Eight cells of text and numbers: the band falls back to the raw key, the
+  // id is a link whose label is data, the holder cell is a list of names. Every
+  // one that can carry a word is escaped, on its own, so the link keeps its
+  // markup — the age and the multiple are formatter output and cannot
+  // (format.js).
   const body = rows.map((row) => {
     const key = row.ticket || rowTicket(row);
-    const ticket = key ? `[${key}](${ticketHref(key, base)})` : row.object_id;
-    return `| ${BAND_LABEL[row.band] || row.band || ''} | ${row.kind} | ${ticket}${
-      row.pr ? ` ${row.pr}` : ''} | ${stageLabel(row.stage)} | ${fmtHours(row.age_hours)} (${fmtCalendarDays(row.calendar_days)}) | ${
-      multipleLabel(row)} | ${holderLabel(row)} | ${row.live || 'live'} |`;
+    const ticket = key ? mdLink(key, ticketHref(key, base)) : mdCell(row.object_id);
+    const cells = [
+      mdCell(BAND_LABEL[row.band] || row.band || ''),
+      mdCell(row.kind),
+      `${ticket}${row.pr ? ` ${mdCell(row.pr)}` : ''}`,
+      mdCell(stageLabel(row.stage)),
+      `${fmtHours(row.age_hours)} (${fmtCalendarDays(row.calendar_days)})`,
+      multipleLabel(row),
+      mdCell(holderLabel(row)),
+      mdCell(row.live || 'live'),
+    ];
+    return `| ${cells.join(' | ')} |`;
   });
   // prd/67 W-03: the export states the same hidden count as the tab.
   const hidden = agingHiddenNote(payload);

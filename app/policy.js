@@ -15,7 +15,7 @@
  * wiring (fetch, state, events) lives in `main.js`, as with every other view.
  */
 
-import { esc, fmtHours } from './format.js';
+import { esc, fmtHours, mdCell } from './format.js';
 import { fmtShare } from './yield.js';
 
 /** A predicted value: always `≈`, never a bare number (prd/10 §3.4). */
@@ -575,13 +575,17 @@ export function policyMarkdown(data) {
     '',
     '| metric | baseline | scenario | Δ | verdict |',
     '| --- | --- | --- | --- | --- |',
-    `| cycle median | ${predHours(base.cycle_hours.median)} | ${scenario ? predHours(scenario.cycle_hours.median) : '—'} | ${compare ? signed(compare.cycle_median_hours.percent) : '—'} | ${(compare && compare.cycle_median_hours.verdict) || '—'} |`,
-    `| cycle p90 | ${predHours(base.cycle_hours.p90)} | ${scenario ? predHours(scenario.cycle_hours.p90) : '—'} | ${compare ? signed(compare.cycle_p90_hours.percent) : '—'} | ${(compare && compare.cycle_p90_hours.verdict) || '—'} |`,
-    `| flow efficiency | ${predPercent(base.flow_efficiency.aggregate)} | ${scenario ? predPercent(scenario.flow_efficiency.aggregate) : '—'} | ${compare ? signed(compare.flow_efficiency.percent) : '—'} | ${(compare && compare.flow_efficiency.verdict) || '—'} |`,
-    `| delivered work · ${base.work_unit || 'commits'} / d | ${predRate(base.throughput_work_per_day)} | ${scenario ? predRate(scenario.throughput_work_per_day) : '—'} | ${compare ? signed(compare.throughput_work_per_day.percent) : '—'} | ${(compare && compare.throughput_work_per_day.verdict) || '—'} |`,
+    // The predicted columns are formatter output (`predHours`, `signed`); the
+    // cells that carry the service's own words — a verdict, the work unit, the
+    // bottleneck's person — take `mdCell` (format.js).
+    `| cycle median | ${predHours(base.cycle_hours.median)} | ${scenario ? predHours(scenario.cycle_hours.median) : '—'} | ${compare ? signed(compare.cycle_median_hours.percent) : '—'} | ${mdCell((compare && compare.cycle_median_hours.verdict) || '—')} |`,
+    `| cycle p90 | ${predHours(base.cycle_hours.p90)} | ${scenario ? predHours(scenario.cycle_hours.p90) : '—'} | ${compare ? signed(compare.cycle_p90_hours.percent) : '—'} | ${mdCell((compare && compare.cycle_p90_hours.verdict) || '—')} |`,
+    `| flow efficiency | ${predPercent(base.flow_efficiency.aggregate)} | ${scenario ? predPercent(scenario.flow_efficiency.aggregate) : '—'} | ${compare ? signed(compare.flow_efficiency.percent) : '—'} | ${mdCell((compare && compare.flow_efficiency.verdict) || '—')} |`,
+    `| delivered work · ${mdCell(base.work_unit || 'commits')} / d | ${predRate(base.throughput_work_per_day)} | ${scenario ? predRate(scenario.throughput_work_per_day) : '—'} | ${compare ? signed(compare.throughput_work_per_day.percent) : '—'} | ${mdCell((compare && compare.throughput_work_per_day.verdict) || '—')} |`,
     `| PR count · / d | ${predRate(base.throughput_per_day)} | ${scenario ? predRate(scenario.throughput_per_day) : '—'} | ${compare ? signed(compare.throughput_per_day.percent) : '—'} | packaging, not more work |`,
-    `| lead time | ${predHours(base.lead_hours.median)} | ${scenario ? predHours(scenario.lead_hours.median) : '—'} | ${compare ? signed(compare.lead_hours.percent) : '—'} | ${(compare && compare.lead_hours.verdict) || '—'} |`,
-    `| bottleneck | ${(data.baseline.bottleneck && data.baseline.bottleneck.person) || '–'} | ${scenario && data.scenario.bottleneck ? data.scenario.bottleneck.person : '—'} | | |`,
+    `| lead time | ${predHours(base.lead_hours.median)} | ${scenario ? predHours(scenario.lead_hours.median) : '—'} | ${compare ? signed(compare.lead_hours.percent) : '—'} | ${mdCell((compare && compare.lead_hours.verdict) || '—')} |`,
+    `| bottleneck | ${mdCell((data.baseline.bottleneck && data.baseline.bottleneck.person) || '–')} | ${
+      scenario && data.scenario.bottleneck ? mdCell(data.scenario.bottleneck.person) : '—'} | | |`,
     '',
     labGuardrail(compare) ? `_${labGuardrail(compare)}_` : '',
     compare && compare.verdict ? `**verdict:** ${compare.verdict}` : '',
