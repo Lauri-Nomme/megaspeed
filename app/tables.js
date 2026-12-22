@@ -210,6 +210,12 @@ export function impactCell(row) {
   if (!dependents) {
     return '<span class="muted" title="impact = other open PRs on the same story ticket × current wait; no other open PR shares this ticket">none</span>';
   }
+  // An estimate whose factor is missing is not an estimate: "≈— × 3 dependents"
+  // would put a dash where the column promises a number (UI-7).
+  if (row.impact_hours === null || row.impact_hours === undefined
+      || !Number.isFinite(Number(row.impact_hours))) {
+    return '<span class="muted" title="impact = other open PRs on the same story ticket × current wait; the current wait is not measured, so there is no estimate">unknown</span>';
+  }
   return `<span class="num" title="${esc(`≈${fmtHours(row.impact_hours)} = ${dependents} other open PR${dependents === 1 ? '' : 's'} sharing the ticket × ${fmtHours(row.waiting_hours)} current wait`)}">`
     + `≈${esc(fmtHours(row.impact_hours))}</span>`;
 }

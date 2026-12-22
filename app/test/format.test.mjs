@@ -12,8 +12,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  BUSINESS_DAY, DAY, HOUR, MINUTE, fmtAge, fmtBucket, fmtCalendarDuration, fmtCalendarHours,
-  fmtDuration, fmtHours,
+  BUSINESS_DAY, DAY, HOUR, MINUTE, UNKNOWN, fmtAge, fmtBucket, fmtCalendarDays,
+  fmtCalendarDuration, fmtCalendarHours, fmtCompact, fmtCount, fmtDuration, fmtHours,
 } from '../format.js';
 
 test('a day is 8 business hours: 168 bh is 21 d 0 h', () => {
@@ -77,4 +77,65 @@ test('a bucket narrower than a minute still says one minute', () => {
   assert.equal(fmtBucket(20_000), '1 min');
   assert.equal(fmtBucket(50_000), '1 min');
   assert.equal(fmtBucket(90_000), '2 min');
+});
+
+/* QA 2026-12-22: an absent value is not a zero, and a huge one is not `1e+21`.
+ *
+ * `fmtHours` was `fmtDuration((Number(hours) || 0) * HOUR)`, so `null`, `NaN`,
+ * `undefined` and `-1` all rendered `0 min` — the strongest possible claim
+ * ("nothing happened") for the case the data says nothing at all. The server's
+ * own `human_hours(None)` renders `—`, and the table that reads these formatters
+ * printed "≈0 min = 3 other open PRs × 0 min current wait" from two nulls.
+ */
+test('an absent duration is the unknown mark, never "0 min"', () => {
+  for (const absent of [null, undefined, NaN, Infinity, -Infinity, '']) {
+    assert.equal(fmtHours(absent), UNKNOWN, `fmtHours(${String(absent)})`);
+    assert.equal(fmtDuration(absent), UNKNOWN, `fmtDuration(${String(absent)})`);
+    assert.equal(fmtCalendarHours(absent), UNKNOWN, `fmtCalendarHours(${String(absent)})`);
+    assert.equal(fmtCalendarDuration(absent), UNKNOWN, `fmtCalendarDuration(${String(absent)})`);
+  }
+  // a negative span is a broken measurement, not an instant one
+  assert.equal(fmtHours(-1), UNKNOWN);
+  assert.equal(fmtDuration(-5 * HOUR), UNKNOWN);
+  assert.equal(fmtCalendarDuration(-5 * HOUR), UNKNOWN);
+  // and a measured zero still says zero: 0 min is a fact when the data is 0
+  assert.equal(fmtHours(0), '0 min');
+  assert.equal(fmtDuration(0), '0 min');
+  assert.equal(fmtCalendarHours(0), '0 min');
+  // the numbers still work as numbers
+  assert.equal(fmtHours('12'), '1 d 4 h');
+});
+
+test('an absent count or age is the unknown mark, not a NaN or a fake zero', () => {
+  assert.equal(fmtCount(null), UNKNOWN);
+  assert.equal(fmtCount(undefined), UNKNOWN);
+  assert.equal(fmtCount(NaN), UNKNOWN);
+  assert.equal(fmtCount(''), UNKNOWN);
+  assert.equal(fmtCount(0), '0');
+  assert.equal(fmtCount(-1), '-1');
+  assert.equal(fmtAge(NaN), UNKNOWN);
+  assert.equal(fmtAge(undefined), UNKNOWN);
+  assert.equal(fmtCalendarDays(null), UNKNOWN);
+  assert.equal(fmtCompact(null), UNKNOWN);
+  assert.equal(fmtCompact(NaN), UNKNOWN);
+  // a NaN never reaches the DOM as the word "NaN"
+  for (const broken of [NaN, undefined, null]) {
+    assert.doesNotMatch(fmtAge(broken), /NaN/);
+    assert.doesNotMatch(fmtCount(broken), /NaN/);
+  }
+});
+
+test('a huge count is written in digits, and a huge magnitude in its own unit', () => {
+  // String(1e21) is "1e+21": an exponent in a table cell is not a population
+  assert.equal(fmtCount(1e21), '1,000,000,000,000,000,000,000');
+  assert.equal(fmtCount(1e15), '1,000,000,000,000,000');
+  assert.equal(fmtCount(1234567), '1,234,567');
+  // the compact ladder names the unit it divided by: 1e15 used to be "1000000000M"
+  assert.equal(fmtCompact(999), '999');
+  assert.equal(fmtCompact(1234), '1234');
+  assert.equal(fmtCompact(12345), '12.3k');
+  assert.equal(fmtCompact(1234567), '1.2M');
+  assert.equal(fmtCompact(3.4e9), '3.4B');
+  assert.equal(fmtCompact(1e15), '1000T');
+  assert.doesNotMatch(fmtCompact(1e15), /M$/);
 });
