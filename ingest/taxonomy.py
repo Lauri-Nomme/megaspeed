@@ -53,6 +53,12 @@ ACTIVITIES = frozenset(
         "pr_declined",
         "reviewer_changed",
         "build_status",
+        # prd/104: facts a forge can report that the DC vocabulary had no name
+        # for. ``pr_reopened`` is a real transition (a PR that was closed without
+        # merging and came back); ``pr_draft_changed`` carries ``draft`` rather
+        # than minting two names for one state.
+        "pr_reopened",
+        "pr_draft_changed",
         # cross-source
         "question_raised",
         "question_answered",
@@ -125,6 +131,11 @@ PUSH_CLASS = frozenset({"content", "pure_rebase", "rebase_conflict", "other"})
 # is never exclusive with a review (concepts.md §2), so this is a flag, not a
 # ball.
 BUILD_RESULT = frozenset({"success", "failed", "in_progress", "other"})
+#: prd/104: how a push was learned. ``timeline`` = the source emitted an event
+#: for it; ``snapshot`` = the head moved between two runs, so N pushes in that
+#: window collapse into one observation.
+OBSERVED = frozenset({"timeline", "snapshot"})
+
 #: prd/75: what a comment *is*, orthogonal to ``comment_type`` (what a human
 #: reviewer wants). CI output and administrative notes have no review want, a
 #: bot-directed command is addressed to a tool, and a bot's own comment is not
@@ -325,6 +336,15 @@ ATTRIBUTE_SPEC: dict[str, Any] = {
     "review_rounds": int,
     "replies": int,
     "push_index": int,
+    # prd/104: a PR left or entered draft. ``draft: false`` is what makes a PR
+    # reviewable, which is the ``reviewable_since`` half of "time to first
+    # review" that the DC vocabulary could not express.
+    "draft": bool,
+    # prd/104: a push that the source reported as an event (a force push) rather
+    # than one inferred by diffing heads between runs. The distinction is the
+    # fidelity label: ``timeline`` is exact, ``snapshot`` is as good as the
+    # scrape cadence.
+    "observed": OBSERVED,
     # -- jira-side (Story/Epic/Sprint, prd/03/04) ------------------------------
     # A status transition, both ends projected onto STATUS_STAGE (prd/29).
     "from_status": STATUS_STAGE,
