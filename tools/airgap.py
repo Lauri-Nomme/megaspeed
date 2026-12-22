@@ -287,6 +287,9 @@ def cmd_check(args: argparse.Namespace) -> int:
     state_ok = cfg["state_dir"].is_dir()
     rows.append(("jira state", True, f"{cfg['state_dir']}" + ("" if state_ok else "  (will be created)")))
     rows.append(("export dir", True, f"{cfg['export_dir']}" + ("" if cfg["export_dir"].is_dir() else "  (will be created)")))
+    if cfg["github"]["repos"]:
+        gs = cfg["github_state"]
+        rows.append(("github state", True, f"{gs}" + ("" if gs.is_dir() else "  (will be created)")))
 
     j = cfg["jira"]
     rows.append(("jira auth", True, f"{j['base_url']}  " + ("token" if j["token"] else f"user {j['user']} + api token")))
