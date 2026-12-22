@@ -45,6 +45,11 @@ test('prd/70 F-16: sprintLabel prints the parsed number, else the id', () => {
   assert.equal(sprintLabel(null), '');
   // an unparseable value is ignored, never printed
   assert.equal(sprintLabel({ sprint_id: 4392, sprint_no: 'Sprint 352' }), 'S4392');
+  // an id that already carries the prefix is printed as it is: `S${'S1'}` used
+  // to name a sprint ("SS1") that no store holds
+  assert.equal(sprintLabel({ sprint_id: 'S1' }), 'S1');
+  assert.equal(sprintLabel('S1'), 'S1');
+  assert.equal(sprintLabel({ sprint_id: 'S4392' }), 'S4392');
 });
 
 /* ------------------------------------------------------------------ payload */

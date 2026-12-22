@@ -248,6 +248,32 @@ export function fmtCompact(n) {
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
+/**
+ * One Markdown table cell, in the dialect a pipe table actually has.
+ *
+ * A `|` ends a cell and a line break ends a row, so a value carrying either
+ * used to reshape the copy: `a|b` in a repository name turned a 6-column row
+ * into 7 cells, and a two-line name turned one row into two, dropping the rest
+ * of the fields. GFM defines `\|` for a literal pipe and `<br>` for a line
+ * break inside a cell, so a value with a newline stays one cell and parses back
+ * to the same string.
+ *
+ * A leading `=`, `+`, `-` or `@` is left alone. GFM has no cell quoting to
+ * neutralise it with, and the spreadsheet habit of prefixing an apostrophe would
+ * corrupt a value a reader meant literally — the pipe is the dialect's problem,
+ * the formula is the paste target's.
+ *
+ * A literal `<br>` in a value is the one string this cannot round-trip: GFM
+ * has no escape for it, and rewriting it to an entity would print `&lt;br&gt;`
+ * in every plain-text paste.
+ */
+export function mdCell(value) {
+  return String(value ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\|/g, '\\|')
+    .replace(/\r\n|\r|\n/g, '<br>');
+}
+
 export function rgba(hex, alpha) {
   const n = parseInt(hex.slice(1), 16);
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
@@ -271,7 +297,12 @@ export function sprintLabel(sprint) {
   if (typeof no === 'number' && Number.isFinite(no) && no >= 0) {
     return `S${Math.trunc(no)}`;
   }
-  return id == null || id === '' ? '' : `S${id}`;
+  if (id == null || id === '') return '';
+  const text = String(id);
+  // An id that already carries the team's `S` prefix is printed as it is.
+  // `S${'S1'}` used to answer "SS1": a label for a sprint no store holds, on the
+  // strip, the canvas band and the ticket's membership list at once.
+  return /^S\d+$/i.test(text) ? text : `S${text}`;
 }
 
 /** Human label for a handover endpoint id. */
