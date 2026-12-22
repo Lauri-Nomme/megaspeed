@@ -170,6 +170,55 @@ class ObjectShapeTests(unittest.TestCase):
         problems = object_shape_problems("PR", "PR:DEL/delivery-api#7", "done")
         self.assertTrue(any("state" in p for p in problems), problems)
 
+    def test_a_pr_revision_is_positional_or_content_addressed(self):
+        # prd/104 §8.4: DC numbers its pushes (``:1``), GitHub addresses them by
+        # head sha (``:h1a2b3c4``). Both are revisions; a cursor handover keeps
+        # the older ones in the same store, so both must pass.
+        for good in ("PRREV:DEMO/widget#4:1", "PRREV:DEMO/widget#4:12",
+                     "PRREV:DEMO/widget#4:h1a2b3c4"):
+            self.assertEqual(object_shape_problems("PRREV", good, None), [], good)
+        for bad in ("PRREV:DEMO/widget#4:", "PRREV:DEMO/widget#4:hZZZ",
+                    "PRREV:DEMO/widget#4:v2"):
+            self.assertTrue(object_shape_problems("PRREV", bad, None), bad)
+
+    def test_a_thread_id_says_which_table_its_number_came_from(self):
+        # prd/104 §8.4: a review comment (``r``) and a conversation comment
+        # (``c``) live in two tables whose numeric ids can collide. The legacy
+        # ``:<int>`` shape is still accepted -- an older store holds it.
+        for good in ("THREAD:DEMO/widget#4:r501", "THREAD:DEMO/widget#4:c900",
+                     "THREAD:DEMO/widget#4:501"):
+            self.assertEqual(object_shape_problems("THREAD", good, "open"), [], good)
+        for bad in ("THREAD:DEMO/widget#4:x501", "THREAD:DEMO/widget#4:r"):
+            self.assertTrue(object_shape_problems("THREAD", bad, "open"), bad)
+
+    def test_a_pr_id_ends_with_its_number(self):
+        # The rename rewrites ``<label>#<number>`` *arithmetically*, so a PR id
+        # that merely contains a ``#<digit>`` somewhere is a key it would corrupt.
+        self.assertEqual(
+            object_shape_problems("PR", "PR:DEMO/widget#4", "open"), []
+        )
+        for bad in ("PR:DEMO/widget#4:act:1", "PR:DEMO/widget", "PR:DEMO/widget#x"):
+            self.assertTrue(object_shape_problems("PR", bad, "open"), bad)
+
+    def test_a_commit_id_is_a_hash(self):
+        # A COMMIT id is the sha a build or a merge points at: it is never a
+        # repo label and never prose. Both the short (7) and the full (40)
+        # abbreviation dc and GitHub actually store must be accepted.
+        self.assertEqual(object_shape_problems("COMMIT", "COMMIT:026a25a", None), [])
+        self.assertEqual(object_shape_problems("COMMIT", "COMMIT:" + "a1b2c3d4" * 5, None), [])
+        for bad in ("COMMIT:026a25", "COMMIT:" + "a" * 41, "COMMIT:HEAD",
+                    "COMMIT:PR:DEMO/widget#4"):
+            self.assertTrue(object_shape_problems("COMMIT", bad, None), bad)
+
+    def test_a_person_id_is_a_pseudonym(self):
+        # PERSON is the one object whose id is people-shaped, so it is checked
+        # against the same token the event actor column uses -- including the
+        # reserved non-person actors of the store's own bookkeeping.
+        for good in ("PERSON:AaAa", "PERSON:system", "PERSON:CI", "PERSON:bot:dependabot"):
+            self.assertEqual(object_shape_problems("PERSON", good, None), [], good)
+        for bad in ("PERSON:Lauri Nomme", "PERSON:lauri", "PERSON:Aaaa", "PERSON:"):
+            self.assertTrue(object_shape_problems("PERSON", bad, None), bad)
+
 
 class SourceTests(unittest.TestCase):
     def test_both_source_families_are_known(self):
