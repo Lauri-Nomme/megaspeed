@@ -317,6 +317,12 @@ ATTRIBUTE_SPEC: dict[str, Any] = {
     "answer_source": ANSWER_SOURCE,
     "change": CHANGE,
     "cause": UN_APPROVE_CAUSE,
+    # prd/104 §8.7: who dismissed the review and which review it was. A
+    # dismissal's ``actor`` is the dismisser on both forges, but naming it keeps
+    # "the approver who lost it" and "the maintainer who removed it" from
+    # sharing one column by implication (review F9).
+    "dismissed_by": ACTOR_TOKEN,
+    "dismissed_review": COUNT,
     "message_class": MESSAGE_CLASS,
     "state": OBJECT_STATE,
     "actor_kind": ACTOR_KIND,
@@ -421,6 +427,11 @@ OBJECT_ATTRIBUTE_SPEC: dict[str, Any] = {
     # reads as "stack depth unknown", never as depth 0.
     "source_ref": REF_DIGEST,
     "target_ref": REF_DIGEST,
+    # prd/104 §8.6: an object fact observed between two reads rather than dated
+    # by the forge. A thread resolution has no timestamp in the API, so its
+    # ``closed_at`` is the observation instant and this says so -- the same
+    # label a ``pr_pushed`` carries when the head moved between runs.
+    "observed": OBSERVED,
     # prd/16 "PR diff size": ``git diff --numstat <target>...<head>`` totals on
     # the PR's final head. Integers only; both absent when the diff could not be
     # computed (the analysis layer reads that as "pending", never as zero).

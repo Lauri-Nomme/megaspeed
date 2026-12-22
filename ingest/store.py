@@ -76,7 +76,17 @@ ANNOTATION_ID_RE = r"^[0-9a-f]{32}$"
 # Cloud shape of the same Jira source (prd/24): a different API surface, the
 # same objects and events. ``hans`` is a Bitbucket DC **capture** imported
 # offline (prd/31): the same REST payloads, read from a scrape directory.
-SOURCES = ("fixture", "bitbucket-dc", "hans", "jira-fixture", "jira-dc", "jira-cloud")
+SOURCES = (
+    "fixture",
+    "bitbucket-dc",
+    "hans",
+    "jira-fixture",
+    "jira-dc",
+    "jira-cloud",
+    # prd/104: the same PR side, read from GitHub. Not repo-scoped: a PR needs
+    # a ticket key here exactly as it does for a live DC scrape.
+    "github",
+)
 #: Sources whose capture *is* the scope (prd/31). A hans scrape holds exactly the
 #: PRs that were captured, so a PR that references no ticket key is real data,
 #: not a filter bug -- a store built only from these may hold keyless PR objects.
@@ -770,8 +780,19 @@ def object_shape_problems(
             )
     elif otype == "PERSON" and not re.fullmatch(ACTOR_RE, str(oid).partition(":")[2]):
         problems.append(f"PERSON object id is not a pseudonym: {oid!r}")
-    elif otype in ("PRREV", "THREAD") and not re.fullmatch(
-        rf"{otype}:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#\d+:\d+", str(oid)
+    elif otype == "PRREV" and not re.fullmatch(
+        # prd/104 §8.4: a revision is either positional (DC: ``:1``) or
+        # content-addressed on the head sha (GitHub: ``:h1a2b3c4``), so a push
+        # id cannot restart at 1 after a cursor cutoff and replace an older one.
+        r"PRREV:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#\d+:(?:\d+|h[0-9a-f]{7,40})",
+        str(oid),
+    ):
+        problems.append(f"{otype} object id has an unexpected shape: {oid!r}")
+    elif otype == "THREAD" and not re.fullmatch(
+        # prd/104 §8.4: a review comment and a conversation comment come from
+        # two tables whose numeric ids can collide, so the suffix carries a
+        # kind marker. The legacy ``:<int>`` stays accepted.
+        r"THREAD:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#\d+:[rc]?\d+", str(oid)
     ):
         problems.append(f"{otype} object id has an unexpected shape: {oid!r}")
     elif otype == "SPRINT" and not re.fullmatch(

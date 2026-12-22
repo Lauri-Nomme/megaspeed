@@ -1,0 +1,966 @@
+"""prd/104 phase 1: the GitHub read path, against the recorded corpus.
+
+The corpus (``tests/fixtures/github``, served by :class:`tests.github_fixture.
+GithubReplay`) is the whole fixture: nine PRs that between them carry every
+shape the adapter maps, every shape it refuses to map, the pre-filter case and
+the truncated commit list. Nothing here is recorded from a real repository —
+names, tickets and shas are synthetic.
+
+Four kinds of test, and they answer different questions:
+
+* **the adapter, PR by PR** — ``github_activities`` against one PR's real read
+  (101–109). This is the mapping table in executable form: which kind, which
+  natural id, which actor. The parity goldens cannot answer it for GitHub; they
+  are the DC oracle.
+* **the store** — a full ``scrape`` → ``import_bundle`` → ``verify``, so the
+  object-id widenings (§8.4), the new vocabulary (``pr_reopened``,
+  ``pr_draft_changed``) and the identity keying (§8.1) are exercised end to end.
+* **the fidelity rules** (§8.2, §8.3, §8.6) — first sight emits no push, a force
+  push appears exactly once, a head move appears once as a snapshot, and a thread
+  resolved *after* the accepted cursor still produces its state.
+* **the cost** — the request count is a number in the test, not an eyeball, and
+  the second run over an unchanged repo is asserted to be list pages only.
+"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+from ingest import forge
+from ingest.config import Config
+from ingest.github import (
+    BATCH_SIZE,
+    GithubClient,
+    collect_github,
+    detail_batch,
+    read_pull,
+)
+from ingest.importer import import_bundle
+from ingest.scrape import scrape
+from ingest.store import connect, verify
+from tests.github_fixture import API_ROOT, GithubReplay
+from tests.parity_support import seed_pepper
+
+OBSERVED = datetime(2026, 12, 22, 4, 0, 0)
+#: PR 101's head and the commit its review was made against: the head moved with
+#: no ``head_ref_force_pushed`` event, which is the *snapshot* case (§8.3).
+HEAD_101 = "026a25a65d5d33ef1e3b9a7b977699039115f967"
+REVIEWED_101 = "c30fb40c1a2e84a8692f4dc42b12ddfc0ae375de"
+#: PR 103's two force-push heads, in event order (the corpus's served commits).
+HEADS_103 = [
+    "c64c02d4f196d4c7a8e6ef7cf9d7fd9db7c55bfb",
+    "9ba3b858826640b24438720652f7e806b0fe5b0a",
+]
+
+
+def _config(root: Path, *, name: str = "gh", text: bool = False) -> Config:
+    return Config(
+        db_path=root / f"{name}.duckdb",
+        identity_path=root / f"{name}-identity.json",
+        ticket_regex=r"\b[A-Z]+-\d+\b",
+        key_shape=r"^[A-Z][A-Z0-9_]{0,9}-\d{1,6}$",
+        repos=[],
+        ticket_projects=("DEMO",),
+        gh_repos=(("demo", "widget"),),
+        text_backend="mock",
+        text_classify=text,
+    )
+
+
+def _scrape(root: Path, replay=None, *, cfg: Config | None = None, out: str = "gh.tgz",
+            state: str = "gh.state", **kwargs) -> dict:
+    cfg = cfg or _config(root)
+    state_dir = root / state
+    seed_pepper(state_dir)
+    return scrape(
+        cfg, replay or GithubReplay(), "github",
+        out=root / out, state_dir=state_dir, verify_quiet=False, **kwargs,
+    )
+
+
+def _activities(number: int, pr_state: dict | None = None) -> list:
+    """One PR's activities, read exactly as the collector reads it."""
+    replay = GithubReplay()
+    client = GithubClient(replay, base_url=API_ROOT)
+    row = replay.pr(number)
+    nodes, missing = detail_batch(client, "demo", "widget", [number])
+    assert not missing, missing
+    payloads = read_pull(client, "demo", "widget", number, nodes[number], row,
+                         observed_at=OBSERVED)
+    return forge.github_activities(pr_state or {"head": ""}, payloads), payloads
+
+
+def _kinds(number: int, pr_state: dict | None = None) -> list[str]:
+    return [activity.kind for activity in _activities(number, pr_state)[0]]
+
+
+def _by_kind(activities: list, kind: str) -> list:
+    return [activity for activity in activities if activity.kind == kind]
+
+
+# --------------------------------------------------------------------------- #
+# the adapter, PR by PR
+# --------------------------------------------------------------------------- #
+class AdapterMappingTests(unittest.TestCase):
+    """Every PR's mapping, as the corpus's story says it should be."""
+
+    def test_101_opened_reviewed_and_merged_with_a_resolved_thread(self):
+        activities, payloads = _activities(101)
+        self.assertEqual(
+            [a.kind for a in activities],
+            [
+                "opened",
+                "review_requested",            # BbBb
+                "review_requested",            # CcCc
+                "commented",                   # the inline thread's root
+                "approved",                    # review 7001
+                "review_submitted",            # review 7002 (COMMENTED)
+                "commented",                   # the conversation comment
+                "build",                       # check run: lint
+                "build",                       # check run: unit
+                "merged",
+            ],
+        )
+        # The close after the merge is the merge, not a decline.
+        self.assertNotIn("declined", [a.kind for a in activities])
+        # The thread carries its reply as a reply (prd/76), not as a second
+        # opener: one `commented` for the thread, one for the conversation.
+        thread = _by_kind(activities, "commented")[0]
+        self.assertEqual(thread.natural, "gh:commented:r:501")
+        self.assertEqual(thread.payload["thread_kind"], "r")
+        self.assertEqual(thread.payload["anchor_class"], "file")
+        self.assertTrue(thread.payload["resolved"])
+        self.assertEqual(thread.payload["resolved_at"], OBSERVED)  # §8.6: observed
+        self.assertTrue(thread.payload["resolved_observed"])
+        self.assertEqual([reply["id"] for reply in thread.payload["replies"]], [502])
+        general = _by_kind(activities, "commented")[1]
+        self.assertEqual(general.payload["thread_kind"], "c")
+        self.assertEqual(general.payload["anchor_class"], "general")
+        self.assertFalse(general.payload["resolved"])
+        merged = _by_kind(activities, "merged")[0]
+        self.assertEqual(merged.payload["commit"]["id"],
+                         "2a1d579f9604d15d947050619a10bcdea7e40ace")
+        # Check runs only on this PR (no legacy statuses), and the results are
+        # the closed set.
+        self.assertEqual({a.payload["result"] for a in _by_kind(activities, "build")},
+                         {"success"})
+        self.assertEqual({a.payload["commit"] for a in _by_kind(activities, "build")},
+                         {HEAD_101})
+        self.assertTrue(payloads["node"]["merged"])
+
+    def test_102_roster_moved_then_an_approval_was_dismissed(self):
+        activities, _ = _activities(102)
+        self.assertEqual(
+            [a.kind for a in activities][:5],
+            ["opened", "review_requested", "review_requested",
+             "review_unrequested", "review_submitted"],
+        )
+        requested = _by_kind(activities, "review_requested")
+        self.assertEqual([a.payload["person"]["login"] for a in requested],
+                         ["BbBb", "CcCc"])
+        self.assertEqual(_by_kind(activities, "review_unrequested")[0]
+                         .payload["person"]["login"], "CcCc")
+        # A dismissed APPROVED review is an approval at its own instant, then a
+        # loss at the dismissal's (§8.7): cause from the dismissed review's
+        # commit vs the current head, dismisser carried separately.
+        self.assertEqual([a.kind for a in activities].count("approved"), 1)
+        lost = _by_kind(activities, "approval_lost")[0]
+        self.assertEqual(lost.payload["cause"], "push")
+        self.assertEqual(lost.payload["dismissed_review"], 7004)
+        self.assertEqual(lost.payload["dismissed_by"]["login"], "AaAa")
+        self.assertEqual(lost.natural, "gh:dismissed:7004")
+        self.assertLess(_by_kind(activities, "approved")[0].at, lost.at)
+
+    def test_103_two_force_pushes_are_two_exact_events_once_a_head_is_known(self):
+        # First sight: no push at all (§8.3)...
+        self.assertNotIn("pushed", _kinds(103))
+        # ... but with the head we saw last time, each timeline event is one
+        # exact push, chained through the recorded head.
+        activities, _ = _activities(103, {"head": HEADS_103[0]})
+        pushes = _by_kind(activities, "pushed")
+        self.assertEqual(len(pushes), 1)
+        self.assertEqual(pushes[0].payload["old"], HEADS_103[0])
+        self.assertEqual(pushes[0].payload["new"], HEADS_103[1])
+        self.assertEqual(pushes[0].payload["observed"], "timeline")
+        self.assertEqual(pushes[0].payload["revision"], f"h{HEADS_103[1][:7]}")
+        # The review comments of this PR are on commits the repository no longer
+        # serves, which is the corpus's way of saying "the old head is gone".
+        replay = GithubReplay()
+        self.assertTrue(replay.unreachable_shas(103))
+
+    def test_104_changes_requested_then_approved_with_two_threads(self):
+        activities, _ = _activities(104)
+        self.assertIn("changes_requested", [a.kind for a in activities])
+        self.assertIn("approved", [a.kind for a in activities])
+        threads = _by_kind(activities, "commented")
+        review_threads = [a for a in threads if a.payload["thread_kind"] == "r"]
+        self.assertEqual(len(review_threads), 2)
+        resolved = [a for a in review_threads if a.payload["resolved"]]
+        self.assertEqual(len(resolved), 1)
+        # 506 is a reply to 505, so it is not its own thread.
+        self.assertEqual(sorted(a.payload["thread"] for a in review_threads), [504, 505])
+        reply_owner = next(a for a in review_threads if a.payload["thread"] == 505)
+        self.assertEqual([reply["id"] for reply in reply_owner.payload["replies"]], [506])
+        # The legacy status is the only CI on this PR.
+        builds = _by_kind(activities, "build")
+        self.assertEqual([a.payload["result"] for a in builds], ["success"])
+        self.assertTrue(builds[0].natural.startswith("gh:build:status:"))
+
+    def test_105_draft_ready_draft_ready_and_a_copilot_review(self):
+        activities, _ = _activities(105)
+        draft_states = [(a.kind, a.at) for a in activities if a.kind in ("drafted", "ready")]
+        self.assertEqual([kind for kind, _at in draft_states],
+                         ["ready", "drafted", "ready"])
+        self.assertEqual([at for _kind, at in draft_states],
+                         sorted(at for _kind, at in draft_states))
+        copilot = next(a for a in _by_kind(activities, "review_submitted")
+                       if a.payload["state"] == "commented"
+                       and a.natural.endswith(":7013"))
+        # ``is_copilot_code_review`` on a review attributed to a person would
+        # otherwise be stored as one (review F14); here the corpus already
+        # attributes it to a bot, and it stays that bot.
+        self.assertEqual(copilot.actor["login"], "demo-copilot[bot]")
+
+    def test_106_closed_not_planned_then_reopened(self):
+        activities, _ = _activities(106)
+        self.assertEqual(
+            [a.kind for a in activities],
+            ["opened", "declined", "reopened", "review_requested", "build", "commented"],
+        )
+        # The branch was deleted and restored: read, never emitted (§2), and
+        # counted for the report.
+        counts = forge.github_not_mapped(_activities(106)[1])
+        self.assertEqual(counts.get("HeadRefDeletedEvent"), 1)
+        self.assertEqual(counts.get("HeadRefRestoredEvent"), 1)
+        self.assertEqual(_by_kind(activities, "build")[0].payload["result"],
+                         "in_progress")  # a pending legacy status
+
+    def test_107_a_260_commit_pr_keeps_the_head_from_the_pull_request(self):
+        replay = GithubReplay()
+        client = GithubClient(replay, base_url=API_ROOT)
+        node, _ = detail_batch(client, "demo", "widget", [107])
+        payloads = read_pull(client, "demo", "widget", 107, node[107], replay.pr(107),
+                             observed_at=OBSERVED)
+        self.assertTrue(payloads["commits_truncated"])
+        self.assertGreater(payloads["commits_total"], 100)
+        self.assertLess(len(payloads["commits"]), payloads["commits_total"])
+        self.assertEqual(node[107]["headRefOid"], "60ac1fdc2da60af930409ba8fd1904a28dbc1cce")
+        # The fallback walk was used (the REST list), and the adapter still
+        # reports the PR's own head.
+        self.assertEqual({row["id"] for row in payloads["commits"]},
+                         {row["sha"] for row in replay._collection("pr-107-commits.json")})
+
+    def test_108_a_bot_comment_and_a_bot_dismissal(self):
+        activities, _ = _activities(108)
+        bot_comments = [a for a in _by_kind(activities, "commented")
+                        if a.payload["thread_kind"] == "c"]
+        self.assertTrue(bot_comments)
+        self.assertEqual(bot_comments[0].actor["login"], "demo-bot[bot]")
+        self.assertEqual(
+            forge.github_activities({"head": ""},
+                                    _activities(108)[1])[0].kind, "opened"
+        )
+        lost = _by_kind(activities, "approval_lost")[0]
+        self.assertEqual(lost.actor["login"], "stale-bot[bot]")
+        self.assertEqual(lost.payload["cause"], "push")
+
+    def test_109_has_no_ticket_key_so_nothing_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = _scrape(Path(tmp))
+        self.assertEqual(report["prs_seen"], 9)
+        self.assertEqual(report["prs_kept"], 8)
+        self.assertEqual(report["prs_dropped"], 1)
+        # One list row for #109 and no detail call: the pre-filter's whole point.
+        self.assertEqual(report["requests_by_kind"]["detail"], 2)  # 8 PRs / 5
+
+
+# --------------------------------------------------------------------------- #
+# the store, end to end
+# --------------------------------------------------------------------------- #
+class StoreIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        cls.cfg = _config(cls.root, text=True)
+        cls.report = _scrape(cls.root, cfg=cls.cfg)
+        cls.imported = import_bundle(cls.cfg, cls.report["bundle"])
+        cls.con = connect(cls.cfg.db_path)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.con.close()
+        cls.tmp.cleanup()
+
+    def rows(self, sql: str, *params):
+        return self.con.execute(sql, list(params)).fetchall()
+
+    def test_the_import_passes_verify(self):
+        self.assertTrue(self.imported["verified"], self.imported["problems"])
+        result = verify(self.con, self.cfg.key_shape, self.cfg.ticket_projects)
+        self.assertTrue(result["ok"], result["problems"])
+
+    def test_every_row_carries_the_github_repo_label(self):
+        self.assertEqual(self.rows("SELECT DISTINCT repo FROM events"), [("demo/widget",)])
+        # A TICKET object is repo-less by design (it may be referenced by two
+        # repos); every PR-side row carries the label.
+        self.assertEqual(
+            self.rows("SELECT DISTINCT repo FROM objects WHERE repo IS NOT NULL"),
+            [("demo/widget",)],
+        )
+        self.assertEqual(self.report["source"], "github")
+
+    def test_the_new_vocabulary_reaches_the_store(self):
+        activities = {row[0] for row in self.rows("SELECT DISTINCT activity FROM events")}
+        self.assertLessEqual(
+            {"pr_opened", "pr_approved", "pr_unapproved", "pr_needs_work",
+             "pr_merged", "pr_declined", "reviewer_changed", "build_status",
+             "comment_added", "pr_reopened", "pr_draft_changed"},
+            activities,
+        )
+        # A first-sight run emits no push at all (§8.3), so the store has no
+        # `pr_pushed` row until a PR's head moves between two runs.
+        self.assertNotIn("pr_pushed", activities)
+        drafts = dict(self.rows(
+            "SELECT event_key, CAST(attributes AS VARCHAR) FROM events"
+            " WHERE activity = 'pr_draft_changed'"
+        ))
+        self.assertEqual(len(drafts), 3)
+        by_key = {key.rsplit(":", 1)[-1]: json.loads(attrs) for key, attrs in drafts.items()}
+        self.assertTrue(any(attrs["draft"] is True for attrs in by_key.values()))
+        self.assertTrue(any(attrs["draft"] is False for attrs in by_key.values()))
+
+    def test_threads_are_keyed_by_numeric_id_with_a_kind_marker(self):
+        ids = [row[0] for row in self.rows(
+            "SELECT object_id FROM objects WHERE object_type = 'THREAD' ORDER BY 1"
+        )]
+        self.assertTrue(ids)
+        self.assertTrue(all(":r" in oid or ":c" in oid for oid in ids), ids)
+        self.assertIn("THREAD:demo/widget#101:r501", ids)
+        self.assertIn("THREAD:demo/widget#101:c900", ids)
+
+    def test_a_resolved_thread_says_it_was_observed_not_dated(self):
+        rows = self.rows(
+            "SELECT object_id, state, closed_at, CAST(attributes AS VARCHAR)"
+            " FROM objects WHERE object_type = 'THREAD' AND state = 'resolved'"
+        )
+        self.assertTrue(rows)
+        for oid, state, closed_at, attrs in rows:
+            attributes = json.loads(attrs)
+            self.assertEqual(attributes["observed"], "snapshot", oid)
+            self.assertIsNotNone(closed_at, oid)
+            # Never a precise forge timestamp: the instant is this run's (the
+            # bundle's stamps are second-precision).
+            self.assertEqual(closed_at, self.report["as_of"].replace(microsecond=0), oid)
+
+    def test_a_dismissal_carries_its_cause_and_its_dismisser(self):
+        rows = self.rows(
+            "SELECT event_key, CAST(attributes AS VARCHAR) FROM events"
+            " WHERE activity = 'pr_unapproved' ORDER BY 1"
+        )
+        self.assertEqual(len(rows), 2)
+        for key, attrs in rows:
+            attributes = json.loads(attrs)
+            self.assertEqual(attributes["cause"], "push", key)
+            self.assertIn("dismissed_by", attributes, key)
+            self.assertIn("dismissed_review", attributes, key)
+
+    def test_prrevisions_are_content_addressed_and_do_not_collide(self):
+        # A first-sight run emits no push, so this run has no PRREV. A run with
+        # a recorded head does, and its id is the head's, not an index.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _config(root, name="revs")
+            state_dir = root / "revs.state"
+            seed_pepper(state_dir)
+            pr_state = _seed_state(state_dir, {"demo/widget#103": HEADS_103[0]})
+            report = scrape(cfg, GithubReplay(), "github", out=root / "r.tgz",
+                            state_dir=state_dir, verify_quiet=False)
+            import_bundle(cfg, report["bundle"], verify_contract=False)
+            con = connect(cfg.db_path)
+        try:
+            ids = [row[0] for row in con.execute(
+                "SELECT object_id FROM objects WHERE object_type = 'PRREV'"
+            ).fetchall()]
+        finally:
+            con.close()
+        self.assertEqual(ids, [f"PRREV:demo/widget#103:h{HEADS_103[1][:7]}"])
+
+    def test_the_pr_head_is_headrefoid(self):
+        heads = dict(self.rows(
+            "SELECT object_id, head_commit FROM objects WHERE object_type = 'PR'"
+        ))
+        self.assertEqual(heads["PR:demo/widget#101"], HEAD_101)
+        self.assertEqual(heads["PR:demo/widget#107"],
+                         "60ac1fdc2da60af930409ba8fd1904a28dbc1cce")
+
+    def test_a_build_links_to_a_commit_that_exists(self):
+        rows = self.rows(
+            "SELECT e.event_key, o.object_id FROM events e"
+            " JOIN event_objects o ON o.event_key = e.event_key"
+            " WHERE e.activity = 'build_status' AND o.object_type = 'COMMIT'"
+        )
+        self.assertTrue(rows)
+        missing = [
+            oid for _key, oid in rows
+            if not self.rows("SELECT 1 FROM objects WHERE object_id = ?", oid)
+        ]
+        self.assertEqual(missing, [])
+
+    def test_one_pseudonym_per_github_human(self):
+        actors = [row[0] for row in self.rows(
+            "SELECT object_id FROM objects WHERE object_type = 'PERSON' ORDER BY 1"
+        )]
+        # Five humans, four bots, and the synthetic system actor -- not one per
+        # login spelling, which is what keying by login would have produced.
+        self.assertEqual(
+            actors,
+            ["PERSON:AaAa", "PERSON:BbBb", "PERSON:CcCc", "PERSON:DdDd", "PERSON:DeBo",
+             "PERSON:DeCo", "PERSON:EeEe", "PERSON:ReBo", "PERSON:StBo", "PERSON:system"],
+        )
+        identity = json.loads(
+            (self.root / "gh.state" / "identity.json").read_text()
+        )
+        self.assertTrue(any(key.startswith("gh:1001") for key in identity["actors"]))
+
+
+# --------------------------------------------------------------------------- #
+# fidelity: §8.2, §8.3, §8.6
+# --------------------------------------------------------------------------- #
+def _seed_state(state_dir: Path, entries: dict[str, str | tuple[str, str]]) -> Path:
+    """Write a ``prs.json`` with a recorded head (and optionally a cursor).
+
+    ``entries`` maps ``repo#n`` -> head sha, or -> ``(head, updated_date)`` when
+    the test also wants a per-PR cutoff.
+    """
+    state_dir.mkdir(parents=True, exist_ok=True)
+    payload = {"schema_version": 1, "sources": {"github": {}}}
+    for label, value in entries.items():
+        head, updated = (value if isinstance(value, tuple) else (value, None))
+        payload["sources"]["github"][label] = {
+            "state": "OPEN",
+            "updated_date": updated,
+            "done": False,
+            "ticket_keys": ["DEMO-1"],
+            "run_id": "",
+            "head": head,
+        }
+    path = state_dir / "prs.json"
+    path.write_text(json.dumps(payload))
+    return path
+
+
+class FidelityTests(unittest.TestCase):
+    def test_first_sight_emits_no_push_and_records_the_head(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = _scrape(root)
+            entries = json.loads((root / "gh.state" / "prs.json").read_text())["sources"]["github"]
+        self.assertEqual(report["pushes_force"], 0)
+        self.assertEqual(report["pushes_inferred"], 0)
+        self.assertEqual(report["activities_by_kind"].get("pushed"), None)
+        self.assertEqual(entries["demo/widget#101"]["head"], HEAD_101)
+        self.assertEqual(entries["demo/widget#103"]["head"], HEADS_103[1])
+
+    def test_a_force_push_appears_exactly_once_with_observed_timeline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _config(root, name="fp")
+            state_dir = root / "fp.state"
+            seed_pepper(state_dir)
+            _seed_state(state_dir, {"demo/widget#103": HEADS_103[0]})
+            report = scrape(cfg, GithubReplay(), "github", out=root / "fp.tgz",
+                            state_dir=state_dir, verify_quiet=False)
+            import_bundle(cfg, report["bundle"], verify_contract=False)
+            con = connect(cfg.db_path)
+            try:
+                pushes = con.execute(
+                    "SELECT event_key, CAST(attributes AS VARCHAR) FROM events"
+                    " WHERE activity = 'pr_pushed' AND event_key LIKE '%#103:%'"
+                ).fetchall()
+                revs = con.execute(
+                    "SELECT object_id, head_commit FROM objects"
+                    " WHERE object_type = 'PRREV' AND object_id LIKE '%#103:%'"
+                ).fetchall()
+            finally:
+                con.close()
+        self.assertEqual(len(pushes), 1, pushes)
+        attributes = json.loads(pushes[0][1])
+        self.assertEqual(attributes["observed"], "timeline")
+        self.assertEqual(attributes["push_class"], "other")
+        self.assertEqual(revs, [(f"PRREV:demo/widget#103:h{HEADS_103[1][:7]}", HEADS_103[1])])
+        self.assertEqual(report["pushes_force"], 1)
+        self.assertEqual(report["pushes_inferred"], 0)
+        # The attribution is honest about *why* it is ``other``: the old head is
+        # not fetchable, so no patch-id comparison is possible (§3).
+        self.assertEqual(report["github"]["push_reasons"],
+                         {"old_head_unreachable": 1})
+
+    def test_a_head_move_with_no_event_is_one_snapshot_push(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _config(root, name="snap")
+            state_dir = root / "snap.state"
+            seed_pepper(state_dir)
+            # A cursor 21 days before the observation: the snapshot push hides
+            # that whole window, and the report says so in hours.
+            _seed_state(state_dir, {"demo/widget#101": (REVIEWED_101, "2026-12-01T00:00:00Z")})
+            report = scrape(cfg, GithubReplay(), "github", out=root / "snap.tgz",
+                            state_dir=state_dir, verify_quiet=False)
+            import_bundle(cfg, report["bundle"], verify_contract=False)
+            con = connect(cfg.db_path)
+            try:
+                rows = con.execute(
+                    "SELECT event_key, CAST(attributes AS VARCHAR) FROM events"
+                    " WHERE activity = 'pr_pushed' AND event_key LIKE '%#101:%'"
+                ).fetchall()
+                rev = con.execute(
+                    "SELECT object_id FROM objects WHERE object_type='PRREV'"
+                    "  AND object_id LIKE '%#101:%'"
+                ).fetchall()
+            finally:
+                con.close()
+        self.assertEqual(len(rows), 1, rows)
+        attributes = json.loads(rows[0][1])
+        self.assertEqual(attributes["observed"], "snapshot")
+        self.assertEqual(rev, [(f"PRREV:demo/widget#101:h{HEAD_101[:7]}",)])
+        self.assertEqual(report["pushes_inferred"], 1)
+        self.assertEqual(report["pushes_force"], 0)
+        self.assertGreater(report["pushes_unobserved_h"], 400)  # ~21 days
+
+    def test_a_thread_resolved_after_the_cursor_still_produces_its_state(self):
+        # The cursor is 2026-10-22: the thread opened on the 21st (before it)
+        # and was resolved on the 24th (after it). A cutoff that dropped the
+        # opener would lose the THREAD row and its resolution forever (§8.2).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _config(root, name="cut")
+            state_dir = root / "cut.state"
+            seed_pepper(state_dir)
+            # The head is unchanged, so there is no snapshot push to confuse
+            # the assertion: this test is about the *thread*, not the head.
+            _seed_state(
+                state_dir,
+                {"demo/widget#101": (HEAD_101, "2026-10-22T00:00:00Z")},
+            )
+            report = scrape(cfg, GithubReplay(), "github", out=root / "cut.tgz",
+                            state_dir=state_dir, verify_quiet=False)
+            import_bundle(cfg, report["bundle"], verify_contract=False)
+            con = connect(cfg.db_path)
+            try:
+                row = con.execute(
+                    "SELECT state, closed_at, CAST(attributes AS VARCHAR) FROM objects"
+                    " WHERE object_id = 'THREAD:demo/widget#101:r501'"
+                ).fetchone()
+                pushes = con.execute(
+                    "SELECT count(*) FROM events WHERE activity='pr_pushed'"
+                    "   AND event_key LIKE '%#101:%'"
+                ).fetchone()[0]
+            finally:
+                con.close()
+        self.assertIsNotNone(row, "the thread object was lost with the cutoff")
+        self.assertEqual(row[0], "resolved")
+        self.assertIsNotNone(row[1])
+        self.assertEqual(json.loads(row[2])["observed"], "snapshot")
+        # A push the cursor already accounted for is not re-emitted.
+        self.assertEqual(pushes, 0)
+
+
+# --------------------------------------------------------------------------- #
+# the cost
+# --------------------------------------------------------------------------- #
+class CostTests(unittest.TestCase):
+    #: The full corpus, measured: 2 list pages (the corpus's page size is 5),
+    #: 2 batched detail queries for 8 kept PRs, 2 CI requests per changed head,
+    #: and the two append-only comment resources only for the PRs that have
+    #: them (101, 103, 104, 107 have review comments), plus #107's truncated
+    #: commit list fallback.
+    FULL_RUN = {
+        "list": 2,
+        "detail": 2,
+        "checks": 8,
+        "statuses": 8,
+        "review_comments": 4,
+        "issue_comments": 8,
+        "commits": 1,
+    }
+
+    def test_the_corpus_costs_what_the_budget_says(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = _scrape(Path(tmp))
+        counted = {kind: count for kind, count in report["requests_by_kind"].items() if count}
+        self.assertEqual(counted, self.FULL_RUN)
+        self.assertEqual(report["requests"], sum(self.FULL_RUN.values()))
+        self.assertEqual(report["github"]["budget"]["batch_size"], BATCH_SIZE)
+        self.assertEqual(
+            report["github"]["budget"]["predicted_detail_queries"],
+            -(-report["prs_kept"] // BATCH_SIZE),
+        )
+
+    def test_an_unchanged_repo_costs_one_list_page_per_page_and_nothing_else(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = GithubReplay()
+            _scrape(root, first)
+            second = GithubReplay()
+            second.etags = dict(first.etags)  # the replay's own cache is per-instance
+            report = _scrape(root, second)
+            not_modified = len(second.not_modified)
+        self.assertEqual(report["requests"], second.page_size and 2)  # two pages, both 304
+        self.assertEqual(report["requests_by_kind"], {"list": 2})
+        self.assertEqual(not_modified, 2, "both list pages answered 304")
+        self.assertEqual(report["events"], 0)
+        self.assertEqual(report["prs_kept"], 0)
+
+    def test_a_full_page_below_the_watermark_stops_the_walk(self):
+        # The early stop is the second-biggest lever after the per-PR cursor: a
+        # page entirely below the watermark costs no further pages, no detail
+        # call, and no per-row request.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "late.state"
+            seed_pepper(state_dir)
+            (state_dir / "watermark.json").write_text(json.dumps({
+                "schema_version": 1,
+                "sources": {"github": {
+                    "watermark": "2030-01-01T00:00:00Z",
+                    "repos": {"demo/widget": {
+                        "updated_ts": "2030-01-01T00:00:00Z", "complete": True,
+                    }},
+                    "run_id": "", "bundle": None, "complete": True,
+                }},
+            }))
+            # Every row on page 1 has been seen and is unchanged: the per-PR
+            # cursor skips it, and the page being wholly below the watermark
+            # ends the walk before page 2 is even asked for.
+            _seed_state(state_dir, {
+                f"demo/widget#{number}": ("", "2030-01-01T00:00:00Z")
+                for number in (109, 107, 108, 106, 105)
+            })
+            cfg = _config(root, name="late")
+            report = scrape(cfg, GithubReplay(), "github", out=root / "late.tgz",
+                            state_dir=state_dir, verify_quiet=False)
+        self.assertEqual(report["early_stopped"], ["demo/widget"])
+        self.assertEqual(report["requests"], 1)
+        self.assertEqual(report["requests_by_kind"], {"list": 1})
+        self.assertEqual(report["prs_skipped_watermark"], 5)
+
+    def test_since_skips_old_prs_without_a_detail_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _config(root, name="since")
+            cfg.gh_since = "2026-12-01"
+            report = _scrape(root, cfg=cfg)
+        # Created before 2026-12-01: PRs 101-106. They cost the list row and
+        # nothing more.
+        self.assertEqual(report["prs_seen"], 9)
+        self.assertEqual(report["prs_kept"], 2)  # 107, 108; 109 has no key
+        self.assertEqual(report["github"]["since_skipped"], 6)
+        self.assertEqual(report["requests_by_kind"]["detail"], 1)
+
+
+# --------------------------------------------------------------------------- #
+# rate limits, resume, and the client
+# --------------------------------------------------------------------------- #
+class _StubResponse:
+    def __init__(self, status, headers=None, body=None):
+        self.status = status
+        self.url = "https://api.github.com/x"
+        self.headers = {k.lower(): v for k, v in (headers or {}).items()}
+        self.body = body
+
+    @property
+    def ok(self):
+        return 200 <= self.status < 300
+
+    def header(self, name, default=None):
+        return self.headers.get(name.lower(), default)
+
+    def json(self):
+        return self.body
+
+    @property
+    def next_url(self):
+        header = self.header("link") or ""
+        for part in header.split(","):
+            if 'rel="next"' in part:
+                return part[part.find("<") + 1 : part.find(">")]
+        return None
+
+
+class _StubTransport:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def get(self, path, params=None, headers=None):
+        self.calls.append((path, dict(headers or {})))
+        return self.responses.pop(0)
+
+    def post(self, path, body=None, headers=None):
+        self.calls.append((path, dict(headers or {})))
+        return self.responses.pop(0)
+
+
+class ClientTests(unittest.TestCase):
+    def test_a_secondary_limit_is_slept_through_once_then_retried(self):
+        slept: list[float] = []
+        transport = _StubTransport([
+            _StubResponse(403, {"retry-after": "7", "x-ratelimit-remaining": "0"}),
+            _StubResponse(200, {}, {"ok": True}),
+        ])
+        client = GithubClient(transport, base_url=API_ROOT, sleep=slept.append)
+        response = client.get("/repos/demo/widget/pulls", kind="list")
+        self.assertTrue(response.ok)
+        self.assertEqual(slept, [7.0])
+        self.assertEqual(len(transport.calls), 2)
+        self.assertEqual(client.requests, 2)
+
+    def test_an_exhausted_primary_limit_waits_for_the_reset(self):
+        slept: list[float] = []
+        reset = str(int(datetime(2030, 1, 1).timestamp()))
+        transport = _StubTransport([
+            _StubResponse(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": reset}),
+            _StubResponse(200, {}, {"ok": True}),
+        ])
+        client = GithubClient(transport, base_url=API_ROOT, sleep=slept.append)
+        self.assertTrue(client.get("/repos/demo/widget/pulls").ok)
+        self.assertEqual(len(slept), 1)
+        self.assertGreater(slept[0], 0)
+
+    def test_a_conditional_request_sends_the_cached_etag(self):
+        next_url = f"{API_ROOT}/repos/demo/widget/pulls?page=2"
+        transport = _StubTransport([
+            _StubResponse(200, {"etag": 'W/"one"', "link": f'<{next_url}>; rel="next"'},
+                          [{"number": 1}]),
+            _StubResponse(200, {"etag": 'W/"two"'}, [{"number": 2}]),
+            # The second walk: both pages answer 304, and no body is needed.
+            _StubResponse(304, {"etag": 'W/"one"'}),
+            _StubResponse(304, {"etag": 'W/"two"'}),
+        ])
+        from ingest.github import ETagCache
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = ETagCache(Path(tmp) / "etags.json")
+            client = GithubClient(transport, base_url=API_ROOT, etags=cache)
+            first = list(client.iter_pulls("demo", "widget"))
+            second = list(client.iter_pulls("demo", "widget"))
+            sent = [headers.get("if-none-match") for _path, headers in transport.calls[2:]]
+            cache.save()
+            saved = json.loads(cache.path.read_text())["urls"]
+        self.assertEqual([page.count for page in first], [1, 1])
+        self.assertEqual([page.unchanged for page in second], [True, True])
+        self.assertEqual(sent, ['W/"one"', 'W/"two"'])
+        self.assertEqual(len(saved), 2)
+
+
+class _FlakyReplay(GithubReplay):
+    """The corpus, refusing after ``die_after`` requests (a killed run)."""
+
+    def __init__(self, *args, die_after: int = 0, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.die_after = die_after
+
+    def request(self, method, path, **kwargs):
+        if self.die_after and len(self.requests) >= self.die_after:
+            raise RuntimeError("simulated kill")
+        return super().request(method, path, **kwargs)
+
+
+class ResumeTests(unittest.TestCase):
+    def test_a_resumed_run_equals_a_clean_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # A clean run, for the expected rows.
+            clean_cfg = _config(root, name="clean")
+            clean = _scrape(root, cfg=clean_cfg, out="clean.tgz", state="clean.state")
+            import_bundle(clean_cfg, clean["bundle"], verify_contract=False)
+            expected = _rows(clean_cfg)
+
+            # The same run, killed mid-walk, then resumed in the same state dir.
+            cfg = _config(root, name="killed")
+            # Concurrency 1: the field is *bounded look-ahead*, so with four
+            # batches in flight the kill lands before the first reduction and
+            # there is nothing to resume (which is also worth knowing).
+            cfg.gh_concurrency = 1
+            state_dir = root / "killed.state"
+            seed_pepper(state_dir)
+            with self.assertRaises(RuntimeError):
+                scrape(cfg, _FlakyReplay(die_after=24), "github",
+                       out=root / "killed.tgz", state_dir=state_dir,
+                       verify_quiet=False, checkpoint_every=1)
+            state = json.loads((state_dir / "watermark.json").read_text())
+            self.assertFalse(state["sources"]["github"]["complete"])
+            resumed = scrape(cfg, GithubReplay(), "github", out=root / "killed.tgz",
+                             state_dir=state_dir, verify_quiet=False, checkpoint_every=1)
+            import_bundle(cfg, resumed["bundle"], verify_contract=False)
+            got = _rows(cfg)
+        self.assertTrue(resumed["resumed"], "the second run must resume, not restart")
+        self.assertEqual(got, expected)
+
+
+class RateLimitRunTests(unittest.TestCase):
+    def test_a_throttled_run_completes_without_a_real_sleep(self):
+        slept: list[float] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _config(root, name="throttled")
+            seed_pepper(root / "t.state")
+            collected = collect_github(
+                cfg, GithubReplay(rate_limit_after=5), "github",
+                state=None, pr_state=None, sleep=slept.append,
+            )
+        self.assertEqual(slept, [1.0])
+        self.assertEqual(collected.github["waits"], 1)
+        self.assertEqual(collected.github["waited_seconds"], 1.0)
+        self.assertTrue(collected.events, "the run must finish, not fail")
+
+
+class CliTests(unittest.TestCase):
+    """``ingest scrape --github``: the flags, the provenance, the report."""
+
+    def test_the_cli_names_the_forge_and_reports_the_fidelity_split(self):
+        import contextlib
+        import io
+        import os
+        from unittest import mock
+
+        from ingest import github as github_mod
+        from ingest.scrape_cli import main as scrape_main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out, err = io.StringIO(), io.StringIO()
+            env = {
+                "MEGASPEED_DB": str(root / "cli.duckdb"),
+                "MEGASPEED_IDENTITY": str(root / "cli-identity.json"),
+                "MEGASPEED_TICKET_PROJECTS": "DEMO",
+                "MEGASPEED_GH_TOKEN": "test-token-not-a-secret",
+                "MEGASPEED_TEXT_CLASSIFY": "0",
+            }
+            with mock.patch.dict(os.environ, env, clear=False), \
+                 mock.patch.object(
+                     github_mod, "HttpGithubTransport",
+                     lambda base, token="", **kw: GithubReplay(),
+                 ):
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = scrape_main([
+                        "--github", "--repo", "demo/widget",
+                        "--since", "2026-01-01", "--no-push-class",
+                        "--no-source-check", "--quiet",
+                        "--out", str(root / "cli.tgz"),
+                        "--state-dir", str(root / "cli.state"),
+                        "--json",
+                    ])
+        self.assertEqual(code, 0, err.getvalue())
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["source"], "github")
+        self.assertEqual(report["prs_kept"], 8)
+        # The fidelity split is in the JSON, with a producer for each side.
+        for key in ("pushes_force", "pushes_inferred", "pushes_unobserved_h",
+                    "not_read", "not_mapped", "dismissal_setting_unknown",
+                    "requests_by_kind", "github"):
+            self.assertIn(key, report)
+        meta = report["meta"]["github"]
+        self.assertEqual(meta["base_url"], "https://api.github.com")
+        self.assertEqual(meta["repos"], ["demo/widget"])
+        self.assertEqual(meta["since"], "2026-01-01")
+        self.assertEqual(meta["concurrency"], 4)
+        self.assertEqual(meta["token"], "present")  # presence, never the value
+        self.assertNotIn("test-token-not-a-secret", json.dumps(report))
+
+
+class ConfigTests(unittest.TestCase):
+    """The env names the airgap tool is written against (prd/104 §7)."""
+
+    def test_the_github_environment_names_are_the_documented_ones(self):
+        import os
+        from unittest import mock
+
+        from ingest.config import load_config
+
+        with mock.patch.dict(os.environ, {
+            "MEGASPEED_GH_BASE_URL": "https://ghe.invalid/api/v3/",
+            "MEGASPEED_GH_TOKEN": "t",
+            "MEGASPEED_GH_REPOS": "demo/widget,demo/other",
+            "MEGASPEED_GH_SINCE": "2026-01-01",
+            "MEGASPEED_GH_CONCURRENCY": "6",
+            "MEGASPEED_REF_DIGEST_REPO": "DEMO/widget",
+            "MEGASPEED_TICKET_PROJECTS": "DEMO",
+        }, clear=False):
+            cfg = load_config()
+        self.assertEqual(cfg.gh_base_url, "https://ghe.invalid/api/v3")
+        self.assertEqual(cfg.gh_token, "t")
+        self.assertEqual(cfg.gh_repos, (("demo", "widget"), ("demo", "other")))
+        self.assertEqual(cfg.gh_since, "2026-01-01")
+        self.assertEqual(cfg.gh_concurrency, 6)
+        self.assertEqual(cfg.ref_digest_repo, "DEMO/widget")
+        self.assertTrue(cfg.github_live)
+        self.assertTrue(cfg.has_github_credentials)
+
+    def test_a_bad_concurrency_or_repo_is_an_operator_error(self):
+        import os
+        from unittest import mock
+
+        from ingest.config import load_config
+
+        for env, value in (("MEGASPEED_GH_CONCURRENCY", "99"),
+                           ("MEGASPEED_GH_REPOS", "not-a-repo")):
+            with self.subTest(env=env):
+                with mock.patch.dict(os.environ, {env: value}, clear=False):
+                    with self.assertRaises(SystemExit):
+                        load_config()
+
+
+class RefDigestLabelTests(unittest.TestCase):
+    """§8.8: the digest is keyed on a label that does not follow the rename."""
+
+    def test_the_configured_label_keys_the_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _config(root, name="digest")
+            cfg.ref_digest_repo = "DEMO/legacy"
+            seed_pepper(root / "digest.state")
+            report = scrape(cfg, GithubReplay(), "github", out=root / "d.tgz",
+                            state_dir=root / "digest.state", verify_quiet=False)
+            import_bundle(cfg, report["bundle"], verify_contract=False)
+            con = connect(cfg.db_path)
+            try:
+                attributes = json.loads(con.execute(
+                    "SELECT CAST(attributes AS VARCHAR) FROM objects"
+                    " WHERE object_id = 'PR:demo/widget#101'"
+                ).fetchone()[0])
+            finally:
+                con.close()
+        from ingest.pipeline import ref_digest
+        from tests.parity_support import PARITY_PEPPER_HEX
+
+        pepper = bytes.fromhex(PARITY_PEPPER_HEX)
+        head_ref = {"displayId": "feature/DEMO-101-cache"}
+        self.assertEqual(attributes["source_ref"], ref_digest("DEMO/legacy", head_ref, pepper))
+        self.assertNotEqual(attributes["source_ref"], ref_digest("demo/widget", head_ref, pepper))
+
+
+def _rows(cfg: Config) -> list[tuple]:
+    """The store's rows a resume must reproduce exactly (no as_of)."""
+    con = connect(cfg.db_path)
+    try:
+        events = con.execute(
+            "SELECT event_key, ts, activity, actor, CAST(attributes AS VARCHAR)"
+            " FROM events ORDER BY event_key"
+        ).fetchall()
+        objects = con.execute(
+            "SELECT object_id, object_type, state, created_at, closed_at, head_commit"
+            " FROM objects ORDER BY object_id"
+        ).fetchall()
+    finally:
+        con.close()
+    return [("events", row) for row in events] + [("objects", row) for row in objects]
+
+
+if __name__ == "__main__":
+    unittest.main()

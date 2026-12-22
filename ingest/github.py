@@ -1,0 +1,1307 @@
+"""GitHub as an ingest source: the read path (prd/104 §2, §6, §8).
+
+The reduction is forge-neutral (``ingest.forge``); this module is the *read*:
+what to ask GitHub for, in what order, and how to turn the answer into the
+``payloads`` mapping :func:`ingest.forge.github_activities` consumes. Nothing
+here parses the store's events, and nothing here invents a fact the forge does
+not report.
+
+The shape of the read is the cost model (prd/104 §6):
+
+* **walk** — one REST list per page of 100, ``Link: rel=next``, an early stop on
+  a page entirely at/below the per-repo watermark, and a conditional request per
+  page against a per-URL ETag cache in the state dir. A ``304`` means the page is
+  exactly what we read last time: every row on it is unchanged, so the page is
+  skipped without a detail call. (The ETag cache stores the page's row count and
+  its ``next`` link with the tag — a ``304`` carries no body, and the walk still
+  has to know whether there is another page.)
+* **detail** — one batched GraphQL query per five PRs through
+  ``repository(owner:, name:) { p<n>: pullRequest(number: <n>) { … } }``.
+  ``Query.pullRequest`` does not exist (measured, review F14). A ``null`` alias
+  or an ``errors[].path`` is retried alone, and a PR that still fails is skipped
+  and *not* cursored, so the next run re-reads it.
+* **append-only resources** — review comments `/pulls/{n}/comments` and
+  conversation comments `/issues/{n}/comments` (the PR's history is filed under
+  ``/issues/``: the forge's conflation, prd/104 P5), both REST because only REST
+  hands out the **numeric** ids the THREAD object id is built from. Each is
+  skipped outright when the list row says there are none — a request that cannot
+  change an answer is a defect (§P2).
+* **CI** — check runs and legacy statuses on the head sha, two requests, one
+  ``build`` activity per report.
+
+Rate limits are waited through, never failed: ``x-ratelimit-remaining: 0`` sleeps
+to the reset, ``403``/``429`` with ``retry-after`` honours it. The sleep is
+injected, so a test can run the path without sleeping.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import uuid
+from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Iterator, Mapping, Sequence
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+from . import forge
+from .bitbucket import PullRequest
+from .config import Config
+from .pipeline import KeyFilter, Reducer, Stats
+from .pseudonym import GITHUB, IdentityTable
+from .scrape import (
+    Collected,
+    PullRequestState,
+    ScrapeState,
+    _list_keys,
+    _merge_objects,
+    _note_placements,
+    _people_objects,
+    _unchanged,
+)
+from .timeutil import iso, to_naive_utc, utcnow
+
+SOURCE = "github"
+#: ``<state-dir>/github-etags.json``: URL -> {etag, count, next, at}.
+ETAG_FILE = "github-etags.json"
+
+#: Five PRs per batched query. Points are charged by returned *resources*, so a
+#: bigger batch buys nothing on a comment-heavy PR and costs more when one alias
+#: fails (prd/104 §6, open question 4).
+BATCH_SIZE = 5
+
+#: Secondary-limit sleeps are capped: a nightly run that waits hours inside one
+#: request cannot checkpoint, and the chain already makes a shorter wait safe.
+MAX_WAIT_SECONDS = 3_600.0
+
+
+class GithubError(RuntimeError):
+    """A GitHub request that the client will not retry into a success."""
+
+
+# --------------------------------------------------------------------------- #
+# conditional requests
+# --------------------------------------------------------------------------- #
+@dataclass
+class ETagCache:
+    """``<state-dir>/github-etags.json``: a URL's tag, row count and next link.
+
+    The *tag* is all a conditional request needs; the count and the next link
+    are here because a ``304`` has no body and the walk still has to know how
+    many rows it skipped and whether a further page exists. No row content is
+    cached -- a title or a body would be prose in the raw zone's state file.
+    """
+
+    path: Path
+    entries: dict[str, dict] = field(default_factory=dict)
+    dirty: bool = False
+
+    def __post_init__(self) -> None:
+        self.path = Path(self.path)
+        if not self.path.exists():
+            return
+        try:
+            payload = json.loads(self.path.read_text())
+        except (OSError, json.JSONDecodeError):
+            # A corrupt cache is not data loss: the worst it can do is make the
+            # next page unconditional, which costs one request.
+            return
+        entries = payload.get("urls") if isinstance(payload, dict) else None
+        if isinstance(entries, dict):
+            self.entries = {
+                str(url): dict(entry)
+                for url, entry in entries.items()
+                if isinstance(entry, dict)
+            }
+
+    def get(self, url: str) -> dict:
+        return dict(self.entries.get(url) or {})
+
+    def record(self, url: str, *, etag: str | None, count: int, next_url: str | None) -> None:
+        entry = {"etag": etag or "", "count": int(count), "next": next_url or ""}
+        if self.entries.get(url) != entry:
+            self.entries[url] = entry
+            self.dirty = True
+
+    def save(self) -> None:
+        if not self.dirty:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp.write_text(
+            json.dumps(
+                {"_comment": "Conditional-request cache. Local state, never transferred.",
+                 "urls": self.entries},
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n"
+        )
+        os.replace(tmp, self.path)
+        self.dirty = False
+
+
+# --------------------------------------------------------------------------- #
+# the client
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class Page:
+    """One list page: its rows, or ``None`` when it answered ``304``."""
+
+    url: str
+    rows: list[dict] | None
+    next_url: str | None
+    unchanged: bool = False
+    count: int = 0
+
+
+class GithubClient:
+    """REST + GraphQL, with the rate-limit and conditional-request rules.
+
+    ``transport`` is anything with ``get(path, params=, headers=)`` and
+    ``post(path, body, headers=)`` returning a response object with ``status``,
+    ``body`` and ``headers`` — the recorded corpus's replay, or
+    :class:`HttpGithubTransport`.
+    """
+
+    def __init__(
+        self,
+        transport,
+        *,
+        base_url: str = "https://api.github.com",
+        token: str = "",
+        api_version: str = "2022-11-28",
+        per_page: int = 100,
+        etags: ETagCache | None = None,
+        sleep=time.sleep,
+        max_retries: int = 3,
+        min_interval: float = 0.0,
+    ) -> None:
+        self.transport = transport
+        self.base_url = base_url.rstrip("/")
+        self.token = token
+        self.api_version = api_version
+        self.per_page = per_page
+        self.etags = etags
+        self.sleep = sleep
+        self.max_retries = max_retries
+        self.min_interval = min_interval
+        self.requests = 0
+        self.requests_by_kind: Counter[str] = Counter()
+        self.waits: list[float] = []
+        self.graphql_batches = 0
+        self.graphql_points: float = 0.0
+        self._last = 0.0
+        self._lock = threading.Lock()
+
+    # -- plumbing -------------------------------------------------------- #
+    def _headers(self, extra: Mapping[str, str] | None = None) -> dict[str, str]:
+        headers = {
+            "accept": "application/vnd.github+json",
+            "x-github-api-version": self.api_version,
+            "user-agent": "megaspeed-ingest",
+        }
+        if self.token:
+            headers["authorization"] = f"Bearer {self.token}"
+        headers.update({str(k).lower(): str(v) for k, v in (extra or {}).items()})
+        return headers
+
+    def _url(self, path: str, params: Mapping[str, Any] | None) -> str:
+        """The absolute URL, canonicalised so the ETag key is stable."""
+        parts = urlsplit(path)
+        if parts.scheme:
+            url = path
+        else:
+            query = dict(parse_qsl(parts.query, keep_blank_values=True))
+            for key, value in (params or {}).items():
+                if value is not None:
+                    query[str(key)] = str(value)
+            suffix = ("?" + urlencode(sorted(query.items()))) if query else ""
+            url = self.base_url + parts.path + suffix
+        if not parts.scheme and params is None:
+            url = self.base_url + parts.path
+        return url
+
+    def _pace(self) -> None:
+        if not self.min_interval:
+            return
+        wait = self.min_interval - (time.monotonic() - self._last)
+        if wait > 0:
+            self.sleep(wait)
+        self._last = time.monotonic()
+
+    def _wait_for(self, response) -> float | None:
+        """Seconds to sleep before retrying, or ``None`` when it is not a limit."""
+        retry_after = response.header("retry-after")
+        if retry_after and str(retry_after).strip().isdigit():
+            return float(str(retry_after).strip())
+        remaining = response.header("x-ratelimit-remaining")
+        if remaining is not None and str(remaining).strip() == "0":
+            reset = response.header("x-ratelimit-reset")
+            if reset and str(reset).strip().isdigit():
+                delay = float(reset) - datetime.now().timestamp()
+                return max(0.0, min(delay, MAX_WAIT_SECONDS))
+            return 0.0
+        return None
+
+    def _send(self, method: str, path: str, *, params=None, body=None, headers=None,
+              kind: str = "other"):
+        attempt = 0
+        while True:
+            # Counted per *request*, not per call: a retry after a limit is a
+            # request the budget paid for, and hiding it would make the run
+            # report lie about its own cost.
+            with self._lock:
+                self.requests += 1
+                self.requests_by_kind[kind] += 1
+            self._pace()
+            if method == "GET":
+                response = self.transport.get(path, params=params, headers=headers)
+            else:
+                response = self.transport.post(path, body=body, headers=headers)
+            if response.status in (403, 429) and attempt < self.max_retries:
+                delay = self._wait_for(response)
+                if delay is not None:
+                    self.waits.append(delay)
+                    self.sleep(delay)
+                    attempt += 1
+                    continue
+            return response
+
+    # -- REST ------------------------------------------------------------ #
+    def get(self, path: str, params: Mapping[str, Any] | None = None, *,
+            kind: str = "other", conditional: bool = False):
+        url = self._url(path, params)
+        headers = self._headers()
+        if conditional and self.etags is not None:
+            etag = self.etags.get(url).get("etag")
+            if etag:
+                headers["if-none-match"] = str(etag)
+        return self._send(
+            "GET", url, params=None if urlsplit(path).scheme else params,
+            headers=headers, kind=kind,
+        )
+
+    def iter_pages(self, path: str, params: Mapping[str, Any] | None = None, *,
+                   kind: str = "other") -> Iterator[dict]:
+        """Follow ``Link: rel=next``; yield rows (the corpus has one page each)."""
+        response = self.get(path, params, kind=kind)
+        while True:
+            if response.status == 404:
+                return
+            if not response.ok:
+                raise GithubError(f"HTTP {response.status} for {response.url}")
+            rows = response.json() or []
+            if isinstance(rows, Mapping):
+                rows = rows.get("check_runs") or rows.get("statuses") or []
+            yield from rows
+            target = response.next_url
+            if not target:
+                return
+            response = self.get(target, kind=kind)
+
+    def iter_pulls(self, owner: str, repo: str) -> Iterator[Page]:
+        """The repo's PR list, newest-updated first, with the conditional rules."""
+        path = f"/repos/{owner}/{repo}/pulls"
+        params: dict[str, Any] | None = {
+            "state": "all",
+            "sort": "updated",
+            "direction": "desc",
+            "per_page": self.per_page,
+        }
+        target: str | None = None
+        while True:
+            response = self.get(target or path, None if target else params,
+                                kind="list", conditional=True)
+            url = self._url(target or path, None if target else params)
+            if response.status == 304:
+                cached = self.etags.get(url) if self.etags is not None else {}
+                yield Page(url, None, cached.get("next") or None, unchanged=True,
+                           count=int(cached.get("count") or 0))
+                target = cached.get("next") or None
+                if not target:
+                    return
+                continue
+            if not response.ok:
+                raise GithubError(f"HTTP {response.status} for {response.url}")
+            rows = response.json() or []
+            next_url = response.next_url
+            if self.etags is not None:
+                self.etags.record(url, etag=response.header("etag"),
+                                  count=len(rows), next_url=next_url)
+            yield Page(url, list(rows), next_url, count=len(rows))
+            if not next_url:
+                return
+            target = next_url
+
+    # -- GraphQL --------------------------------------------------------- #
+    def graphql(self, query: str, variables: Mapping[str, Any] | None = None) -> dict:
+        response = self._send(
+            "POST", f"{self.base_url}/graphql",
+            body={"query": query, "variables": dict(variables or {})},
+            headers=self._headers({"content-type": "application/json"}),
+            kind="detail",
+        )
+        if not response.ok:
+            raise GithubError(f"HTTP {response.status} from /graphql")
+        payload = response.json() or {}
+        with self._lock:
+            self.graphql_batches += 1
+            cost = ((payload.get("extensions") or {}).get("rateLimit") or {}).get("cost")
+            if isinstance(cost, (int, float)):
+                self.graphql_points += float(cost)
+        return payload
+
+
+# --------------------------------------------------------------------------- #
+# the detail query
+# --------------------------------------------------------------------------- #
+#: The PR node's fields. ``headRefOid`` is the head (§8.5: never ``commits[-1]``,
+#: which is wrong the moment the commit list is truncated).
+PR_FIELDS = """
+  number
+  title
+  body
+  state
+  isDraft
+  createdAt
+  updatedAt
+  closedAt
+  mergedAt
+  merged
+  mergedBy { login databaseId }
+  mergeCommit { oid }
+  additions
+  deletions
+  changedFiles
+  baseRefName
+  headRefName
+  headRefOid
+  author { login databaseId }
+  reviewDecision
+  reviews(first: 100) {
+    totalCount
+    nodes {
+      databaseId
+      state
+      submittedAt
+      body
+      author { login databaseId }
+      commit { oid }
+    }
+  }
+  reviewThreads(first: 100) {
+    totalCount
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      id
+      isResolved
+      isOutdated
+      path
+      line
+      comments(first: 100) {
+        totalCount
+        nodes {
+          id
+          body
+          path
+          createdAt
+          author { login databaseId }
+          replyTo { id }
+        }
+      }
+    }
+  }
+  comments(first: 100) {
+    totalCount
+    nodes {
+      id
+      databaseId
+      body
+      createdAt
+      author { login databaseId }
+    }
+  }
+  commits(first: 100) {
+    totalCount
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      commit {
+        oid
+        messageHeadline
+        message
+        authoredDate
+        committedDate
+        author { name email user { login databaseId } }
+      }
+    }
+  }
+  timelineItems(first: 100, itemTypes: [%TIMELINE_TYPES%]) {
+    totalCount
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      __typename
+      createdAt
+      actor { login databaseId }
+      ... on ReviewRequestedEvent {
+        requestedReviewer {
+          __typename
+          ... on User { login databaseId }
+          ... on Team { slug name }
+        }
+      }
+      ... on ReviewRequestRemovedEvent {
+        requestedReviewer {
+          __typename
+          ... on User { login databaseId }
+          ... on Team { slug name }
+        }
+      }
+      ... on ReviewDismissedEvent {
+        previousReviewState
+        dismissalMessage
+        pullRequestReview { databaseId }
+      }
+      ... on MergedEvent { commit { oid } mergeRefName }
+      ... on ClosedEvent { stateReason }
+      ... on HeadRefForcePushedEvent { commit { oid } }
+    }
+  }
+"""
+
+
+def detail_query(numbers: Sequence[int]) -> str:
+    """One batched query: five PRs per request, one alias each, per repo.
+
+    The per-PR selection is a named fragment on purpose: the query is sent once
+    per five PRs, and repeating 12 kB per alias would make the request body and
+    the server's parse the dominant cost for a small batch.
+    """
+    aliases = "\n  ".join(
+        f"p{int(number)}: pullRequest(number: {int(number)}) {{ ...PullRequestDetail }}"
+        for number in numbers
+    )
+    return (
+        "query($owner: String!, $name: String!) {\n"
+        f"  repository(owner: $owner, name: $name) {{\n  {aliases}\n  }}\n}}\n"
+        f"fragment PullRequestDetail on PullRequest {{{PR_FIELDS}}}"
+    )
+
+
+PR_FIELDS = PR_FIELDS.replace(
+    "%TIMELINE_TYPES%", ", ".join(forge.GITHUB_TIMELINE_TYPES)
+)
+
+
+def detail_batch(
+    client: GithubClient, owner: str, repo: str, numbers: Sequence[int]
+) -> tuple[dict[int, dict], list[int]]:
+    """Fetch a batch; return ``(nodes by number, numbers that stayed missing)``.
+
+    A ``null`` alias (a deleted or transferred PR) or an ``errors[]`` entry must
+    never lose the other four (review F14): the missing ones are retried alone,
+    and whatever still fails is reported to the caller, which skips the PR
+    *without* advancing its cursor.
+    """
+    numbers = [int(number) for number in numbers]
+    if not numbers:
+        return {}, []
+    payload = client.graphql(detail_query(numbers), {"owner": owner, "name": repo})
+    repository = ((payload.get("data") or {}).get("repository")) or {}
+    nodes: dict[int, dict] = {}
+    for number in numbers:
+        node = repository.get(f"p{number}")
+        if isinstance(node, Mapping):
+            nodes[number] = dict(node)
+    errors = payload.get("errors") or []
+    failed = {int(number) for number in numbers if number not in nodes}
+    for error in errors:
+        for step in error.get("path") or []:
+            text = str(step)
+            if text.startswith("p") and text[1:].isdigit():
+                failed.add(int(text[1:]))
+    retry = [number for number in numbers if number in failed]
+    for number in retry:
+        alone = client.graphql(detail_query([number]), {"owner": owner, "name": repo})
+        node = (((alone.get("data") or {}).get("repository")) or {}).get(f"p{number}")
+        if isinstance(node, Mapping):
+            nodes[number] = dict(node)
+            failed.discard(number)
+    return nodes, sorted(failed)
+
+
+# --------------------------------------------------------------------------- #
+# one PR: the rest of its read
+# --------------------------------------------------------------------------- #
+def read_pull(
+    client: GithubClient,
+    owner: str,
+    repo: str,
+    number: int,
+    node: dict,
+    row: Mapping[str, Any],
+    *,
+    observed_at: datetime,
+) -> dict:
+    """Everything describing one PR, as the adapter wants it.
+
+    What the list row already says (how many comments of each kind) decides
+    whether the append-only resources are asked for at all: a PR with no review
+    comments and no conversation comments costs one GraphQL alias and two CI
+    requests, nothing more.
+    """
+    head = str(node.get("headRefOid") or ((row.get("head") or {}).get("sha") or ""))
+    # The *detail* node's counts, not the list row's: the measured list row has
+    # no comment counts at all, and the detail query already returned them for
+    # free. Zero of either means the resource has nothing to say for this PR.
+    threads_total = _total(node.get("reviewThreads"))
+    comments_total = _total(node.get("comments"))
+    review_comments: list[dict] = []
+    issue_comments: list[dict] = []
+    if threads_total is None or threads_total > 0:
+        review_comments = list(
+            client.iter_pages(
+                f"/repos/{owner}/{repo}/pulls/{number}/comments", kind="review_comments"
+            )
+        )
+    if comments_total is None or comments_total > 0:
+        issue_comments = list(
+            client.iter_pages(
+                f"/repos/{owner}/{repo}/issues/{number}/comments", kind="issue_comments"
+            )
+        )
+    checks: list[dict] = []
+    statuses: list[dict] = []
+    if head:
+        checks = list(
+            client.iter_pages(
+                f"/repos/{owner}/{repo}/commits/{head}/check-runs", kind="checks"
+            )
+        )
+        status_payload = client.get(
+            f"/repos/{owner}/{repo}/commits/{head}/status", kind="statuses"
+        )
+        if status_payload.ok:
+            statuses = list((status_payload.json() or {}).get("statuses") or [])
+    commits = _node_commits(node)
+    truncated = int((node.get("commits") or {}).get("totalCount") or 0) > len(commits)
+    if truncated:
+        # The forged window is capped at ``first: 100``; the REST list is the
+        # fallback (its own cap is 250, documented). Either way the *head* comes
+        # from ``headRefOid``, never from this list (§8.5).
+        commits = _rest_commits(client, owner, repo, number)
+    return {
+        "node": node,
+        "number": number,
+        "row": dict(row),
+        "commits": commits,
+        "commits_total": int((node.get("commits") or {}).get("totalCount") or len(commits)),
+        "commits_truncated": truncated,
+        "reviews": list((node.get("reviews") or {}).get("nodes") or []),
+        "review_threads": list((node.get("reviewThreads") or {}).get("nodes") or []),
+        "review_comments": review_comments,
+        "issue_comments": issue_comments,
+        "timeline": list((node.get("timelineItems") or {}).get("nodes") or []),
+        "checks": checks,
+        "statuses": statuses,
+        "observed_at": observed_at,
+    }
+
+
+def _total(connection: Any) -> int | None:
+    """A GraphQL connection's ``totalCount``, or ``None`` when it was not asked."""
+    if not isinstance(connection, Mapping):
+        return None
+    value = connection.get("totalCount")
+    return int(value) if isinstance(value, int) else None
+
+
+def _node_commits(node: Mapping[str, Any]) -> list[dict]:
+    rows: list[dict] = []
+    for item in (node.get("commits") or {}).get("nodes") or []:
+        commit = (item or {}).get("commit") or {}
+        oid = commit.get("oid")
+        if not oid:
+            continue
+        author = commit.get("author") or {}
+        login = (author.get("user") or {}).get("login")
+        rows.append(
+            {
+                "id": oid,
+                "message": commit.get("messageHeadline") or commit.get("message") or "",
+                "author": {
+                    "id": (author.get("user") or {}).get("databaseId"),
+                    "login": login,
+                    "name": login or author.get("name"),
+                    "email": author.get("email"),
+                },
+                "authorTimestamp": _ms(commit.get("authoredDate")),
+                "committerTimestamp": _ms(commit.get("committedDate")),
+            }
+        )
+    return rows
+
+
+def _rest_commits(
+    client: GithubClient, owner: str, repo: str, number: int
+) -> list[dict]:
+    rows: list[dict] = []
+    for row in client.iter_pages(
+        f"/repos/{owner}/{repo}/pulls/{number}/commits", kind="commits"
+    ):
+        commit = row.get("commit") or {}
+        # The row's own ``author`` is the *GitHub account* (id + login); the git
+        # author inside ``commit`` is a name and an address. Both are worth
+        # keeping: the account is the identity key, the address is the linking
+        # signal (prd/104 §8.1), and using only one of them splits one human in
+        # two.
+        account = row.get("author") or {}
+        author = commit.get("author") or {}
+        rows.append(
+            {
+                "id": row.get("sha"),
+                "message": (commit.get("message") or "").splitlines()[0] if commit.get("message") else "",
+                "author": {
+                    "id": account.get("id"),
+                    "login": account.get("login"),
+                    "name": account.get("login") or author.get("name"),
+                    "email": author.get("email"),
+                    "type": account.get("type") or "User",
+                },
+                "authorTimestamp": _ms(author.get("date")),
+                "committerTimestamp": _ms((commit.get("committer") or {}).get("date")),
+            }
+        )
+    return rows
+
+
+# --------------------------------------------------------------------------- #
+# the DC-shaped PR record the reducer reads
+# --------------------------------------------------------------------------- #
+def pull_record(
+    row: Mapping[str, Any], node: Mapping[str, Any] | None = None
+) -> dict:
+    """A GitHub PR -> the PR record ``Reducer.reduce`` reads (``pr.pr``).
+
+    The reducer still consumes a *PR record* (id, state, dates, refs, author,
+    merge commit, diff size); phase 0 neutralised its *activities*, not this.
+    The mapping is deliberately thin and total: every key here is one the
+    reducer or the article filter reads, and nothing is invented — a missing
+    GitHub value stays missing rather than becoming a plausible default.
+    """
+    node = node or {}
+    head = row.get("head") or {}
+    base = row.get("base") or {}
+    merged_at = row.get("merged_at") or node.get("mergedAt")
+    merge_sha = row.get("merge_commit_sha") or ((node.get("mergeCommit") or {}).get("oid"))
+    if merged_at:
+        state = "MERGED"
+    elif str(row.get("state") or "").lower() == "closed":
+        state = "DECLINED"
+    else:
+        state = "OPEN"
+    additions = node.get("additions", row.get("additions"))
+    deletions = node.get("deletions", row.get("deletions"))
+    record = {
+        "id": int(row.get("number") or node.get("number")),
+        "state": state,
+        "title": row.get("title"),
+        "description": row.get("body"),
+        "createdDate": row.get("created_at"),
+        "updatedDate": row.get("updated_at"),
+        "closedDate": row.get("closed_at") or node.get("closedAt"),
+        "fromRef": {
+            "displayId": head.get("ref") or node.get("headRefName"),
+            "latestCommit": node.get("headRefOid") or head.get("sha"),
+        },
+        "toRef": {
+            "displayId": base.get("ref") or node.get("baseRefName"),
+            "latestCommit": base.get("sha"),
+        },
+        "author": {"user": row.get("user") or {}},
+        "properties": {},
+    }
+    if merge_sha:
+        record["properties"] = {"mergeCommit": {"id": merge_sha}}
+    if isinstance(additions, int) and isinstance(deletions, int):
+        record["megaspeedDiffSize"] = {
+            "lines_added": additions,
+            "lines_removed": deletions,
+        }
+    return record
+
+
+def pull_request(owner: str, repo: str, row: Mapping[str, Any],
+                 node: Mapping[str, Any] | None = None) -> PullRequest:
+    """The ``PullRequest`` the reducer and the shared walk helpers take."""
+    return PullRequest(owner, repo, pull_record(row, node))
+
+
+# --------------------------------------------------------------------------- #
+# the walk
+# --------------------------------------------------------------------------- #
+def collect_github(
+    cfg: Config,
+    transport,
+    source: str = SOURCE,
+    limit: int | None = None,
+    *,
+    identity: IdentityTable | None = None,
+    state: ScrapeState | None = None,
+    pr_state: PullRequestState | None = None,
+    full: bool = False,
+    progress=None,
+    push_classifier=None,
+    text_classifier=None,
+    resume_run_id: str | None = None,
+    carry_events: list[dict] | None = None,
+    carry_objects: list[dict] | None = None,
+    checkpoint=None,
+    checkpoint_every: int = 0,
+    verify_quiet: bool = False,
+    pepper: bytes | None = None,
+    sleep=time.sleep,
+) -> Collected:
+    """Read every configured GitHub repo and reduce it in memory.
+
+    The contract is :func:`ingest.scrape.collect`'s, one-for-one: the same
+    cursors, the same checkpoint callback, the same ``Collected``. What differs
+    is only the read path (a batched GraphQL detail instead of per-PR REST) and
+    the two facts only GitHub has (the recorded head and the per-PR cutoff that
+    §8.2/§8.3 are about).
+    """
+    as_of = utcnow()
+    run_id = f"{source}-{as_of.strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    key_filter = KeyFilter.build(
+        cfg.ticket_regex, cfg.key_shape, cfg.ticket_projects, cfg.ticket_keys
+    )
+    ident = identity or IdentityTable(cfg.identity_path)
+    # prd/104 §8.1: a GitHub actor is keyed ``gh:<id>``. The source decides,
+    # once, and every actor in this run resolves through it.
+    reducer = Reducer(
+        cfg, ident, key_filter, as_of,
+        classifier=text_classifier, pepper=pepper, actor_source=GITHUB,
+    )
+    stats = Stats()
+    out = Collected(
+        source=source,
+        as_of=as_of,
+        run_id=run_id,
+        stats=stats,
+        ticket_regex=cfg.ticket_regex,
+        ticket_projects=cfg.ticket_projects,
+        ticket_keys=cfg.ticket_keys,
+        push_classifier=push_classifier,
+        text_classifier=text_classifier,
+        resumed=bool(carry_events or carry_objects),
+    )
+    # The conditional-request cache lives with the rest of the raw-zone state.
+    # Without a state dir (a probe, a test) there is nowhere to put it and
+    # nothing to share with a next run, so the walk stays unconditional -- the
+    # cache must never be written into the working directory.
+    state_dir = Path(state.path).parent if state is not None else None
+    etags = ETagCache(state_dir / ETAG_FILE) if state_dir is not None else None
+    client = GithubClient(
+        transport,
+        base_url=cfg.gh_base_url,
+        token=cfg.gh_token,
+        api_version=cfg.gh_api_version,
+        per_page=100,
+        etags=etags,
+        sleep=sleep,
+        # Politeness is for a real API; a replay is in-process and a delay
+        # there is pure test latency.
+        min_interval=0.1 if getattr(transport, "live", False) else 0.0,
+    )
+    since = _parse_since(cfg.gh_since)
+    fidelity = {
+        "pushes_force": 0,
+        "pushes_inferred": 0,
+        "pushes_unobserved_h": 0,
+        "pushes_without_dismissal": 0,
+        "dismissal_setting_unknown": False,
+        "not_read": {},
+        "not_mapped": {},
+        "push_reasons": {},
+        "commits_truncated": 0,
+        "graphql_batches": 0,
+        "graphql_points": 0.0,
+        "waits": 0,
+        "waited_seconds": 0.0,
+        "since_skipped": 0,
+        "repos": {},
+    }
+
+    def bump(bucket: dict, key: str, by: int = 1) -> None:
+        bucket[key] = bucket.get(key, 0) + by
+
+    def note_not_read(payloads: Mapping[str, Any], row: Mapping[str, Any]) -> None:
+        # What the design reads and deliberately does not store (§2 "not read on
+        # purpose"): counted so a reviewer can see the choice, never silently.
+        node = payloads.get("node") or {}
+        for name, present in (
+            ("files", int(node.get("changedFiles") or 0) > 0),
+            ("labels", bool(row.get("labels"))),
+            ("milestones", bool(row.get("milestone"))),
+            ("assignees", bool(row.get("assignees") or row.get("assignee"))),
+            ("team_rosters", bool(row.get("requested_teams"))),
+        ):
+            if present:
+                bump(fidelity["not_read"], name)
+
+    completed: list[str] = []
+    pending = 0
+    stop = False
+    for owner, repo in cfg.gh_repos:
+        label = f"{owner}/{repo}"
+        previous = None if full else (state.repo_watermark(source, label) if state else None)
+        cursor = previous
+        newest: datetime | None = None
+        truncated = False
+        early_stopped = False
+        repo_seen = repo_kept = repo_dropped = repo_settled = repo_skipped = repo_failed = 0
+        repo_since = 0
+        # What a full page means on *this* server: the first page's length. A
+        # short page is the last page, and a full page entirely below the
+        # watermark means every later page is too (the list is updated-desc).
+        page_size = 0
+        planned: list[tuple[PullRequest, list[str], dict]] = []
+
+        for page in client.iter_pulls(owner, repo):
+            if page.unchanged:
+                # Every row on it is exactly what the last run read: no detail
+                # call can change an answer (and a 304 cost no budget).
+                repo_skipped += page.count
+                stats.prs_skipped_watermark += page.count
+                continue
+            rows = page.rows or []
+            page_size = max(page_size, page.count)
+            all_below = (
+                previous is not None
+                and bool(rows)
+                and page.count >= page_size
+                and all((_row_stamp(r) or datetime.min) < previous for r in rows)
+            )
+            for row in rows:
+                if limit is not None and stats.prs_seen >= limit:
+                    truncated = True
+                    stop = True
+                    break
+                stats.prs_seen += 1
+                repo_seen += 1
+                stamp = _row_stamp(row)
+                if stamp is not None:
+                    newest = stamp if newest is None else max(newest, stamp)
+                    stats.watermark = (
+                        stamp if stats.watermark is None else max(stats.watermark, stamp)
+                    )
+                if since is not None:
+                    created = _row_stamp({"updatedDate": row.get("created_at")})
+                    if created is not None and created < since:
+                        repo_since += 1
+                        stats.prs_skipped_watermark += 1
+                        continue
+                pr = pull_request(owner, repo, row)
+                reason = _unchanged(pr, stamp, pr_state, source, previous, full, resume_run_id)
+                if reason is not None:
+                    repo_skipped += 1
+                    if reason == "settled":
+                        stats.prs_skipped_settled += 1
+                        repo_settled += 1
+                    elif reason == "resumed":
+                        stats.prs_skipped_resumed += 1
+                    else:
+                        stats.prs_skipped_watermark += 1
+                    continue
+                keys = _list_keys(key_filter, pr.pr) if cfg.prefilter else []
+                if cfg.prefilter and not keys:
+                    # One list row, zero detail calls: the pre-filter's whole
+                    # point (prd/104 §6 lever 5).
+                    stats.prs_dropped += 1
+                    repo_dropped += 1
+                    if pr_state is not None:
+                        pr_state.record(
+                            source, pr.label, state=pr.state, updated=stamp,
+                            done=pr.closed, ticket_keys=[], run_id=run_id,
+                        )
+                    continue
+                planned.append((pr, keys, row))
+            if stop:
+                break
+            if all_below:
+                early_stopped = True
+                break
+
+        # -- detail + reduction: bounded look-ahead, ordered, checkpointed --- #
+        # The fetch runs ahead of the reduction by at most ``concurrency``
+        # batches, and the batches are *reduced* in submission order, so the
+        # output is deterministic regardless of which request finished first.
+        # The reason for the bounded window (rather than "fetch the repo, then
+        # reduce it") is crash safety: a kill must cost one batch and leave a
+        # checkpoint, exactly as the per-PR walk does for DC.
+        repo_kept = len(planned)
+        batches = [
+            planned[start : start + BATCH_SIZE]
+            for start in range(0, len(planned), BATCH_SIZE)
+        ]
+
+        def fetch(batch):
+            """One batched query + the per-PR reads for up to five PRs."""
+            numbers = [pr.id for pr, _keys, _row in batch]
+            nodes, missing = detail_batch(client, owner, repo, numbers)
+            fetched = []
+            for pr, keys, row in batch:
+                node = nodes.get(pr.id)
+                if node is None:
+                    fetched.append((pr, keys, row, None, None))
+                    continue
+                payloads = read_pull(
+                    client, owner, repo, pr.id, node, row, observed_at=as_of
+                )
+                fetched.append((pr, keys, row, payloads, node))
+            return fetched, missing
+
+        def reduce_one(pr, keys, row, payloads, node) -> None:
+            nonlocal pending, repo_settled
+            if payloads is None:
+                # A null alias after a retry: the PR is skipped and *not*
+                # cursored, so the next run reads it again (review F14).
+                out.failures.append(
+                    {"repo": label, "pr_id": pr.id, "error": "pull request not returned"}
+                )
+                return
+            entry = (pr_state.get(source, pr.label) if pr_state else None) or {}
+            cutoff = _cutoff(entry)
+            pr_state_ctx = {"head": entry.get("head") or "", "cutoff": cutoff}
+            activities = forge.github_activities(pr_state_ctx, payloads)
+            head = str(node.get("headRefOid") or "")
+            pr.pr = pull_record(row, node)
+            pr.commits = list(payloads.get("commits") or [])
+            _ensure_head_commit(pr, head)
+            pr.build_statuses = []
+            for activity in activities:
+                if activity.kind != "pushed":
+                    continue
+                if activity.payload.get("observed") == "timeline":
+                    fidelity["pushes_force"] += 1
+                else:
+                    fidelity["pushes_inferred"] += 1
+                    # A snapshot push collapses everything between the cursor
+                    # and this observation; that window is the honesty figure
+                    # the report owes (§3).
+                    if cutoff is not None:
+                        fidelity["pushes_unobserved_h"] += max(
+                            0.0, (as_of - cutoff).total_seconds() / 3600.0
+                        )
+                reason = activity.payload.get("push_class_reason")
+                if not cfg.push_class:
+                    # The classifier is off for this run, so "unreachable" is not
+                    # the reason a push has no class: nothing tried.
+                    reason = "push_class_off"
+                if reason:
+                    bump(fidelity["push_reasons"], str(reason))
+            pushes = sum(1 for activity in activities if activity.kind == "pushed")
+            dismissals = sum(1 for activity in activities if activity.kind == "approval_lost")
+            if pushes and not dismissals:
+                # A repo that dismisses stale approvals would have emitted a
+                # dismissal for at least one of these (§8.9): the report says the
+                # setting is unknowable rather than showing a cross-boundary rate.
+                fidelity["pushes_without_dismissal"] += pushes
+            if payloads.get("commits_truncated"):
+                fidelity["commits_truncated"] += 1
+            for name, count in forge.github_not_mapped(payloads).items():
+                bump(fidelity["not_mapped"], name, count)
+            note_not_read(payloads, row)
+            _note_placements(key_filter, pr, stats)
+            reducer.reduce(pr, keys, activities, stats)
+            stats.prs_kept += 1
+            if pr_state is not None:
+                pr_state.record(
+                    source, pr.label, state=pr.state, updated=_row_stamp(row),
+                    done=pr.closed and not _head_moved(entry, head),
+                    ticket_keys=keys, run_id=run_id, head=head,
+                )
+            if pr.closed:
+                stats.prs_settled += 1
+                repo_settled += 1
+            pending += 1
+            if checkpoint is not None and checkpoint_every > 0 and pending >= checkpoint_every:
+                pending = 0
+                _reflect(out, stats, reducer, carry_events, carry_objects)
+                checkpoint(out, completed, label)
+
+        pool = (
+            ThreadPoolExecutor(max_workers=cfg.gh_concurrency)
+            if cfg.gh_concurrency > 1 and len(batches) > 1
+            else None
+        )
+        try:
+            look_ahead = cfg.gh_concurrency if pool is not None else 1
+            queue = deque(batches[:look_ahead])
+            rest = deque(batches[look_ahead:])
+            while queue:
+                batch = queue.popleft()
+                fetched, missing = (pool.submit(fetch, batch).result()
+                                    if pool is not None else fetch(batch))
+                repo_failed += len(missing)
+                for pr, keys, row, payloads, node in fetched:
+                    reduce_one(pr, keys, row, payloads, node)
+                if rest:
+                    queue.append(rest.popleft())
+        finally:
+            if pool is not None:
+                pool.shutdown()
+
+
+        # -- the quiescence guard (one conditional request) ----------------- #
+        if verify_quiet:
+            before = newest
+            after = _quiet_stamp(client, owner, repo)
+            if before is not None and after is not None and after > before:
+                out.source_moved.append(label)
+                if progress is not None:
+                    progress.emit(
+                        f"[scrape] warning: {label} changed during the walk"
+                        f" ({iso(before)} -> {iso(after)}); the source was not quiescent"
+                    )
+
+        if not truncated and newest is not None:
+            cursor = newest if cursor is None else max(cursor, newest)
+        out.repo_watermarks[label] = cursor
+        out.repos[label] = {
+            "prs_seen": repo_seen,
+            "prs_kept": repo_kept,
+            "prs_dropped": repo_dropped,
+            "prs_settled": repo_settled,
+            "prs_skipped": repo_skipped,
+            "prs_failed": repo_failed,
+            "since_skipped": repo_since,
+            "truncated": truncated,
+            "early_stopped": early_stopped,
+            "pages": 0,
+        }
+        fidelity["since_skipped"] += repo_since
+        if stop:
+            break
+        completed.append(label)
+        if checkpoint is not None and checkpoint_every > 0:
+            pending = 0
+            _reflect(out, stats, reducer, carry_events, carry_objects)
+            checkpoint(out, completed, None)
+
+    if etags is not None:
+        etags.save()
+    _reflect(out, stats, reducer, carry_events, carry_objects)
+    out.requests = client.requests
+    out.requests_by_kind = dict(sorted(client.requests_by_kind.items()))
+    out.keys_by_placement = dict(sorted(stats.keys_by_placement.items()))
+    out.identity = ident
+    fidelity.update(
+        {
+            "requests": client.requests,
+            "requests_by_kind": dict(sorted(client.requests_by_kind.items())),
+            "graphql_batches": client.graphql_batches,
+            "graphql_points": round(client.graphql_points, 3) or None,
+            "waits": len(client.waits),
+            "waited_seconds": round(sum(client.waits), 3),
+            "dismissal_setting_unknown": bool(fidelity["pushes_without_dismissal"]),
+            "not_read": dict(sorted(fidelity["not_read"].items())),
+            "not_mapped": dict(sorted(fidelity["not_mapped"].items())),
+            "push_reasons": dict(sorted(fidelity["push_reasons"].items())),
+            "pushes_unobserved_h": round(fidelity["pushes_unobserved_h"], 2),
+            "budget": {
+                # The plan the read implies: one list page per 100 rows read,
+                # one batched detail query per five kept PRs. ``measured`` is
+                # what the client actually asked for, so a regression in either
+                # direction is visible in the run report.
+                "batch_size": BATCH_SIZE,
+                "predicted_detail_queries": (stats.prs_kept + BATCH_SIZE - 1) // BATCH_SIZE,
+                "measured": client.requests,
+            },
+        }
+    )
+    out.github = fidelity
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# helpers
+# --------------------------------------------------------------------------- #
+def _reflect(out: Collected, stats: Stats, reducer, carry_events, carry_objects) -> None:
+    """Point ``out`` at the in-flight accumulator (a checkpoint reads it)."""
+    out.events = list(stats.events)
+    out.relations = list(stats.relations)
+    out.objects = _merge_objects(
+        carry_objects or [], [*stats.objects, *_people_objects(stats, reducer)]
+    )
+    out.carried_events = list(carry_events or [])
+
+
+def _row_stamp(row: Mapping[str, Any]) -> datetime | None:
+    value = row.get("updatedDate") or row.get("updated_at") or 0
+    return to_naive_utc(value) if value else None
+
+
+def _cutoff(entry: Mapping[str, Any]) -> datetime | None:
+    """The accepted cursor for one PR: the only thing §8.2 lets pushes read."""
+    recorded = entry.get("updated_date") if entry else None
+    return to_naive_utc(recorded) if recorded else None
+
+
+def _head_moved(entry: Mapping[str, Any], head: str) -> bool:
+    recorded = str((entry or {}).get("head") or "")
+    return bool(recorded and head and recorded != head)
+
+
+def _ensure_head_commit(pr: PullRequest, head: str) -> None:
+    """A build must always link to ``COMMIT:{head}`` (§8.5).
+
+    The commit list is capped (100 here, 250 on REST) and the head is not
+    guaranteed to be inside the window, so a build on the head would otherwise
+    have nothing to point at. A synthesized record carries no message and no
+    date -- the honest shape of "we know this commit exists, not what it says".
+    """
+    if not head:
+        return
+    if any(str(commit.get("id")) == head for commit in pr.commits):
+        return
+    pr.commits.append(
+        {
+            "id": head,
+            "message": "",
+            "author": {},
+            "authorTimestamp": None,
+            "committerTimestamp": None,
+        }
+    )
+
+
+def _quiet_stamp(client: GithubClient, owner: str, repo: str) -> datetime | None:
+    """The newest ``updated_at`` after the walk (one conditional request)."""
+    try:
+        response = client.get(
+            f"/repos/{owner}/{repo}/pulls",
+            {"state": "all", "sort": "updated", "direction": "desc", "per_page": 1},
+            kind="list",
+            conditional=True,
+        )
+    except Exception:  # noqa: BLE001 - a guard must never kill a scrape
+        return None
+    if response.status == 304 or not response.ok:
+        return None
+    rows = response.json() or []
+    return _row_stamp(rows[0]) if rows else None
+
+
+def _parse_since(value: str) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return to_naive_utc(text if "T" in text else f"{text}T00:00:00Z")
+    except ValueError as exc:
+        raise GithubError(f"bad --since/MEGASPEED_GH_SINCE {text!r}: expected YYYY-MM-DD") from exc
+
+
+def _ms(value: Any) -> int | None:
+    """ISO-8601 -> epoch milliseconds (the store's DC-shaped commit clock)."""
+    if value in (None, ""):
+        return None
+    try:
+        return int(to_naive_utc(value).timestamp() * 1000)
+    except (TypeError, ValueError):
+        return None
+
+
+# --------------------------------------------------------------------------- #
+# live transport
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class HttpGithubResponse:
+    status: int
+    url: str
+    headers: Mapping[str, str] = field(default_factory=dict)
+    body: Any = None
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status < 300
+
+    def header(self, name: str, default: str | None = None) -> str | None:
+        return self.headers.get(name.lower(), default)
+
+    def json(self) -> Any:
+        return self.body
+
+    @property
+    def next_url(self) -> str | None:
+        header = self.header("link") or ""
+        for part in header.split(","):
+            if 'rel="next"' in part:
+                start = part.find("<")
+                end = part.find(">")
+                if 0 <= start < end:
+                    return part[start + 1 : end]
+        return None
+
+
+class HttpGithubTransport:
+    """The live transport: two HTTP verbs, stdlib only (prd/104 §2).
+
+    Kept here rather than in :mod:`ingest.transport` because that module's
+    transport is Bitbucket-shaped (its auth is Basic/token on a DC base URL and
+    it has no request headers).
+    """
+
+    #: A real network transport: the only one that needs pacing.
+    live = True
+
+    def __init__(self, base_url: str, *, token: str = "", timeout: float = 30.0):
+        self.base_url = base_url.rstrip("/")
+        self.token = token
+        self.timeout = timeout
+
+    def _request(self, method: str, url: str, *, params=None, headers=None, body=None):
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+
+        if params:
+            query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+            url = f"{url}{'&' if '?' in url else '?'}{query}"
+        data = json.dumps(body).encode() if body is not None else None
+        request = urllib.request.Request(url, data=data, method=method)
+        for key, value in (headers or {}).items():
+            request.add_header(key, value)
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                payload = response.read()
+                return HttpGithubResponse(
+                    response.status,
+                    response.geturl(),
+                    {k.lower(): v for k, v in response.headers.items()},
+                    json.loads(payload) if payload else None,
+                )
+        except urllib.error.HTTPError as exc:
+            payload = exc.read()
+            return HttpGithubResponse(
+                exc.code,
+                exc.geturl(),
+                {k.lower(): v for k, v in (exc.headers or {}).items()},
+                json.loads(payload) if payload else None,
+            )
+
+    def get(self, path: str, params: Mapping[str, Any] | None = None,
+            headers: Mapping[str, str] | None = None) -> HttpGithubResponse:
+        url = path if path.startswith("http") else self.base_url + path
+        return self._request("GET", url, params=params, headers=headers)
+
+    def post(self, path: str, body: Any = None,
+             headers: Mapping[str, str] | None = None) -> HttpGithubResponse:
+        url = path if path.startswith("http") else self.base_url + path
+        return self._request("POST", url, headers=headers, body=body)

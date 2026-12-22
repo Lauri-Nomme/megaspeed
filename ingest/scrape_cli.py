@@ -172,6 +172,24 @@ def print_provenance(prov: dict, *, db_first: bool = False, stream=None) -> None
         f"state          {prov['state_dir'] or '— (this command writes no raw-zone state)'}",
         file=stream,
     )
+    github = prov.get("github") or {}
+    if github:
+        print(
+            f"github         {github.get('base_url')}"
+            f"  api {github.get('api_version')} · token {github.get('token')}",
+            file=stream,
+        )
+        print(
+            f"               repos {', '.join(github.get('repos') or []) or '—'}"
+            f" · since {github.get('since') or '—'}"
+            f" · concurrency {github.get('concurrency')}",
+            file=stream,
+        )
+        if github.get("ref_digest_repo"):
+            print(
+                f"               ref digests keyed on {github['ref_digest_repo']}",
+                file=stream,
+            )
 
 
 def _probe(cfg: Config, as_json: bool, bypass_filter: bool, meta: dict | None = None) -> int:
@@ -569,6 +587,23 @@ def _print_scrape(r: dict) -> None:
         print(f"early stop     {', '.join(r['early_stopped'])} (full page at/below the watermark)")
     placements = ", ".join(f"{k}={v}" for k, v in r["keys_by_placement"].items())
     print(f"key found in   {placements}")
+    if r.get("source") == "github":
+        print(
+            f"pushes         {r.get('pushes_force', 0)} exact (timeline)"
+            f" · {r.get('pushes_inferred', 0)} inferred (snapshot)"
+        )
+        not_read = ", ".join(f"{k}={v}" for k, v in (r.get("not_read") or {}).items())
+        if not_read:
+            print(f"not read       {not_read}  (read from the PR, never stored)")
+        not_mapped = ", ".join(f"{k}={v}" for k, v in (r.get("not_mapped") or {}).items())
+        if not_mapped:
+            print(f"not mapped     {not_mapped}")
+        if r.get("dismissal_setting_unknown"):
+            print(
+                "approval loss  unknown: pushes were seen with no review dismissal"
+                " (the repo may not dismiss stale approvals) — a cross-boundary rate"
+                " cannot be read"
+            )
     push = r.get("push_class") or {}
     if push.get("enabled"):
         counts = ", ".join(f"{k}={v}" for k, v in (push.get("counts") or {}).items()) or "none"
@@ -630,6 +665,11 @@ def build_parser(prog: str = "megaspeed-scrape") -> argparse.ArgumentParser:
     mode.add_argument("--hans-scrape", metavar="DIR", default=None,
                       help="import a hans scrape directory (REST dumps + git mirror) offline;"
                            f" also MEGASPEED_HANS_SCRAPE ({HANS_ENV})")
+    ap.add_argument("--github", action="store_true",
+                    help="scrape the GitHub PR side (prd/104): MEGASPEED_GH_REPOS + "
+                         "MEGASPEED_GH_TOKEN, or --repo owner/repo")
+    ap.add_argument("--since", default=None, metavar="YYYY-MM-DD",
+                    help="GitHub only: skip PRs created before this date")
     ap.add_argument("--jira", action="store_true",
                     help="scrape Jira (Epic/Story/Sprint + worklogs) instead of Bitbucket")
     ap.add_argument("--jira-cloud", action="store_true",
@@ -744,20 +784,20 @@ def main(argv: list[str] | None = None) -> int:
     # no config file). An explicit source flag always wins over the default.
     if not (
         args.hans_scrape or args.live or args.fixture or args.fixture_file
-        or args.probe or args.sprints_only
+        or args.probe or args.sprints_only or args.github
     ):
         args.hans_scrape = os.environ.get(HANS_ENV, "").strip() or None
 
     if not (
         args.live or args.fixture or args.fixture_file or args.probe
-        or args.hans_scrape or args.sprints_only
+        or args.hans_scrape or args.sprints_only or args.github
     ):
         # No default: a scraper that silently generated synthetic data would be
         # a nasty surprise in an airgapped run.
         ap.error(
             "choose a source: --live, --fixture, --fixture-file PATH,"
-            f" --hans-scrape DIR ({HANS_ENV}) or --jira/--jira-cloud (optionally"
-            " --sprints-only)"
+            f" --hans-scrape DIR ({HANS_ENV}), --github or"
+            " --jira/--jira-cloud (optionally --sprints-only)"
         )
     if args.n is not None and args.n < 1:
         print(f"--n must be at least 1 (got {args.n})", file=sys.stderr)
@@ -800,7 +840,19 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"bad --repo {item!r}, expected PROJECT/REPO", file=sys.stderr)
                 return 2
             repos.append((project, repo))
-        cfg.repos = repos
+        # prd/104: the two forges are separate scopes, never a merged one.
+        if args.github:
+            cfg.gh_repos = tuple(repos)
+        else:
+            cfg.repos = repos
+    if args.since:
+        if not args.github:
+            print("--since is a GitHub option (--github)", file=sys.stderr)
+            return 2
+        cfg.gh_since = str(args.since).strip()
+    if args.github and args.hans_scrape:
+        print("--github and --hans-scrape read different forges: pick one", file=sys.stderr)
+        return 2
     # prd/66: --team / --team-field override the environment for one run.
     if args.team:
         try:
@@ -901,6 +953,18 @@ def main(argv: list[str] | None = None) -> int:
     prov = cli_provenance(
         cfg, config_arg=args.config, state_dir=state_dir, identity_path=args.identity
     )
+    if args.github:
+        # prd/104 §7 / prd/101 §4: name the forge, its scope and whether a token
+        # is present -- never the token.
+        prov["github"] = {
+            "base_url": cfg.gh_base_url,
+            "api_version": cfg.gh_api_version,
+            "repos": [f"{owner}/{repo}" for owner, repo in cfg.gh_repos],
+            "since": cfg.gh_since or None,
+            "concurrency": cfg.gh_concurrency,
+            "token": "present" if cfg.has_github_credentials else "absent",
+            "ref_digest_repo": cfg.ref_digest_repo or None,
+        }
     problem = provenance_problem(prov)
     if problem:
         print(problem, file=sys.stderr)
@@ -975,6 +1039,44 @@ def main(argv: list[str] | None = None) -> int:
                 _print_jira_scrape(report)
             print(f"\nnext           python3 -m ingest import {report['bundle']}")
         return 0
+
+    if args.github:
+        if not cfg.gh_repos:
+            print(
+                "no GitHub repos configured: set MEGASPEED_GH_REPOS=owner/repo,owner/repo"
+                " (or --repo owner/repo)",
+                file=sys.stderr,
+            )
+            return 2
+        from .github import GithubError, HttpGithubTransport
+
+        transport = HttpGithubTransport(cfg.gh_base_url, token=cfg.gh_token)
+        try:
+            report = scrape(
+                cfg, transport, "github",
+                out=out,
+                state_dir=state_dir,
+                limit=args.limit,
+                overlap_hours=args.overlap_hours,
+                full=args.full,
+                identity_path=args.identity,
+                progress=progress,
+                push_classifier=None,
+                classify_cache=args.classify_cache,
+                use_classify_cache=not args.no_classify_cache,
+                checkpoint_every=args.checkpoint_every,
+                verify_quiet=False if args.no_source_check else None,
+            )
+        except GithubError as exc:
+            print(f"github error: {exc}", file=sys.stderr)
+            return 2
+        report.setdefault("meta", prov)
+        if args.json:
+            print(json.dumps(report, indent=2, default=str))
+        else:
+            _print_scrape(report)
+            print(f"\nnext           python3 -m ingest import {report['bundle']}")
+        return _partial_exit(report, allow_partial=args.allow_partial)
 
     if not cfg.repos:
         print(

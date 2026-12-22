@@ -177,7 +177,9 @@ class SourceTests(unittest.TestCase):
             set(SOURCES),
             # prd/31: ``hans`` is a Bitbucket DC *capture* imported offline --
             # the same family as ``bitbucket-dc``, a different read path.
-            {"fixture", "bitbucket-dc", "hans", "jira-fixture", "jira-dc", "jira-cloud"},
+            # prd/104: the PR side of the same data, read from GitHub.
+            {"fixture", "bitbucket-dc", "hans", "github",
+             "jira-fixture", "jira-dc", "jira-cloud"},
         )
 
     def test_the_cloud_source_is_the_jira_family(self):
