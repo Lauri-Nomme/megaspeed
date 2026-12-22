@@ -274,6 +274,20 @@ export function mdCell(value) {
     .replace(/\r\n|\r|\n/g, '<br>');
 }
 
+/**
+ * One Markdown table cell that is a link: `[DEMO-197](#ticket/DEMO-197)`.
+ *
+ * The label is data — a ticket key, a story title — so it takes `mdCell`'s
+ * escapes. The destination takes them too, and not for symmetry: a GFM table
+ * splits the row on an unescaped `|` before it parses the link, so a pipe in a
+ * href ends the cell exactly as one in the label does. A plain key and a plain
+ * path come back unchanged, so an export that printed the template verbatim
+ * still prints it verbatim.
+ */
+export function mdLink(label, href) {
+  return `[${mdCell(label)}](${mdCell(href)})`;
+}
+
 export function rgba(hex, alpha) {
   const n = parseInt(hex.slice(1), 16);
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;

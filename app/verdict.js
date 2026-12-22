@@ -19,7 +19,7 @@
  *   · no chart, no horizontal scroll, and a 44 px ladder on a phone.
  */
 
-import { esc, fmtAbsolute, fmtHours, BUSINESS_HOURS_PER_DAY } from './format.js';
+import { esc, fmtAbsolute, fmtHours, mdCell, BUSINESS_HOURS_PER_DAY } from './format.js';
 import { ticketLink } from './tickets.js';
 
 export const OVERLINE = 'THE CONSTRAINT';
@@ -555,9 +555,12 @@ export function verdictMarkdown(verdict, base = '') {
     lines.push(constraintSentence(verdict), '');
     lines.push(`_${metaLine(verdict)}_`, '');
     lines.push('| | |', '| --- | --- |');
+    // Both cells carry text — a holder's name, a station's own label — so both
+    // take `mdCell`; the value cell is one string and is escaped as one.
     for (const row of poolRows(verdict)) {
       if (row.phoneOnly) continue;
-      lines.push(`| ${row.label}${row.clock ? ` (${row.clock})` : ''} | ${row.value} |`);
+      const label = `${row.label}${row.clock ? ` (${row.clock})` : ''}`;
+      lines.push(`| ${mdCell(label)} | ${mdCell(row.value)} |`);
     }
     lines.push('', `_${tieNote(verdict) || 'No tie: the largest removable pool is alone.'}_`, '');
     lines.push(`> ${clockLine(verdict)}`, '');

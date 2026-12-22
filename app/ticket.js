@@ -13,7 +13,9 @@
  * every string here is testable with `node --test`.
  */
 
-import { fmtAbsolute, fmtHours, fmtCalendarDuration, esc, sprintLabel } from './format.js';
+import {
+  fmtAbsolute, fmtHours, fmtCalendarDuration, esc, mdCell, mdLink, sprintLabel,
+} from './format.js';
 import { PHASE } from './timeline.js';
 import { ticketHref } from './tickets.js';
 import { color, onPalette } from './theme.js';
@@ -794,13 +796,22 @@ export function epicMarkdown(payload, base = '') {
   const count = epic.story_count ?? children.length;
   const state = epic.state || 'unknown state';
   const points = epic.points == null ? '—' : epic.points;
-  const childRows = children.map((story) => `| ${
-    ticketHref(story.key, base)
-      ? `[${story.key}](${ticketHref(story.key, base)})`
-      : story.key} | ${story.state || 'unknown'}${
-    story.censored && story.state !== 'open' ? ' · open' : ''} | ${
-    story.points == null ? '—' : story.points} | ${
-    story.cycle_hours == null ? '—' : segmentHours(story.cycle_hours)} |`);
+  // A child's key is the link's label and its state carries a censoring
+  // suffix; points and cycle are interpolated raw. Every one of them takes
+  // `mdCell` (the link keeps its markup, format.js), so a story named with a
+  // pipe cannot add a column to the copied table.
+  const childRows = children.map((story) => {
+    const href = ticketHref(story.key, base);
+    const state = `${story.state || 'unknown'}${
+      story.censored && story.state !== 'open' ? ' · open' : ''}`;
+    const cells = [
+      href ? mdLink(story.key, href) : mdCell(story.key),
+      mdCell(state),
+      mdCell(story.points == null ? '—' : story.points),
+      mdCell(story.cycle_hours == null ? '—' : segmentHours(story.cycle_hours)),
+    ];
+    return `| ${cells.join(' | ')} |`;
+  });
   return [
     `# ${key} — epic`,
     '',
@@ -811,7 +822,7 @@ export function epicMarkdown(payload, base = '') {
     '',
     '| epic | state | stories | points |',
     '| --- | --- | --- | --- |',
-    `| ${key} | ${state} | ${count} | ${points} |`,
+    `| ${mdCell(key)} | ${mdCell(state)} | ${mdCell(count)} | ${mdCell(points)} |`,
     '',
     `## child stories (${count})`,
     '',
@@ -881,12 +892,17 @@ export function ticketMarkdown(payload, base = '') {
     '',
     '| segment | hours | share | active |',
     '| --- | --- | --- | --- |',
-    ...(segments.rows || []).map((row) => `| ${row.label} | ${
-      row.available ? segmentHours(row.hours) : 'not measured'}${
-      row.available && benchmarkText(row.benchmark, { format: segmentHours })
-        ? ` (${benchmarkText(row.benchmark, { format: segmentHours })})` : ''} | ${
-      row.available ? pct(row.share) : '—'} | ${
-      row.available ? pct(row.efficiency) : '—'} |`),
+    // The segment label is the store's word and the hours cell appends its
+    // benchmark, so both are escaped as one string; the two percentages are
+    // formatter output (format.js).
+    ...(segments.rows || []).map((row) => {
+      const benchmark = row.available ? benchmarkText(row.benchmark, { format: segmentHours }) : '';
+      const hours = `${row.available ? segmentHours(row.hours) : 'not measured'}${
+        benchmark ? ` (${benchmark})` : ''}`;
+      return `| ${mdCell(row.label)} | ${mdCell(hours)} | ${
+        row.available ? pct(row.share) : '—'} | ${
+        row.available ? pct(row.efficiency) : '—'} |`;
+    }),
     '',
     `story: ${story.points == null ? '—' : `${story.points} points`} · ` +
       `${story.epic_key ? `epic ${story.epic_key}` : 'no epic'} · ` +

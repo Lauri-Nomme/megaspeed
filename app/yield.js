@@ -12,7 +12,7 @@
  * request so every string here is testable with `node --test`.
  */
 
-import { esc } from './format.js';
+import { esc, mdCell } from './format.js';
 import { ticketHref } from './tickets.js';
 
 /** The four steps, in the lifecycle order the waterfall renders. */
@@ -282,11 +282,15 @@ export function yieldMarkdown(metrics, base = '') {
     '',
     '| step | %C&A | clean / n | signals |',
     '| --- | --- | --- | --- |',
-    ...(payload.steps || []).map((step) => `| ${step.label} | ${
+    // A step's label and its signal list are the store's own words, and the
+    // clean/n pair is interpolated raw, so each takes `mdCell`: a pipe in a
+    // signal used to add a column to the copied table (format.js).
+    ...(payload.steps || []).map((step) => `| ${mdCell(step.label)} | ${
       step.available === false
         ? 'not measured'
         : step.rate == null ? '–' : fmtShare(step.rate)} | ${
-      step.clean_n ?? '–'} / ${step.n} | ${(step.signals || []).join(', ')} |`),
+      mdCell(`${step.clean_n ?? '–'} / ${step.n}`)} | ${
+      mdCell((step.signals || []).join(', '))} |`),
     '',
     ...rolledSentence(payload),
     '',
