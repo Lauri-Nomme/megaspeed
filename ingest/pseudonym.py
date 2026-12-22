@@ -21,6 +21,7 @@ fresh pseudonym instead of guessing.
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -35,6 +36,19 @@ JIRA = "jira"
 #: only an immutable numeric id. Keying it as a Bitbucket actor made every such
 #: user the single identity ``bb:unknown``.
 GITHUB = "gh"
+
+
+class IdentityError(SystemExit):
+    '''The identity map exists but cannot be read: refuse rather than reset.
+
+    A torn map is not an empty one. Loading it as empty re-allocates every
+    pseudonym: the same human appears under a second name forever, and two
+    same-named people can swap, because allocation is first-seen order.
+    Nothing downstream can tell that from a person who renamed themselves, so
+    the damage is silent and permanent -- the one thing the raw zone must not
+    do. ``SystemExit`` because this is an operator condition, not a crash: the
+    message names the file and the two ways forward, like ``prs.json``'s.
+    '''
 
 
 def base_pseudonym(given: str, surname: str) -> str:
@@ -216,9 +230,38 @@ class IdentityTable:
         if self.path.exists():
             try:
                 data = json.loads(self.path.read_text())
-            except (json.JSONDecodeError, OSError):
-                data = {}
-            self.entries = data.get("actors", {})
+            except (json.JSONDecodeError, OSError) as exc:
+                raise IdentityError(
+                    f"[scrape] {self.path} is not readable JSON ({exc}). It is the"
+                    " identity map -- the one piece of scrape-side state that"
+                    " cannot be rebuilt: a person's pseudonym is only ever"
+                    " stable because this file remembers it, and loading a torn"
+                    " map as empty silently re-allocates every pseudonym (the"
+                    " same human under a new name, two same-named people able to"
+                    " swap). Restore it from a backup, or delete it and re-scrape"
+                    " with --full if splitting every actor in the store is what"
+                    " you want."
+                ) from exc
+            if not isinstance(data, dict):
+                raise IdentityError(
+                    f"[scrape] {self.path} is not a JSON object: the identity map"
+                    " is {slug: {pseudonym, ...}} under 'actors'."
+                )
+            entries = data.get("actors", {})
+            if not isinstance(entries, dict):
+                raise IdentityError(
+                    f"[scrape] {self.path}: 'actors' is not an object (it holds"
+                    f" {type(entries).__name__}). Restore it rather than letting"
+                    " every actor be re-allocated."
+                )
+            for key, entry in entries.items():
+                if not isinstance(entry, dict) or not entry.get("pseudonym"):
+                    raise IdentityError(
+                        f"[scrape] {self.path}: actors[{key!r}] is not an entry"
+                        " with a pseudonym. Restore the file; a re-scrape cannot"
+                        " reconstruct it."
+                    )
+            self.entries = entries
             for key, entry in self.entries.items():
                 self.used[entry["pseudonym"]] = key
 
@@ -304,17 +347,36 @@ class IdentityTable:
         return pseudonym
 
     def save(self) -> None:
-        if self.dirty:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(
-                json.dumps(
-                    {
-                        "_comment": "RAW ZONE ONLY. Maps Bitbucket + Jira identities to pseudonyms. Never served.",
-                        "actors": self.entries,
-                    },
-                    indent=2,
-                    sort_keys=True,
-                )
-                + "\n"
+        """Write the map atomically (temp in the same dir + ``os.replace``).
+
+        The map is rewritten at every checkpoint, and the scrape now refuses a
+        torn one (see :class:`IdentityError`) -- so the write must never leave
+        one: a killed run leaves the previous map byte for byte, not a prefix
+        of the new one. The same ``tmp-<pid>`` name ``prs.json`` uses, for the
+        same reason (two runs must not race on one temp file).
+        """
+        if not self.dirty:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = (
+            json.dumps(
+                {
+                    "_comment": "RAW ZONE ONLY. Maps Bitbucket + Jira identities to pseudonyms. Never served.",
+                    "actors": self.entries,
+                },
+                indent=2,
+                sort_keys=True,
             )
-            self.dirty = False
+            + "\n"
+        )
+        tmp = self.path.with_name(f"{self.path.name}.tmp-{os.getpid()}")
+        try:
+            tmp.write_text(payload)
+            os.replace(tmp, self.path)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        self.dirty = False

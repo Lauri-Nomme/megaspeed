@@ -248,6 +248,43 @@ class InputTests(CursorCase):
             self.adopt()
         self.assertIn("nothing to adopt", str(caught.exception))
 
+    def test_a_non_object_entry_is_refused_by_name(self):
+        """A string where the scrape writes an object used to raise a bare
+        ValueError out of dict() -- a traceback that named no key, instead of a
+        refusal. The downstream readers assume this shape on every PR."""
+        broken = _entries()
+        broken["ENG/platform#101"] = "done"
+        self.prs.write_text(json.dumps({"sources": {"bitbucket-dc": broken}}))
+        with self.assertRaises(CursorError) as caught:
+            self.adopt()
+        message = str(caught.exception)
+        self.assertIn("ENG/platform#101", message)
+        self.assertIn("not an object", message)
+        self.assertIn("nothing was written", message)
+        # And nothing was: the target namespace is still empty.
+        self.assertNotIn("github", self.read()["sources"])
+
+    def test_a_non_object_entry_is_refused_before_a_dry_run_prints_a_plan(self):
+        broken = _entries()
+        broken["ENG/platform#100"] = ["not", "a", "cursor"]
+        self.prs.write_text(json.dumps({"sources": {"bitbucket-dc": broken}}))
+        with self.assertRaises(CursorError):
+            self.adopt(dry_run=True)
+
+    def test_the_cli_exits_2_on_a_non_object_entry(self):
+        broken = _entries()
+        broken["ENG/platform#100"] = 7
+        self.prs.write_text(json.dumps({"sources": {"bitbucket-dc": broken}}))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = ingest_main([
+                "cursor-adopt", "--from", "bitbucket-dc", "--to", "github",
+                "--prs", str(self.prs),
+            ])
+        self.assertEqual(code, 2)
+        self.assertIn("cursor-adopt refused", err.getvalue())
+        self.assertIn("ENG/platform#100", err.getvalue())
+
     def test_state_dir_resolution(self):
         self.assertEqual(resolve_prs_path(state_dir=self.state, prs=None), self.prs)
         explicit = self.root / "elsewhere.json"

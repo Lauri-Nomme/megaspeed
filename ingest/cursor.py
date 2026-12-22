@@ -170,7 +170,21 @@ def adopt_cursor(
             f" ({shown}{more}); pass --force to merge the old forge's entries over them"
         )
 
-    moved = {key: dict(entry) for key, entry in from_entries.items()}
+    # The entries are copied verbatim, but "verbatim" is not "unchecked": a
+    # hand-edited file (or another tool's) can carry a string where the scrape
+    # writes an object, and dict() then raises a bare ValueError from inside the
+    # copy -- a traceback, not a refusal, and one that names no key. The readers
+    # downstream assume the shape the scrape writes (the per-PR cursor is read
+    # with .get() on every PR of every run), so refuse here, by name.
+    moved: dict[str, dict] = {}
+    for key, entry in from_entries.items():
+        if not isinstance(entry, dict):
+            raise CursorError(
+                f"{path}: sources[{source!r}][{key!r}] is a {type(entry).__name__},"
+                " not an object -- the per-PR cursor is {state, updated_date, done,"
+                " ...}. Fix or drop that entry; nothing was written."
+            )
+        moved[key] = dict(entry)
     replaced = sorted(key for key in moved if key in to_entries)
     kept = len([key for key in to_entries if key not in moved])
     merged = dict(to_entries)

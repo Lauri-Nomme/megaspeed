@@ -1473,6 +1473,13 @@ def _write_bundle_atomic(
     (or nothing) stays until the new one is complete.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
+    # A killed run leaves its temp beside the target: the os.replace never ran,
+    # so those bytes are neither the old artifact nor the new one, and nothing
+    # else ever removes them. Sweep this target's strays only -- a state dir has
+    # one writer (StateLock), so a sibling here is a dead run's, and the export
+    # directory is the one an operator ships.
+    for stale in path.parent.glob(f".{path.name}.*.part"):
+        stale.unlink(missing_ok=True)
     handle, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".part")
     os.close(handle)
     temp = Path(temp_name)

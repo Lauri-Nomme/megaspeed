@@ -516,3 +516,44 @@ The goldens gain a second capture exercising `BUILD_STATUS`, a manual
 unapproval, a resolved thread whose anchor moved, a rescope-shaped `UPDATED`, and
 `content_hash`; without those, "row for row" is a claim the fixtures cannot
 support.
+
+### 8.12 What the kill points proved (and what the fixtures cannot)
+
+Seven kill points now die inside the write rather than around it (`os._exit`
+in a subprocess: a torn spool part, the events part without its objects part,
+the spool without `prs.json`, `prs.json` without the cursor, the cursor
+without the run, half a tgz, and mid-page/mid-PR), and every one of them
+resumes to the same rows as an uninterrupted run -- same keys, timestamps,
+activities and objects, one row per key. Three things that were *not* written
+down and are now pinned by `scrape/tests/test_interruption_exactly_once.py`:
+
+1. **A tear that lands on a line boundary is a readable spool with fewer
+   rows.** `_reconcile_counts` cannot see it (the manifest is one checkpoint
+   behind, and "more than one checkpoint of rows, fewer than the next" is the
+   normal shape). What makes it safe is the write order alone: `prs.json` is
+   written *after* the part, so the PRs whose rows were lost are not claimed
+   by any cursor and are re-read. The write order is the guard here; the
+   manifest is a second net, not the first.
+2. **A part written without its objects half still reads**, and its events
+   then name object ids the spool does not hold (`read_spool` derives
+   relations from the event rows and never verifies them). That is harmless
+   for the same reason and must stay so: the missing objects come back from
+   the re-read, which is why `prs.json` may never be written between the two
+   parts.
+3. **The identity map is a boundary, not a side file.** The checkpoint stages
+   it before the rows because the rows name its pseudonyms, so its own write
+   has to be atomic too -- and a torn map is now a hard error rather than an
+   empty one. Loading it as empty re-allocates every pseudonym (first-seen
+   order, so the same human can move and two same-named people can swap) with
+   no warning anywhere downstream, which is the one failure the raw zone
+   cannot absorb. A finished tgz write can only leave a stray temp beside the
+   target (it is temp + rename); the next write sweeps it.
+
+On the parity side, the DC fixture cannot express three things the GitHub
+adapter emits, so **no golden can regress them**: `dismissed_by`/
+`dismissed_review` on `pr_unapproved` (a DC unapproval names no review),
+`old_source`/`revision`/`push_class_reason` on `pushed` (DC always reports
+the push itself), and a thread resolution dated by the *observation* instant
+(DC dates the update activity instead). Those paths rest on the corpus tests
+in `tests/test_github_ingest.py` alone; the goldens are the DC oracle and
+stay that way.

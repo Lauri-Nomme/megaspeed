@@ -378,5 +378,75 @@ class ScopeResolutionTests(unittest.TestCase):
         self.assertFalse(report["ok"])
 
 
+class ScopeDisagreementTests(unittest.TestCase):
+    """When the artifact and the config name different projects, say so.
+
+    The pre-write gate judges the bundle against the scope **it declares**
+    (prd/101 §2), so a bundle for another project passes it. The post-merge
+    audit judges the store against the **configured** scope and rejects it --
+    correctly, but its own words ("N value(s) outside the configured projects")
+    read as if the rows were malformed. They are not: the two scopes disagree,
+    and that is the thing to name.
+    """
+
+    def test_the_rejection_names_both_scopes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_cfg = Config(
+                db_path=root / "source.duckdb",
+                identity_path=root / "identity.json",
+                ticket_regex=r"\b[A-Z]+-\d+\b",
+                key_shape=r"^[A-Z][A-Z0-9_]{0,9}-\d{1,6}$",
+                repos=[("ENG", "platform")],
+                ticket_projects=("PROJ",),
+            )
+            bundle = root / "export" / "proj.tgz"
+            scrape(
+                source_cfg, FixtureTransport(fixtures.generate(n=4, seed=7)),
+                "fixture", out=bundle, state_dir=root / "export" / "state",
+            )
+            declared = read_bundle(bundle).ticket_projects
+            self.assertEqual(tuple(declared), ("PROJ",))
+
+            other = Config(
+                db_path=root / "other.duckdb",
+                identity_path=root / "other-identity.json",
+                ticket_regex=r"\b[A-Z]+-\d+\b",
+                key_shape=r"^[A-Z][A-Z0-9_]{0,9}-\d{1,6}$",
+                repos=[],
+                ticket_projects=("OTHER",),
+            )
+            with self.assertRaises(ImportRejected) as caught:
+                import_bundle(other, bundle)
+            message = str(caught.exception)
+            self.assertIn("the bundle declares ticket_projects ['PROJ']", message)
+            self.assertIn("configured for ['OTHER']", message)
+            self.assertIn("the disagreement is in the configuration", message)
+            # Still transactional: the rollback left no event behind.
+            con = connect(root / "other.duckdb")
+            try:
+                self.assertEqual(con.execute("SELECT count(*) FROM events").fetchone()[0], 0)
+            finally:
+                con.close()
+
+    def test_a_matching_scope_gets_no_lecture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = Config(
+                db_path=root / "db.duckdb",
+                identity_path=root / "identity.json",
+                ticket_regex=r"\b[A-Z]+-\d+\b",
+                key_shape=r"^[A-Z][A-Z0-9_]{0,9}-\d{1,6}$",
+                repos=[("ENG", "platform")],
+                ticket_projects=("PROJ",),
+            )
+            bundle = root / "export" / "proj.tgz"
+            scrape(cfg, FixtureTransport(fixtures.generate(n=4, seed=7)), "fixture",
+                   out=bundle, state_dir=root / "export" / "state")
+            report = import_bundle(cfg, bundle)
+            self.assertTrue(report["verified"])
+            self.assertEqual(importer._scope_disagreement(read_bundle(bundle), cfg), "")
+
+
 if __name__ == "__main__":
     unittest.main()
