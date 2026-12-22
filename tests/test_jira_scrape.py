@@ -26,6 +26,7 @@ from ingest import fixtures, jira_fixtures, taxonomy
 from ingest.__main__ import main as ingest_main
 from ingest.bundle import read_bundle
 from ingest.config import Config
+from ingest.jira import JiraError
 from ingest.importer import import_bundle
 from ingest.jira_fixtures import PROJECT
 from ingest.scrape_cli import main as scrape_main
@@ -247,6 +248,103 @@ class FixtureScrapeTests(unittest.TestCase):
         self.assertEqual(
             self.con.execute("SELECT count(*) FROM events").fetchone()[0], before
         )
+
+
+
+class CappedChangelogTransport(FixtureJiraTransport):
+    """DC's shape: ``expand=changelog`` returns one page, the endpoint has more.
+
+    DC caps the expanded history at 100 entries and still declares the true size
+    in ``changelog.total``; the rest is only available from
+    ``/issue/{key}/changelog``. ``fail_endpoint`` models a site (or a proxy)
+    where that second read does not work at all.
+    """
+
+    def __init__(self, bundle: dict, *, cap: int = 100, fail_endpoint: bool = False,
+                 only: str = "PROJ-101"):
+        super().__init__(bundle)
+        self.cap = cap
+        self.fail_endpoint = fail_endpoint
+        self.only = only
+
+    def get(self, path, params=None):
+        params = params or {}
+        if path.endswith("/changelog"):
+            if self.fail_endpoint:
+                raise JiraError(f"GET {path} failed: 500 from the fixture")
+            return super().get(path, params)
+        payload = super().get(path, params)
+        if path == f"/rest/api/2/issue/{self.only}" and "changelog" in str(params.get("expand") or ""):
+            block = payload.get("changelog") or {}
+            payload["changelog"] = {**block, "maxResults": self.cap,
+                                    "histories": list(block.get("histories") or [])[: self.cap]}
+        return payload
+
+
+def _long_history_fixture(histories: int = 150) -> dict:
+    """PROJ-101 with ``histories`` Story-Points changes (DC would cap the page)."""
+    bundle = jira_fixtures.generate()
+    issue = next(i for i in bundle["issues"] if i["key"] == "PROJ-101")
+    template = issue["changelog"]["histories"][-1]
+    for number in range(histories - len(issue["changelog"]["histories"])):
+        row = json.loads(json.dumps(template))
+        row["id"] = str(5000 + number)
+        for item in row.get("items", []):
+            item.update({"field": "Story Points", "fieldId": "customfield_10106",
+                         "from": None, "to": None, "fromString": "2", "toString": "3"})
+        issue["changelog"]["histories"].append(row)
+    issue["changelog"]["total"] = len(issue["changelog"]["histories"])
+    return bundle
+
+
+class ChangelogCompletenessTests(unittest.TestCase):
+    """prd/04: a capped history is completed, or the run says it could not be."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.cfg = _config(self.root)
+        self.bundle_path = self.root / "export" / "jira.tgz"
+        self.state_dir = self.root / "export" / "jira.state"
+        self.fixture = _long_history_fixture(150)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def scrape_with(self, transport) -> dict:
+        return scrape(self.cfg, transport, JIRA_SOURCE, out=self.bundle_path,
+                      state_dir=self.state_dir)
+
+    def test_the_rest_of_a_capped_history_is_paged_and_reduced(self):
+        report = self.scrape_with(CappedChangelogTransport(self.fixture, cap=100))
+
+        self.assertEqual(report["changelogs_completed"], 1)
+        self.assertEqual(report["changelogs_truncated"], 0)
+        # the histories beyond the page are in the events, not silently gone
+        bundle = read_bundle(self.bundle_path)
+        pointed = [e for e in bundle.events
+                   if e["event_key"].startswith("PROJ-101:") and e["activity"] == "pointed"]
+        self.assertGreaterEqual(len(pointed), 100)
+        # and the issue is settled: nothing later needs to ask for it again
+        state = JiraIssueState(self.state_dir / "jira_issues.json")
+        self.assertTrue(state.get(JIRA_SOURCE, "PROJ-101")["done"])
+
+    def test_a_history_that_cannot_be_completed_is_counted_and_left_unsettled(self):
+        report = self.scrape_with(
+            CappedChangelogTransport(self.fixture, cap=100, fail_endpoint=True)
+        )
+
+        self.assertEqual(report["changelogs_truncated"], 1)
+        self.assertEqual(report["changelogs_completed"], 0)
+        self.assertEqual(report["issues_failed"], 0)      # one bad read, not a lost issue
+        self.assertEqual(report["issues_kept"], len(self.fixture["issues"]))
+        # the truncated issue is NOT recorded as settled, so the next run retries
+        state = JiraIssueState(self.state_dir / "jira_issues.json")
+        self.assertFalse(state.get(JIRA_SOURCE, "PROJ-101")["done"])
+        # the page that was read still produced its events
+        bundle = read_bundle(self.bundle_path)
+        self.assertTrue([e for e in bundle.events if e["event_key"].startswith("PROJ-101:")])
+        self.assertIn("changelogs_truncated", bundle.manifest["run"])
 
 
 class IncrementalScrapeTests(unittest.TestCase):

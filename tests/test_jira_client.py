@@ -245,6 +245,18 @@ class RequestShapeTests(unittest.TestCase):
                          "duedate", "issuelinks"):
             self.assertIn(required, ISSUE_FIELDS)
 
+    def test_the_changelog_endpoint_pages_the_whole_history(self):
+        # expand=changelog gives one page; this is the rest of it.
+        client = JiraClient(self.transport, page_limit=2, min_interval=0)
+        histories = client.changelog("PROJ-101")
+        self.assertGreater(len(histories), 2, "the fixture has several histories")
+        self.assertEqual([str(h["id"]) for h in histories],
+                         [str(h["id"]) for h in
+                          next(i for i in self.fixture["issues"]
+                               if i["key"] == "PROJ-101")["changelog"]["histories"]])
+        self.assertGreater(client.requests_by_kind["changelog"], 1)
+        self.assertEqual(request_kind("/rest/api/2/issue/DEL-1/changelog"), "changelog")
+
     def test_count_reads_the_total_dc_reports(self):
         client = JiraClient(self.transport, page_limit=50, min_interval=0)
         self.assertEqual(client.count("project = PROJ"), len(self.fixture["issues"]))

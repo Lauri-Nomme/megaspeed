@@ -323,6 +323,15 @@ class JiraStats:
     issues_failed: int = 0
     #: Issues skipped because an interrupted run already checkpointed them.
     issues_skipped_resumed: int = 0
+    #: prd/04: issues whose ``expand=changelog`` page was truncated and whose
+    #: remaining history was paged from ``/issue/{key}/changelog``. Counted so a
+    #: payload that needed the second read is visible, not silent.
+    changelogs_completed: int = 0
+    #: Issues whose history could NOT be completed (the endpoint failed). The
+    #: issue keeps the changes the first page carried, is counted here, and is
+    #: deliberately left unsettled in the per-issue cursor so the next run asks
+    #: for it again -- a truncated history must never look complete.
+    changelogs_truncated: int = 0
     #: Issue types outside the closed set (sub-tasks, custom types): dropped.
     issues_skipped_type: int = 0
     epics: int = 0
@@ -369,6 +378,8 @@ class JiraStats:
             "issues_kept": self.issues_kept,
             "issues_skipped": self.issues_skipped,
             "issues_failed": self.issues_failed,
+            "changelogs_completed": self.changelogs_completed,
+            "changelogs_truncated": self.changelogs_truncated,
             # prd/86/87: what was dropped instead of stored (never silent).
             "target_dropped": self.target_dropped,
             "links_dropped": self.links_dropped,

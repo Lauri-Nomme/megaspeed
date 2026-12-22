@@ -192,7 +192,9 @@ def iter_pages(transport, path: str, params: dict | None = None, page_limit: int
 # --------------------------------------------------------------------------- #
 # Jira fixture transport
 # --------------------------------------------------------------------------- #
-_JIRA_ISSUE = re.compile(r"^/rest/api/2/issue/(?P<key>[^/]+?)(?:/(?P<sub>worklog))?$")
+_JIRA_ISSUE = re.compile(
+    r"^/rest/api/2/issue/(?P<key>[^/]+?)(?:/(?P<sub>worklog|changelog))?$"
+)
 _JIRA_SPRINT_ISSUES = re.compile(r"^/rest/agile/1\.0/sprint/(?P<id>\d+)/issue$")
 _JIRA_BOARD_SPRINTS = re.compile(r"^/rest/agile/1\.0/board/(?P<id>\d+)/sprint$")
 _JQL_KEY_IN = re.compile(r"key\s+in\s*\(([^)]*)\)", re.I)
@@ -430,6 +432,11 @@ class FixtureJiraTransport:
             if match["sub"] == "worklog":
                 worklogs = ((issue.get("fields") or {}).get("worklog") or {}).get("worklogs") or []
                 return _jira_page(list(worklogs), params, "worklogs")
+            if match["sub"] == "changelog":
+                # The dedicated endpoint pages the *whole* history, including the
+                # entries ``expand=changelog`` leaves behind its one-page cap.
+                histories = (issue.get("changelog") or {}).get("histories") or []
+                return _jira_page(list(histories), params, "histories")
             payload = json.loads(json.dumps(issue))
             if "changelog" not in str(params.get("expand") or ""):
                 payload.pop("changelog", None)

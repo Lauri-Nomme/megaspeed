@@ -91,6 +91,8 @@ def request_kind(path: str) -> str:
         return "serverinfo"
     if "/worklog" in path:
         return "worklog"
+    if path.endswith("/changelog"):
+        return "changelog"
     if path.endswith(("/search", "/search/jql")):
         return "search"
     if re.search(r"/issue/[^/]+$", path):
@@ -210,7 +212,7 @@ class JiraClient:
         while True:
             page = self._get(path, {**(params or {}), "startAt": start, "maxResults": limit}, kind=kind)
             values = None
-            for key in ("issues", "values", "worklogs"):
+            for key in ("issues", "values", "worklogs", "histories"):
                 if key in page:
                     values = page.get(key)
                     break
@@ -340,6 +342,17 @@ class JiraClient:
         if fields:
             params["fields"] = fields
         return self._get(path, params or None, kind="issue")
+
+    def changelog(self, key: str) -> list[dict]:
+        """Every history of one issue, paged (prd/04).
+
+        ``expand=changelog`` returns **one page** (DC caps it at 100 entries) and
+        declares the real size in ``changelog.total``. Reading only that page and
+        recording the issue as settled loses every later change forever -- the
+        issue sits below the cursor, so nothing asks for it again. This is the
+        rest of the history, from the endpoint DC and Cloud both page.
+        """
+        return list(self._pages(f"{self.api}/issue/{key}/changelog", kind="changelog"))
 
     def worklogs(self, key: str) -> list[dict]:
         if self.tempo:

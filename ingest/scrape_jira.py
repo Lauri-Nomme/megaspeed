@@ -1174,6 +1174,7 @@ def collect(
                 # watermark overlap, like a failed PR on the Bitbucket side).
                 try:
                     issue = client.issue(key, fields=issue_fields)
+                    history_complete = _complete_changelog(client, issue, stats)
                     _complete_worklogs(client, issue)
                 except JiraError as exc:
                     stats.issues_failed += 1
@@ -1188,7 +1189,10 @@ def collect(
                         source,
                         key,
                         updated=_updated({"fields": issue.get("fields")}) or updated,
-                        done=resolved,
+                        # A truncated history is not settled: the issue is
+                        # re-read next run instead of being skipped forever with
+                        # changes this run never saw.
+                        done=resolved and history_complete,
                         run_id=run_id,
                     )
                 # Reduce now, not in a final pass: a checkpoint has to carry this
@@ -1357,6 +1361,46 @@ def _unchanged(
     return "watermark" if recorded and updated <= to_naive_utc(recorded) else None
 
 
+def _complete_changelog(client: JiraClient, issue: dict, stats: JiraStats) -> bool:
+    """Page the rest of an issue's history when ``expand=changelog`` capped it.
+
+    ``expand=changelog`` returns one page and says how many entries exist in
+    ``changelog.total`` (DC's cap is 100). Reading only the page and recording the
+    issue as settled loses every later change for good: the issue is below the
+    cursor, so no later run asks for it. Worklogs already get this treatment
+    (:func:`_complete_worklogs`); the history matters more, because it *is* the
+    event stream.
+
+    Returns whether the history is now complete. A failure is counted and leaves
+    the issue unsettled (the caller records ``done=resolved and complete``), so a
+    half-read history can never look finished.
+    """
+    block = issue.get("changelog") or {}
+    histories = list(block.get("histories") or [])
+    total = block.get("total")
+    if total is None or len(histories) >= int(total):
+        return True
+    try:
+        complete = client.changelog(str(issue.get("key")))
+    except Exception as exc:  # noqa: BLE001 - one bad issue never aborts the walk
+        stats.changelogs_truncated += 1
+        issue.setdefault("changelog", {})["truncated"] = {
+            "total": int(total), "read": len(histories), "error": str(exc),
+        }
+        return False
+    if len(complete) < int(total):
+        stats.changelogs_truncated += 1
+        issue.setdefault("changelog", {})["truncated"] = {
+            "total": int(total), "read": len(complete), "error": "endpoint returned fewer",
+        }
+        return False
+    stats.changelogs_completed += 1
+    issue["changelog"] = {**block, "startAt": 0, "maxResults": len(complete),
+                          "total": len(complete), "histories": complete}
+    issue["changelog"].pop("truncated", None)
+    return True
+
+
 def _complete_worklogs(client: JiraClient, issue: dict) -> None:
     """Replace the inline (capped) worklog page with the complete list if needed.
 
@@ -1461,6 +1505,8 @@ def build_manifest(collected: JiraCollected, *, previous: datetime | None,
             "assigned_changes": collected.stats.assigned_changes,
             "changelog_items": collected.stats.changelog_items,
             "changelog_ignored": collected.stats.changelog_ignored,
+            "changelogs_completed": collected.stats.changelogs_completed,
+            "changelogs_truncated": collected.stats.changelogs_truncated,
         },
         "requests": collected.requests,
         "requests_by_kind": dict(collected.requests_by_kind),
@@ -2039,6 +2085,8 @@ def scrape(
         "assigned_changes": collected.stats.assigned_changes,
         "changelog_items": collected.stats.changelog_items,
         "changelog_ignored": collected.stats.changelog_ignored,
+        "changelogs_completed": collected.stats.changelogs_completed,
+        "changelogs_truncated": collected.stats.changelogs_truncated,
         "classifier_version": taxonomy.CLASSIFIER_VERSION,
         "ticket_regex": cfg.ticket_regex,
         "ticket_projects": list(cfg.ticket_projects),
