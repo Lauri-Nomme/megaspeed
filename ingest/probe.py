@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 
 from .bitbucket import BitbucketClient
 from .config import Config
+from .forge import dc_activities
 from .pipeline import KeyFilter, Reducer, Stats, derive_approvals_lost
 from .pseudonym import IdentityTable
 from .taxonomy import PR_ACTIVITY_MAP
@@ -73,7 +74,7 @@ def probe(cfg: Config, client: BitbucketClient, bypass_filter: bool = False) -> 
                     entry["ignored_actions"][action] += 1
 
             if bypass_filter:
-                reducer.reduce(pr, keys, pr.activities, stats)
+                reducer.reduce(pr, keys, dc_activities(pr, fallback=as_of), stats)
 
         entry["keys"] = sorted(entry["keys"])
         repos.append(entry)
