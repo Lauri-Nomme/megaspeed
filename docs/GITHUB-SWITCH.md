@@ -1,0 +1,150 @@
+# Switching the repo ingest to GitHub
+
+Operator runbook for the day the source changes. Written to be executed once,
+in order, with a checkpoint after each step. Replace the bracketed placeholders
+with the real values **in the shell**, never in a committed file.
+
+```
+OLD=PROJECT/repo          # the label the store already holds
+NEW=owner/repo            # the label GitHub uses
+DB=/path/to/store.duckdb
+STATE=/path/to/state                 # the Jira/PR scrape state dir
+IDENTITY=$STATE/identity.json
+```
+
+Everything below assumes `v0.53.0+` (the airgap tool) and the PRD-104 build.
+
+---
+
+## 0. Before the switch
+
+- [ ] `ingest --db "$DB" --verify` is green. A red store must not be carried into
+      a forge change.
+- [ ] A backup exists: `cp "$DB" "$DB.bak-pre-github"`.
+- [ ] The state dir and the identity map are backed up (they are raw zone).
+- [ ] The new CLI verbs exist: `ingest rename-repo --help`,
+      `ingest cursor-adopt --help`, `ingest pseudonym-rebind --help`.
+
+## 1. Rename the repo in the store (one transaction)
+
+```bash
+ingest rename-repo --from "$OLD" --to "$NEW" --db "$DB" --dry-run
+```
+
+Read the plan: per-table counts, plus the collision check. **A collision is a
+stop** — it means a number exists on both sides with different histories.
+Investigate before using `--force`.
+
+```bash
+ingest rename-repo --from "$OLD" --to "$NEW" --db "$DB"
+```
+
+Accept when:
+
+- [ ] every count is non-zero except the ones that legitimately are (`COMMIT`
+      ids carry no repo, so they are untouched);
+- [ ] the command's own `--verify` is green;
+- [ ] `curl '…/api/flow?repo=$NEW'` returns the same numbers as
+      `curl '…/api/flow?repo=$OLD'` did before, and the old label now returns
+      nothing.
+
+Rollback: restore the backup taken in step 0.
+
+## 2. Hand the per-PR cursor to the new source
+
+```bash
+ingest cursor-adopt --from bitbucket-dc --to github --state-dir "$STATE"
+```
+
+Accept when:
+
+- [ ] the entry count equals the number of PRs the last run settled or updated;
+- [ ] the timestamp range printed matches the last run's window;
+- [ ] `prs.json` still holds the old source's entries unchanged;
+- [ ] no watermark was copied (the command refuses to: the two cursors are not
+      comparable).
+
+## 3. Rebind identities
+
+Gather the users the new source will name — the operator's own extract, a JSON
+list of `{id, login, name?, emails?}` — then:
+
+```bash
+ingest pseudonym-rebind --identity "$IDENTITY" --users github-users.json \
+  --report /tmp/rebind.md
+```
+
+Accept when:
+
+- [ ] `matched` is the expected majority;
+- [ ] every `ambiguous` row has been resolved **by hand** (edit the users file or
+      accept a new person — never let the tool guess);
+- [ ] `new` is only people who genuinely never appeared before (joiners), not
+      reviewers the store already knows under another key.
+
+Then apply:
+
+```bash
+ingest pseudonym-rebind --identity "$IDENTITY" --users github-users.json --apply
+```
+
+Check one human end to end before moving on: their ticket, PR and review history
+must all sit under the same pseudonym in `person("…")`.
+
+## 4. First GitHub run
+
+```bash
+python tools/airgap.py check -c airgap.toml
+python tools/airgap.py run -c airgap.toml --only github --dry-run   # see the commands
+python tools/airgap.py run -c airgap.toml --only github
+```
+
+Accept when the report says:
+
+- [ ] `prs_kept` is the post-cursor delta, not the whole repo;
+- [ ] `pushes_force` + `pushes_inferred` are both reported (the fidelity split);
+- [ ] `not_read` is present (it is the count of what the scrape chose not to
+      read, so the omission is visible);
+- [ ] the request count is inside the budget the dry run predicted.
+
+## 5. Import and verify
+
+```bash
+python tools/airgap.py apply <transfer-dir> --db "$DB" --service megaspeed
+```
+
+Accept when:
+
+- [ ] the import reports `verified: true` and the store verify is green;
+- [ ] no event key changed shape (`--verify` covers it);
+- [ ] `ingest_runs` shows the new source with the expected `as_of`;
+- [ ] a PR that existed before the switch and moved after it has **both** its
+      old and new events, with no duplicates (`select count(*) … group by
+      event_key having count(*) > 1` is empty).
+
+## 6. Post-switch checks
+
+- [ ] `/api/flow?repo=$NEW` — cycle/throughput unchanged in population, one repo.
+- [ ] `/api/digest/sprints` — the current sprint still resolves its PRs.
+- [ ] `what_next` — no person duplicated; no blocker reading "no live PR" for a
+      PR that is open on the new forge.
+- [ ] `person("<a reviewer>")` — both directions populated, `turn_h` sane.
+- [ ] One digest carries the source caveat about observed pushes.
+
+## 7. Rollback
+
+Steps 1–2 are store/state edits; steps 4–5 are an import.
+
+- Before step 5: `cp "$DB.bak-pre-github" "$DB"` and restore the state dir.
+- After step 5: the import is additive; restoring the pre-import backup is the
+  clean undo, and the transfer dir can simply be re-applied once the cause is
+  fixed.
+
+## 8. What not to do
+
+- Do not run `rename-repo` twice, and do not run it after the GitHub import
+  (the import writes the new label; a second rename would target its own output).
+- Do not delete the old state dir or the identity map: they are the only record
+  of the pseudonyms the store already holds.
+- Do not `--force` a collision without diffing the two PRs by hand.
+- Do not let two scrapes share a state dir; the cursor is not locked.
