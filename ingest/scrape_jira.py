@@ -385,6 +385,12 @@ class JiraCollected:
     #: in the report and in the manifest; ``ticket_keys`` deliberately keeps them,
     #: because they are what was asked for.
     keys_not_found: tuple[str, ...] = ()
+    #: prd/66: keys the team AND removed from an explicit key/epic set before
+    #: the walk. They were never requested, so they are not "not found" (a key
+    #: typo inside a team-scoped set lands here too: without a request, nothing
+    #: can tell it from an issue outside the team). Naming them separately is
+    #: what says *why* the run is narrower than the file.
+    keys_out_of_team: tuple[str, ...] = ()
     #: The team values the operator asked for (prd/66); empty unless team-scoped.
     #: ``ticket_keys`` above is the resolved set; this is request provenance.
     team_keys: tuple[str, ...] = ()
@@ -885,6 +891,9 @@ def collect(
     team_field = ""
     team_ids: tuple[str, ...] = ()
     scope_keys = selected if kind == "keys" else ()
+    #: Keys the team AND removed before the walk; never requested, so never
+    #: "not found" (see the tail of this function).
+    out_of_team: tuple[str, ...] = ()
     entries = list(client.fields() or [])
     fields = {
         str(entry.get("name") or ""): str(entry.get("id") or "")
@@ -919,10 +928,16 @@ def collect(
         )
         if scope_keys:
             before = len(scope_keys)
+            base_keys = scope_keys
             scope_keys = intersect_team_keys(
                 scope_keys, team_keys, teams=team_values,
                 criterion="ticket-key" if kind == "keys" else "epic",
             )
+            # The keys the AND removed were never requested from the source, so
+            # they are not "not found": they are out of the team. Reported
+            # separately instead of as a missing ticket.
+            kept = set(scope_keys)
+            out_of_team = tuple(key for key in base_keys if key not in kept)
             if progress is not None:
                 progress.emit(
                     f"[scrape] teams AND {kind}: {before} -> {len(scope_keys)} key(s)"
@@ -1284,11 +1299,14 @@ def collect(
             pending = 0
             _checkpoint(None)
 
+    out.keys_out_of_team = out_of_team
     if kind == "keys":
         # Only an explicit key set is a *request* per key. An epic or team scope
         # resolves to a set the source itself named, so a key the walk did not see
-        # there is not a missing request.
-        requested = tuple(cfg.ticket_keys)
+        # there is not a missing request. A key the team AND removed was never
+        # requested at all: it exists (the operator named it), it is just out of
+        # the selected teams, and saying "not found" would name the wrong cause.
+        requested = tuple(key for key in cfg.ticket_keys if key not in set(out_of_team))
         out.keys_not_found = tuple(key for key in requested if key not in seen)
     _refresh()
     out.truncated = truncated or out.truncated
@@ -1542,6 +1560,7 @@ def build_manifest(collected: JiraCollected, *, previous: datetime | None,
         # must scope the store the same way), so this is the qualifier that stops
         # a bundle from *claiming* coverage it does not have.
         "ticket_keys_not_found": list(collected.keys_not_found),
+        "ticket_keys_out_of_team": list(collected.keys_out_of_team),
         # prd/27: the epic keys the operator asked for. ``ticket_keys`` above is
         # the *resolved* set (epics + children), which is what import and
         # ``--verify`` enforce; this is provenance for the request.
@@ -2175,12 +2194,26 @@ def scrape(
         "worklogs_dropped": dict(sorted(collected.stats.worklogs_dropped.items())),
         "worklogs_backdated": collected.stats.worklogs_backdated,
         "unidentified_actors": collected.stats.unidentified_actors,
+        # prd/03: a new account whose e-mail already belongs to exactly one
+        # identity of the same source. The split is deliberate (a same-source
+        # link would merge two accounts) but it must not be silent: a DC ->
+        # Cloud migration renumbers every account and doubles every person.
+        "identity_aliases": [
+            {"alias": alias, "of": of}
+            for alias, of in (
+                collected.identity.aliases() if collected.identity is not None else []
+            )
+        ],
         "log_delays": dict(sorted(collected.stats.log_delays.items())),
         "transitions": collected.stats.transitions,
         "points_changes": collected.stats.points_changes,
         "points_rounded": collected.stats.points_rounded,
         "sprint_changes": collected.stats.sprint_changes,
         "sprint_at_start": collected.stats.sprint_at_start,
+        "sprint_at_start_clamped": collected.stats.sprint_at_start_clamped,
+        "sprint_refs_unresolved": collected.stats.sprint_refs_unresolved,
+        "changelog_unstamped": collected.stats.changelog_unstamped,
+        "issues_moved": collected.stats.issues_moved,
         "assigned_changes": collected.stats.assigned_changes,
         "changelog_items": collected.stats.changelog_items,
         "changelog_ignored": collected.stats.changelog_ignored,
@@ -2196,6 +2229,7 @@ def scrape(
         # prd/18: requested keys that do not exist (also in the manifest, where
         # it qualifies the ``ticket_keys`` scope; see build_manifest).
         "keys_not_found": list(collected.keys_not_found),
+        "keys_out_of_team": list(collected.keys_out_of_team),
         "jira_epics": list(collected.epic_keys),
         "jira_teams": list(collected.team_keys),
         "jira_team_ids": list(collected.team_ids),
