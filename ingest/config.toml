@@ -80,6 +80,30 @@ page_limit = 25
 #   .venv/bin/python -m ingest --live --repo DEL/delivery-api --repo DEL/delivery-web
 #   .venv/bin/python -m ingest --verify
 
+[github]
+# The GitHub source (prd/104). Credentials come from the environment only:
+#   MEGASPEED_GH_TOKEN          a personal access token (Bearer)
+# and everything else can be set here or in the environment:
+#   MEGASPEED_GH_BASE_URL       default https://api.github.com
+#   MEGASPEED_GH_REPOS          owner/repo,owner/repo
+#   MEGASPEED_GH_SINCE          skip PRs created before this date (a blunt bound;
+#                               the per-PR cursor handover is the precise one)
+#   MEGASPEED_GH_CONCURRENCY    parallel batch fetches (default 4)
+#   MEGASPEED_REF_DIGEST_REPO   the label the ref digests are keyed on, when it
+#                               must stay stable across a change of forge
+base_url = ""          # empty = https://api.github.com
+api_version = "2022-11-28"
+concurrency = 4
+repos = []             # e.g. ["owner/repo"]
+since = ""
+
+# The release gates for this source (run before trusting a live run):
+#   python tools/gh_probe.py --schema                      # is the query legal today?
+#   MEGASPEED_GH_SMOKE_REPO=owner/repo #     MEGASPEED_TICKET_PROJECTS=DEMO python tools/gh_smoke.py --limit 130
+# The first is one request against the live schema; the second reads a bounded
+# slice of a real repository, imports it into a throwaway store and verifies it.
+
+
 [fixture]
 seed = 20261115
 # path = "fixtures/bitbucket-dc-fixture.json"   # load a committed bundle instead of generating
