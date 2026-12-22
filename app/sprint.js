@@ -185,7 +185,11 @@ export function sprintHead(payload) {
   const rangeEnd = sprint.open
     ? (planEnd || bandEnd)
     : (bandEnd || sprint.end ? ts(sprint.end) || bandEnd : planEnd);
-  const state = sprint.state || (sprint.open ? 'active' : 'closed');
+  // QA 2026-12-22: a payload with no `state` used to render as **closed** — the
+  // header's one claim about whether the work is over, invented from an absent
+  // field. `open` is the store's own boolean, so it still decides; nothing else
+  // is allowed to guess.
+  const state = sprint.state || (sprint.open ? 'active' : 'unknown');
   const windowText = start != null && rangeEnd != null
     ? fmtDaySpan(start, rangeEnd)
     : 'dates unknown';
@@ -1243,7 +1247,7 @@ export function sprintText(payload, { unit = 'stories', showDone = false } = {})
   const done = num(sprint.done_by_end ?? sprint.done);
   const win = sprintWindow(payload);
   const head = [
-    `${sprintLabel(sprint)} · ${sprint.state || (sprint.open ? 'active' : 'closed')}`,
+    `${sprintLabel(sprint)} · ${sprint.state || (sprint.open ? 'active' : 'unknown')}`,
     win ? fmtDaySpan(win.from, win.to) : 'dates unknown',
     clock.day != null ? `day ${clock.day} of ${clock.days}` : '',
     `${rows.length} stories · ${num(sprint.points)} pts`,
