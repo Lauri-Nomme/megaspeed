@@ -62,6 +62,7 @@
     "actor_kind": "human",
     "commits_added": 1,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 1
    },
@@ -119,6 +120,7 @@
     "actor_kind": "human",
     "commits_added": 1,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 2
    },

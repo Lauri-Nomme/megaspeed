@@ -136,6 +136,7 @@
     "actor_kind": "human",
     "commits_added": 1,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "pure_rebase",
     "push_index": 1
    },
@@ -344,6 +345,7 @@
     "actor_kind": "human",
     "commits_added": 2,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 1
    },
@@ -629,6 +631,7 @@
     "actor_kind": "human",
     "commits_added": 3,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "pure_rebase",
     "push_index": 1
    },
@@ -781,6 +784,7 @@
     "actor_kind": "human",
     "commits_added": 1,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 1
    },
@@ -841,6 +845,7 @@
     "actor_kind": "human",
     "commits_added": 3,
     "commits_removed": 1,
+    "observed": "timeline",
     "push_class": "pure_rebase",
     "push_index": 2
    },
@@ -901,6 +906,7 @@
     "actor_kind": "human",
     "commits_added": 3,
     "commits_removed": 1,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 3
    },
@@ -1034,6 +1040,7 @@
     "actor_kind": "human",
     "commits_added": 1,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 1
    },
@@ -1151,6 +1158,7 @@
     "actor_kind": "human",
     "commits_added": 3,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "rebase_conflict",
     "push_index": 2
    },
@@ -1196,6 +1204,7 @@
     "actor_kind": "human",
     "commits_added": 2,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 3
    },
@@ -1810,6 +1819,7 @@
     "actor_kind": "human",
     "commits_added": 2,
     "commits_removed": 1,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 1
    },
@@ -2035,6 +2045,7 @@
     "actor_kind": "human",
     "commits_added": 1,
     "commits_removed": 1,
+    "observed": "timeline",
     "push_class": "pure_rebase",
     "push_index": 1
    },
@@ -2092,6 +2103,7 @@
     "actor_kind": "human",
     "commits_added": 2,
     "commits_removed": 1,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 2
    },
@@ -2150,6 +2162,7 @@
     "actor_kind": "human",
     "commits_added": 2,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 3
    },
@@ -2474,6 +2487,7 @@
     "actor_kind": "human",
     "commits_added": 1,
     "commits_removed": 1,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 1
    },
@@ -2707,6 +2721,7 @@
     "actor_kind": "human",
     "commits_added": 2,
     "commits_removed": 1,
+    "observed": "timeline",
     "push_class": "pure_rebase",
     "push_index": 1
    },
@@ -2765,6 +2780,7 @@
     "actor_kind": "human",
     "commits_added": 3,
     "commits_removed": 1,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 2
    },
@@ -2956,6 +2972,7 @@
     "actor_kind": "human",
     "commits_added": 1,
     "commits_removed": 1,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 1
    },
@@ -3090,6 +3107,7 @@
     "actor_kind": "human",
     "commits_added": 2,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "rebase_conflict",
     "push_index": 2
    },
@@ -3280,6 +3298,7 @@
     "actor_kind": "human",
     "commits_added": 1,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "pure_rebase",
     "push_index": 1
    },
@@ -3505,6 +3524,7 @@
     "actor_kind": "human",
     "commits_added": 1,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "pure_rebase",
     "push_index": 1
    },
@@ -3893,6 +3913,7 @@
     "actor_kind": "human",
     "commits_added": 1,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 1
    },
@@ -3954,6 +3975,7 @@
     "actor_kind": "human",
     "commits_added": 2,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "pure_rebase",
     "push_index": 2
    },
@@ -4069,6 +4091,7 @@
     "actor_kind": "human",
     "commits_added": 3,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 3
    },
@@ -4407,6 +4430,7 @@
     "actor_kind": "human",
     "commits_added": 2,
     "commits_removed": 1,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 1
    },
@@ -4660,6 +4684,7 @@
     "actor_kind": "human",
     "commits_added": 3,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 1
    },
@@ -4817,6 +4842,7 @@
     "actor_kind": "human",
     "commits_added": 3,
     "commits_removed": 1,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 2
    },
@@ -4897,6 +4923,7 @@
     "actor_kind": "human",
     "commits_added": 2,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "rebase_conflict",
     "push_index": 3
    },
@@ -5064,6 +5091,7 @@
     "actor_kind": "human",
     "commits_added": 2,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 1
    },
@@ -5309,6 +5337,7 @@
     "actor_kind": "human",
     "commits_added": 3,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 1
    },
@@ -5459,6 +5488,7 @@
     "actor_kind": "human",
     "commits_added": 3,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 1
    },
@@ -5758,6 +5788,7 @@
     "actor_kind": "human",
     "commits_added": 1,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 1
    },
@@ -5991,6 +6022,7 @@
     "actor_kind": "human",
     "commits_added": 3,
     "commits_removed": 1,
+    "observed": "timeline",
     "push_class": "pure_rebase",
     "push_index": 1
    },
@@ -6243,6 +6275,7 @@
     "actor_kind": "human",
     "commits_added": 3,
     "commits_removed": 1,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 1
    },
@@ -6338,6 +6371,7 @@
     "actor_kind": "human",
     "commits_added": 2,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "content",
     "push_index": 1
    },
@@ -6600,6 +6634,7 @@
     "actor_kind": "human",
     "commits_added": 3,
     "commits_removed": 0,
+    "observed": "timeline",
     "push_class": "pure_rebase",
     "push_index": 1
    },
