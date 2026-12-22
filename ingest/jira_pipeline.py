@@ -1311,8 +1311,14 @@ class JiraReducer:
         if before is None and after is None:
             # The item names a sprint that this bundle has no metadata for (a
             # deleted sprint, or one from a board the walk did not read). No
-            # event is invented, but the reference is counted.
-            stats.sprint_refs_unresolved += 1
+            # event is invented, but the reference is counted. An item that
+            # names nothing at all is empty, not unresolved.
+            named = " ".join(
+                str(item.get(name) or "")
+                for name in ("from", "fromString", "to", "toString")
+            ).strip()
+            if named:
+                stats.sprint_refs_unresolved += 1
             return
         if before is not None and before != after:
             self._sprint_event(stats, key, object_id, f"{natural}:removed", ts, actor,
