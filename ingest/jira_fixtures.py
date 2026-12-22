@@ -19,6 +19,7 @@ were written, so the ``created - started`` gap covers all four
 
 from __future__ import annotations
 
+import copy
 import json
 import random
 import re
@@ -1169,8 +1170,8 @@ def generate_del(timeline: dict[str, dict] | None = None, *,
             "transitions": WORKFLOW_TRANSITIONS,
             "stages": dict(WORKFLOW_STAGE_MAP),
         },
-        "fields": FIELDS,
-        "statuses": WORKFLOW_STATUSES,
+        "fields": copy.deepcopy(FIELDS),
+        "statuses": copy.deepcopy(WORKFLOW_STATUSES),
         "boards": [
             {
                 "id": 1,
@@ -1213,8 +1214,8 @@ def generate(n: int | None = None, seed: int = SEED) -> dict:
         "seed": seed,
         "generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "project": PROJECT,
-        "fields": FIELDS,
-        "statuses": STATUSES,
+        "fields": copy.deepcopy(FIELDS),
+        "statuses": copy.deepcopy(STATUSES),
         "boards": [
             {
                 "id": 1,
@@ -1223,7 +1224,7 @@ def generate(n: int | None = None, seed: int = SEED) -> dict:
                 "type": "scrum",
             }
         ],
-        "sprints": SPRINTS,
+        "sprints": copy.deepcopy(SPRINTS),
         "sprint_issues": sprint_issues,
         "issues": issues,
     }
