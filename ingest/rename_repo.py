@@ -731,6 +731,9 @@ def rename_repo(
         raise RenameError(
             "the store already fails the pseudonymisation contract; nothing was"
             " written:\n  - " + "\n  - ".join(contract["problems"])
+            + "\n  (the audit reads MEGASPEED_TICKET_PROJECTS; an unset variable "
+            "falls back to the fixture prefixes and reports a healthy store as "
+            "violated)"
         )
 
     # ---- apply ---------------------------------------------------------

@@ -18,6 +18,11 @@ Everything below assumes `v0.53.0+` (the airgap tool) and the PRD-104 build.
 
 ## 0. Before the switch
 
+- [ ] **Export the ticket projects first**: `export MEGASPEED_TICKET_PROJECTS=<the key prefixes the store holds>`.
+      Without it both `--verify` and every verb below fall back to the fixture
+      prefixes and report a healthy store as "contract VIOLATED". This is the one
+      setting that makes the difference between a green pre-flight and a
+      confusing refusal.
 - [ ] `ingest --db "$DB" --verify` is green. A red store must not be carried into
       a forge change.
 - [ ] A backup exists: `cp "$DB" "$DB.bak-pre-github"`.
