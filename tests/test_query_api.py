@@ -754,6 +754,21 @@ class BudgetTests(ApiCase):
         self.assertIn("point", error["error"])
         self.assertNotIn("wire", error["error"])
 
+    def test_a_rows_page_is_capped_at_twenty_five(self):
+        """MAX_LIMIT is a page size a model pays for: 25 fits, 26 is refused."""
+        self.assertEqual(query_layer.MAX_LIMIT, 25)
+        document = {
+            "shape": "rows", "entity": "pr",
+            "fields": ["pr", "age_hours"], "limit": 26,
+        }
+        refused = self.post(document)
+        self.assertEqual(refused.status, 400, refused.body)
+        self.assertEqual(refused.json()["path"], "limit")
+
+        document["limit"] = 25
+        allowed = self.post(document)
+        self.assertEqual(allowed.status, 200, allowed.body)
+
     def test_a_series_over_the_wire_cap_is_refused_whole(self):
         """§7.3: a series is returned whole or refused, never silently cut."""
         points = [
@@ -809,6 +824,24 @@ class BudgetTests(ApiCase):
             for key in ("query_id", "server_ms", "bytes"):
                 payload.pop(key, None)
         self.assertEqual(first, second)
+
+    def test_the_cache_key_carries_how_the_tenant_was_chosen(self):
+        """A defaulted answer must not be served to a caller who named one."""
+        document = {
+            "shape": "aggregate",
+            "metrics": [{"name": "review_wait", "aggs": ["count"]}],
+            "window": {"days": 28},
+        }
+        app_module._query_result_cache.clear()
+        explicit = self.post(document, tenant="demo").json()
+        self.assertEqual(explicit["tenant_source"], "request")
+        self.assertFalse(any("defaulted" in caveat for caveat in explicit["caveats"]))
+
+        # same document, no ?tenant= - the answer must be the defaulted one
+        defaulted = self.post(document, tenant=None).json()
+        self.assertEqual(defaulted["tenant_source"], "default")
+        self.assertTrue(any("defaulted" in caveat for caveat in defaulted["caveats"]),
+                        defaulted["caveats"])
 
     def test_result_cache_key_includes_catalog_version(self):
         key_one = app_module._query_cache_key(

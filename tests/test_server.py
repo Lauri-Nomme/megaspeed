@@ -371,6 +371,28 @@ class ServerContractTests(unittest.TestCase):
         # order is case-insensitive, and the whole log reverses too
         self.assertEqual(self.events(order="DESC").json(), list(reversed(rows)))
 
+    def test_a_broken_store_is_not_reported_as_a_missing_one(self):
+        missing = app_module._store_error(FileNotFoundError())
+        self.assertEqual(missing.status_code, 503)
+        self.assertIn("no tenant stores", json.loads(missing.body)["error"])
+
+        broken = app_module._store_error(RuntimeError("boom"))
+        self.assertEqual(broken.status_code, 503)
+        body = json.loads(broken.body)
+        self.assertEqual(body["error"], "store read failed")
+        self.assertEqual(body["reason"], "RuntimeError")
+
+    def test_the_result_cache_evicts_the_oldest_entry(self):
+        app_module._query_result_cache.clear()
+        size = app_module.QUERY_CACHE_SIZE
+        for index in range(size + 1):
+            app_module._query_result_put(("key", index), {"n": index})
+        self.assertIsNone(app_module._query_result_get(("key", 0)),
+                          "the oldest entry is the one evicted")
+        self.assertEqual(app_module._query_result_get(("key", size)), {"n": size},
+                         "the newest entry survives")
+        app_module._query_result_cache.clear()
+
     # -- the order is the store's own, not another answer's (#mutation) ------ #
     def test_the_default_page_is_chronological_against_the_store(self):
         """The default order is ascending, measured against the log itself.

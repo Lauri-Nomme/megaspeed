@@ -1444,6 +1444,17 @@ class FitBudgetTests(unittest.TestCase):
         self.assertIn("for the 2 KB budget", caveat)
         self.assertNotIn("for the 3 KB budget", caveat)
 
+    def test_a_page_shorter_than_its_total_is_not_called_truncated(self):
+        # `rows_total` counts the population, not the page: a digest that offers
+        # 6 of 40 by design must not claim the budget cut it.
+        payload = self.payload(rows=6)
+        payload["rows_total"] = 40
+        before = list(payload["caveats"])
+        digest_view._fit(payload, budget=64 * 1024)
+        self.assertEqual(payload["rows"], self.payload(rows=6)["rows"])
+        self.assertEqual(payload["caveats"], before,
+                         "no truncation caveat for a page that fits")
+
     def test_the_answer_and_kpis_survive_every_truncation(self):
         payload = self.payload(rows=12, caveats=4, gaps=4)
         answer = payload["answer"]
@@ -1480,6 +1491,156 @@ class FitBudgetTests(unittest.TestCase):
         self.assertEqual(payload["rows"], [])
         self.assertEqual(len(payload["caveats"]), 5, "4 kept + the truncation caveat")
         self.assertEqual(len(payload["gaps"]), 4, "no gap is spent while rows remain")
+
+
+class DigestBudgetConstantTests(unittest.TestCase):
+    def test_the_digest_budget_is_the_number_the_plugin_caps_at(self):
+        # The plugin's own cap is 16 KB (client.js DIGEST_CAP); a digest that
+        # passed here must not be truncated there, so the two numbers are one.
+        self.assertEqual(BUDGET_BYTES, 16 * 1024)
+
+
+class EnvelopeHelperTests(unittest.TestCase):
+    """The helpers every digest shares: a label, a median, a gap, an envelope.
+
+    Each of these was a mutation survivor: a wrong median breaks a quoted
+    number, a wrong window label makes "the last 12 days" read as two weeks, and
+    a gap that is reported when the field is present (or hidden when it is
+    missing) is the one thing a digest must never get wrong (prd/95).
+    """
+
+    def court(self, **sources) -> object:
+        court = mock.Mock()
+        court.snapshot = AS_OF
+        court.hours_mode = "business"
+        court.sources = frozenset(sources.get("sources", ("github",)))
+        court.source_facts = sources.get("source_facts", {})
+        return court
+
+    def jira(self, stories=(), epics=None) -> object:
+        jira = mock.Mock()
+        jira.stories = list(stories)
+        jira.epic_objects = dict(epics or {})
+        return jira
+
+    # -- numbers ----------------------------------------------------------- #
+    def test_the_median_is_the_middle_or_the_mean_of_the_two(self):
+        self.assertEqual(digest_view._median([3, 1, 2]), 2.0)
+        self.assertEqual(digest_view._median([4, 1, 3, 2]), 2.5)
+        self.assertEqual(digest_view._median([7]), 7.0)
+        self.assertIsNone(digest_view._median([]))
+        self.assertIsNone(digest_view._median([None, None]))
+        self.assertEqual(digest_view._median([1, None, 5, 3]), 3.0)
+
+    # -- words ------------------------------------------------------------- #
+    def test_the_window_label_agrees_with_its_own_number(self):
+        self.assertEqual(digest_view.window_label(None), "all")
+        self.assertEqual(digest_view.window_label(0), "0 days")
+        self.assertEqual(digest_view.window_label(1), "1 day")
+        self.assertEqual(digest_view.window_label(1.5), "1 day")
+        self.assertEqual(digest_view.window_label(12), "12 days")
+        self.assertEqual(digest_view.window_label(13), "2 weeks")
+        self.assertEqual(digest_view.window_label(45), "6 weeks")
+        self.assertEqual(digest_view.window_label(60), "2 months")
+        self.assertEqual(digest_view.window_label(3650), "3650 days")
+
+    def test_the_scope_phrase_names_the_window_in_every_shape(self):
+        self.assertEqual(digest_view._scope_phrase(None), "Window: all time.")
+        self.assertEqual(digest_view._scope_phrase(28), "Window: the last 28 days.")
+        self.assertEqual(digest_view._scope_phrase(1), "Window: the last 1 day.")
+        self.assertEqual(digest_view._scope_phrase(7, "store-wide"),
+                         "Window: store-wide.")
+
+    def test_a_count_and_its_noun_agree(self):
+        self.assertEqual(digest_view._things(1, "Done ticket"), "1 Done ticket")
+        self.assertEqual(digest_view._things(2, "Done ticket"), "2 Done tickets")
+        self.assertEqual(digest_view._things(2, "entry", "entries"), "2 entries")
+        self.assertEqual(digest_view._things(1, "entry", "entries"), "1 entry")
+
+    # -- gaps -------------------------------------------------------------- #
+    def test_store_gaps_names_what_the_store_cannot_answer(self):
+        empty = {gap["field"] for gap in digest_view.store_gaps(self.jira())}
+        self.assertEqual(empty, {"target_end", "links", "assignee", "titles"})
+
+        story = mock.Mock()
+        story.target_end = AS_OF
+        story.links_out = ("DEMO-2",)
+        story.links_in = ()
+        story.owner_kind = "assignee"
+        full = {gap["field"] for gap in digest_view.store_gaps(self.jira([story]))}
+        self.assertEqual(full, {"titles"},
+                         "a field the store holds is not a gap")
+
+    def test_store_gaps_reads_epics_too(self):
+        epic = {"target_end": AS_OF, "links_out": ["DEMO-2"], "owner_kind": "assignee"}
+        gaps = {gap["field"] for gap in digest_view.store_gaps(
+            self.jira(epics={"DEMO-100": epic}))}
+        self.assertEqual(gaps, {"titles"},
+                         "an epic that carries the field is not a gap either")
+
+    def test_a_duplicate_gap_keeps_the_first_reason(self):
+        gaps = digest_view._dedupe_gaps([
+            {"field": "links", "why": "first"},
+            {"field": "links", "why": "second"},
+            {"field": "titles", "why": "third"},
+        ])
+        self.assertEqual(gaps, [
+            {"field": "links", "why": "first"},
+            {"field": "titles", "why": "third"},
+        ])
+
+    def test_the_approval_loss_gap_says_which_side_is_measurable(self):
+        unrecorded = self.court(source_facts={"github": {"measured_runs": 0}})
+        why = digest_view._approval_loss_gap(unrecorded)["why"]
+        self.assertIn("did not record", why)
+
+        never_dismissed = self.court(source_facts={
+            "github": {"measured_runs": 3, "pushes_without_dismissal": 4},
+        })
+        why = digest_view._approval_loss_gap(never_dismissed)["why"]
+        self.assertIn("not measurable there", why)
+        self.assertIn("4", why)
+
+        dismissed = self.court(source_facts={
+            "github": {"measured_runs": 3, "pushes_without_dismissal": 0},
+        })
+        why = digest_view._approval_loss_gap(dismissed)["why"]
+        self.assertIn("measurable there", why)
+        self.assertIn("can be compared", why)
+
+    def test_source_gaps_only_fire_on_a_mixed_forge_store(self):
+        self.assertEqual(digest_view.source_gaps(self.court(sources=("jira",))), [])
+        gaps = digest_view.source_gaps(self.court(sources=("github", "jira")))
+        fields = {gap["field"] for gap in gaps}
+        self.assertEqual(fields, {"push history", "review rounds", "first review",
+                                  "approval loss"})
+
+    # -- the envelope ------------------------------------------------------ #
+    def test_the_envelope_drops_a_null_kpi_and_a_null_caveat(self):
+        payload = digest_view._envelope(
+            tenant="demo", court=self.court(), days=28,
+            answer="An answer.", kpis=[
+                {"label": "a", "value": 1, "unit": "h", "n": 1},
+                None,
+            ],
+            rows=[], rows_total=0,
+            caveats=[None, "a real caveat", ""],
+            gaps=[{"field": "titles", "why": "by design"}],
+        )
+        self.assertEqual([kpi["label"] for kpi in payload["kpis"]], ["a"])
+        self.assertEqual(payload["caveats"], ["a real caveat"])
+        self.assertEqual(payload["answer"], "An answer. Window: the last 28 days.")
+
+    def test_the_envelope_lists_each_gap_once(self):
+        payload = digest_view._envelope(
+            tenant="demo", court=self.court(), days=28, answer="An answer.",
+            kpis=[], rows=[], rows_total=0, caveats=[],
+            gaps=[{"field": "links", "why": "the flow answer cannot use a link"},
+                  {"field": "links", "why": "not ingested yet"}],
+        )
+        self.assertEqual(payload["gaps"],
+                         [{"field": "links", "why": "the flow answer cannot use a link"}],
+                         "one entry per field, the most specific reason first")
 
 
 if __name__ == "__main__":

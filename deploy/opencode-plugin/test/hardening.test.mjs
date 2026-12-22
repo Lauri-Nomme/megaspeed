@@ -25,6 +25,7 @@ import { test } from 'node:test';
 import { byteLength, fitRows, validateBase } from '../lib/client.js';
 import { attachTitles, catalog, rawPath } from '../lib/tools.js';
 import { parseTitlesCsv } from '../lib/titles.js';
+import { trimServerPayload, QUERY_WIRE_CAP } from '../lib/query.js';
 
 /* ------------------------------------------------------------------ stubs */
 
@@ -287,4 +288,34 @@ test('the titles block reports the file size and the placed count separately', (
   assert.equal(out.titles.attached, 1, 'one row carries a title');
   assert.equal(out.titles.rows, 3, 'the file holds three titles');
   assert.equal(out.titles.source, 'user-file');
+});
+
+/* --------------------------------------------------------- the wire trim */
+
+test('trimServerPayload leaves a payload exactly at the cap alone', () => {
+  // The server is supposed to hold itself to 3,584 B; when it does not, the
+  // plugin trims. Exactly at the cap is *at* the cap, not over it.
+  const payload = { ok: true, blocks: [{ rows: [{ key: 'DEMO-1', pad: '' }] }] };
+  const size = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+  payload.blocks[0].rows[0].pad = 'x'.repeat(QUERY_WIRE_CAP - size);
+  const exact = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+  assert.equal(exact, QUERY_WIRE_CAP, 'the fixture sits exactly on the cap');
+
+  const dropped = trimServerPayload({ ...payload, blocks: [{ rows: [...payload.blocks[0].rows] }] });
+  assert.equal(dropped, 0, 'nothing is dropped at exactly the cap');
+});
+
+test('trimServerPayload keeps trimming until the payload fits', () => {
+  const rows = [0, 1, 2, 3, 4, 5].map((index) => ({
+    key: `DEMO-${index}`, pad: 'x'.repeat(2000),
+  }));
+  const payload = { ok: true, blocks: [{ rows, rows_total: 6, rows_returned: 6 }] };
+  assert.ok(Buffer.byteLength(JSON.stringify(payload), 'utf8') > QUERY_WIRE_CAP);
+
+  const dropped = trimServerPayload(payload);
+  assert.ok(dropped >= 1, 'it trimmed');
+  assert.ok(Buffer.byteLength(JSON.stringify(payload), 'utf8') <= QUERY_WIRE_CAP,
+    'the payload left the trim inside the cap');
+  assert.equal(payload.blocks[0].rows_returned, payload.blocks[0].rows.length);
+  assert.equal(payload.blocks[0].rows_dropped, dropped);
 });

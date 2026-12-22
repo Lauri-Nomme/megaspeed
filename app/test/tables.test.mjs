@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 
 import { annotateRow, epicKeySet } from '../tickets.js';
 import {
-  deliveryTable, detailMarkup, entityMarkdown, impactSentence, rowState, rowStateText,
+  deliveryTable, detailMarkup, entityMarkdown, impactSentence, matchesScope,
+  overviewCounts, reviewStateLine, rowState, rowStateText, tabCounts, tabRows, weekLabel,
 } from '../tables.js';
 
 function openRow(overrides = {}) {
@@ -150,4 +151,48 @@ test('a blocked row never renders the green ready pill in the table', () => {
   }, 'blocked');
   assert.match(html, /class="pill blocked"/);
   assert.doesNotMatch(html, /ready to merge/);
+});
+
+/* ------------------------------------------------------- the exact threshold */
+
+test('a row waiting exactly one working week is past it', () => {
+  // 40 business hours IS the week (concepts.md §1), so `>= week` belongs in
+  // both the tab and the tile; `>` hides the very row the tab is for.
+  const exactly = openRow({ waiting_hours: 40, blocked: false });
+  // `all` is deliberately larger than `oldest_waiting`: the tab badge quotes the
+  // oldest population, not every open row.
+  const data = { rows: [exactly], counts: { blocked: 0, oldest_waiting: 1, all: 3, waiting_week_hours: 40 } };
+  assert.deepEqual(tabRows(data, 'oldest').map((row) => row.number), [52]);
+  assert.deepEqual(tabCounts(data), { blocked: 0, oldest: 1, aging: 0, all: 3 });
+  assert.equal(overviewCounts(data).oldest_waiting, 1);
+});
+
+test('the week threshold falls back to 40 hours, not a calendar day', () => {
+  // A payload from an older server carries no counts.waiting_week_hours, so the
+  // tab falls back to the working week. A 30-hour wait is *under* that week:
+  // a 24-hour fallback would call it "oldest" and put a day-old PR at the top.
+  const short = { rows: [openRow({ waiting_hours: 30, blocked: false })] };
+  assert.deepEqual(tabRows(short, 'oldest').map((row) => row.number), []);
+  const long = { rows: [openRow({ waiting_hours: 41, blocked: false })] };
+  assert.deepEqual(tabRows(long, 'oldest').map((row) => row.number), [52]);
+  assert.equal(weekLabel(long), '5 d = 40 h');
+});
+
+test('an all-scope matches every row', () => {
+  assert.equal(matchesScope(openRow(), null), true);
+  assert.equal(matchesScope(openRow(), { kind: 'all', value: null }), true);
+  // a person scope is "waiting on", never "authored by" (prd/34 §3)
+  assert.equal(matchesScope(openRow(), { kind: 'person', value: 'AlNg' }), false);
+  assert.equal(
+    matchesScope(openRow({ waiting_on: ['BbBb'] }), { kind: 'person', value: 'BbBb' }),
+    true,
+  );
+});
+
+test('a PR with no reviewers never claims a 0/0 approval', () => {
+  const line = reviewStateLine(openRow({
+    ball: 'author', ball_label: 'author', reviewers_total: 0,
+    reviewers_pending: 0, reviewers_approved: 0,
+  }));
+  assert.doesNotMatch(line, /approved/);
 });

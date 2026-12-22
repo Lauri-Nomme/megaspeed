@@ -739,6 +739,134 @@ class ColdStartTests(WhatNextCase):
         self.assertNotEqual(reply.json().get("code"), "deadline_exceeded")
 
 
+class VocabularyTests(unittest.TestCase):
+    """The brief's words and its one-word policy switches (prd/98/102).
+
+    These are the strings a model quotes and the classification a reader acts
+    on: a duplicate told to "review this PR" sends a reviewer to decide another
+    team's duplicate, and a `structural` action labelled `personal` makes the
+    brief's own advice unactionable.
+    """
+
+    def test_action_kind_says_whose_move_it_is(self):
+        self.assertEqual(what_next_view._action_kind("duplicate_ticket"), "structural")
+        self.assertEqual(what_next_view._action_kind("stacked_ticket"), "structural")
+        for personal in ("blocked_review", "no_reviewer", "oldest_open", "stale_done_pr"):
+            self.assertEqual(what_next_view._action_kind(personal), "personal", personal)
+
+    def test_every_kind_has_its_own_verb(self):
+        verbs = {
+            "duplicate_ticket": "decide the canonical PR",
+            "stacked_ticket": "decide the canonical PR",
+            "stale_done_pr": "check with the author before reviewing",
+            "blocked_review": "review this PR",
+            "no_reviewer": "assign a reviewer",
+            "oldest_open": "push or close this PR",
+        }
+        for kind, verb in verbs.items():
+            self.assertEqual(
+                what_next_view._actions(kind, ["AaAa"]),
+                [{"person": "AaAa", "action": verb}],
+                kind,
+            )
+
+    def test_the_unfocused_reviewer_threshold_is_three(self):
+        # prd/102 §5: three pending reviewers is where the *set* is the problem.
+        self.assertEqual(what_next_view.UNFOCUSED_REVIEWERS, 3)
+        self.assertEqual(what_next_view.STRUCTURAL_ACTION, "narrow the reviewer set")
+
+    def test_a_waiting_reviewer_is_told_to_hold_not_to_review(self):
+        self.assertEqual(
+            what_next_view._waiting(["BbBb"]),
+            [{"person": "BbBb", "action": "hold until the duplicate is resolved"}],
+        )
+        self.assertNotIn("review", what_next_view.WAITING_ACTION)
+
+    def test_the_window_label_agrees_with_its_number(self):
+        self.assertEqual(what_next_view._label(1), "1 day")
+        self.assertEqual(what_next_view._label(28), "28 days")
+        self.assertEqual(what_next_view._window(1), {"days": 1, "label": "1 day"})
+        self.assertEqual(what_next_view._window(28), {"days": 28, "label": "28 days"})
+
+    def test_a_better_instance_wins_on_score_then_age_then_key(self):
+        def item(score, age, key):
+            return {"score": score, "age_h": age, "_key": key}
+
+        better = what_next_view._better
+        self.assertTrue(better(item(90, 1, "b"), item(80, 99, "a")), "score first")
+        self.assertTrue(better(item(90, 5, "b"), item(90, 1, "a")), "then age")
+        self.assertTrue(better(item(90, 5, "a"), item(90, 5, "b")), "then the key")
+        self.assertFalse(better(item(90, 5, "b"), item(90, 5, "a")))
+        self.assertTrue(better(item(0, 0, "z"), None), "nothing beats an empty list")
+
+    def test_per_person_counts_only_the_people_the_request_named(self):
+        rows = [
+            {"people": ["AaAa", "BbBb"], "waiting": [{"person": "CcCc"}], "actions": []},
+            {"people": ["AaAa"], "actions": []},
+        ]
+        self.assertEqual(
+            what_next_view._per_person(rows),
+            [{"person": "AaAa", "blockers": 2},
+             {"person": "BbBb", "blockers": 1},
+             {"person": "CcCc", "blockers": 1}],
+        )
+        self.assertEqual(
+            what_next_view._per_person(rows, only={"AaAa"}),
+            [{"person": "AaAa", "blockers": 2}],
+            "a person scope tallies the named people, not everyone they name",
+        )
+
+
+class EndpointParamTests(WhatNextCase):
+    """The URL the model calls: the args a survivor could drop on the floor."""
+
+    def test_include_idle_false_is_false(self):
+        off = self.brief(include_idle="false").json()
+        self.assertNotIn("people", off["idle"], "false means no page")
+        on = self.brief(include_idle="true").json()
+        self.assertIsInstance(on["idle"].get("people"), list)
+
+    def test_a_comma_separated_people_filter_names_both(self):
+        body = self.brief(people="AaAa,BbBb").json()
+        self.assertEqual(body["scope"]["kind"], "person")
+        self.assertEqual(body["scope"]["people"], ["AaAa", "BbBb"],
+                         "a comma splits into two names, not one")
+        # the returned blockers keep the *team's* people on purpose (a selected
+        # row must not be re-labelled); the narrowed tally is per_person.
+        tally = {entry["person"] for entry in body["per_person"]}
+        self.assertTrue(tally, "the selection names at least one person")
+        self.assertTrue(tally <= {"AaAa", "BbBb"}, tally)
+        self.assertEqual(body["instances_matched"], len(body["blockers"]),
+                         "a person scope returns every matched instance")
+
+    def test_the_people_filter_changes_the_answer(self):
+        team = self.brief().json()
+        scoped = self.brief(people="AaAa").json()
+        self.assertEqual(team["scope"]["kind"], "team")
+        self.assertEqual(scoped["scope"]["kind"], "person")
+        self.assertEqual(scoped["people"], team["people"],
+                         "the roster is unfiltered either way")
+
+
+class FreshnessTests(WhatNextCase):
+    def test_fresh_flips_at_forty_eight_hours_and_carries_the_caveat(self):
+        snapshot = AS_OF
+        with mock.patch.object(what_next_view, "_now",
+                               return_value=snapshot + timedelta(hours=47)):
+            fresh = self.brief().json()
+        self.assertTrue(fresh["fresh"], "47 h is still fresh")
+        self.assertEqual(fresh["snapshot_age_h"], 47)
+        self.assertFalse(any("h old" in caveat for caveat in fresh["caveats"]))
+
+        with mock.patch.object(what_next_view, "_now",
+                               return_value=snapshot + timedelta(hours=49)):
+            stale = self.brief().json()
+        self.assertFalse(stale["fresh"], "49 h is not fresh (48 h is the rule)")
+        self.assertEqual(stale["snapshot_age_h"], 49)
+        self.assertTrue(any("49 h old" in caveat for caveat in stale["caveats"]),
+                        stale["caveats"])
+
+
 class FitOrderTests(unittest.TestCase):
     """`_fit`'s trim order (prd/98 §B3), which no other test reaches.
 
