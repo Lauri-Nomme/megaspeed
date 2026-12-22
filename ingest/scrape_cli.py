@@ -508,6 +508,17 @@ def _print_jira_scrape(r: dict) -> None:
     )
     if r["points_rounded"]:
         print(f"points         {r['points_rounded']} fractional value(s) rounded to whole points")
+    if r.get("worklogs_dropped"):
+        print(
+            f"worklogs drop  {sum(r['worklogs_dropped'].values())} refused"
+            f" ({', '.join(f'{k}={v}' for k, v in r['worklogs_dropped'].items())})"
+            " -- logged hours must not shrink in silence"
+        )
+    if r.get("unidentified_actors"):
+        print(
+            f"unidentified   {r['unidentified_actors']} actor record(s) carried no name,"
+            " e-mail, display name or key: they share the single jira:unknown identity"
+        )
     print(
         f"worklogs       {r['worklogs']}  (delay: "
         + ", ".join(f"{k}={v}" for k, v in r["log_delays"].items())

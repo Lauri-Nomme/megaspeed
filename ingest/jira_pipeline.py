@@ -44,6 +44,7 @@ from typing import Any
 from . import taxonomy
 from .config import DEFAULT_JIRA_LINK_CLASSES, Config
 from .jira import sprint_id, user_of
+from .pseudonym import jira_actor_key
 from .pipeline import SYSTEM_ACTOR, _digest, classify_actor
 from .pseudonym import IdentityTable
 from .timeutil import to_naive_utc
@@ -323,6 +324,20 @@ class JiraStats:
     issues_failed: int = 0
     #: Issues skipped because an interrupted run already checkpointed them.
     issues_skipped_resumed: int = 0
+    #: Worklogs the reducer refused, and why. A negative ``timeSpentSeconds``
+    #: (or a worklog that cannot be dated) used to vanish with no trace, so
+    #: logged hours could shrink while the run still reported success.
+    worklogs_dropped: dict[str, int] = field(default_factory=dict)
+    #: Worklogs written BEFORE the work they record (a clock/timezone artefact).
+    #: Kept as events -- the hours are real -- but reported with a zero gap and
+    #: the ``same_day`` bucket so the number and its label cannot disagree, and
+    #: counted here so the artefact is visible instead of silently "late".
+    worklogs_backdated: int = 0
+    #: Distinct actor records that carried no name, no e-mail, no display name
+    #: and no internal key: nothing distinguishes them, so they share the single
+    #: ``jira:unknown`` identity. Counted once per distinct record signature,
+    #: because a merge of humans is not something to find later in a chart.
+    unidentified_actors: int = 0
     #: A paged collection that ended before the server's own ``total`` (an empty
     #: page where rows were promised). The run is marked truncated: the rows read
     #: are kept, the cursor does not move, and a bundle can never claim a scope it
@@ -384,6 +399,9 @@ class JiraStats:
             "issues_skipped": self.issues_skipped,
             "issues_failed": self.issues_failed,
             "pages_failed": self.pages_failed,
+            "worklogs_dropped": dict(sorted(self.worklogs_dropped.items())),
+            "worklogs_backdated": self.worklogs_backdated,
+            "unidentified_actors": self.unidentified_actors,
             "changelogs_completed": self.changelogs_completed,
             "changelogs_truncated": self.changelogs_truncated,
             # prd/86/87: what was dropped instead of stored (never silent).
@@ -481,6 +499,9 @@ class JiraReducer:
         #: to resolve a changelog item whose link no longer exists. Description
         #: text is compared in memory and never stored.
         self._link_types_by_text: dict[str, dict] = {}
+        #: signatures of unrecognisable actor records already counted, so the
+        #: counter measures records and not the number of times one is read.
+        self._unidentified_seen: set[tuple[str, ...]] = set()
 
     # -- helpers ---------------------------------------------------------
     def _actor_kind(self, user: dict | None) -> str:
@@ -497,6 +518,16 @@ class JiraReducer:
         if not user:
             pseudonym = SYSTEM_ACTOR
         else:
+            if jira_actor_key(user).endswith(":unknown"):
+                # Nothing identifies this record: every such actor is one person
+                # as far as the store can tell. Count it once per distinct
+                # record -- identical nameless records are indistinguishable, so
+                # they are one entry, not a number that grows with the reads.
+                signature = (str(user.get("name") or ""), str(user.get("displayName") or ""),
+                             str(user.get("emailAddress") or ""), str(user.get("key") or ""))
+                if signature not in self._unidentified_seen:
+                    self._unidentified_seen.add(signature)
+                    stats.unidentified_actors += 1
             pseudonym = self.ident.pseudonym_jira(user)
         self.actor_kinds.setdefault(pseudonym, self._actor_kind(user))
         stats.people.add(pseudonym)
@@ -1293,12 +1324,25 @@ class JiraReducer:
                 started = _ts(worklog.get("started"))
                 created = _ts(worklog.get("created"), started)
             except ValueError:
+                stats.worklogs_dropped["bad_timestamp"] = (
+                    stats.worklogs_dropped.get("bad_timestamp", 0) + 1)
                 continue
             seconds = worklog.get("timeSpentSeconds")
             if not isinstance(seconds, int) or isinstance(seconds, bool) or seconds < 0:
+                # Counted, not silently skipped: logged hours must not shrink
+                # while the run reports success.
+                stats.worklogs_dropped["bad_duration"] = (
+                    stats.worklogs_dropped.get("bad_duration", 0) + 1)
                 continue
-            delay = max(0, int((created - started).total_seconds()))
+            raw = int((created - started).total_seconds())
+            delay = max(0, raw)
             bucket = log_delay_bucket(delay, started, created)
+            if raw < 0:
+                # Written before the work it records: not a logging delay at all.
+                # Report the zero gap the attribute carries, bucket it as such,
+                # and count the artefact instead of emitting "0 seconds, next_day".
+                stats.worklogs_backdated += 1
+                bucket = "same_day"
             stats.worklogs += 1
             stats.log_delays[bucket] = stats.log_delays.get(bucket, 0) + 1
             actor = self._actor(author, stats)

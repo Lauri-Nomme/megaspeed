@@ -147,6 +147,10 @@ def user_of(record: dict | None) -> dict:
         return {}
     return {
         "name": record.get("name") or record.get("accountId") or "",
+        # The installation-local user key (``JIRAUSER10102``): never a primary
+        # identity, but the only thing left when a record has no name, no e-mail
+        # and no display name (see pseudonym.jira_actor_key).
+        "key": record.get("key") or "",
         "displayName": record.get("displayName") or "",
         "emailAddress": record.get("emailAddress") or "",
         "accountType": record.get("accountType") or "",

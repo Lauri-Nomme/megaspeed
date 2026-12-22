@@ -116,9 +116,13 @@ def jira_actor_key(user: dict) -> str:
     """Stable raw-zone identity key for a Jira actor.
 
     The username (``name`` in DC, ``accountId`` in Cloud) first, then the e-mail
-    local part, then the display name. The internal ``key`` (``JIRAUSER10102``)
-    is *not* used: it is an installation-local number and would break pseudonym
-    continuity when a lab is re-seeded.
+    local part, then the display name, and only then the internal ``key``
+    (``JIRAUSER10102``). The internal key is a poor primary identity -- it is an
+    installation-local number, so a re-seeded lab renumbers it -- which is why it
+    sits last. It is still far better than the alternative: a record with no
+    name, no e-mail and no display name used to fall through to ``jira:unknown``,
+    collapsing every such account into one person (the same shape as the
+    ``bb:unknown`` merge prd/104 fixed by keying on the immutable id).
     """
     username = str(user.get("name") or user.get("accountId") or "").strip()
     email = str(user.get("emailAddress") or "").strip().lower()
@@ -126,7 +130,13 @@ def jira_actor_key(user: dict) -> str:
         return f"{JIRA}:" + username
     if email:
         return f"{JIRA}:" + email.split("@", 1)[0]
-    return f"{JIRA}:" + (str(user.get("displayName") or "").strip() or "unknown")
+    display = str(user.get("displayName") or "").strip()
+    if display:
+        return f"{JIRA}:" + display
+    key = str(user.get("key") or "").strip()
+    if key:
+        return f"{JIRA}:" + key
+    return f"{JIRA}:unknown"
 
 
 def _normalise(value: object) -> str:
