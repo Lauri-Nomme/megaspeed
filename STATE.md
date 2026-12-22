@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2492** (2,466 passed, 26 skipped, 572 subtests) + **99** (`scrape/tests`) + **957** (node `app/test`) + **104** (`deploy/opencode-plugin`) green.
+Tests: **2618** (2,592 passed, 26 skipped, 572 subtests) + **113** (`scrape/tests`) + **973** (node `app/test`) + **118** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -93,6 +93,45 @@ are ignored, an unavailable report is not written.
 - Tests: `tests/test_airgap_tool.py` drives the real script against a synthetic
   hans capture: check, dry-run redaction, a real run → manifest, apply → store
   verified, tampered bundle refused before import. 2,208 pytest / 533 subtests.
+
+## v0.54.1 — progress with an ETA, and the mutation testing round
+
+- **Progress a long run can be read from.** The scrape line gains
+  `done/total (N%) · ETA ~mm:ss` when the caller has a denominator (a `--limit`,
+  the GitHub reduce phase's planned PRs, a bounded fixture run) and prints
+  neither when it does not — an unbounded early-stopping walk has no total and
+  does not invent one. The GitHub collector ticks per list page and per reduced
+  batch, so both phases report; before this it ticked never.
+- **Three mutation-testing runs and their close-out**, each a measurement first:
+  prd/104 **100 %** (130/130 re-run), Jira **63 %** (314/499), Python server
+  **78 %**, UI+plugin **88 %**. Every survivor was classified *tests missing*,
+  *real defect* or *equivalent* — the equivalents are named in the reports.
+- **What the runs found, and the fixes:**
+  - `prs.json`'s `done` flag: a closed PR that received a push after the last
+    read could be marked settled and never fetched again (tests now pin both
+    directions of `_head_moved`);
+  - the approval-loss caveat read a `NULL` push count as "measurable" — now
+    "did not record", with one direct test per `source_facts` field;
+  - a close after a merge classified as a decline (`CloseEventTests`);
+  - the Jira capped-run cursor, the walk's `ORDER BY updated ASC`, and the
+    overlap **tie** (an issue moved exactly onto `watermark - 72h`);
+  - 18 sprint-cursor mutants in one function, closed by reporting
+    `walked_sprint_ids` and pinning three runs — plus a fixture that shared
+    mutable constants between generations;
+  - a **false cross-forge caveat on the live store**: `flow` counted sources
+    rather than forge families, so `{bitbucket-dc, hans, jira-cloud}` withheld
+    `Δ review rounds`; `PR_FORGE` now maps sources to families;
+  - `/api/events`' default order and `(ts, event_key)` tie-break, `_fit` in both
+    digests (which rows survive, the caveat, `over`), the 60-point cap,
+    `WIRE_BYTES`, `rowState` (a blocked PR rendered the green "ready" pill);
+  - the plugin's **redirect refusal, `/raw` allowlist anchor, backslash guard,
+    credential rejection, `byteLength` (UTF-8 bytes, not UTF-16 units) and the
+    titles header**.
+- **`tools/memcap`** wraps any command in a memory scope; the host has no swap,
+  so the DEV docs now state the sizing rule, that a cap covers a `-n 8` fan-out,
+  and how to read a kill (exit 137 plus the journal). The dead
+  `harness.CHUNK_THRESHOLD` is gone (the browser decides the frame size).
+- Tests: 2,618 pytest / 572 subtests, 113 scrape, 973 node, 118 plugin.
 
 ## v0.54.0 — GitHub as an ingest source
 
