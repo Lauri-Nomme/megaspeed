@@ -476,6 +476,12 @@ def _print_jira_scrape(r: dict) -> None:
         )
         for failure in r.get("failures") or []:
             print(f"  {failure.get('key')}: {failure.get('error')}")
+    if r.get("keys_not_found"):
+        print(
+            f"keys missing   {len(r['keys_not_found'])} requested key(s) do not exist"
+            " on this site, so the bundle cannot cover them:"
+            f" {', '.join(r['keys_not_found'])}"
+        )
     if r.get("truncated"):
         print(
             f"truncated      --limit reached: the watermark was NOT advanced, so the"

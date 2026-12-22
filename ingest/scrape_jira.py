@@ -379,6 +379,12 @@ class JiraCollected:
     ticket_keys: tuple[str, ...] = ()
     #: The epic keys the operator asked for (prd/27); empty unless epic-scoped.
     epic_keys: tuple[str, ...] = ()
+    #: prd/18: keys that were *requested* (``MEGASPEED_TICKET_KEYS``) and that the
+    #: search never returned -- a typo, a deleted ticket, or a key the account
+    #: cannot see. A bundle must not claim a scope it does not cover, so these ride
+    #: in the report and in the manifest; ``ticket_keys`` deliberately keeps them,
+    #: because they are what was asked for.
+    keys_not_found: tuple[str, ...] = ()
     #: The team values the operator asked for (prd/66); empty unless team-scoped.
     #: ``ticket_keys`` above is the resolved set; this is request provenance.
     team_keys: tuple[str, ...] = ()
@@ -1259,6 +1265,12 @@ def collect(
             pending = 0
             _checkpoint(None)
 
+    if kind == "keys":
+        # Only an explicit key set is a *request* per key. An epic or team scope
+        # resolves to a set the source itself named, so a key the walk did not see
+        # there is not a missing request.
+        requested = tuple(cfg.ticket_keys)
+        out.keys_not_found = tuple(key for key in requested if key not in seen)
     _refresh()
     out.truncated = truncated or out.truncated
     out.requests = client.requests
@@ -1469,6 +1481,11 @@ def build_manifest(collected: JiraCollected, *, previous: datetime | None,
         "classifier_version": taxonomy.CLASSIFIER_VERSION,
         "ticket_projects": list(collected.ticket_projects),
         "ticket_keys": list(collected.ticket_keys),
+        # prd/18: requested keys that do not exist. ``ticket_keys`` above keeps
+        # them (they are the scope the operator asked for, and import/--verify
+        # must scope the store the same way), so this is the qualifier that stops
+        # a bundle from *claiming* coverage it does not have.
+        "ticket_keys_not_found": list(collected.keys_not_found),
         # prd/27: the epic keys the operator asked for. ``ticket_keys`` above is
         # the *resolved* set (epics + children), which is what import and
         # ``--verify`` enforce; this is provenance for the request.
@@ -2117,6 +2134,9 @@ def scrape(
         # The scope the run actually used: the explicit set, or the epic set
         # resolved to epics + children (prd/27). Import/--verify use this.
         "ticket_keys": list(collected.ticket_keys),
+        # prd/18: requested keys that do not exist (also in the manifest, where
+        # it qualifies the ``ticket_keys`` scope; see build_manifest).
+        "keys_not_found": list(collected.keys_not_found),
         "jira_epics": list(collected.epic_keys),
         "jira_teams": list(collected.team_keys),
         "jira_team_ids": list(collected.team_ids),

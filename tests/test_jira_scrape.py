@@ -584,6 +584,30 @@ class IncrementalScrapeTests(unittest.TestCase):
         self.assertGreater(done, 0)
         self.assertLess(done, len(self.fixture["issues"]))
 
+    def test_a_requested_key_that_does_not_exist_is_reported(self):
+        """A typo must not silently shrink the migration.
+
+        ``ticket_keys`` keeps all three (they are what the operator asked for, and
+        import/--verify scope the store the same way), so the run has to say which
+        of them the site does not have -- otherwise the bundle claims a scope it
+        cannot cover.
+        """
+        self.cfg.ticket_keys = ("PROJ-101", "PROJ-102", "PROJ-999")
+        report = self.ingest()
+
+        self.assertEqual(report["issues_kept"], 2)
+        self.assertEqual(report["keys_not_found"], ["PROJ-999"])
+        self.assertEqual(report["failures"], [])
+        bundle = read_bundle(self.bundle_path)
+        self.assertEqual(bundle.manifest["ticket_keys"],
+                         ["PROJ-101", "PROJ-102", "PROJ-999"])
+        self.assertEqual(bundle.manifest["ticket_keys_not_found"], ["PROJ-999"])
+
+    def test_a_key_that_exists_is_not_reported_missing(self):
+        self.cfg.ticket_keys = ("PROJ-101", "PROJ-102")
+        report = self.ingest()
+        self.assertEqual(report["keys_not_found"], [])
+
     def test_an_explicit_key_set_scopes_the_whole_run(self):
         # prd/18: on a shared project a prefix matches everyone's tickets, so a
         # key set replaces the project clause -- one query, one issue.
