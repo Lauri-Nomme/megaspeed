@@ -18,6 +18,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -297,6 +298,75 @@ class IncrementalScrapeTests(unittest.TestCase):
         self.assertEqual(full["issues_kept"], len(self.fixture["issues"]))
         self.assertEqual(full["issues_skipped"], 0)
 
+    def test_a_capped_run_keeps_the_cursor_so_nothing_is_lost(self):
+        """FR-1: the cap is a *stop*, so the cursor must not move.
+
+        The walk is ordered ``updated ASC``: everything a capped run did not read
+        sits at or after the last row it did read. A cursor taken from the rows it
+        read (``max(updated)`` of the cap) would put the unread tail below the
+        next run's ``updated >= watermark - overlap`` cutoff, and those issues
+        would never be asked for again. The invariant has to hold even without
+        the ``truncated`` flag being consulted, so it is asserted on the cursor
+        itself and then on what the *next* run can still see.
+        """
+        capped = self.ingest(limit=3)
+        self.assertTrue(capped["truncated"])
+        self.assertEqual(capped["issues_kept"], 3)
+        # no cursor was written: neither the new one nor the "previous" echo
+        self.assertIsNone(capped["watermark"])
+        self.assertIsNone(capped["previous_watermark"])
+
+        # the very next run still sees (and reads) every issue: nothing the cap
+        # skipped fell below a cutoff it had advanced.
+        after = self.ingest()
+        self.assertFalse(after["truncated"])
+        self.assertEqual(after["issues_kept"], len(self.fixture["issues"]))
+        self.assertEqual(after["issues_seen"], len(self.fixture["issues"]))
+
+    def test_an_issue_exactly_on_the_cutoff_is_read_again(self):
+        """``updated == watermark - overlap`` is a tie, and a tie is re-read.
+
+        ``_unchanged`` skips only *strictly* below the cutoff: dropping an issue
+        that sits exactly on it would silently lose whatever event moved it
+        there -- typically the edit made just before the previous run.
+        """
+        first = self.ingest()
+        watermark = datetime.strptime(first["watermark"], "%Y-%m-%dT%H:%M:%SZ")
+        cutoff = watermark - timedelta(hours=72)
+        boundary = cutoff.strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+
+        moved = json.loads(json.dumps(self.fixture))
+        # PROJ-110 is inside the previous run's window (updated 2027-01-04), so
+        # its *recorded* cursor is newer than the cutoff: the check that decides
+        # a re-read is the cutoff tie, not the "recorded is older" fallback.
+        story = next(i for i in moved["issues"] if i["key"] == "PROJ-110")
+        story["fields"]["updated"] = boundary
+        # make the boundary issue carry something new, so "re-read" is visible
+        story["fields"]["worklog"]["worklogs"].append({
+            "id": "88888",
+            "author": story["fields"]["assignee"],
+            "started": boundary,
+            "created": boundary,
+            "timeSpentSeconds": 600,
+            "comment": "zzcanary boundary log",
+        })
+        story["fields"]["worklog"]["total"] += 1
+
+        second = self.ingest(fixture=moved)
+        keys = {
+            event["event_key"].partition(":")[0]
+            for event in read_bundle(self.bundle_path).events
+        }
+        self.assertIn("PROJ-110", keys, "the issue on the cutoff must be re-read")
+        self.assertIn(
+            "PROJ-110:worklog:88888",
+            {event["event_key"] for event in read_bundle(self.bundle_path).events},
+            "the event that moved the issue onto the cutoff must land",
+        )
+        # the rest really were settled: only the boundary issue came back
+        self.assertEqual(second["issues_failed"], 0)
+        self.assertLess(second["issues_seen"], len(self.fixture["issues"]))
+
     def test_a_moved_issue_is_read_again(self):
         self.ingest()
         # A worklog logged later moves the issue's ``updated``: the issue comes
@@ -360,6 +430,21 @@ class JqlTests(unittest.TestCase):
         self.assertIn('project = "DEL"', jql)
         self.assertIn("issuetype in (Epic, Story, Bug, Task)", jql)
         self.assertNotIn("updated >=", jql)
+
+    def test_the_walk_is_ordered_by_updated_ascending(self):
+        """FR-1 depends on the order, not only on the truncated flag.
+
+        The cap reads the *oldest* issues first and stops; everything it did not
+        read therefore sits at or after the last row it did read, which is what
+        makes "the cursor stays put, the next run asks for the rest" sound. With
+        ``DESC`` the cap would read the newest issues and the unread tail would
+        be below the next cutoff. Both scopes must carry the clause.
+        """
+        self.assertTrue(jql_for("DEL").endswith("ORDER BY updated ASC"))
+        self.assertTrue(
+            jql_for("DEL", keys=("DEL-100",)).endswith("ORDER BY updated ASC")
+        )
+        self.assertEqual(jql_for("DEL").count("ORDER BY"), 1)
 
     def test_key_set_replaces_the_project_scope(self):
         jql = jql_for("DEL", keys=("DEL-100", "DEL-101"))

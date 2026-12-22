@@ -204,6 +204,41 @@ class ReadableSpoolResumeTests(_Base):
         self.assertFalse(manifest["run"]["checkpoint"])
         self.assertTrue(manifest["run"]["resumed"])
 
+    def test_a_chain_of_two_crashes_still_resumes_the_whole_span(self):
+        """A -> B dies -> C: the chain, not just the last run, is the record.
+
+        Every other resume test crashes once, so the state has a single run id
+        and "the spool belongs to the interrupted run" is trivially true. Here
+        the second run checkpoints its own rows and dies too, so the resume has
+        to recognise a spool written by a run that is neither the last one it
+        knows about nor the one that started the chain.
+        """
+        first = self.interrupted(position=4)
+        started = first["last_run_id"]
+        staged_first = _issue_keys(read_inflight(self.out).events)
+        self.assertEqual(len(staged_first), 4)
+
+        # B resumes A's work, checkpoints four more issues, then dies.
+        second = self.interrupted(position=8)
+        self.assertNotEqual(second["last_run_id"], started)
+        self.assertEqual(second["started_run_ids"], [started, second["last_run_id"]])
+        staged_second = _issue_keys(read_inflight(self.out).events)
+        self.assertGreater(len(staged_second), len(staged_first))
+
+        checkpoint = read_inflight(self.out)
+
+        report = self.run_scrape(checkpoint_every=2)
+
+        self.assertTrue(report["resumed"])
+        self.assertFalse(report["recovered_from_lost_spool"])
+        # both interrupted runs' rows ride along, not just the last one's
+        self.assertEqual(report["events_carried"], len(checkpoint.events))
+        self.assertGreater(len(_issue_keys(checkpoint.events)), len(staged_first))
+        self.assertEqual(self.bundle_issue_keys(),
+                         {issue["key"] for issue in self.fixture["issues"]})
+        state = self.state()
+        self.assertIs(state["complete"], True)
+
     def test_an_incomplete_state_with_a_readable_spool_resumes_instead_of_rewinding(self):
         entry = self.interrupted(position=4)
         # The readable spool is the *only* marker an ordinary resume needs.

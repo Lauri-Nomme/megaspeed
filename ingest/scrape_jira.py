@@ -390,6 +390,12 @@ class JiraCollected:
     #: ``api`` (the per-sprint board walk). Recorded so a store's sprint
     #: membership is reproducible.
     sprint_membership: str = "ticket"
+    #: prd/44 NFR-2: the sprint ids whose ``/sprint/{id}/issue`` membership this
+    #: run actually read (``api`` mode only). The freshness decision is otherwise
+    #: invisible -- a replayed sprint makes no request, so a wrong decision looks
+    #: exactly like a cheap, clean run. Echoed in the run report so the choice can
+    #: be asserted (and an operator can tell a replay from a walk).
+    walked_sprint_ids: list[int] = field(default_factory=list)
     identity: IdentityTable | None = None
     watermark: datetime | None = None
     boards: dict[str, int] = field(default_factory=dict)
@@ -1021,6 +1027,7 @@ def collect(
                 keys = list(cached_entry.get("membership") or [])
             else:
                 keys = list(client.sprint_issue_keys(sid))
+                out.walked_sprint_ids.append(sid)
                 if sprint_state is not None:
                     sprint_state.record(source, sprint, keys)
             for key in keys:
@@ -2043,6 +2050,10 @@ def scrape(
         "jira_team_ids": list(collected.team_ids),
         "jira_team_field": collected.team_field,
         "jira_sprint_membership": collected.sprint_membership,
+        # prd/44 NFR-2: which sprints' membership this run read (api mode). A
+        # replayed sprint makes no request, so this is the only place the
+        # freshness decision is visible; provenance, not a bundle field.
+        "walked_sprint_ids": sorted(collected.walked_sprint_ids),
         "jira_status_map": dict(sorted(collected.status_map.items())),
     }
 
