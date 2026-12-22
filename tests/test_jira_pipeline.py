@@ -559,6 +559,33 @@ class ReducerTests(unittest.TestCase):
         self.assertEqual(len(stats.people), 2, stats.people)
         self.assertEqual(stats.unidentified_actors, 0)
 
+    # -- decisions the explorer flagged as suspicions ----------------------
+    def test_an_epic_keeps_its_history_but_not_its_worklogs(self):
+        """An epic is a container: its effort lives on its children (prd/03)."""
+        worklog = {"id": "70010", "author": DEV, "started": _ts(T0),
+                   "created": _ts(T0), "timeSpentSeconds": 3600}
+        sprint = {"id": 5, "state": "active", "startDate": _ts(T0),
+                  "name": "Sprint 5"}
+        history = _history(11, T0, [_item("Sprint", None, "Sprint 5")])
+        issue = _issue(itype="Epic", worklogs=[worklog], histories=[history])
+        stats = self._reduce(issue, sprints=[("DEL", sprint)])
+        self.assertTrue([e for e in stats.events if e["activity"] == "created"])
+        self.assertFalse([e for e in stats.events if e["activity"] == "worklogged"],
+                         "an epic's worklogs are not reduced")
+        self.assertFalse([e for e in stats.events if e["activity"] == "sprint_added"],
+                         "an epic has no sprint membership")
+        self.assertEqual(stats.worklogs, 0)
+
+    def test_a_zero_second_worklog_is_still_a_worklog(self):
+        # A real (if odd) log: it is kept and counted, unlike the refused ones.
+        worklog = {"id": "70011", "author": DEV, "started": _ts(T0),
+                   "created": _ts(T0), "timeSpentSeconds": 0}
+        stats = self._reduce(_issue(worklogs=[worklog]))
+        event = self._worklog_event(stats, "70011")
+        self.assertEqual(event["attributes"]["time_spent_seconds"], 0)
+        self.assertEqual(stats.worklogs, 1)
+        self.assertEqual(stats.worklogs_dropped, {})
+
 
 if __name__ == "__main__":
     unittest.main()

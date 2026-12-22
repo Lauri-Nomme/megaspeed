@@ -646,6 +646,16 @@ class JiraReducer:
             stats.issues_skipped_type += 1
 
     def _reduce_epic(self, issue: dict, stats: JiraStats) -> None:
+        """An Epic becomes an EPIC object and its history, nothing more.
+
+        Decision, pinned by a test: an epic's **worklogs are not reduced** and its
+        **sprint changes are dropped** (``allow_sprint=False``). An epic is a
+        container whose estimates and status live on its children (prd/03), and
+        counting an epic's own worklogs twice -- once there and once through the
+        stories that carry the same effort -- would inflate logged hours. Its
+        status / assignee / target / link history is kept, because those are
+        properties of the epic itself.
+        """
         key = str(issue["key"])
         fields = issue.get("fields") or {}
         epic_id = f"EPIC:{key}"

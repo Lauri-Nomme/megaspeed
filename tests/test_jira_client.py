@@ -201,6 +201,33 @@ class RequestShapeTests(unittest.TestCase):
         )
         self.assertEqual([s["state"] for s in payload["values"]], ["active"])
 
+    def test_a_short_page_is_consumed_by_its_actual_size(self):
+        """The walk trusts the rows a page returned, not the size it asked for.
+
+        A page shorter than maxResults (a shifting index, a server that caps
+        lower than it says) must not skip rows: startAt advances by what came
+        back, so the next request resumes exactly where this one ended.
+        """
+        class Short:
+            def __init__(self):
+                self.pages = [
+                    {"startAt": 0, "maxResults": 100, "total": 7,
+                     "issues": [{"key": f"PROJ-{n}"} for n in range(3)]},
+                    {"startAt": 3, "maxResults": 100, "total": 7,
+                     "issues": [{"key": f"PROJ-{n}"} for n in range(3, 7)]},
+                ]
+                self.starts = []
+
+            def get(self, path, params=None):
+                self.starts.append(int((params or {}).get("startAt", 0)))
+                return self.pages.pop(0)
+
+        transport = Short()
+        client = JiraClient(transport, min_interval=0, list_page_limit=100)
+        rows = [row["key"] for row in client.search("project = PROJ")]
+        self.assertEqual(rows, [f"PROJ-{n}" for n in range(7)])
+        self.assertEqual(transport.starts, [0, 3])
+
     def test_the_walk_stops_on_islast_without_a_total(self):
         """DC pages agile collections with isLast; a page may carry no total."""
 
