@@ -464,6 +464,24 @@ an unmapped number, and phase 3's acceptance compares **per PR** —
 `created_at`, `closed_at`, `ticket_keys` — not aggregate metrics, which cannot
 see a swap.
 
+**The rename is recorded, and the import follows it.** `rename-repo` writes the
+pair to a small `repo_renames` table in the same transaction as the rewrite. A
+bundle scraped *before* the rename still calls the repo by its old label, and
+importing it verbatim adds a second copy of the same repo — measured on the
+fixture store: 445 → 661 events, 43 → 65 PRs, exit 0, contract OK. So the import
+maps an incoming row whose label has been renamed (`repo`, the `<label>#` prefix
+of `event_key`, the label inside a `PR:`/`THREAD:`/`PRREV:` id, and both ends of
+an `event_objects` link) onto the current label before writing; the number is
+never retyped, so the merge dedupes against the rows the rename already moved
+and the report carries `remapped_rows`. Chains are followed (A→B then B→C),
+and a dry run records nothing.
+
+Refusing the bundle instead was rejected: the artifact is valid and the store
+already knows the mapping, so a refusal would throw away a good bundle and force
+a re-scrape of a source that may no longer exist (the reason the rename is done
+at all). The gate is unchanged — the incoming rows are still validated before
+the store is opened, and the rewrite touches identifiers only, never content.
+
 ### 8.8 Two metrics change meaning at the handover, and say so (F2, F9)
 
 - `approval_lost`: DC resets an approval on every push; GitHub does so only when

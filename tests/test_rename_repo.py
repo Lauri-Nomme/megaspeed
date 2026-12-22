@@ -31,7 +31,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from ingest import fixtures
 from ingest.__main__ import main as ingest_main
+from ingest.importer import import_bundle
 from ingest.rename_repo import (
     COLLISION_SHOWN,
     RenameError,
@@ -39,11 +41,14 @@ from ingest.rename_repo import (
     read_map,
     rename_repo,
 )
+from ingest.scrape import scrape
 from ingest.store import HEAD_COMMIT_RE, connect
+from ingest.transport import FixtureTransport
 from tests.ops_support import (
     NEW,
     OLD,
     OTHER,
+    build_config,
     build_store,
     fork,
     rows,
@@ -1028,3 +1033,95 @@ class CliTests(RenameRepoCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PreRenameBundleTests(unittest.TestCase):
+    """A bundle scraped *before* a rename lands on the label the store uses now.
+
+    The fault: ``rename-repo`` moved every stored row, then importing the
+    pre-rename bundle added a second copy of the same repo under the old label
+    (445 -> 661 events, 43 -> 65 PRs, exit 0, contract OK). The mapping is
+    recorded in ``repo_renames`` and the import rewrites the incoming rows
+    before writing, so the merge dedupes them.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        cls.base = build_store(cls.root)
+        # The "older bundle": the same fixture, scraped under the old labels.
+        cls.pre = cls.root / "pre.tgz"
+        scrape(
+            build_config(cls.root, "pre"),
+            FixtureTransport(fixtures.generate(n=8, seed=41)),
+            "fixture",
+            out=cls.pre,
+            state_dir=cls.root / "pre.state",
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        self.cfg = fork(self.base, self.root, f"pre-{self._testMethodName}")
+
+    def test_the_pre_rename_bundle_is_mapped_onto_one_label(self):
+        rename_repo(self.cfg, db_path=self.cfg.db_path, old=OLD, new=NEW, backup=False)
+        renamed = snapshot(self.cfg.db_path)
+        self.assertEqual(renamed["repos"], [OTHER, NEW])
+
+        result = import_bundle(self.cfg, self.pre)
+        final = snapshot(self.cfg.db_path)
+
+        # One label, the same rows: nothing was resurrected or double counted.
+        self.assertEqual(final["repos"], [OTHER, NEW])
+        self.assertEqual(final["events"], renamed["events"])
+        self.assertEqual(final["objects"], renamed["objects"])
+        self.assertEqual(final["prs"], renamed["prs"])
+        self.assertEqual(final["links"], renamed["links"])
+        self.assertEqual(final["dangling_links"], 0)
+        self.assertEqual(final["orphan_links"], 0)
+        # The merge was a dedupe, and the report says what it remapped.
+        self.assertEqual(result["events_new"], 0)
+        self.assertGreater(result["remapped_rows"], 0)
+        self.assertEqual(result["remapped"][OLD]["to"], NEW)
+        self.assertEqual(
+            result["remapped"][OLD]["events"]
+            + result["remapped"][OLD]["objects"]
+            + result["remapped"][OLD]["links"],
+            result["remapped_rows"],
+        )
+        self.assertTrue(result["verified"])
+
+    def test_importing_it_twice_is_idempotent(self):
+        rename_repo(self.cfg, db_path=self.cfg.db_path, old=OLD, new=NEW, backup=False)
+        once = import_bundle(self.cfg, self.pre)
+        after_once = snapshot(self.cfg.db_path)
+        twice = import_bundle(self.cfg, self.pre)
+        after_twice = snapshot(self.cfg.db_path)
+        self.assertEqual(after_twice, after_once)
+        self.assertEqual(twice["events_new"], 0)
+        self.assertEqual(twice["remapped_rows"], once["remapped_rows"])
+
+    def test_a_chain_of_renames_is_followed(self):
+        rename_repo(self.cfg, db_path=self.cfg.db_path, old=OLD, new=NEW, backup=False)
+        rename_repo(self.cfg, db_path=self.cfg.db_path, old=NEW, new="ENG/gadget", backup=False)
+        result = import_bundle(self.cfg, self.pre)
+        final = snapshot(self.cfg.db_path)
+        self.assertEqual(result["remapped"][OLD]["to"], "ENG/gadget")
+        self.assertIn("ENG/gadget", final["repos"])
+        self.assertNotIn(OLD, final["repos"])
+        self.assertNotIn(NEW, final["repos"])
+
+    def test_a_dry_run_records_no_mapping(self):
+        # Only a committed rename teaches the import to map; a dry run must not
+        # change what a later import does.
+        rename_repo(
+            self.cfg, db_path=self.cfg.db_path, old=OLD, new=NEW,
+            backup=False, dry_run=True,
+        )
+        self.assertEqual(rows(self.cfg.db_path, "SELECT * FROM repo_renames"), [])
+        result = import_bundle(self.cfg, self.pre)
+        self.assertEqual(result["remapped_rows"], 0)

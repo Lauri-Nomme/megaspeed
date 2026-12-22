@@ -145,6 +145,15 @@ PR_STATE_SCHEMA_VERSION = 1
 STATE_FILE = "watermark.json"
 PR_STATE_FILE = "prs.json"
 IDENTITY_FILE = "identity.json"
+#: The state files are the *only* record of what this scraper has read. A
+#: truncated or unreadable one is not a cosmetic problem: loading it as "empty"
+#: throws the cursor away and re-reads the whole source (or, worse, forgets a
+#: resume chain), silently. Both readers raise this instead, before a request is
+#: made, and the message names the file and the two honest ways out.
+class StateError(SystemExit):
+    """A state file is unreadable or from a newer build: refuse, do not guess."""
+
+
 #: RAW ZONE: the per-tenant HMAC pepper for the prd/22 ref digests
 #: (:mod:`ingest.pepper`). Never enters the bundle or the store.
 PEPPER_FILE = pepper_mod.PEPPER_FILE
@@ -154,6 +163,9 @@ DEFAULT_OVERLAP_HOURS = 72
 #: Persist the bundle + cursors this often (kept PRs), plus at every repo
 #: boundary. 0 disables checkpointing (the pre-crash-safety behaviour).
 DEFAULT_CHECKPOINT_EVERY = 50
+#: prd/104: the GitHub source label. The collector lives in :mod:`ingest.github`
+#: (which imports this module), so the name lives here, not there.
+GITHUB_SOURCE = "github"
 
 # Fields the reducer needs from a PR record. DC's list rows carry them all, so a
 # detail request is only made when a source returns a trimmed summary row.
@@ -196,10 +208,24 @@ class ScrapeState:
         if self.path.exists():
             try:
                 payload = json.loads(self.path.read_text())
-            except (json.JSONDecodeError, OSError):
-                payload = {}
-            if payload.get("schema_version") in (None, *SUPPORTED_STATE_VERSIONS):
-                self.sources = dict(payload.get("sources") or {})
+            except (json.JSONDecodeError, OSError) as exc:
+                raise StateError(
+                    f"[scrape] {self.path} is not readable JSON ({exc}). It holds"
+                    " the watermark, the resume chain and the per-repo cursors;"
+                    " starting from an empty one would skip or re-read rows"
+                    " silently. Restore it from a backup, or re-scrape with"
+                    " --full to rebuild the source from the beginning."
+                ) from exc
+            version = payload.get("schema_version")
+            if version not in (None, *SUPPORTED_STATE_VERSIONS):
+                raise StateError(
+                    f"[scrape] {self.path} has schema_version {version!r}; this"
+                    f" build reads {sorted(SUPPORTED_STATE_VERSIONS)}. A newer"
+                    " state file cannot be read safely here (the cursors would be"
+                    " dropped); use the build that wrote it, or re-scrape with"
+                    " --full."
+                )
+            self.sources = dict(payload.get("sources") or {})
 
     def watermark(self, source: str) -> datetime | None:
         entry = self.sources.get(source) or {}
@@ -345,13 +371,27 @@ class PullRequestState:
         if self.path.exists():
             try:
                 payload = json.loads(self.path.read_text())
-            except (json.JSONDecodeError, OSError):
-                payload = {}
-            if payload.get("schema_version") in (None, PR_STATE_SCHEMA_VERSION):
-                self.sources = {
-                    str(source): dict(entries or {})
-                    for source, entries in (payload.get("sources") or {}).items()
-                }
+            except (json.JSONDecodeError, OSError) as exc:
+                raise StateError(
+                    f"[scrape] {self.path} is not readable JSON ({exc}). It is the"
+                    " per-PR cursor -- which PRs were read, whether they settled"
+                    " and the head a push is diffed against. Discarding it"
+                    " silently re-reads (and re-emits) the whole source with no"
+                    " change in the report. Restore it, or delete it and re-scrape"
+                    " with --full if a full re-read is what you want."
+                ) from exc
+            version = payload.get("schema_version")
+            if version not in (None, PR_STATE_SCHEMA_VERSION):
+                raise StateError(
+                    f"[scrape] {self.path} has schema_version {version!r}; this"
+                    f" build writes {PR_STATE_SCHEMA_VERSION}. A newer cursor"
+                    " cannot be read safely here; use the build that wrote it, or"
+                    " re-scrape with --full."
+                )
+            self.sources = {
+                str(source): dict(entries or {})
+                for source, entries in (payload.get("sources") or {}).items()
+            }
 
     def get(self, source: str, pr_key: str) -> dict | None:
         return (self.sources.get(source) or {}).get(pr_key)
@@ -466,6 +506,12 @@ class Collected:
     resumed: bool = False
     #: Repos whose newest PR moved *while* the walk was running (quiescence).
     source_moved: list[str] = field(default_factory=list)
+    #: True when ``--limit`` cut the walk short. A truncated walk has not seen
+    #: the whole repo, so its event watermark must not advance: the watermark
+    #: means "everything before this instant is known", and the rows this run
+    #: *did* read carry older events that the next run's overlap window would
+    #: then drop (the same invariant as a capped Jira run, prd/72).
+    truncated: bool = False
     #: prd/104: the GitHub fidelity report (push provenance, what was not read,
     #: what a timeline type meant, the request budget). Empty for other sources.
     github: dict = field(default_factory=dict)
@@ -648,6 +694,9 @@ def collect(
                 if limit is not None and stats.prs_seen >= limit:
                     truncated = True
                     stop = True
+                    # A capped walk has not seen the repo (see
+                    # ``Collected.truncated``): the event watermark must not move.
+                    out.truncated = True
                     break
                 stats.prs_seen += 1
                 repo_seen += 1
@@ -1018,12 +1067,19 @@ def _write_state_atomic(path: Path, payload: dict) -> None:
     """Write a state file atomically (temp in the same dir + ``os.replace``).
 
     ``prs.json`` carries the per-PR cursor *and* the head baseline a push is
-    diffed against; a truncated file loads as ``{}``, which silently forgets
-    every entry (prd/104 phase-0 review F13, phase-1 review F8). A reader either
-    sees the previous file or the new one, never half of either.
+    diffed against: a truncated file would forget every entry, and a *reader*
+    cannot tell "no cursor yet" from "the cursor was lost". The write is atomic
+    (a reader sees the previous file or the new one, never half of either), and
+    a torn file is refused by :class:`PullRequestState` instead of silently
+    loading as empty (prd/104 phase-0 review F13, phase-1 review F8).
+
+    The temp name carries the pid: with a fixed name, two runs that share a state
+    dir (which :class:`StateLock` refuses, but a killed run's stale lock must not
+    be a second gate) race on the same temp file and the loser's ``os.replace``
+    raises ``FileNotFoundError`` -- a traceback, mid-checkpoint.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
     tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
     os.replace(tmp, path)
 
@@ -1032,6 +1088,91 @@ def default_state_dir(out: Path) -> Path:
     """``export/del.tgz`` -> ``export/del.state/`` (state stays next to output)."""
     out = Path(out)
     return out.parent / f"{out.stem}.state"
+
+
+class StateLock:
+    """One scrape per state dir (or a clear refusal naming the holder).
+
+    Four files under a state dir are rewritten by a run -- ``watermark.json``,
+    ``prs.json``, ``identity.json`` and the checkpoint spool -- and none of them
+    is a transaction across the others. Two runs sharing a dir therefore race:
+    one overwrites the other's cursors, the loser's checkpoint can die halfway,
+    and the survivor's state need not describe its own bundle. (History: the
+    shared ``prs.json.tmp`` made the loser die with a bare ``FileNotFoundError``.)
+
+    The lock is a pid file. A **live** holder is refused with a message that
+    names it; a file whose process is gone (``kill -9``, a crash, a reboot) is
+    taken over, because crash-resume is a promised feature and a stale lock must
+    never be the thing that stops it.
+    """
+
+    FILE = "scrape.lock"
+
+    def __init__(self, state_dir: str | Path):
+        self.directory = Path(state_dir)
+        self.path = self.directory / self.FILE
+        self.held = False
+
+    @staticmethod
+    def _alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except (PermissionError, OSError):
+            # A pid we may not signal is somebody's process: treat it as live.
+            return True
+        return True
+
+    def _holder(self) -> int | None:
+        try:
+            return int((self.path.read_text().split() or ["0"])[0])
+        except (OSError, ValueError):
+            return None
+
+    def acquire(self) -> "StateLock":
+        self.directory.mkdir(parents=True, exist_ok=True)
+        for _ in range(2):
+            try:
+                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                holder = self._holder()
+                if holder and self._alive(holder):
+                    raise SystemExit(
+                        f"[scrape] another scrape is running on {self.directory}"
+                        f" (pid {holder}). Two runs must not share a state dir:"
+                        " they overwrite each other's cursors. Wait for it, or"
+                        f" remove {self.path} if that process is gone."
+                    )
+                # Stale (a killed run) or our own: take it over.
+                try:
+                    self.path.unlink()
+                except FileNotFoundError:
+                    pass
+                continue
+            with os.fdopen(fd, "w") as handle:
+                handle.write(f"{os.getpid()}\n")
+            self.held = True
+            return self
+        raise SystemExit(
+            f"[scrape] could not take the state lock {self.path}: another run"
+            " keeps recreating it. One state dir, one scrape."
+        )
+
+    def release(self) -> None:
+        if not self.held:
+            return
+        self.held = False
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+
+    def __enter__(self) -> "StateLock":
+        return self.acquire()
+
+    def __exit__(self, *_exc) -> None:
+        self.release()
 
 
 def build_manifest(collected: Collected, *, previous: datetime | None, watermark: datetime | None,
@@ -1220,6 +1361,22 @@ def partial_report(collected: Collected, prior_repos: dict[str, dict]) -> dict:
             for label, entry in sorted(prior_repos.items())
         },
     }
+
+
+def _watermark(previous: datetime | None, emitted: datetime | None,
+               collected: Collected) -> datetime | None:
+    """The source watermark to persist: never backwards, never past a capped walk.
+
+    ``--limit`` makes a run that read *part* of the source. The watermark says
+    "everything before this instant is known", so a capped run must leave it
+    exactly where it was: the PRs it did read carry events older than the newest
+    one it saw, and the next run's overlap window would drop those for good.
+    This is the rule a capped Jira run follows (prd/72), and it mirrors the
+    per-repo cursor, which a truncated GitHub walk already refuses to advance.
+    """
+    if collected.truncated:
+        return previous
+    return max((w for w in (previous, emitted) if w is not None), default=None)
 
 
 def _merge_events(carried: list[dict], fresh: list[dict]) -> list[dict]:
@@ -1485,7 +1642,20 @@ def scrape(
         # classifier's first batch can take minutes on a CPU-only box, and the
         # interval tick does not fire until the first PR completes. Fixture runs
         # stay silent (their tests pin an empty stderr; they finish instantly).
-        repos_label = ", ".join(f"{project}/{repo}" for project, repo in cfg.repos) or "—"
+        # The scope is the *source's*: a GitHub run reads ``cfg.gh_repos``, and
+        # printing the DC list there named repos the run never touched.
+        if source == GITHUB_SOURCE:
+            scope = [f"{owner}/{repo}" for owner, repo in cfg.gh_repos]
+            bounds = []
+            if cfg.gh_since:
+                bounds.append(f"since {cfg.gh_since}")
+            if limit is not None:
+                bounds.append(f"limit {limit}")
+            repos_label = ", ".join(scope) or "—"
+            if bounds:
+                repos_label += f" ({', '.join(bounds)})"
+        else:
+            repos_label = ", ".join(f"{project}/{repo}" for project, repo in cfg.repos) or "—"
         key_scope = (
             f" · key-scoped ({len(cfg.ticket_keys)} key(s))"
             if cfg.ticket_keys and not getattr(transport, "unscoped", False) else ""
@@ -1729,7 +1899,7 @@ def scrape(
         nonlocal marked_in_flight
         events_now = _emitted_events(collected_now)
         emitted = max((e["ts"] for e in events_now), default=None)
-        watermark_now = max((w for w in (previous, emitted) if w is not None), default=None)
+        watermark_now = _watermark(previous, emitted, collected_now)
         manifest = build_manifest(
             collected_now,
             previous=previous,
@@ -1812,7 +1982,7 @@ def scrape(
 
     events = _emitted_events(collected)
     emitted = max((e["ts"] for e in events), default=None)
-    watermark = max((w for w in (previous, emitted) if w is not None), default=None)
+    watermark = _watermark(previous, emitted, collected)
 
     manifest = build_manifest(
         collected,
@@ -1894,6 +2064,12 @@ def scrape(
         "early_stopped": sorted(
             label for label, info in collected.repos.items() if info.get("early_stopped")
         ),
+        # ``--limit`` cut the walk: the watermark did not move and the next run
+        # continues (the same sentence the Jira report prints).
+        "truncated": bool(collected.truncated),
+        "truncated_repos": sorted(
+            label for label, info in collected.repos.items() if info.get("truncated")
+        ),
         "prs_settled_total": pr_state.done_count(source),
         "events": len(events),
         "objects": len(collected.objects),
@@ -1956,3 +2132,39 @@ def scrape(
             else {"enabled": False}
         ),
     }
+
+
+# --------------------------------------------------------------------------- #
+# the public entry point: one state dir, one run
+# --------------------------------------------------------------------------- #
+#: The implementation above, before the lock was wrapped around it. The public
+#: name is re-bound below so every caller (CLI, live dev loop, tests) takes the
+#: lock without repeating it -- and so the body did not have to be re-indented
+#: (a 1,200-line whitespace diff is a review hazard, not a fix).
+_scrape_body = scrape
+
+
+def scrape(
+    cfg: Config,
+    transport,
+    source: str,
+    *,
+    out: str | Path,
+    state_dir: str | Path | None = None,
+    **kwargs,
+) -> dict:
+    """Scrape ``source`` into ``out``, holding the state dir for this run.
+
+    The signature is :func:`_scrape_body`'s (see its docstring: the
+    watermark rules, the overlap, the crash-resume contract, the quiescence
+    guard). What this wrapper adds is the one thing a state dir cannot promise
+    on its own: that two runs are not writing it at the same time. A live
+    holder is a clear refusal; a stale one (a killed run) is taken over, so
+    resuming an interrupted scrape still works.
+    """
+    out = Path(out).expanduser()
+    state_dir = Path(state_dir).expanduser() if state_dir else default_state_dir(out)
+    with StateLock(state_dir):
+        return _scrape_body(
+            cfg, transport, source, out=out, state_dir=state_dir, **kwargs
+        )

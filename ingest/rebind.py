@@ -52,6 +52,7 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 from .store import ACTOR_RE
@@ -209,9 +210,22 @@ def match_user(entries: dict, user: dict) -> dict:
 
 
 def plan(identity: dict, users: list[dict]) -> dict:
-    """Bucket every user: matched / ambiguous / new / existing / bots."""
+    """Bucket every user: matched / ambiguous / new / existing / bots.
+
+    Two shapes that look like a match are reported as an **ambiguity** instead,
+    because neither the file nor the identity map can say which is right:
+
+    * the same ``id`` twice in the users file (a hand-edited list, two exports
+      concatenated). First-wins would silently drop the second user, and the
+      ``gh:<id>`` entry would claim to be one of two people;
+    * two *different* ids resolving to one pseudonym (a shared team address is
+      the usual cause). Binding both makes one person's reviews look like two
+      people's, or two people's look like one -- either way a number a reader
+      would act on. The operator decides.
+    """
     entries = identity.get("actors") or {}
     report = {"matched": [], "ambiguous": [], "new": [], "bots": [], "existing": []}
+    ids = Counter(str(user.get("id") or "").strip() for user in users)
     for user in users:
         uid = str(user.get("id") or "").strip()
         login = str(user.get("login") or "").strip()
@@ -221,9 +235,9 @@ def plan(identity: dict, users: list[dict]) -> dict:
         if is_bot(user):
             report["bots"].append(row)
             continue
-        result = match_user(entries, user)
         key = f"gh:{uid}"
         existing = entries.get(key)
+        result = match_user(entries, user)
         if existing is not None:
             row.update({
                 "pseudonym": str(existing.get("pseudonym") or ""),
@@ -235,6 +249,14 @@ def plan(identity: dict, users: list[dict]) -> dict:
                 ),
             })
             report["existing"].append(row)
+            continue
+        if ids[uid] > 1:
+            row.update({
+                "signal": None,
+                "candidates": [f"id {uid} appears {ids[uid]} times in the users file"],
+                "reason": f"duplicate id {uid} in the users file",
+            })
+            report["ambiguous"].append(row)
             continue
         if result["matched"]:
             row.update({
@@ -250,7 +272,38 @@ def plan(identity: dict, users: list[dict]) -> dict:
         else:
             row.update({"reason": result.get("reason") or "no match"})
             report["new"].append(row)
+    _separate_shared_pseudonyms(report)
     return report
+
+
+def _separate_shared_pseudonyms(report: dict) -> None:
+    """Move a pseudonym claimed by several GitHub ids into ``ambiguous``.
+
+    The matcher's job is one user -> one entry; this is the other direction, and
+    it is the one that silently merges two people. Reported, never applied.
+    """
+    by_pseudonym: dict[str, list[dict]] = {}
+    for row in report["matched"]:
+        by_pseudonym.setdefault(str(row.get("pseudonym") or ""), []).append(row)
+    for pseudonym, rows in sorted(by_pseudonym.items()):
+        if len({row["id"] for row in rows}) < 2:
+            continue
+        names = [
+            f"gh:{row['id']} {row.get('login') or '?'} -> {pseudonym}"
+            f" (via {row.get('key')})"
+            for row in rows
+        ]
+        ids = {row["id"] for row in rows}
+        report["matched"] = [row for row in report["matched"] if row["id"] not in ids]
+        for row in rows:
+            moved = {
+                "id": row["id"],
+                "login": row.get("login", ""),
+                "signal": row.get("signal"),
+                "candidates": names,
+                "reason": f"{len(rows)} GitHub ids resolve to one pseudonym",
+            }
+            report["ambiguous"].append(moved)
 
 
 # --------------------------------------------------------------------------- #

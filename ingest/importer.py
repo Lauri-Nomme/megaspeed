@@ -35,6 +35,7 @@ from .store import (
     EVENT_KEY_RE,
     HEAD_COMMIT_RE,
     KEYED_OBJECT_TYPES,
+    REPO_IN_ID,
     REPO_RE,
     REPO_SCOPED_SOURCES,
     RUN_ID_RE,
@@ -43,7 +44,9 @@ from .store import (
     ensure_schema,
     imported_scope,
     object_shape_problems,
+    rename_map,
     repo_scoped_store,
+    resolve_label,
     summary,
     utcnow,
     verify,
@@ -364,6 +367,115 @@ def check_watermark(con, bundle: Bundle) -> None:
         )
 
 
+def rewrite_renamed_labels(bundle: Bundle, mapping: dict[str, str]) -> dict:
+    """Point a bundle's rows at the label the store uses *now* (prd/104 §8.7).
+
+    A ``rename-repo`` rewrites every stored row, but a bundle scraped before the
+    rename still carries the old label. Importing it verbatim would add a second
+    copy of the same repo -- the one outcome the rename exists to prevent -- so
+    the incoming rows are mapped through the recorded renames first:
+
+    * ``events.repo`` and the ``<label>#`` prefix of ``events.event_key``;
+    * ``objects.repo`` and the label inside a ``PR:``/``THREAD:``/``PRREV:`` id
+      (a ``COMMIT:`` id is a hash and carries no label, exactly as the rename
+      itself treats it);
+    * the ``event_objects`` link's key and object id, so no link dangles.
+
+    The PR number is never retyped: a rename keeps every number, so the mapped
+    key is the key the store already holds and the merge dedupes it instead of
+    writing a second history. Rows the mapping does not name -- and rows already
+    under the target label -- are left byte for byte. Returns a per-label count
+    for the run report, ``{}`` when nothing was remapped.
+    """
+    if not mapping:
+        return {}
+    prefix = {object_type: pre for object_type, pre in REPO_IN_ID}
+    counts: dict[str, dict] = {}
+
+    def note(label: str, rows: str) -> None:
+        entry = counts.setdefault(
+            label,
+            {"to": resolve_label(mapping, label), "events": 0, "objects": 0, "links": 0},
+        )
+        entry[rows] += 1
+
+    def label_of(event_key: str) -> str:
+        return str(event_key).partition("#")[0]
+
+    def mapped_object_id(object_type: str, object_id: str) -> tuple[str, str | None]:
+        """``(id, old label inside it)`` when a repo-embedding id was mapped."""
+        pre = prefix.get(str(object_type or ""))
+        if not pre or not object_id.startswith(pre):
+            return object_id, None
+        inner, sep, tail = object_id[len(pre):].partition("#")
+        if not sep or not inner:
+            return object_id, None
+        target = resolve_label(mapping, inner)
+        if target == inner:
+            return object_id, None
+        return f"{pre}{target}#{tail}", inner
+
+    events: dict[str, dict] = {}
+    for event in bundle.events:
+        label = str(event.get("repo") or label_of(event["event_key"]))
+        target = resolve_label(mapping, label)
+        if target != label:
+            if not str(event["event_key"]).startswith(label + "#"):
+                # The shape the rename promises is absent: refuse rather than
+                # write a half-mapped row (the gate has already checked the
+                # general shape).
+                raise ImportRejected(
+                    f"cannot map {event['event_key']!r}: it does not start with"
+                    f" its own label {label!r}"
+                )
+            event = dict(event)
+            event["event_key"] = target + str(event["event_key"])[len(label):]
+            if event.get("repo") == label:
+                event["repo"] = target
+            note(label, "events")
+        # A bundle that named the same row twice (an old and a new label) maps
+        # onto one key; the second copy is the same row, not a second event.
+        events.setdefault(str(event["event_key"]), event)
+    bundle.events = list(events.values())
+
+    objects: dict[tuple, dict] = {}
+    for obj in bundle.objects:
+        row = dict(obj)
+        old = None
+        label = str(row.get("repo") or "")
+        target = resolve_label(mapping, label) if label else ""
+        if target and target != label:
+            row["repo"] = target
+            old = label
+        object_id, inner = mapped_object_id(
+            row.get("object_type"), str(row.get("object_id") or "")
+        )
+        if inner is not None:
+            row["object_id"] = object_id
+            if not row.get("repo"):
+                row["repo"] = resolve_label(mapping, inner)
+            old = old or inner
+        if old:
+            note(old, "objects")
+        objects.setdefault((str(row["object_type"]), str(row["object_id"])), row)
+    bundle.objects = list(objects.values())
+
+    links: dict[tuple, tuple] = {}
+    for key, object_type, object_id in bundle.relations:
+        label = label_of(key)
+        target = resolve_label(mapping, label)
+        new_key = key
+        if target != label and key.startswith(label + "#"):
+            new_key = target + key[len(label):]
+        new_id, inner = mapped_object_id(object_type, object_id)
+        changed = new_key != key or new_id != object_id
+        if changed:
+            note(label if target != label else (inner or label), "links")
+        links.setdefault((new_key, object_type, new_id), (new_key, object_type, new_id))
+    bundle.relations = list(links.values())
+    return counts
+
+
 def import_bundle(cfg: Config, path: str | Path, *, verify_contract: bool = True) -> dict:
     """Validate ``path`` and load it into ``cfg.db_path``.
 
@@ -395,6 +507,12 @@ def import_bundle(cfg: Config, path: str | Path, *, verify_contract: bool = True
     con = connect(cfg.db_path)
     try:
         ensure_schema(con)
+        # prd/104 §8.7: a bundle produced *before* a ``rename-repo`` still calls
+        # the repo by its old label. Map those rows onto the canonical one here,
+        # inside the transaction and before anything is derived or written, so
+        # the merge dedupes them against the rows the rename already moved
+        # instead of adding a second copy of the same repo.
+        remapped = rewrite_renamed_labels(bundle, rename_map(con))
         if not sprint_refresh:
             check_watermark(con, bundle)
         # The **post-merge audit** checks the whole store against the criterion
@@ -522,6 +640,14 @@ def import_bundle(cfg: Config, path: str | Path, *, verify_contract: bool = True
         "events_new": int(after - before),
         "events_rewritten": rewritten,
         "events_derived": derived,
+        # prd/104 §8.7: rows an incoming pre-rename bundle carried under a label
+        # this store has since renamed. They were written under the current
+        # label; a zero total means the bundle was already canonical.
+        "remapped": remapped,
+        "remapped_rows": sum(
+            int(entry["events"]) + int(entry["objects"]) + int(entry["links"])
+            for entry in remapped.values()
+        ),
         "objects": len(bundle.objects),
         "verified": bool(report["ok"]) if report else None,
         "problems": list(report["problems"]) if report else [],
@@ -673,6 +799,16 @@ def _print_import(r: dict) -> None:
         f"{r['events_rewritten']} rewritten, {r['events_derived']} re-derived"
     )
     print(f"objects        {r['objects']}")
+    if r.get("remapped_rows"):
+        # prd/104 §8.7: the bundle predates a rename; say which label it used and
+        # that the rows landed under the current one, so the operator is not
+        # surprised that the bundle named a repo the store no longer has.
+        for old, entry in sorted((r.get("remapped") or {}).items()):
+            print(
+                f"remapped       {old} → {entry['to']}"
+                f" · {entry['events']} event(s), {entry['objects']} object(s),"
+                f" {entry['links']} link(s) (the store renamed this repo)"
+            )
     gate = r.get("artifact_scope") or {}
     if gate:
         print(

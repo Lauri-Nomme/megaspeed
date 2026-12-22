@@ -84,6 +84,17 @@ class GithubError(RuntimeError):
     """A GitHub request that the client will not retry into a success."""
 
 
+class RepoUnavailable(GithubError):
+    """The repo itself cannot be read: 404 (renamed/private/typo), 403, 5xx.
+
+    Distinguished from :class:`GithubError` on purpose. A rejected *query* (the
+    schema does not have the field we ask for) or a malformed GraphQL answer is
+    a bug in this client and must abort the run; a repo the token cannot read is
+    that repo's problem, and the other repos in the scope keep their rows. The
+    collector catches this one, records the failure and continues.
+    """
+
+
 # --------------------------------------------------------------------------- #
 # conditional requests
 # --------------------------------------------------------------------------- #
@@ -295,10 +306,12 @@ class GithubClient:
             etag = self.etags.get(url).get("etag")
             if etag:
                 headers["if-none-match"] = str(etag)
-        return self._send(
-            "GET", url, params=None if urlsplit(path).scheme else params,
-            headers=headers, kind=kind,
-        )
+        # ``_url`` has already merged ``params`` into the canonical URL (that
+        # merged form is the ETag / If-None-Match key). Handing the same params
+        # to the transport as well appended them a second time, so every
+        # request carried ``?state=all&...&state=all&...`` and every 404 message
+        # repeated the query string.
+        return self._send("GET", url, params=None, headers=headers, kind=kind)
 
     def iter_pages(self, path: str, params: Mapping[str, Any] | None = None, *,
                    kind: str = "other") -> Iterator[dict]:
@@ -361,7 +374,7 @@ class GithubClient:
                         return
                     continue
             if not response.ok:
-                raise GithubError(f"HTTP {response.status} for {response.url}")
+                raise RepoUnavailable(f"HTTP {response.status} for {response.url}")
             rows = response.json() or []
             next_url = response.next_url
             numbers = tuple(
@@ -1275,252 +1288,302 @@ def collect_github(
             """Does this PR have a per-PR entry (i.e. was it ever read)?"""
             return pr_state is not None and pr_state.get(source, f"{label}#{int(number)}") is not None
 
-        for page in client.iter_pulls(owner, repo, conditional=not full, known=known):
-            if page.unchanged:
-                # Every row on it is exactly what the last run *kept*: no detail
-                # call can change an answer (and a 304 costs no budget).
-                stats.prs_seen += page.count
-                repo_seen += page.count
-                repo_skipped += page.count
-                stats.prs_skipped_watermark += page.count
-                continue
-            rows = page.rows or []
-            page_size = max(page_size, page.count)
-            all_below = (
-                previous is not None
-                and bool(rows)
-                and page.count >= page_size
-                and all((_row_stamp(r) or datetime.min) < previous for r in rows)
-            )
-            if progress is not None:
-                # A `--limit` is the only denominator a walk has: without one the
-                # line reports the rate and the totals, never a made-up ETA.
-                progress.tick(
-                    prs_seen=repo_seen,
-                    prs_kept=stats.prs_kept - kept_before,
-                    prs_skipped=repo_skipped + repo_dropped,
-                    requests=client.requests,
-                    events=len(stats.events),
-                    # `--limit` is global, so the denominator is the global
-                    # count; on a single-repo run the two are the same number.
-                    done=stats.prs_seen,
-                    total=limit,
+        repo_error: str | None = None
+        try:
+            for page in client.iter_pulls(owner, repo, conditional=not full, known=known):
+                if page.unchanged:
+                    # Every row on it is exactly what the last run *kept*: no detail
+                    # call can change an answer (and a 304 costs no budget).
+                    stats.prs_seen += page.count
+                    repo_seen += page.count
+                    repo_skipped += page.count
+                    stats.prs_skipped_watermark += page.count
+                    continue
+                rows = page.rows or []
+                page_size = max(page_size, page.count)
+                all_below = (
+                    previous is not None
+                    and bool(rows)
+                    and page.count >= page_size
+                    and all((_row_stamp(r) or datetime.min) < previous for r in rows)
                 )
-            for row in rows:
-                if limit is not None and stats.prs_seen >= limit:
-                    truncated = True
-                    stop = True
-                    break
-                stats.prs_seen += 1
-                repo_seen += 1
-                stamp = _row_stamp(row)
-                if stamp is not None:
-                    newest = stamp if newest is None else max(newest, stamp)
-                    stats.watermark = (
-                        stamp if stats.watermark is None else max(stats.watermark, stamp)
+                if progress is not None:
+                    # A `--limit` is the only denominator a walk has: without one the
+                    # line reports the rate and the totals, never a made-up ETA.
+                    progress.tick(
+                        prs_seen=repo_seen,
+                        prs_kept=stats.prs_kept - kept_before,
+                        prs_skipped=repo_skipped + repo_dropped,
+                        requests=client.requests,
+                        events=len(stats.events),
+                        # `--limit` is global, so the denominator is the global
+                        # count; on a single-repo run the two are the same number.
+                        done=stats.prs_seen,
+                        total=limit,
                     )
-                if since is not None:
-                    created = _row_stamp({"updatedDate": row.get("created_at")})
-                    if created is not None and created < since:
-                        repo_since += 1
-                        if str(row.get("state") or "").lower() != "closed":
-                            # The PRD promises the report says how many *open*
-                            # PRs a `--since` bound skipped: an open PR skipped
-                            # on age is a gap a reader must know about, a closed
-                            # one is history.
-                            repo_since_open += 1
-                        stats.prs_skipped_watermark += 1
-                        repo_skipped += 1
-                        continue
-                pr = pull_request(owner, repo, row)
-                reason = _unchanged(pr, stamp, pr_state, source, previous, full, resume_run_id)
-                if reason is not None:
-                    repo_skipped += 1
-                    if reason == "settled":
-                        stats.prs_skipped_settled += 1
-                        repo_settled += 1
-                    elif reason == "resumed":
-                        stats.prs_skipped_resumed += 1
-                    else:
-                        stats.prs_skipped_watermark += 1
-                    continue
-                keys = _list_keys(key_filter, pr.pr) if cfg.prefilter else []
-                if cfg.prefilter and not keys:
-                    # One list row, zero detail calls: the pre-filter's whole
-                    # point (prd/104 §6 lever 5).
-                    stats.prs_dropped += 1
-                    repo_dropped += 1
-                    if pr_state is not None:
-                        pr_state.record(
-                            source, pr.label, state=pr.state, updated=stamp,
-                            done=pr.closed, ticket_keys=[], run_id=run_id,
+                for row in rows:
+                    if limit is not None and stats.prs_seen >= limit:
+                        truncated = True
+                        stop = True
+                        # The run did not see the repo, so it must not move the
+                        # source watermark (see ``Collected.truncated``): the PRs it
+                        # read carry older events than the newest one, and the next
+                        # run's overlap window would drop them.
+                        out.truncated = True
+                        break
+                    stats.prs_seen += 1
+                    repo_seen += 1
+                    stamp = _row_stamp(row)
+                    if stamp is not None:
+                        newest = stamp if newest is None else max(newest, stamp)
+                        stats.watermark = (
+                            stamp if stats.watermark is None else max(stats.watermark, stamp)
                         )
-                    continue
-                planned.append((pr, keys, row))
+                    if since is not None:
+                        created = _row_stamp({"updatedDate": row.get("created_at")})
+                        if created is not None and created < since:
+                            repo_since += 1
+                            if str(row.get("state") or "").lower() != "closed":
+                                # The PRD promises the report says how many *open*
+                                # PRs a `--since` bound skipped: an open PR skipped
+                                # on age is a gap a reader must know about, a closed
+                                # one is history.
+                                repo_since_open += 1
+                            stats.prs_skipped_watermark += 1
+                            repo_skipped += 1
+                            continue
+                    pr = pull_request(owner, repo, row)
+                    reason = _unchanged(pr, stamp, pr_state, source, previous, full, resume_run_id)
+                    if reason is not None:
+                        repo_skipped += 1
+                        if reason == "settled":
+                            stats.prs_skipped_settled += 1
+                            repo_settled += 1
+                        elif reason == "resumed":
+                            stats.prs_skipped_resumed += 1
+                        else:
+                            stats.prs_skipped_watermark += 1
+                        continue
+                    keys = _list_keys(key_filter, pr.pr) if cfg.prefilter else []
+                    if cfg.prefilter and not keys:
+                        # One list row, zero detail calls: the pre-filter's whole
+                        # point (prd/104 §6 lever 5).
+                        stats.prs_dropped += 1
+                        repo_dropped += 1
+                        if pr_state is not None:
+                            pr_state.record(
+                                source, pr.label, state=pr.state, updated=stamp,
+                                done=pr.closed, ticket_keys=[], run_id=run_id,
+                            )
+                        continue
+                    planned.append((pr, keys, row))
+                if stop:
+                    break
+                if all_below:
+                    early_stopped = True
+                    break
+
+            # -- detail + reduction: bounded look-ahead, ordered, checkpointed --- #
+            # The fetch runs ahead of the reduction by at most ``concurrency``
+            # batches, and the batches are *reduced* in submission order, so the
+            # output is deterministic regardless of which request finished first.
+            # The reason for the bounded window (rather than "fetch the repo, then
+            # reduce it") is crash safety: a kill must cost one batch and leave a
+            # checkpoint, exactly as the per-PR walk does for DC.
+            batches = [
+                planned[start : start + BATCH_SIZE]
+                for start in range(0, len(planned), BATCH_SIZE)
+            ]
+
+            def fetch(batch):
+                """One batched query + the per-PR reads for up to five PRs."""
+                numbers = [pr.id for pr, _keys, _row in batch]
+                nodes, missing, reasons = detail_batch(client, owner, repo, numbers)
+                fetched = []
+                for pr, keys, row in batch:
+                    node = None if pr.id in missing else nodes.get(pr.id)
+                    if node is None:
+                        fetched.append(
+                            (pr, keys, row, None, None,
+                             reasons.get(pr.id) or "no node returned for this PR")
+                        )
+                        continue
+                    try:
+                        payloads = read_pull(
+                            client, owner, repo, pr.id, node, row, observed_at=as_of
+                        )
+                    except GithubError as exc:
+                        fetched.append((pr, keys, row, None, None, str(exc)))
+                        continue
+                    fetched.append((pr, keys, row, payloads, node, None))
+                return fetched
+
+            def reduce_one(pr, keys, row, payloads, node, error) -> None:
+                nonlocal pending, repo_settled, repo_failed
+                if payloads is None:
+                    # The PR was not read: nothing is written about it, its per-PR
+                    # cursor is *not* created, and the repo cursor will not move.
+                    # The message is the one GitHub sent, so the failure names itself
+                    # (prd/104 phase-1 review F1/F2).
+                    repo_failed += 1
+                    out.failures.append(
+                        {"repo": label, "pr_id": pr.id, "error": str(error or "unread")}
+                    )
+                    return
+                # ``--full`` re-reads every PR from scratch, so the per-PR cursor must
+                # not feed the push rules either: its recorded head would make the
+                # snapshot push of a moved head vanish (a copy, not a rebuild) and
+                # its cutoff would suppress the older timeline force pushes. Both are
+                # cursor state, and ``--full`` is the documented escape from it.
+                entry = (
+                    {} if full
+                    else ((pr_state.get(source, pr.label) if pr_state else None) or {})
+                )
+                cutoff = _cutoff(entry)
+                pr_state_ctx = {"head": entry.get("head") or "", "cutoff": cutoff}
+                activities = forge.github_activities(pr_state_ctx, payloads)
+                head = str(node.get("headRefOid") or "")
+                pr.pr = pull_record(row, node)
+                pr.commits = list(payloads.get("commits") or [])
+                _ensure_head_commit(pr, head)
+                pr.build_statuses = []
+                for activity in activities:
+                    if activity.kind != "pushed":
+                        continue
+                    if activity.natural in counted_pushes:
+                        continue
+                    counted_pushes.add(activity.natural)
+                    if activity.payload.get("observed") == "timeline":
+                        # Both heads known (the event's ``beforeCommit`` or the
+                        # previous event's head): an exact force push.
+                        fidelity["pushes_force"] += 1
+                        if activity.payload.get("old_source") == "recorded":
+                            # The event is exact in time and destination, but the
+                            # old head is our own record, not the forge's.
+                            fidelity["pushes_old_inferred"] += 1
+                    else:
+                        fidelity["pushes_inferred"] += 1
+                        # ``pushes_unobserved_h`` is Σ, over this run's snapshot
+                        # pushes, of "how long before this observation the PR was
+                        # last read". Two PRs' windows are two different windows, so
+                        # they add; two *reads* of one PR do not, because the push is
+                        # counted once by natural id.
+                        if cutoff is not None:
+                            fidelity["pushes_unobserved_h"] += max(
+                                0.0, (as_of - cutoff).total_seconds() / 3600.0
+                            )
+                    reason = activity.payload.get("push_class_reason")
+                    if not cfg.push_class:
+                        # The classifier is off for this run, so "unreachable" is not
+                        # the reason a push has no class: nothing tried.
+                        reason = "push_class_off"
+                    if reason:
+                        bump(fidelity["push_reasons"], str(reason))
+                pushes = sum(1 for activity in activities if activity.kind == "pushed")
+                dismissals = sum(
+                    1 for activity in activities if activity.kind == "approval_lost"
+                )
+                if pushes and not dismissals:
+                    # A repo that dismisses stale approvals would have emitted a
+                    # dismissal for at least one of these (§8.9): the report says the
+                    # setting is unknowable rather than showing a cross-boundary rate.
+                    fidelity["pushes_without_dismissal"] += pushes
+                if payloads.get("commits_truncated"):
+                    fidelity["commits_truncated"] += 1
+                excursion = forge.github_report(payloads)
+                for name, count in excursion["not_mapped"].items():
+                    bump(fidelity["not_mapped"], name, count)
+                fidelity["dismissals_out_of_window"] += excursion["dismissals_out_of_window"]
+                fidelity["team_requests"] += excursion["team_requests"]
+                for field in payloads.get("truncated") or ():
+                    bump(fidelity["truncated_connections"], str(field))
+                fidelity["requested_not_mapped"] = list(excursion["requested_not_mapped"])
+                note_not_read(payloads, row)
+                _note_placements(key_filter, pr, stats)
+                reducer.reduce(pr, keys, activities, stats)
+                stats.prs_kept += 1
+                if pr_state is not None:
+                    pr_state.record(
+                        source, pr.label, state=pr.state, updated=_row_stamp(row),
+                        done=pr.closed and not _head_moved(entry, head),
+                        ticket_keys=keys, run_id=run_id, head=head,
+                    )
+                if pr.closed:
+                    stats.prs_settled += 1
+                    repo_settled += 1
+                pending += 1
+                if progress is not None:
+                    # The walk has enumerated the plan, so this phase *does* have a
+                    # denominator: PRs read out of the PRs planned for this repo.
+                    progress.tick(
+                        prs_seen=repo_seen,
+                        prs_kept=stats.prs_kept - kept_before,
+                        prs_skipped=repo_skipped + repo_dropped,
+                        requests=client.requests,
+                        events=len(stats.events),
+                        done=stats.prs_kept - kept_before + repo_failed,
+                        total=len(planned),
+                    )
+                if checkpoint is not None and checkpoint_every > 0 and pending >= checkpoint_every:
+                    pending = 0
+                    _reflect(out, stats, reducer, carry_events, carry_objects)
+                    checkpoint(out, completed, label)
+
+            pool = (
+                ThreadPoolExecutor(max_workers=cfg.gh_concurrency)
+                if cfg.gh_concurrency > 1 and len(batches) > 1
+                else None
+            )
+            try:
+                look_ahead = cfg.gh_concurrency if pool is not None else 1
+                queue = deque(batches[:look_ahead])
+                rest = deque(batches[look_ahead:])
+                while queue:
+                    batch = queue.popleft()
+                    fetched = (pool.submit(fetch, batch).result()
+                               if pool is not None else fetch(batch))
+                    for pr, keys, row, payloads, node, error in fetched:
+                        reduce_one(pr, keys, row, payloads, node, error)
+                    if rest:
+                        queue.append(rest.popleft())
+            finally:
+                if pool is not None:
+                    pool.shutdown()
+        except RepoUnavailable as exc:
+            # One repo the token cannot read (a 404 for a renamed or private
+            # repo, a 5xx) is that repo's failure, not the run's: the repos
+            # already walked keep their rows, and ``partial`` names this one.
+            # A rejected *query* stays a GithubError and aborts (a client bug
+            # must never be recorded as a per-repo accident).
+            repo_error = str(exc)
+
+        if repo_error is not None:
+            # The repo's cursor does not move (nothing was promised for it), the
+            # run continues with the next repo, and the CLI exits non-zero
+            # through ``partial`` unless the operator passes --allow-partial.
+            out.failures.append({"repo": label, "pr_id": None, "error": repo_error})
+            out.repo_watermarks[label] = cursor
+            out.repos[label] = {
+                "prs_seen": repo_seen,
+                "prs_kept": stats.prs_kept - kept_before,
+                "prs_dropped": repo_dropped,
+                "prs_settled": repo_settled,
+                "prs_skipped": repo_skipped,
+                "prs_failed": 1,
+                "since_skipped": repo_since,
+                "since_skipped_open": repo_since_open,
+                "truncated": False,
+                "watermark_advanced": False,
+                "early_stopped": False,
+                "failed": True,
+            }
+            if progress is not None:
+                progress.emit(f"[scrape] warning: {label}: {repo_error}")
+            # Not in ``completed``: a resume must re-walk it, and its counters
+            # are not reconciled because the walk stopped mid-repo.
             if stop:
                 break
-            if all_below:
-                early_stopped = True
-                break
-
-        # -- detail + reduction: bounded look-ahead, ordered, checkpointed --- #
-        # The fetch runs ahead of the reduction by at most ``concurrency``
-        # batches, and the batches are *reduced* in submission order, so the
-        # output is deterministic regardless of which request finished first.
-        # The reason for the bounded window (rather than "fetch the repo, then
-        # reduce it") is crash safety: a kill must cost one batch and leave a
-        # checkpoint, exactly as the per-PR walk does for DC.
-        batches = [
-            planned[start : start + BATCH_SIZE]
-            for start in range(0, len(planned), BATCH_SIZE)
-        ]
-
-        def fetch(batch):
-            """One batched query + the per-PR reads for up to five PRs."""
-            numbers = [pr.id for pr, _keys, _row in batch]
-            nodes, missing, reasons = detail_batch(client, owner, repo, numbers)
-            fetched = []
-            for pr, keys, row in batch:
-                node = None if pr.id in missing else nodes.get(pr.id)
-                if node is None:
-                    fetched.append(
-                        (pr, keys, row, None, None,
-                         reasons.get(pr.id) or "no node returned for this PR")
-                    )
-                    continue
-                try:
-                    payloads = read_pull(
-                        client, owner, repo, pr.id, node, row, observed_at=as_of
-                    )
-                except GithubError as exc:
-                    fetched.append((pr, keys, row, None, None, str(exc)))
-                    continue
-                fetched.append((pr, keys, row, payloads, node, None))
-            return fetched
-
-        def reduce_one(pr, keys, row, payloads, node, error) -> None:
-            nonlocal pending, repo_settled, repo_failed
-            if payloads is None:
-                # The PR was not read: nothing is written about it, its per-PR
-                # cursor is *not* created, and the repo cursor will not move.
-                # The message is the one GitHub sent, so the failure names itself
-                # (prd/104 phase-1 review F1/F2).
-                repo_failed += 1
-                out.failures.append(
-                    {"repo": label, "pr_id": pr.id, "error": str(error or "unread")}
-                )
-                return
-            entry = (pr_state.get(source, pr.label) if pr_state else None) or {}
-            cutoff = _cutoff(entry)
-            pr_state_ctx = {"head": entry.get("head") or "", "cutoff": cutoff}
-            activities = forge.github_activities(pr_state_ctx, payloads)
-            head = str(node.get("headRefOid") or "")
-            pr.pr = pull_record(row, node)
-            pr.commits = list(payloads.get("commits") or [])
-            _ensure_head_commit(pr, head)
-            pr.build_statuses = []
-            for activity in activities:
-                if activity.kind != "pushed":
-                    continue
-                if activity.natural in counted_pushes:
-                    continue
-                counted_pushes.add(activity.natural)
-                if activity.payload.get("observed") == "timeline":
-                    # Both heads known (the event's ``beforeCommit`` or the
-                    # previous event's head): an exact force push.
-                    fidelity["pushes_force"] += 1
-                    if activity.payload.get("old_source") == "recorded":
-                        # The event is exact in time and destination, but the
-                        # old head is our own record, not the forge's.
-                        fidelity["pushes_old_inferred"] += 1
-                else:
-                    fidelity["pushes_inferred"] += 1
-                    # ``pushes_unobserved_h`` is Σ, over this run's snapshot
-                    # pushes, of "how long before this observation the PR was
-                    # last read". Two PRs' windows are two different windows, so
-                    # they add; two *reads* of one PR do not, because the push is
-                    # counted once by natural id.
-                    if cutoff is not None:
-                        fidelity["pushes_unobserved_h"] += max(
-                            0.0, (as_of - cutoff).total_seconds() / 3600.0
-                        )
-                reason = activity.payload.get("push_class_reason")
-                if not cfg.push_class:
-                    # The classifier is off for this run, so "unreachable" is not
-                    # the reason a push has no class: nothing tried.
-                    reason = "push_class_off"
-                if reason:
-                    bump(fidelity["push_reasons"], str(reason))
-            pushes = sum(1 for activity in activities if activity.kind == "pushed")
-            dismissals = sum(
-                1 for activity in activities if activity.kind == "approval_lost"
-            )
-            if pushes and not dismissals:
-                # A repo that dismisses stale approvals would have emitted a
-                # dismissal for at least one of these (§8.9): the report says the
-                # setting is unknowable rather than showing a cross-boundary rate.
-                fidelity["pushes_without_dismissal"] += pushes
-            if payloads.get("commits_truncated"):
-                fidelity["commits_truncated"] += 1
-            excursion = forge.github_report(payloads)
-            for name, count in excursion["not_mapped"].items():
-                bump(fidelity["not_mapped"], name, count)
-            fidelity["dismissals_out_of_window"] += excursion["dismissals_out_of_window"]
-            fidelity["team_requests"] += excursion["team_requests"]
-            for field in payloads.get("truncated") or ():
-                bump(fidelity["truncated_connections"], str(field))
-            fidelity["requested_not_mapped"] = list(excursion["requested_not_mapped"])
-            note_not_read(payloads, row)
-            _note_placements(key_filter, pr, stats)
-            reducer.reduce(pr, keys, activities, stats)
-            stats.prs_kept += 1
-            if pr_state is not None:
-                pr_state.record(
-                    source, pr.label, state=pr.state, updated=_row_stamp(row),
-                    done=pr.closed and not _head_moved(entry, head),
-                    ticket_keys=keys, run_id=run_id, head=head,
-                )
-            if pr.closed:
-                stats.prs_settled += 1
-                repo_settled += 1
-            pending += 1
-            if progress is not None:
-                # The walk has enumerated the plan, so this phase *does* have a
-                # denominator: PRs read out of the PRs planned for this repo.
-                progress.tick(
-                    prs_seen=repo_seen,
-                    prs_kept=stats.prs_kept - kept_before,
-                    prs_skipped=repo_skipped + repo_dropped,
-                    requests=client.requests,
-                    events=len(stats.events),
-                    done=stats.prs_kept - kept_before + repo_failed,
-                    total=len(planned),
-                )
-            if checkpoint is not None and checkpoint_every > 0 and pending >= checkpoint_every:
-                pending = 0
-                _reflect(out, stats, reducer, carry_events, carry_objects)
-                checkpoint(out, completed, label)
-
-        pool = (
-            ThreadPoolExecutor(max_workers=cfg.gh_concurrency)
-            if cfg.gh_concurrency > 1 and len(batches) > 1
-            else None
-        )
-        try:
-            look_ahead = cfg.gh_concurrency if pool is not None else 1
-            queue = deque(batches[:look_ahead])
-            rest = deque(batches[look_ahead:])
-            while queue:
-                batch = queue.popleft()
-                fetched = (pool.submit(fetch, batch).result()
-                           if pool is not None else fetch(batch))
-                for pr, keys, row, payloads, node, error in fetched:
-                    reduce_one(pr, keys, row, payloads, node, error)
-                if rest:
-                    queue.append(rest.popleft())
-        finally:
-            if pool is not None:
-                pool.shutdown()
+            continue
 
         # -- the quiescence guard (one conditional request) ----------------- #
         if verify_quiet:
