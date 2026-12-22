@@ -30,8 +30,10 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 from ingest import forge
+from ingest.bundle import read_bundle
 from ingest.config import Config
 from ingest.github import (
     BATCH_SIZE,
@@ -43,7 +45,7 @@ from ingest.github import (
 from ingest.importer import import_bundle
 from ingest.scrape import scrape
 from ingest.store import connect, verify
-from tests.github_fixture import API_ROOT, GithubReplay
+from tests.github_fixture import API_ROOT, GithubReplay, Response
 from tests.parity_support import seed_pepper
 
 OBSERVED = datetime(2026, 12, 22, 4, 0, 0)
@@ -1499,7 +1501,9 @@ class ClientTests(unittest.TestCase):
 
     def test_the_list_request_asks_for_a_hundred_rows_a_page(self):
         # ``per_page`` is the walk's whole budget: one page per 100 PRs, not one
-        # per row.
+        # per row. The query lives in the canonical URL (the ETag key), so the
+        # transport must not be handed the same params a second time -- that
+        # doubled every query string on the wire.
         seen: list[tuple[str, dict]] = []
 
         class _Recording:
@@ -1512,10 +1516,14 @@ class ClientTests(unittest.TestCase):
 
         client = GithubClient(_Recording(), base_url=API_ROOT)
         list(client.iter_pulls("demo", "widget"))
-        params = seen[0][1]
-        self.assertEqual(params["per_page"], 100)
-        self.assertEqual((params["state"], params["sort"], params["direction"]),
-                         ("all", "updated", "desc"))
+        url, params = seen[0]
+        query = dict(parse_qsl(urlsplit(url).query))
+        self.assertEqual(query["per_page"], "100")
+        self.assertEqual(
+            (query["state"], query["sort"], query["direction"]),
+            ("all", "updated", "desc"),
+        )
+        self.assertEqual(params, {}, "the query must not be sent twice")
 
     def test_a_missing_list_page_ends_the_walk_instead_of_failing_it(self):
         # A repo with one 404 page (a PR deleted between pages) is not an
@@ -1606,6 +1614,44 @@ class CliTests(unittest.TestCase):
                 "--out", str(Path(tmp) / "x.tgz"), "--quiet",
             ])
         self.assertEqual(code, 2)
+
+    def test_the_report_says_the_walk_was_capped(self):
+        # ``--limit 3`` used to read like "this repo has 3 PRs": no line, exit 0.
+        # The Jira report has always said it; the GitHub one must too.
+        import contextlib
+        import io
+        import os
+        from unittest import mock
+
+        from ingest import github as github_mod
+        from ingest.scrape_cli import main as scrape_main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out, err = io.StringIO(), io.StringIO()
+            env = {
+                "MEGASPEED_DB": str(root / "cli.duckdb"),
+                "MEGASPEED_IDENTITY": str(root / "cli-identity.json"),
+                "MEGASPEED_TICKET_PROJECTS": "DEMO",
+                "MEGASPEED_GH_TOKEN": "test-token-not-a-secret",
+                "MEGASPEED_TEXT_CLASSIFY": "0",
+            }
+            with mock.patch.dict(os.environ, env, clear=False), \
+                 mock.patch.object(
+                     github_mod, "HttpGithubTransport",
+                     lambda base, token="", **kw: GithubReplay(),
+                 ):
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = scrape_main([
+                        "--github", "--repo", "demo/widget", "--limit", "3",
+                        "--no-push-class", "--no-source-check", "--quiet",
+                        "--out", str(root / "cli.tgz"),
+                        "--state-dir", str(root / "cli.state"),
+                    ])
+        self.assertEqual(code, 0)
+        self.assertIn("truncated", out.getvalue())
+        self.assertIn("--limit reached on demo/widget", out.getvalue())
+        self.assertIn("watermark was NOT advanced", out.getvalue())
 
     def test_the_cli_names_the_forge_and_reports_the_fidelity_split(self):
         import contextlib
@@ -1760,3 +1806,170 @@ def _rows(cfg: Config) -> list[tuple]:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunStateTests(unittest.TestCase):
+    """The rules a run must keep about its own state (prd/72, prd/104 §8.3).
+
+    Each of these was a live defect found by exploration: a ``--limit`` run that
+    advanced the watermark and silently shrank the next bundle, a ``--full``
+    that was not reproducible because the per-PR head still fed the push rules,
+    two runs that shared a ``prs.json.tmp``, and a corrupt cursor that was
+    discarded as if it had never existed.
+    """
+
+    def test_a_limited_run_does_not_move_the_watermark(self):
+        # prd/72's rule: a capped walk has not seen the source, so the watermark
+        # ("everything before this instant is known") must stay where it was.
+        # Moving it made the next run's overlap window drop the events of the
+        # PRs the limited run *did* read (19 + 64 != 76).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            limited = _scrape(root, limit=3, out="limited.tgz", state="limited.state")
+            state = json.loads((root / "limited.state" / "watermark.json").read_text())
+            self.assertIsNone(state["sources"]["github"]["watermark_ts"])
+            self.assertIsNone(limited["watermark"])
+            self.assertTrue(limited["truncated"])
+            self.assertEqual(limited["truncated_repos"], ["demo/widget"])
+            after = _scrape(root, out="after.tgz", state="limited.state")
+            clean = _scrape(root, out="clean.tgz", state="clean.state")
+            after_keys, clean_keys = _event_keys(root / "after.tgz"), _event_keys(
+                root / "clean.tgz"
+            )
+        self.assertEqual(after_keys, clean_keys)
+        self.assertFalse(after["truncated"])
+
+    def test_two_full_runs_emit_the_same_rows(self):
+        # ``--full`` is the documented rebuild ("a rebuild of the main side's
+        # store needs that"). It consulted the recorded head, so the second
+        # full run lost the snapshot push of a moved head.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scrape(root, full=True, out="one.tgz")
+            _scrape(root, full=True, out="two.tgz")
+            one = read_bundle(root / "one.tgz")
+            two = read_bundle(root / "two.tgz")
+            one_keys = {event["event_key"] for event in one.events}
+            two_keys = {event["event_key"] for event in two.events}
+            one_objects = {obj["object_id"] for obj in one.objects}
+            two_objects = {obj["object_id"] for obj in two.objects}
+        self.assertEqual(one_keys, two_keys)
+        self.assertEqual(one_objects, two_objects)
+        self.assertIn(
+            "demo/widget#103:gh:pushed:6d0d2973ff2b",
+            two_keys,
+            "the snapshot push of the moved head must survive a rebuild",
+        )
+
+    def test_the_progress_banner_names_the_github_scope_not_the_dc_one(self):
+        # The first line of a run used ``cfg.repos`` (the Bitbucket list) even
+        # for a GitHub scrape: it named repos the run never touched.
+        import io
+
+        from ingest.progress import ProgressReporter
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _config(root)
+            cfg.repos = [("ENG", "platform")]
+            cfg.gh_since = "2026-01-01"
+            banner = io.StringIO()
+            scrape(
+                cfg, GithubReplay(), "github", out=root / "b.tgz",
+                state_dir=root / "b.state", verify_quiet=False, limit=5,
+                progress=ProgressReporter(stream=banner),
+            )
+        line = banner.getvalue()
+        self.assertIn("demo/widget", line)
+        self.assertNotIn("ENG/platform", line)
+        self.assertIn("since 2026-01-01", line)
+        self.assertIn("limit 5", line)
+
+    def test_a_repo_that_cannot_be_read_does_not_cost_the_others_their_bundle(self):
+        # A 404 on repo B used to abort the whole run *after* repo A's cursor was
+        # committed: no bundle, and a state dir that claimed a walk had happened.
+        class _HalfDead(GithubReplay):
+            def request(self, method, path, **kw):
+                if "/repos/demo/missing/" in str(path):
+                    return Response(404, str(path), {}, {"message": "Not Found"})
+                return super().request(method, path, **kw)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _config(root)
+            cfg.gh_repos = (("demo", "widget"), ("demo", "missing"))
+            report = scrape(
+                cfg, _HalfDead(), "github", out=root / "x.tgz",
+                state_dir=root / "x.state", verify_quiet=False,
+            )
+            bundle = read_bundle(root / "x.tgz")
+        self.assertTrue(bundle.events, "the readable repo's rows must still land")
+        self.assertEqual(report["prs_failed"], 1)
+        self.assertTrue(report["partial"]["suspicious"])
+        self.assertEqual([row["repo"] for row in report["failures"]], ["demo/missing"])
+        self.assertIsNone(report["failures"][0]["pr_id"])
+        self.assertIsNone(report["repo_watermarks"]["demo/missing"])
+        self.assertIsNotNone(report["repo_watermarks"]["demo/widget"])
+
+    def test_a_second_run_on_one_state_dir_is_refused_and_a_stale_lock_is_taken(self):
+        from ingest.scrape import StateLock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "held.state"
+            lock = StateLock(state).acquire()
+            try:
+                with self.assertRaises(SystemExit) as caught:
+                    _scrape(root, out="refused.tgz", state="held.state")
+            finally:
+                lock.release()
+            self.assertIn("another scrape is running", str(caught.exception))
+            self.assertFalse((root / "refused.tgz").exists())
+
+            # A lock left by a killed run (a dead pid) is taken over, so
+            # crash-resume still works.
+            (state / "scrape.lock").write_text("999999999\n")
+            report = _scrape(root, out="resumed.tgz", state="held.state")
+            self.assertTrue(report["events"])
+            self.assertFalse((state / "scrape.lock").exists())
+            self.assertEqual(list(state.glob("*.tmp-*")), [])
+            self.assertTrue((root / "resumed.tgz").is_file())
+
+    def test_a_corrupt_prs_json_is_a_refusal_not_a_silent_full_re_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scrape(root, out="one.tgz", state="s")
+            cursor = root / "s" / "prs.json"
+            text = cursor.read_text()
+            cursor.write_text(text[: len(text) // 2])
+            with self.assertRaises(SystemExit) as caught:
+                _scrape(root, out="two.tgz", state="s")
+            self.assertFalse((root / "two.tgz").exists())
+        self.assertIn("prs.json", str(caught.exception))
+        self.assertIn("not readable JSON", str(caught.exception))
+
+    def test_a_request_carries_its_query_once(self):
+        # ``_url`` already merges the params into the canonical URL (the ETag
+        # key); handing them to the transport as well sent every request with
+        # ``state=all&...&state=all&...`` and doubled every 404 message.
+        class _Recording(GithubReplay):
+            def __init__(self):
+                super().__init__()
+                self.params_seen = []
+
+            def get(self, path, params=None, headers=None):
+                self.params_seen.append(params)
+                return super().get(path, params=params, headers=headers)
+
+        replay = _Recording()
+        client = GithubClient(replay, base_url=API_ROOT)
+        list(client.iter_pulls("demo", "widget"))
+        self.assertTrue(replay.params_seen)
+        self.assertTrue(all(params is None for params in replay.params_seen))
+        for url in replay.requests:
+            keys = [key for key, _ in parse_qsl(urlsplit(url).query)]
+            self.assertEqual(len(keys), len(set(keys)), url)
+
+
+def _event_keys(path: Path) -> set[str]:
+    return {event["event_key"] for event in read_bundle(path).events}

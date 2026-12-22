@@ -585,6 +585,14 @@ def _print_scrape(r: dict) -> None:
     print(f"repo cursors   {cursors}")
     if r["early_stopped"]:
         print(f"early stop     {', '.join(r['early_stopped'])} (full page at/below the watermark)")
+    if r.get("truncated"):
+        # prd/72's rule, said out loud: a capped walk is not a small repo. The
+        # watermark is untouched, so the next run picks up where this one stopped.
+        repos = ", ".join(r.get("truncated_repos") or ()) or "the walk"
+        print(
+            f"truncated      --limit reached on {repos}: the watermark was NOT"
+            f" advanced, so the next run continues from {r['previous_watermark'] or 'the beginning'}"
+        )
     placements = ", ".join(f"{k}={v}" for k, v in r["keys_by_placement"].items())
     print(f"key found in   {placements}")
     if r.get("source") == "github":
@@ -1206,6 +1214,15 @@ def _partial_exit(report: dict, *, allow_partial: bool) -> int:
     """
     partial = report.get("partial") or {}
     for failure in partial.get("failures") or []:
+        if failure.get("pr_id") is None:
+            # A repo the token cannot read (404/403): the failure is the repo,
+            # not a PR in it (``--full`` or a fixed scope re-walks it).
+            print(
+                f"warning: skipped {failure.get('repo')} (the repo could not be"
+                f" read): {failure.get('error')}",
+                file=sys.stderr,
+            )
+            continue
         print(
             f"warning: skipped {failure.get('repo')}#{failure.get('pr_id')}:"
             f" {failure.get('error')}",
@@ -1213,8 +1230,8 @@ def _partial_exit(report: dict, *, allow_partial: bool) -> int:
         )
     if report.get("prs_failed"):
         print(
-            f"warning: {report['prs_failed']} PR(s) could not be fetched and were skipped"
-            " (they are not marked done; the next run retries them)",
+            f"warning: {report['prs_failed']} PR(s)/repo(s) could not be fetched and"
+            " were skipped (they are not marked done; the next run retries them)",
             file=sys.stderr,
         )
     for reason in partial.get("reasons") or []:
