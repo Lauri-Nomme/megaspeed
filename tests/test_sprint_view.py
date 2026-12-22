@@ -700,6 +700,50 @@ class SprintApiTests(unittest.TestCase):
         self.assertEqual(whole["window"]["start"],
                          get("/api/sprints", tenant="del", days=3650).json()["window"]["start"])
 
+    def test_a_dateless_band_is_not_in_a_window_and_is_labelled(self):
+        """QA 2026-12-22: the live store answers `days=28` with 32 bands, 29 of
+        which have no start, no end and no number — unresolved references the
+        Jira side never resolved. They cannot overlap a window, so a windowed
+        answer must not carry them; `/api/digest/sprints` never did, which is why
+        the two endpoints disagreed (32 against 3)."""
+        with_dateless = fixture()
+        # a sprint a story names but the store has no dates (or number) for
+        with_dateless._object("SPRINT", "SPRINT:DEL#9", state=None, created_at=None)
+        with_dateless.story("ENG-7", datetime(2026, 2, 11, 9, 0), points=1)
+        with_dateless.add_to_sprint("ENG-7", datetime(2026, 2, 11, 10, 0), 9)
+        with_dateless.write(self.dir / "dateless.duckdb")
+        self.addCleanup((self.dir / "dateless.duckdb").unlink, missing_ok=True)
+
+        # a window keeps only the bands it can place
+        windowed = get("/api/sprints", tenant="dateless", days=3650).json()
+        ids = [row["sprint_id"] for row in windowed["sprints"]]
+        self.assertEqual(ids, [1, 2, 3], "the dateless band cannot overlap a window")
+        self.assertEqual(windowed["count"], len(ids))
+        self.assertEqual(windowed["window"]["bands"], "window")
+        # ... and every band it does return carries a label, never null
+        for row in windowed["sprints"]:
+            self.assertTrue(row["label"], row)
+            self.assertFalse(row["dateless"], row)
+
+        # the unbounded answer is the store's list: the dateless band is there,
+        # marked, labelled, and the count is stated in gaps
+        whole = get("/api/sprints", tenant="dateless").json()
+        self.assertEqual(whole["window"]["bands"], "store")
+        dateless = [row for row in whole["sprints"] if row["dateless"]]
+        self.assertEqual(len(dateless), 1)
+        self.assertEqual(dateless[0]["label"], "S9", "an id is always labelable")
+        self.assertIsNone(dateless[0]["start"])
+        gap = [item for item in whole["gaps"] if item.get("field") == "sprint_dates"]
+        self.assertEqual(len(gap), 1, whole["gaps"])
+        self.assertIn("1 of the store's 4 sprint bands", gap[0]["why"])
+        self.assertIn("no dates", gap[0]["why"])
+        # a store with no dateless band carries no such gap
+        self.assertEqual(
+            [g for g in get("/api/sprints", tenant="del").json()["gaps"]
+             if g.get("field") == "sprint_dates"],
+            [],
+        )
+
     def test_a_zero_day_window_is_refused_by_every_route_that_takes_days(self):
         """QA 2026-12-22: days=0 was an empty window, the whole store, and a 400
         depending on the route. A window is a span; zero is refused once."""

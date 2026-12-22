@@ -3102,6 +3102,27 @@ def _at_risk(court: ballcourt.BallCourt, sid: int, band: dict,
     }
 
 
+def _dateless_gap(bands: list[dict]) -> list[dict]:
+    """The one-line data-quality note for bands the store has no dates for.
+
+    ``/api/sprints`` lists them only when no window is asked for (they cannot
+    overlap one), so a caller counting bands needs the count of the ones that are
+    *not* sprints anyone can place: a story references a sprint the Jira side
+    never resolved.
+    """
+    dateless = sum(1 for band in bands if band.get("dateless"))
+    if not dateless:
+        return []
+    return [{
+        "field": "sprint_dates",
+        "why": (
+            f"{dateless} of the store's {len(bands)} sprint bands are referenced by "
+            "stories but carry no dates (and no number); they cannot be placed in a "
+            "window, so they are listed only when no `days` window is asked for"
+        ),
+    }]
+
+
 def sprints(
     court: ballcourt.BallCourt,
     data: JiraData,
@@ -3171,6 +3192,18 @@ def sprints(
             # prd/70 F-16: `S352` needs the number, not the id; `None` when the
             # store was scraped before the name was parsed.
             "sprint_no": sprint.get("sprint_no") if sprint else None,
+            # QA 2026-12-22: every band carries a label. The route used to leave
+            # this off entirely, so `/api/sprints` answered `label: null` where
+            # `/api/digest/sprints` said `S352` — the same `sprint_label` the
+            # portfolio rows and the Rules tables use is the one answer.
+            "label": sprint_label(
+                {"id": sid, "sprint_no": (sprint or {}).get("sprint_no")}
+            ),
+            # A band with no start cannot be placed on an axis or in a window.
+            # `date_known` is not the same fact (a future sprint has a start and
+            # no end, and is placeable); this one is "the store has no dates for
+            # it at all", and it is the flag a window filter drops on.
+            "dateless": start is None,
             "object_id": sprint.get("object_id") if sprint else None,
             "state": state,
             "start": iso(start) if start else None,
@@ -3553,6 +3586,15 @@ def sprints(
         "available": available,
         "sprints": bands,
         "count": len(bands),
+        # QA 2026-12-22: a band with no dates is an unresolved reference, not a
+        # sprint that ran. `/api/sprints?days=28` was answering 32 bands where
+        # `/api/digest/sprints?days=28` answered 3, because 29 of them had no
+        # start and no number and were kept by the window filter anyway. They
+        # cannot overlap a window, so they are listed only when no window is
+        # asked for (`window.bands == "store"`), each carrying `dateless: true`,
+        # and the count is stated here so a data-quality problem is visible and
+        # not implied by 29 anonymous rows.
+        "gaps": _dateless_gap(bands),
         # prd/41 B8: scope and carry-over count the stories created in this
         # window; the bands are the store's sprints. The window travels so a
         # reader can reconcile this view with a window-filtered Rules number.
