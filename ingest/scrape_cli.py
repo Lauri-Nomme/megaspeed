@@ -482,6 +482,11 @@ def _print_jira_scrape(r: dict) -> None:
             " on this site, so the bundle cannot cover them:"
             f" {', '.join(r['keys_not_found'])}"
         )
+    if r.get("pages_failed"):
+        print(
+            f"pages failed   {r['pages_failed']} paged read(s) ended before the"
+            " server's own total; the watermark was NOT advanced"
+        )
     if r.get("truncated"):
         print(
             f"truncated      --limit reached: the watermark was NOT advanced, so the"
