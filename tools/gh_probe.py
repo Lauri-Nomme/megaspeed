@@ -37,6 +37,12 @@ import urllib.parse
 import urllib.request
 
 API = "https://api.github.com"
+
+#: The repository root, so the probe can import the ingest package when it is run
+#: from anywhere (a release checklist, a laptop, a CI shell).
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 UA = "megaspeed-probe/1"
 
 
@@ -128,10 +134,61 @@ def keys_of(rows, key) -> list[str]:
     return sorted(seen)
 
 
+
+def _schema_probe(args) -> int:
+    """Validate the ingest's detail query against the live GraphQL schema.
+
+    A query with an unknown field fails *validation* before execution, and
+    validation runs even when the PR does not exist — so one request against any
+    repository is enough, and the answer does not depend on what is in it. This
+    is the guard the fixture replay cannot provide: a recorded response says
+    nothing about whether the query that asked for it is legal today.
+    """
+    import importlib
+
+    try:
+        github = importlib.import_module("ingest.github")
+    except Exception as exc:  # noqa: BLE001 - a missing module is the answer
+        print(f"cannot import ingest.github: {exc}", file=sys.stderr)
+        return 2
+    query = github.detail_query([1])
+    target = (args.repo or os.environ.get("MEGASPEED_GH_PROBE_SCHEMA_REPO")
+              or "octocat/Hello-World").strip().strip("/")
+    owner, name = target.split("/", 1)
+    report = schema_report(query, owner, name, Client(token()))
+    print(json.dumps(report, indent=2)[:4000])
+    return 0 if report["ok"] else 1
+
+
+def schema_report(query: str, owner: str, name: str, client: "Client") -> dict:
+    """Ask the live schema to validate ``query``; return the errors, if any.
+
+    Split from the CLI so a test can drive the decision (ok / errors) with a
+    stub client instead of the network.
+    """
+    status, _, body = client.graphql(query, {"owner": owner, "name": name})
+    errors = (body or {}).get("errors") or []
+    return {
+        "status": status,
+        "query_bytes": len(query),
+        "errors": errors,
+        "codes": sorted({str((e.get("extensions") or {}).get("code") or "?")
+                         for e in errors}),
+        "ok": not errors,
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--json", help="write the full report here (local path)")
+    ap.add_argument("--schema", action="store_true",
+                    help="validate the ingest's GraphQL detail query against the live "
+                         "schema (one request; no repository content is read)")
+    ap.add_argument("--repo", help="owner/repo for --schema (default: a public one)")
     args = ap.parse_args()
+
+    if args.schema:
+        return _schema_probe(args)
 
     repo = (os.environ.get("MEGASPEED_GH_PROBE_REPO") or "").strip().strip("/")
     if "/" not in repo:
