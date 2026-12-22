@@ -68,6 +68,18 @@ CREATE TABLE IF NOT EXISTS annotations (
     scope         VARCHAR                -- optional repo (project/slug)
 );
 
+-- prd/104 §8.7: the repo labels this store has *stopped* using, and the label it
+-- uses now. A rename rewrites every row, so a bundle produced before the rename
+-- still carries the old label; recording the mapping lets the import map those
+-- rows onto the canonical label instead of resurrecting a second copy of the
+-- same repo (the one thing rename-repo exists to prevent). Labels are
+-- identifiers, never prose: the contract scan applies like any other column.
+CREATE TABLE IF NOT EXISTS repo_renames (
+    from_label VARCHAR PRIMARY KEY,   -- the label the store used to hold
+    to_label   VARCHAR NOT NULL,      -- the label it holds now
+    renamed_at TIMESTAMP NOT NULL     -- when the rename was applied
+);
+
 CREATE TABLE IF NOT EXISTS ingest_runs (
     run_id             VARCHAR PRIMARY KEY,
     source             VARCHAR NOT NULL,      -- fixture | bitbucket-dc | jira-fixture | jira-dc

@@ -79,19 +79,19 @@ from pathlib import Path
 
 from .config import Config, load_config
 from .store import (
+    REPO_IN_ID,
     REPO_RE,
     connect,
+    ensure_schema,
     imported_scope,
+    record_rename,
+    rename_map,
     summary,
     verify,
 )
 from .timeutil import utcnow
 
 _REPO_RE = re.compile(REPO_RE)
-
-#: Object types whose id embeds the repo label, with the prefix it starts with.
-#: ``COMMIT`` is deliberately absent: its id is a hash, and the PRD says so.
-REPO_IN_ID = (("PR", "PR:"), ("THREAD", "THREAD:"), ("PRREV", "PRREV:"))
 
 #: How many colliding ids / mapping lines / content problems the report shows.
 COLLISION_SHOWN = 20
@@ -743,6 +743,10 @@ def rename_repo(
     nums = state["numbers"]
     con = connect(db)
     try:
+        # A store written by an earlier build has no ``repo_renames`` table; the
+        # mapping this run records is the import side's only way to map a
+        # pre-rename bundle, so the table must exist before the transaction.
+        ensure_schema(con)
         con.execute("BEGIN")
         try:
             # Recompute inside the transaction: the plan ran on a read-only
@@ -856,6 +860,11 @@ def rename_repo(
                     "renamed store failed the pseudonymisation contract; rolled back"
                     " (no change kept):\n  - " + "\n  - ".join(check["problems"])
                 )
+            # prd/104 §8.7: record the mapping *in the same transaction*. A bundle
+            # scraped before the rename still carries the old label, and importing
+            # it would otherwise resurrect a second copy of this repo (the exact
+            # fault a rename exists to prevent). Rolled back with the rows.
+            record_rename(con, old, new, utcnow())
             con.execute("COMMIT")
             report["counts"] = counts
             report["total"] = sum(counts.values())
@@ -865,6 +874,7 @@ def rename_repo(
             report["prs_old_after"] = int(con.execute(
                 "SELECT count(*) FROM objects WHERE object_type = 'PR' AND repo = ?", [old]
             ).fetchone()[0])
+            report["renames"] = sorted(rename_map(con).items())
             report["summary"] = summary(con)
         except Exception:
             try:
@@ -875,6 +885,13 @@ def rename_repo(
     finally:
         con.close()
 
+    if report.get("renames"):
+        report["notes"].append(
+            "rename recorded ("
+            + ", ".join(f"{old} -> {new}" for old, new in report["renames"])
+            + "): an import of a bundle scraped before it is mapped onto the"
+            " current label instead of resurrecting the old one"
+        )
     if found["count"]:
         report["notes"].append(
             f"--force kept {found['count']} colliding row(s) under {old};"

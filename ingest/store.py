@@ -113,6 +113,13 @@ OBJECT_STATE_BY_TYPE = {
 # Object types whose id is a ticket key (the PRD allows keys to cross, prd/02).
 KEYED_OBJECT_TYPES = ("TICKET", "EPIC", "STORY")
 
+#: Object types whose id embeds the repo label, with the prefix it starts with.
+#: ``COMMIT`` is deliberately absent: its id is a hash and the PRD says so, and
+#: TICKET/EPIC/STORY/SPRINT/PERSON carry no repo either. One definition, used by
+#: the rename (which rewrites them) and by the import (which maps a bundle from
+#: before that rename onto the current label).
+REPO_IN_ID = (("PR", "PR:"), ("THREAD", "THREAD:"), ("PRREV", "PRREV:"))
+
 ALLOWED: dict[str, set[str]] = {
     "events": {
         "event_key", "ts", "activity", "actor", "repo", "pr_id",
@@ -140,6 +147,9 @@ ALLOWED: dict[str, set[str]] = {
     "annotations": {
         "annotation_id", "created_at", "date", "kind", "value", "note", "scope",
     },
+    # prd/104 §8.7: the labels this store no longer uses. Two identifiers and a
+    # timestamp; nothing here is prose, so the contract scan applies unchanged.
+    "repo_renames": {"from_label", "to_label", "renamed_at"},
 }
 
 #: The ONE first-party free-text column the store may hold (prd/02 "Scope",
@@ -417,6 +427,45 @@ def backup_db(path: str | Path, tag: str) -> Path:
     target = Path(str(source) + f".pre-{tag}-{stamp}.duckdb")
     shutil.copy2(source, target)
     return target
+
+
+#: ``repo_renames``: how a renamed label is followed to the one the store uses
+#: now. A chain (A->B, B->C) is followed, so a bundle from two renames ago still
+#: lands on C; the depth bound makes a hand-edited cycle terminate.
+RENAME_DEPTH = 8
+
+
+def record_rename(con, old: str, new: str, at) -> None:
+    """Record that ``old`` is now ``new`` (inside the rename's transaction)."""
+    con.execute(
+        "INSERT OR REPLACE INTO repo_renames"
+        " (from_label, to_label, renamed_at) VALUES (?, ?, ?)",
+        [str(old), str(new), at],
+    )
+
+
+def rename_map(con) -> dict[str, str]:
+    """``{old_label: new_label}`` as recorded by ``rename-repo``."""
+    return {
+        str(old): str(new)
+        for old, new in con.execute(
+            "SELECT from_label, to_label FROM repo_renames"
+            " ORDER BY renamed_at, from_label"
+        ).fetchall()
+    }
+
+
+def resolve_label(mapping: dict[str, str], label: str) -> str:
+    """Follow ``label`` through the recorded renames; unchanged when unknown."""
+    seen = {label}
+    current = label
+    for _ in range(RENAME_DEPTH):
+        following = mapping.get(current)
+        if not following or following in seen:
+            return current
+        seen.add(following)
+        current = following
+    return current
 
 
 def imported_scope(con) -> tuple[str, ...]:
