@@ -14,8 +14,8 @@
 import fs from 'node:fs';
 
 import {
-  DEFAULT_TIMEOUT_MS, DIGEST_CAP, RAW_CAP, byteLength, digestPath, failure, fitRows, getJson,
-  serverFailure, validateBase,
+  DEFAULT_TIMEOUT_MS, DIGEST_CAP, RAW_CAP, READ_SLACK, byteLength, digestPath, failure, fitRows,
+  getJson, serverFailure, validateBase,
 } from './client.js';
 import { createProtocolTools, failurePayload, openForLoader, validateArgs } from './query.js';
 import { createTitleSource } from './titles.js';
@@ -367,6 +367,9 @@ export function catalog(options = {}) {
           const path = def.path(args);
           const result = await getJson({
             base, path, tenant, timeoutMs, signal: context && context.signal, fetchImpl,
+            // stop reading at the socket, not after `response.text()` has held
+            // a megabyte; the display cap is still DIGEST_CAP below
+            maxBytes: DIGEST_CAP * READ_SLACK,
           });
           if (!result.ok) {
             return {
@@ -440,6 +443,7 @@ export function catalog(options = {}) {
         }
         const result = await getJson({
           base, path: wanted, tenant, timeoutMs, signal: context && context.signal, fetchImpl,
+          maxBytes: RAW_CAP * READ_SLACK,
         });
         if (!result.ok) {
           return {

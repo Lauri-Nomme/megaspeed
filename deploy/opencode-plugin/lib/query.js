@@ -17,7 +17,7 @@
  */
 
 import {
-  DEFAULT_TIMEOUT_MS, byteLength, getJson, postJson,
+  DEFAULT_TIMEOUT_MS, READ_SLACK, byteLength, getJson, postJson,
 } from './client.js';
 import { TITLE_CAP, normalizeTitleKey, parseTitlesFilename } from './titles.js';
 
@@ -1472,6 +1472,7 @@ export function createProtocolTools({
             timeoutMs,
             signal: context && context.signal,
             fetchImpl,
+            maxBytes: DESCRIBE_CAP * READ_SLACK,
           });
           if (!result.ok) {
             const out = failurePayload('describe', result);
@@ -1573,6 +1574,7 @@ export function createProtocolTools({
           timeoutMs,
           signal: context && context.signal,
           fetchImpl,
+          maxBytes: QUERY_CAP * READ_SLACK,
         });
         if (!result.ok) {
           const out = failurePayload('query', result);

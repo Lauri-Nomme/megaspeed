@@ -17,6 +17,17 @@
 export const DEFAULT_BASE = 'http://127.0.0.1:8766';
 export const DIGEST_CAP = 16 * 1024;
 export const RAW_CAP = 64 * 1024;
+/**
+ * The most of one body the plugin will read off the wire before hanging up.
+ *
+ * The display caps above are what *enters context*; this is the hard ceiling on
+ * what is allocated at all. It sits a few times above the display cap on purpose:
+ * a payload that is over its cap but still trimmable (`fitRows`) must be read in
+ * full and trimmed, while a server that answers with a megabyte is stopped at
+ * the socket instead of after `await response.text()` has already buffered it.
+ */
+export const READ_SLACK = 4;
+export const MAX_BODY_BYTES = 256 * 1024;
 /* 15 s, not 5: the first call for a new window runs the analysis layer, and
  * the server's own cold timings are 4.8 s at days=400, 5.6 s at 500 and 7.0 s
  * at 700 (QA round 2, M-1). A 5 s budget cut off a call that was about to
@@ -121,17 +132,59 @@ function resolveUrl(base, path, tenant) {
 }
 
 /**
+ * Read a response body, stopping as soon as it passes ``maxBytes``.
+ *
+ * Returns ``{text, bytes}`` or ``{overflow: true, bytes}``. The overflow path
+ * cancels the stream: the rest of the body is never buffered, and the server
+ * sees the connection close. A `fetchImpl` without a stream (a test double)
+ * falls back to `text()`; the bound is then checked after the read, which is the
+ * only thing a body-less double allows.
+ */
+async function readBounded(response, maxBytes) {
+  const cap = Number(maxBytes) > 0 ? Math.floor(Number(maxBytes)) : MAX_BODY_BYTES;
+  const body = response.body;
+  if (!body || typeof body.getReader !== 'function') {
+    const text = await response.text();
+    const bytes = byteLength(text);
+    return bytes > cap ? { overflow: true, bytes, cap } : { text, bytes, cap };
+  }
+  const reader = body.getReader();
+  const chunks = [];
+  let bytes = 0;
+  const decoder = new TextDecoder();
+  let text = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value ? value.byteLength : 0;
+      if (bytes > cap) {
+        try { await reader.cancel(); } catch { /* already closed */ }
+        return { overflow: true, bytes, cap };
+      }
+      if (value) chunks.push(value);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch { /* released by cancel */ }
+  }
+  for (const chunk of chunks) text += decoder.decode(chunk, { stream: true });
+  text += decoder.decode();
+  return { text, bytes, cap };
+}
+
+/**
  * One request, bounded by `timeoutMs` and by the caller's abort signal, shared
  * by the digest GETs and the query protocol.
  *
- * `redirect: 'error'` matters: a same-origin path that answers 30x must not
- * become a request somewhere else. The response is read as text first so a
- * non-JSON body (an HTML error page from a proxy) is reported as such instead
- * of throwing inside `JSON.parse`. Post bodies are JSON by contract; the
- * content-type is what the server's same-origin check reads.
+ * `redirect: 'manual'` matters: a same-origin path that answers 30x must not
+ * become a request somewhere else, and the refusal must be able to say what the
+ * redirect pointed at. The body is read through `readBounded`, so `maxBytes`
+ * bounds what is allocated, not only what is shown. Post bodies are JSON by
+ * contract; the content-type is what the server's same-origin check reads.
  */
 async function requestJson({
-  base, path, tenant, method = 'GET', body, timeoutMs = DEFAULT_TIMEOUT_MS, signal, fetchImpl = fetch,
+  base, path, tenant, method = 'GET', body, timeoutMs = DEFAULT_TIMEOUT_MS, signal,
+  fetchImpl = fetch, maxBytes = MAX_BODY_BYTES,
 } = {}) {
   const resolved = resolveUrl(base, path, tenant);
   if (!resolved.url) {
@@ -190,7 +243,25 @@ async function requestJson({
           : 'the server redirected and its target is not visible from here',
       };
     }
-    const text = await response.text();
+    const read = await readBounded(response, maxBytes);
+    if (read.overflow) {
+      return {
+        ok: false,
+        status,
+        bytes: read.bytes,
+        overCap: true,
+        cap: read.cap,
+        text: '',
+        json: null,
+        timedOut,
+        tenantOverride,
+        url: `${url.pathname}${url.search}`,
+        error: `the response exceeded the ${Math.round(read.cap / 1024)} KB the plugin reads`,
+        hint: 'The server sent far more than a digest holds; ask for a narrower window, or '
+          + 'check that the configured url is the megaspeed API and not a proxy page.',
+      };
+    }
+    const text = read.text;
     let json = null;
     let parseError = null;
     try {

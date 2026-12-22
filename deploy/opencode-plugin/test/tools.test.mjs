@@ -600,3 +600,59 @@ test('a Retry-After header alone carries the wait through', async (t) => {
   assert.equal(body.retry_after_ms, 2000);
   assert.match(body.hint, /Retry once/);
 });
+
+test('an oversized body is stopped at the socket, not buffered then refused', async (t) => {
+  // The display cap (16 KB) is applied after the read; the *read* cap is what
+  // bounds memory. Before, `await response.text()` buffered the whole body and
+  // only then measured it, so a broken or hostile server could make the plugin
+  // allocate without bound.
+  const total = 4 * 1024 * 1024;
+  const chunk = 'x'.repeat(64 * 1024);
+  let written = 0;
+  let aborted = false;
+  const server = http.createServer((req, res) => {
+    req.on('aborted', () => { aborted = true; });
+    res.on('close', () => { if (!res.writableEnded) aborted = true; });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    const push = () => {
+      if (res.writableEnded || aborted) return;
+      while (written < total) {
+        written += chunk.length;
+        if (!res.write(chunk)) { setTimeout(push, 1); return; }
+      }
+      res.end();
+    };
+    push();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const { tools } = catalog({ url, titles: null });
+  const started = Date.now();
+  const result = await call(tools, 'overview', {});
+  const body = parse(result);
+  assert.equal(body.ok, false);
+  assert.match(body.error, /exceeded the 64 KB the plugin reads/);
+  assert.ok(Date.now() - started < 5000, 'it did not wait for 4 MB to arrive');
+  // the old `await response.text()` drained all 4 MB before measuring it, so
+  // "far less than everything was written" is exactly what the fix buys
+  assert.ok(written < total / 4,
+    `the server was cut off (${written} of ${total} bytes)`);
+  void aborted;
+});
+
+test('a body under the read cap is still trimmed to the display cap', async (t) => {
+  // the guard must not turn a trimmable payload into an error
+  const rows = Array.from({ length: 400 }, (_, index) => ({
+    key: `DEMO-${index + 1}`, segment: 'review', note: 'x'.repeat(100),
+  }));
+  const served = await stub({ '*': { body: { ...ENVELOPE, rows, rows_total: rows.length } } });
+  t.after(() => served.close());
+  const { tools } = catalog({ url: served.url, titles: null });
+  const body = parse(await call(tools, 'epics', {}));
+  assert.equal(body.ok, true);
+  assert.equal(body.truncated, true);
+  assert.ok(body.rows_dropped > 0);
+  assert.ok(byteLength(JSON.stringify(body)) <= DIGEST_CAP);
+});
