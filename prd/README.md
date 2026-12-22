@@ -156,3 +156,4 @@ Draft. Iterating in committed slices. **No implementation yet.**
 | `101-operations-that-prove-their-effect.md` | A transform reports its delta or fails; validators name their scope; paths resolve once; commands announce provenance — v0.50.0 |
 | `102-person-axis.md` | The person axis: direction on the holder point, the person's own charge clock, typed row families, `what_next(people)` as selection over the team's candidates — v0.51.0 |
 | `103-folded-buckets.md` | Folded buckets: `monthday` / `monthweek` series axes (day-of-month distribution across months) — v0.52.0 |
+| `104-github-ingest.md` | GitHub as an ingest source: a neutral activity contract, DC parity, a request budget, the fidelity labels, one repo and one person across the forge change |
