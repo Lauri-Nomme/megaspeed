@@ -1026,6 +1026,25 @@ class ProtocolTests(ApiCase):
         self.assertIn("ms", payload)
         self.assertIn("bytes", payload)
 
+    def test_a_window_before_the_store_says_so_in_gaps(self):
+        """QA 2026-12-22: a window entirely before the first event answered with
+        every row suppressed and ``gaps: []`` — a number with no explanation, in
+        the one list the plugin tells a model to quote."""
+        before = {"shape": "aggregate", "metrics": [{"name": "cycle"}],
+                  "window": {"start": "2001-01-01", "end": "2001-06-01"}}
+        body = self.post(before).json()
+        self.assertTrue(body["ok"])
+        block = body["blocks"][0]
+        self.assertEqual(block["rows"][0]["n"], 0)
+        self.assertTrue(block["rows"][0]["suppressed"])
+        window_gap = [gap for gap in body["gaps"] if gap.get("field") == "window"]
+        self.assertEqual(len(window_gap), 1, body["gaps"])
+        self.assertIn("before the store's first measured instant", window_gap[0]["why"])
+
+        # a window that overlaps the store keeps an empty gaps list
+        body = self.agg([{"name": "cycle"}]).json()
+        self.assertEqual([gap for gap in body["gaps"] if gap.get("field") == "window"], [])
+
     def test_gaps_when_an_emitter_cannot_answer(self):
         # a PR-only store (no STORY objects) cannot measure segment_hours
         body = self.agg([{"name": "segment_hours", "aggs": ["count"]}],

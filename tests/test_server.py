@@ -47,6 +47,7 @@ from ingest.pipeline import run
 from ingest.store import connect, ensure_schema, iso, summary, write_events, write_run
 from ingest.transport import FixtureTransport
 from server import app as app_module
+from server import query as query_views
 from server.harness import BrowserBridge
 
 TOKEN = "test-server-token"
@@ -316,6 +317,38 @@ class ServerContractTests(unittest.TestCase):
                 self.assertIn("bogus", body["error"])
                 self.assertIn("tenant", body["valid"])
                 self.assertIn("repo", body["valid"])
+
+    def test_the_event_page_is_bounded(self):
+        """QA 2026-12-22: a bare GET returned the whole log (85 895 rows, ~26 MB
+        on the live store) and `limit=200000` was accepted. A page is a page; the
+        census is in X-Total-Count."""
+        reply = self.events(limit=20000)
+        self.assertEqual(reply.status, 400, reply.text)
+        self.assertIn("limit", reply.json()["error"])
+
+        default = self.events()
+        self.assertEqual(default.status, 200)
+        self.assertLessEqual(len(default.json()), query_views.EVENT_PAGE_ROWS)
+        self.assertEqual(int(default.headers["x-limit"]), query_views.EVENT_PAGE_ROWS)
+        # the total is still the population, so paging is never a guess
+        self.assertGreaterEqual(int(default.headers["x-total-count"]), len(default.json()))
+
+        last = self.events(limit=1, offset=1)
+        self.assertEqual(len(last.json()), 1)
+        self.assertEqual(last.headers["x-offset"], "1")
+
+    def test_an_inverted_range_is_a_400_not_an_empty_log(self):
+        """QA 2026-12-22: `from` after `to` answered `200 []`, which is
+        indistinguishable from "no events happened" — and every other bad bound
+        on this route is a 400."""
+        reply = self.events(**{"from": "2026-01-01", "to": "2025-01-01"})
+        self.assertEqual(reply.status, 400, reply.text)
+        body = reply.json()
+        self.assertFalse(body["ok"])
+        self.assertIn("after", body["error"])
+        # the same range the right way round is still a 200
+        self.assertEqual(
+            self.events(**{"from": "2025-01-01", "to": "2026-01-01"}).status, 200)
 
     def test_a_parameter_outside_the_closed_vocabulary_is_a_400(self):
         bad_activity = self.events(activity="deployed_to_prod")

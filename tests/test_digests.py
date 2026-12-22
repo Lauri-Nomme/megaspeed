@@ -1201,9 +1201,13 @@ class DigestApiTests(unittest.TestCase):
         # n1: days=0 was labelled "1 day"; the envelope must not inflate it.
         self.assertNotEqual(digest_view.window_label(0), "1 day")
         self.assertEqual(digest_view.window_label(0), "0 days")
-        body = get("/api/digest/flow", tenant="demo", days=0).json()
-        self.assertEqual(body["window"]["label"], "0 days")
-        self.assertIn("Window: the last 0 days.", body["answer"])
+        # QA 2026-12-22: a zero-day window is a point, not a cohort, and the
+        # routes disagreed about it (an empty window here, the store's whole
+        # history on /api/sprints, a 400 on what-next). One rule now: refuse it.
+        reply = get("/api/digest/flow", tenant="demo", days=0)
+        self.assertEqual(reply.status, 400)
+        self.assertIn("days", reply.json()["valid"] if "valid" in reply.json() else "")
+        self.assertIn("days", reply.json()["error"])
 
     def test_only_an_omitted_window_is_labelled_all(self):
         # round 2: days=3650 said "all" while the answer said "the last 3650

@@ -700,9 +700,20 @@ class SprintApiTests(unittest.TestCase):
         self.assertEqual(whole["window"]["start"],
                          get("/api/sprints", tenant="del", days=3650).json()["window"]["start"])
 
+    def test_a_zero_day_window_is_refused_by_every_route_that_takes_days(self):
+        """QA 2026-12-22: days=0 was an empty window, the whole store, and a 400
+        depending on the route. A window is a span; zero is refused once."""
+        for path in ("/api/sprints", "/api/digest/sprints", "/api/digest/overview",
+                     "/api/digest/flow"):
+            with self.subTest(path=path):
+                reply = get(path, tenant="del", days=0)
+                self.assertEqual(reply.status, 400, reply.body)
+                body = reply.json()
+                self.assertFalse(body["ok"])
+                self.assertIn("days", body["error"], "the message names the parameter")
+                self.assertIn("days", body["valid"], "the valid list names the parameter")
+
     def test_a_future_sprint_is_not_in_a_window(self):
-        # A sprint that has not started did not run in any window, and the
-        # digest never counted it.
         with_future = fixture()
         with_future.sprint(4, datetime(2030, 1, 7, 9, 0),
                            planned_end="2030-01-21", state="future")

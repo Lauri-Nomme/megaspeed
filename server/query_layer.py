@@ -2074,6 +2074,21 @@ def execute(document: dict, *, court, data, snapshot: datetime, tenant: str,
             if caveat not in caveats:
                 caveats.append(caveat)
 
+    # QA 2026-12-22: a window that ends before the store's first measured
+    # instant is not "zero items" — it is a question the store cannot answer,
+    # and it used to come back with every row suppressed and `gaps: []`, so the
+    # only thing the model could report was a number it had been told to
+    # distrust. Say once, in the list the plugin tells it to quote.
+    floor = _store_floor(court, data, snapshot)
+    if doc.shape != "point" and doc.window.end is not None and doc.window.end < floor:
+        gaps.append({
+            "field": "window",
+            "why": (
+                f"the window ends {iso(doc.window.end)} before the store's first "
+                f"measured instant ({iso(floor)}); nothing in it can be measured"
+            ),
+        })
+
     if doc.shape == "point":
         envelope = {
             "ok": True,
