@@ -238,7 +238,13 @@ class CatalogTests(ApiCase):
         # page's `median` is the midpoint of the two, so the two can differ by one
         # sample; a model comparing them is told so here.
         quantiles = metric["metric"]["quantiles"]
-        self.assertEqual(quantiles["names"], ["p50", "p75", "p85", "p90", "p95"])
+        # round 3: the names are the metric's own, never the whole vocabulary —
+        # no metric declares p95, so it cannot sit beside an aggs list that
+        # refuses it (listed but unanswerable)
+        self.assertEqual(quantiles["names"],
+                         [name for name in ("p50", "p75", "p85", "p90", "p95")
+                          if name in metric["metric"]["aggs"]])
+        self.assertNotIn("p95", quantiles["names"])
         self.assertIn("nearest-rank", quantiles["estimator"])
         self.assertIn("lower middle", quantiles["p50_note"])
         self.assertIn("median", quantiles["p50_note"])

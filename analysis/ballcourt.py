@@ -3134,10 +3134,27 @@ def delivery_list(
     }
 
 
-def window_from_events(bc: BallCourt, days: float | None) -> tuple[datetime, datetime]:
-    """Turn a timeframe (days, or None for everything) into a clamp on the data."""
-    first = min((i.start for i in bc.intervals), default=bc.snapshot)
+def window_bounds(snapshot: datetime, days: float | None,
+                  first: datetime | None = None) -> tuple[datetime, datetime]:
+    """The one analysis window (prd/96 11.2): inclusive, snapshot-anchored.
+
+    Both ends are **inclusive**: an event stamped exactly at start or end
+    belongs to the window. Days is the **requested** length, anchored at the
+    snapshot; a store younger than the request still reports the requested
+    window, and the first observation does not shorten it (the query layer has
+    always measured it that way, and the pages now agree instead of collapsing
+    to the data). Days=None is "all time": from the first observation to the
+    snapshot. The caller supplies its own floor (a PR, an interval, a first
+    story); a floor after the snapshot is clamped to it, so an inconsistent
+    store never produces start > end.
+    """
+    floor = snapshot if first is None else min(first, snapshot)
     if not days:
-        return first, bc.snapshot
-    start = max(first, bc.snapshot - timedelta(days=days))
-    return start, bc.snapshot
+        return floor, snapshot
+    return snapshot - timedelta(days=float(days)), snapshot
+
+
+def window_from_events(bc: BallCourt, days: float | None) -> tuple[datetime, datetime]:
+    """Turn a timeframe (days, or None for everything) into the shared window."""
+    first = min((i.start for i in bc.intervals), default=bc.snapshot)
+    return window_bounds(bc.snapshot, days, first)
