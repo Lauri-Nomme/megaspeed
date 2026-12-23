@@ -283,7 +283,7 @@ struct WaitEntry {
 }
 
 pub fn reviewer_responsiveness(court: &Court, sub: &Substrate) -> Json {
-    let unrequired = &sub.pending_at_close;
+    let unrequired = sub.pending_at_close(court);
     let mut review: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut author: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut unrequired_by_person: BTreeMap<String, (i64, f64)> = BTreeMap::new();

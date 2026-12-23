@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::cell::OnceCell;
 use std::time::Instant;
 
 use crate::cycle::{self, Cycle};
@@ -79,13 +80,15 @@ pub struct Substrate<'a> {
     pub by_pr: HashMap<&'a str, Vec<&'a Interval>>,
     pub review_episodes: Vec<Episode>,
     pub author_episodes: Vec<Episode>,
-    pub facts: HashMap<&'a str, PrFacts>,
-    /// PR object id -> reviewers still pending at merge (rules: S7).
-    pub pending_at_close: HashMap<String, std::collections::BTreeSet<String>>,
+    /// PR object id -> reviewers still pending at merge (rules: S7), built on
+    /// first use: it walks the store's stock of PRs, so a block that does not
+    /// read it must not pay for it (a days=28 request is the common case).
+    pending: OnceCell<HashMap<String, std::collections::BTreeSet<String>>>,
     /// PR object id -> the PR, for the row builders.
     pub pr_meta: HashMap<&'a str, &'a crate::model::Pr>,
-    /// Ticket keys that are parent/epic links, not work items.
-    pub parents: HashSet<String>,
+    /// Ticket keys that are parent/epic links, not work items — store-scoped,
+    /// so it is built when a store-scoped block asks for it.
+    parents: OnceCell<HashSet<String>>,
     /// Story key -> its cycle, when the substrate was built with the ticket
     /// layer. One derivation per story, read by every ticket block.
     pub cycles: HashMap<String, Cycle>,
@@ -114,22 +117,15 @@ impl<'a> Substrate<'a> {
         // Pass 2: the episode runs, for both resolutions, once.
         let review_episodes = episodes(&by_pr, &order, court, window, EpisodeKind::Review);
         let author_episodes = episodes(&by_pr, &order, court, window, EpisodeKind::Author);
-        // Pass 3: per-PR facts from the event log, once.
-        let mut facts: HashMap<&'a str, PrFacts> = HashMap::new();
-        for state in &court.prs {
-            facts.insert(state.pr.object_id.as_str(), pr_facts(state, court));
-        }
-        let pending_at_close = load::pending_at_close(court);
+        // Pass 3: the row builders' PR index.
         let pr_meta: HashMap<&'a str, &'a crate::model::Pr> = court
             .prs
             .iter()
             .map(|state| (state.pr.object_id.as_str(), &state.pr))
             .collect();
-        let parents = parent_keys(&court.prs);
         // Cycles are built for the window's cohort only, the same scope the
-        // Python's lazy `_cycle` gets asked for. Building all 1,315 stories
-        // made a days=28 request pay the whole store's derivation (24x the
-        // Python at that window).
+        // Python's lazy _cycle gets asked for: building all 1,315 stories made
+        // a days=28 request pay the whole store's derivation.
         let cycles: HashMap<String, Cycle> = match jira {
             Some(data) => data
                 .stories
@@ -147,18 +143,27 @@ impl<'a> Substrate<'a> {
             by_pr,
             review_episodes,
             author_episodes,
-            facts,
-            pending_at_close,
+            pending: OnceCell::new(),
             pr_meta,
-            parents,
+            parents: OnceCell::new(),
             cycles,
             build_seconds,
         }
     }
 
-    pub fn facts_of(&self, object_id: &str) -> PrFacts {
-        self.facts.get(object_id).copied().unwrap_or_default()
+    /// Reviewers still pending when each PR merged (store-scoped, lazily).
+    pub fn pending_at_close(
+        &self,
+        court: &Court,
+    ) -> &HashMap<String, std::collections::BTreeSet<String>> {
+        self.pending.get_or_init(|| load::pending_at_close(court))
     }
+
+    /// The store's parent/epic key set (store-scoped, lazily).
+    pub fn parents(&self, court: &Court) -> &HashSet<String> {
+        self.parents.get_or_init(|| parent_keys(&court.prs))
+    }
+
 
     /// The waiting breakdown a block may want: phase -> hours, over the court.
     pub fn phase_hours(&self) -> BTreeMap<String, f64> {

@@ -18,9 +18,13 @@ measured:
   `stats`, which calls `median`, which sorts the whole cohort — for every row
   and every phase it quotes. delivery_list now sorts each cohort once
   (O(rows x cohort log cohort) -> O(cohort log cohort + rows)).
-* **cycles for the window's cohort only.** `_cycle` is lazy per story in the
-  Python, so a days=28 request derives ~50 cycles. Building all 1,315 made that
-  request pay 24x the Python; the substrate now filters to the cohort.
+* **cycles for the window's cohort only, and store-scoped work on demand.**
+  `_cycle` is lazy per story in the Python, so a days=28 request derives ~50
+  cycles; the substrate filters to the cohort. The parent-key set and the
+  pending-at-close map walk the whole store, so they are built on first use
+  (`OnceCell`) instead of on every request — a block that does not read them
+  must not pay for them. The dead per-PR fact map (2,758 event scans nobody
+  read) is gone.
 
 The substrate itself is store-scoped (parent keys, per-PR facts), which is why a
 single block at days=28 can look slow: the Python pays that work once in the
@@ -30,15 +34,14 @@ bundle, outside any block's clock. The like-for-like number is `--blocks`.
 
 | block | python 28 | python 1882 | rust 28 | rust 1882 | ratio 28 / 1882 |
 |---|---|---|---|---|---|
-| reviewer_responsiveness | 0.0208 | 0.1117 | 0.0158 | 0.0767 | 0.76 / 0.69 |
-| flow_efficiency | 0.0080 | 0.0698 | 0.0118 | 0.0653 | 1.48 / 0.94 |
-| stale_prs | 0.0897 | 0.0906 | 0.0396 | 0.0665 | 0.44 / 0.73 |
-| waiting_time_decomposition | 0.0016 | 0.0680 | 0.0104 | 0.0520 | 6.5 / 0.76 |
-| delivery_list | 0.0922 | 0.0919 | 0.0392 | 0.0653 | 0.43 / 0.71 |
+| reviewer_responsiveness | 0.0208 | 0.1117 | 0.0092 | 0.0707 | 0.44 / 0.63 |
+| flow_efficiency | 0.0080 | 0.0698 | 0.0064 | 0.0582 | 0.80 / 0.83 |
+| stale_prs | 0.0897 | 0.0906 | 0.0338 | 0.0595 | 0.38 / 0.66 |
+| waiting_time_decomposition | 0.0016 | 0.0680 | 0.0039 | 0.0467 | 2.4 / 0.69 |
+| delivery_list | 0.0922 | 0.0919 | 0.0326 | 0.0607 | 0.35 / 0.66 |
 
-Aggregate (one pass + four folds): 0.0446 s at days=28 against Python's 0.1201 s
-(2.7x); 0.1348 s at days=1882 against 0.3401 s (2.5x). The ratio is flat as the
-window grows by 67x — the port is not recreating a quadratic walk.
+Aggregate (one pass + four folds): 0.0416 s at days=28 against Python's 0.1201 s
+(2.9x); 0.1354 s at days=1882 against 0.3401 s (2.5x).
 
 ## Equality target: the parsed value, not the bytes
 

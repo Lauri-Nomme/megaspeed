@@ -419,7 +419,7 @@ pub fn delivery_list(
 ) -> Json {
     let (start, end) = window;
     let snapshot = court.snapshot;
-    let parents = &sub.parents;
+    let parents = sub.parents(court);
 
     let mut last_event: HashMap<&str, &Interval> = HashMap::new();
     let mut last_measured: HashMap<&str, &Interval> = HashMap::new();
