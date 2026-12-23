@@ -8,6 +8,7 @@
 mod blocks;
 mod calendar;
 mod duck;
+mod jira;
 mod json;
 mod load;
 mod metrics;
@@ -19,6 +20,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use duck::{Col, Duckdb};
+use json::Json;
 use model::Court;
 
 struct Args {
@@ -32,6 +34,7 @@ struct Args {
     court_dump: bool,
     timing: bool,
     repeat: usize,
+    block: Option<String>,
     now: Option<String>,
     service_root: String,
     data_dir: String,
@@ -49,6 +52,7 @@ fn parse_args() -> Result<Args, String> {
         court_dump: false,
         timing: false,
         repeat: 1,
+        block: None,
         now: None,
         service_root: String::from("/vokk/home/lauri/dev/megaspeed"),
         data_dir: String::new(),
@@ -83,6 +87,7 @@ fn parse_args() -> Result<Args, String> {
                     .parse()
                     .map_err(|_| "--repeat must be an integer".to_string())?
             }
+            "--block" => args.block = Some(take("--block")?),
             "--json" => args.json = true,
             "--probe" => args.probe = true,
             "--court-dump" => args.court_dump = true,
@@ -195,6 +200,45 @@ fn court_dump(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// Print one ported block on its own, for comparing it with the Python
+/// function's return value (the semantic comparison, not the payload).
+fn one_block(args: &Args, name: &str) -> Result<(), String> {
+    let (court, calendar) = court(args)?;
+    let window = metrics::window_for(&court, args.days, None);
+    let mut db = Duckdb::open_read_only(&args.store)?;
+    let data = jira::load(&mut db, &court)?;
+    let mut block = Json::Null;
+    let mut seconds: Vec<f64> = Vec::new();
+    for run in 0..args.repeat.max(1) {
+        let started = Instant::now();
+        block = match name {
+            "point_churn" => jira::point_churn(&data, window),
+            "refinement_cost" => jira::refinement_cost(&data, window, calendar.as_ref()),
+            "reviewer_responsiveness" => blocks::reviewer_responsiveness(&court, window),
+            "time_to_first_review" => {
+                blocks::time_to_first_review(&court, calendar.as_ref(), window)
+            }
+            other => return Err(format!("unknown or unported block {other}")),
+        };
+        let elapsed = started.elapsed().as_secs_f64();
+        seconds.push(elapsed);
+        if args.timing && run > 0 {
+            eprintln!("run {run} {elapsed:.4}s");
+        }
+    }
+    println!("{}", block.write());
+    if args.timing {
+        let mut sorted = seconds.clone();
+        sorted.sort_by(|left, right| left.partial_cmp(right).unwrap());
+        eprintln!(
+            "block {name}: median {:.4}s over {} runs (run 0 includes lazy state)",
+            sorted[sorted.len() / 2],
+            seconds.len()
+        );
+    }
+    Ok(())
+}
+
 fn json_body(args: &Args) -> Result<(), String> {
     let started = Instant::now();
     let (court, calendar) = court(args)?;
@@ -257,6 +301,8 @@ fn main() -> ExitCode {
         probe(&args)
     } else if args.court_dump {
         court_dump(&args)
+    } else if let Some(name) = args.block.clone() {
+        one_block(&args, &name)
     } else if args.json {
         json_body(&args)
     } else {

@@ -7,6 +7,23 @@ response body, byte for byte** — cmp between the two must print nothing.
     MSP_STORE=/path/to/demo-tlla.duckdb \
       .venv/bin/python rust/msp-insights/compare.py --days 1882 --level team
 
+## Semantic equality (the current target)
+
+The body is no longer compared byte for byte. A block is equal when its return
+value matches the Python function's on the same store, window, level and caps:
+the same keys and nesting, the same types, the same rows in the same order (so
+the same PRs and people by identity), nulls and empties where it emits them, and
+numbers equal after the Python's own rounding (or within 1e-9 relative where it
+does not round). `semantic_diff.py` implements exactly that and is the check.
+
+Blocks ported so far, verified against the code the service runs:
+
+| block | rows | python | rust | ratio | semantic diff |
+|---|---|---|---|---|---|
+| reviewer_responsiveness | 13,575 | 0.0981 s | 0.0455 s | **2.16x faster** | 0 differences |
+| point_churn | 216 | 0.0012 s | 0.0010 s | 1.2x faster | 0 differences |
+| refinement_cost | 0 | 0.0022 s | 0.0029 s | 0.76x (slower) | 0 differences |
+
 ## Status
 
 | piece | state |
@@ -84,6 +101,12 @@ calibrated simulation result and the cache is part of the input.
     msp-insights --store S --court-dump   # one line per interval
     msp-insights --store S --json --timing \
         [--generated-at ISO] [--repeat N] [--service-root DIR]
+    msp-insights --store S --block reviewer_responsiveness [--repeat N --timing]
+    msp-insights --store S --block point_churn
+    msp-insights --store S --block refinement_cost
+
+--block prints one ported block, so it can be compared with the Python
+function's own return value instead of through the payload.
 
 generated_at is the request's wall clock: every other byte of the body is a
 function of (store, days, level, caps), that one is not. The binary takes

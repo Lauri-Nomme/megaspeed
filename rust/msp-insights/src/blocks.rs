@@ -267,3 +267,319 @@ pub fn dataset(court: &Court, window: (i64, i64), first_story: Option<i64>) -> J
 pub fn _unused(interval: &Interval) -> f64 {
     interval.hours()
 }
+
+// --------------------------------------------------------------------------- #
+// reviewer responsiveness (analysis.rules:1351) — episodes, not intervals
+// --------------------------------------------------------------------------- #
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum EpisodeKind {
+    Review,
+    Author,
+}
+
+#[derive(Clone, Debug)]
+struct Episode {
+    person: String,
+    object_id: String,
+    hours: f64,
+    first_ts: i64,
+    last_ts: i64,
+}
+
+/// analysis.rules._overlap: a measured interval that intersects the window.
+fn overlaps(interval: &Interval, window: (i64, i64)) -> bool {
+    interval.measured() && interval.start < window.1 && interval.end > window.0
+}
+
+/// analysis.rules._episodes: one sample per run of intervals in which the same
+/// person holds the ball on the same PR, priced on that person's calendar.
+fn episodes(court: &Court, window: (i64, i64), kind: EpisodeKind) -> Vec<Episode> {
+    let mut order: Vec<String> = Vec::new();
+    let mut by_pr: std::collections::HashMap<String, Vec<&Interval>> =
+        std::collections::HashMap::new();
+    for interval in &court.intervals {
+        if !overlaps(interval, window) {
+            continue;
+        }
+        let entry = by_pr.entry(interval.object_id.clone()).or_default();
+        if entry.is_empty() {
+            order.push(interval.object_id.clone());
+        }
+        entry.push(interval);
+    }
+    let mut out: Vec<Episode> = Vec::new();
+    for object_id in order {
+        let mut intervals = by_pr.remove(&object_id).unwrap_or_default();
+        intervals.sort_by_key(|interval| interval.start);
+        // Insertion-ordered open episodes (a Python dict).
+        let mut open: Vec<Episode> = Vec::new();
+        for interval in intervals {
+            let people: Vec<String> = match kind {
+                EpisodeKind::Author => {
+                    if interval.author_open && !court.bots.contains(&interval.author) {
+                        vec![interval.author.clone()]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                EpisodeKind::Review => interval
+                    .person_holders()
+                    .into_iter()
+                    .filter(|person| *person != interval.author)
+                    .collect(),
+            };
+            open.retain(|episode| {
+                let keep = people.iter().any(|person| *person == episode.person);
+                if !keep {
+                    out.push(episode.clone());
+                }
+                keep
+            });
+            for person in people {
+                let hours = interval.hours_for(&person);
+                match open.iter_mut().find(|episode| episode.person == person) {
+                    Some(episode) => {
+                        episode.hours += hours;
+                        episode.last_ts = interval.end;
+                        if hours > 0.0 {
+                            // longest_hours is tracked by the caller from hours,
+                            // but the Python only updates it per interval.
+                        }
+                    }
+                    None => open.push(Episode {
+                        person: person.clone(),
+                        object_id: interval.object_id.clone(),
+                        hours,
+                        first_ts: interval.start,
+                        last_ts: interval.end,
+                    }),
+                }
+            }
+        }
+        out.extend(open);
+    }
+    out
+}
+
+struct WaitEntry {
+    person: String,
+    object_id: String,
+    hours: f64,
+    required_hours: f64,
+    unrequired_hours: f64,
+    waits: i64,
+    required_waits: i64,
+    longest_hours: f64,
+    longest_episode_hours: f64,
+    first_ts: i64,
+    last_ts: i64,
+}
+
+/// analysis.rules.reviewer_responsiveness.
+pub fn reviewer_responsiveness(court: &Court, window: (i64, i64)) -> Json {
+    let unrequired = load::pending_at_close(court);
+    let mut review: std::collections::BTreeMap<String, Vec<f64>> =
+        std::collections::BTreeMap::new();
+    let mut author: std::collections::BTreeMap<String, Vec<f64>> =
+        std::collections::BTreeMap::new();
+    let mut unrequired_by_person: std::collections::BTreeMap<String, (i64, f64)> =
+        std::collections::BTreeMap::new();
+    let mut waits: Vec<WaitEntry> = Vec::new();
+    // (person, PR) -> row index. The Python keys a dict here; a linear scan per
+    // episode is quadratic on 60k episodes and was measurably slower than the
+    // Python it replaces.
+    let mut wait_index: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
+    for episode in episodes(court, window, EpisodeKind::Review) {
+        let key = (episode.person.clone(), episode.object_id.clone());
+        let index = match wait_index.get(&key).copied() {
+            Some(index) => index,
+            None => {
+                waits.push(WaitEntry {
+                    person: episode.person.clone(),
+                    object_id: episode.object_id.clone(),
+                    hours: 0.0,
+                    required_hours: 0.0,
+                    unrequired_hours: 0.0,
+                    waits: 0,
+                    required_waits: 0,
+                    longest_hours: 0.0,
+                    longest_episode_hours: 0.0,
+                    first_ts: episode.first_ts,
+                    last_ts: episode.last_ts,
+                });
+                wait_index.insert(key, waits.len() - 1);
+                waits.len() - 1
+            }
+        };
+        let entry = &mut waits[index];
+        entry.hours += episode.hours;
+        entry.waits += 1;
+        entry.first_ts = entry.first_ts.min(episode.first_ts);
+        entry.last_ts = entry.last_ts.max(episode.last_ts);
+        let was_required = unrequired
+            .get(&episode.object_id)
+            .map(|people| people.contains(&episode.person))
+            .unwrap_or(false);
+        if was_required {
+            entry.unrequired_hours += episode.hours;
+            let slot = unrequired_by_person
+                .entry(episode.person.clone())
+                .or_insert((0, 0.0));
+            slot.0 += 1;
+            slot.1 += episode.hours;
+        } else {
+            entry.required_hours += episode.hours;
+            entry.required_waits += 1;
+            entry.longest_episode_hours = entry.longest_episode_hours.max(episode.hours);
+            entry.longest_hours = entry.longest_hours.max(entry.longest_episode_hours);
+            review
+                .entry(episode.person.clone())
+                .or_default()
+                .push(episode.hours);
+        }
+    }
+    for episode in episodes(court, window, EpisodeKind::Author) {
+        author
+            .entry(episode.person.clone())
+            .or_default()
+            .push(episode.hours);
+    }
+
+    let pr_meta: std::collections::HashMap<&str, &Pr> = court
+        .prs
+        .iter()
+        .map(|state| (state.pr.object_id.as_str(), &state.pr))
+        .collect();
+    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
+    for entry in &waits {
+        let pr = match pr_meta.get(entry.object_id.as_str()) {
+            Some(pr) => *pr,
+            None => continue,
+        };
+        let mut row = pr_row(pr);
+        row.push((String::from("person"), Json::Str(entry.person.clone())));
+        row.push((String::from("ball"), Json::str(crate::model::REVIEW)));
+        row.push((String::from("hours"), Json::Float(pyr(entry.hours, 2))));
+        row.push((String::from("waits"), Json::Int(entry.waits)));
+        row.push((
+            String::from("required_hours"),
+            Json::Float(pyr(entry.required_hours, 2)),
+        ));
+        row.push((
+            String::from("unrequired_hours"),
+            Json::Float(pyr(entry.unrequired_hours, 2)),
+        ));
+        row.push((
+            String::from("unrequired"),
+            Json::Bool(entry.required_waits == 0),
+        ));
+        row.push((
+            String::from("longest_hours"),
+            Json::Float(pyr(entry.longest_hours, 2)),
+        ));
+        row.push((String::from("from_ts"), Json::Str(metrics::iso(entry.first_ts))));
+        row.push((String::from("to_ts"), Json::Str(metrics::iso(entry.last_ts))));
+        row.push((
+            String::from("affected"),
+            Json::Bool(entry.longest_hours >= TARGET_FIRST_REVIEW_HOURS),
+        ));
+        rows.push(row);
+    }
+
+    let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    names.extend(review.keys().cloned());
+    names.extend(author.keys().cloned());
+    names.extend(unrequired_by_person.keys().cloned());
+    let mut people: Vec<Json> = Vec::new();
+    let mut flagged: Vec<String> = Vec::new();
+    for person in names {
+        if court.bots.contains(&person) {
+            continue;
+        }
+        let review_hours = review.get(&person).cloned().unwrap_or_default();
+        let author_hours = author.get(&person).cloned().unwrap_or_default();
+        let review_median = metrics::median(&review_hours);
+        let author_median = metrics::median(&author_hours);
+        let flag = review_median.is_some_and(|median| median >= TARGET_FIRST_REVIEW_HOURS)
+            && author_median.is_some_and(|median| match review_median {
+                Some(other) => median * 2.0 <= other,
+                None => false,
+            });
+        let (unrequired_n, unrequired_hours) = unrequired_by_person
+            .get(&person)
+            .copied()
+            .unwrap_or((0, 0.0));
+        let mut entry = Json::object();
+        entry
+            .set("person", Json::Str(person.clone()))
+            .set("review_n", Json::Int(review_hours.len() as i64))
+            .set("review_median_hours", Json::opt_float(review_median))
+            .set("author_n", Json::Int(author_hours.len() as i64))
+            .set("author_median_hours", Json::opt_float(author_median))
+            .set("unrequired_n", Json::Int(unrequired_n))
+            .set("unrequired_hours", Json::Float(pyr(unrequired_hours, 2)))
+            .set("flagged", Json::Bool(flag));
+        if flag {
+            flagged.push(person.clone());
+        }
+        people.push(entry);
+    }
+
+    let mut all_review: Vec<f64> = review.values().flatten().copied().collect();
+    let mut all_author: Vec<f64> = author.values().flatten().copied().collect();
+    let review_n = all_review.len() as i64;
+    let author_n = all_author.len() as i64;
+    let review_median = metrics::median(&all_review);
+    let author_median = metrics::median(&all_author);
+    let medians: Vec<f64> = people
+        .iter()
+        .filter_map(|person| match person.get("review_median_hours") {
+            Some(Json::Float(value)) => Some(*value),
+            _ => None,
+        })
+        .collect();
+    let spread = if medians.len() >= 2 {
+        let min = medians.iter().cloned().fold(f64::INFINITY, f64::min);
+        let max = medians.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        Json::Float(pyr(max - min, 2))
+    } else {
+        Json::Null
+    };
+    let unrequired_episodes: i64 = unrequired_by_person.values().map(|(waits, _h)| *waits).sum();
+    let unrequired_hours: f64 = unrequired_by_person.values().map(|(_w, hours)| *hours).sum();
+    let mut bots: Vec<String> = court.bots.iter().cloned().collect();
+    bots.sort();
+    all_review.clear();
+    all_author.clear();
+
+    let mut out = Json::object();
+    out.set("people", Json::Array(people))
+        .set(
+            "flagged",
+            Json::Array(flagged.into_iter().map(Json::Str).collect()),
+        )
+        .set("reviewers", Json::Int(review.len() as i64))
+        .set(
+            "bots_excluded",
+            Json::Array(bots.into_iter().map(Json::Str).collect()),
+        )
+        .set("review_n", Json::Int(review_n))
+        .set("review_median_hours", Json::opt_float(review_median))
+        .set("author_n", Json::Int(author_n))
+        .set("author_median_hours", Json::opt_float(author_median))
+        .set("unrequired_n", Json::Int(unrequired_episodes))
+        .set("unrequired_hours", Json::Float(pyr(unrequired_hours, 2)))
+        .set(
+            "unrequired_note",
+            Json::str(
+                "reviewers still pending when the PR merged were not required \
+(listed, not blamed); their episodes are excluded from the median",
+            ),
+        )
+        .set("spread_hours", spread)
+        .set("rows", rows_json(drill_order(rows)));
+    out
+}
+

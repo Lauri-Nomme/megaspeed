@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Dump one rules/jira block's return value as JSON, for the semantic diff.
+
+    .venv/bin/python rust/msp-insights/block_dump.py --store <p> --block point_churn
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+# The reference is the code the service runs, so default to the service checkout
+# and let --root override it. The worktree copy can lag behind main (the
+# _drill_order fix is an example: the old key was not total).
+SERVICE_ROOT = Path("/vokk/home/lauri/dev/megaspeed")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--store", required=True, type=Path)
+    ap.add_argument("--tenant", default=None)
+    ap.add_argument("--days", type=int, default=1882)
+    ap.add_argument("--block", required=True)
+    ap.add_argument("--root", default=str(SERVICE_ROOT))
+    args = ap.parse_args()
+    sys.path.insert(0, args.root)
+    tenant = args.tenant or args.store.stem
+
+    import duckdb
+
+    import analysis.jira as jira_mod
+    import analysis.rules as rules
+    import server.app as srv
+
+    con = duckdb.connect(str(args.store), read_only=True)
+    bundle = srv._analysis_bundle(con, tenant, args.store)
+    court = bundle.court
+    window = rules.window_for(court, args.days, bundle.jira(con))
+    data = bundle.jira(con)
+    threads = bundle.threads(con)
+    caps = rules.size_caps({"commits": None, "lines": None})
+    sizes = bundle.sizes(con)
+    blocks = {
+        "point_churn": lambda: jira_mod.point_churn(court, data, window),
+        "refinement_cost": lambda: jira_mod.refinement_cost(court, data, window),
+        "carry_over": lambda: jira_mod.carry_over(court, data, window),
+        "sprint_delivery": lambda: jira_mod.sprint_delivery(court, data, window),
+        "jira_conformance": lambda: jira_mod.conformance(court, data, window),
+        "worklog_cross_check": lambda: jira_mod.worklog_cross_check(court, data, window),
+        "waiting_time_decomposition": lambda: jira_mod.waiting_time_decomposition(
+            court, data, window
+        ),
+        "stability": lambda: jira_mod.stability(court, data, window),
+        "yield": lambda: jira_mod.first_pass_yield(court, data, window),
+        "reviewer_responsiveness": lambda: rules.reviewer_responsiveness(court, window),
+        "flow_efficiency": lambda: rules.flow_efficiency(court, window),
+        "stale_prs": lambda: rules.stale_prs(court, window, jira_mod.done_keys(data)),
+        "comment_tax": lambda: rules.comment_tax(court, threads, window),
+        "rework_loops": lambda: rules.rework_loops(court, window),
+        "cycle_time": lambda: rules.cycle_time(court, window),
+        "time_to_first_review": lambda: rules.time_to_first_review(court, window),
+        "conformance": lambda: rules.conformance(court, window),
+        "pr_size": lambda: rules.pr_size(court, window, sizes, caps=caps),
+        "rebase_waste": lambda: rules.rebase_waste(court, window),
+        "survival": lambda: rules.time_to_merge(court, window),
+        "review_cost": lambda: rules.review_cost(court, window),
+        "vacation_blocking": lambda: rules.vacation_blocking(court, window),
+        "sentinel_queue": lambda: rules.sentinel_queue(court, window),
+        "sentinel_tail": lambda: rules.sentinel_tail(court, window),
+        "aging": lambda: __import__("analysis.aging", fromlist=["x"]).rule_thresholds(
+            court, data, window
+        ),
+        "legend": lambda: __import__("analysis.ballcourt", fromlist=["x"]).person_legend(
+            court, [story for story in data.stories] if data else None, window=window
+        ),
+    }
+    call = blocks.get(args.block)
+    if call is None:
+        print(f"unknown block {args.block}; known: {sorted(blocks)}", file=sys.stderr)
+        return 2
+    print(json.dumps(call(), sort_keys=False, default=str))
+    con.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
