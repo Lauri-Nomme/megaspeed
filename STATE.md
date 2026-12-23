@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2739** (2,713 passed, 26 skipped, 580 subtests) + **126** (`scrape/tests`) + **995** (node `app/test`) + **134** (`deploy/opencode-plugin`) green.
+Tests: **2751** (2,725 passed, 26 skipped, 2,832 subtests) + **126** (`scrape/tests`) + **995** (node `app/test`) + **134** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,43 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.56.0 — prd/73 measured, then optimised
+
+The PRD said 25 s cold and blamed a 33.5 s policy-lab simulation. Both were
+obsolete: prd/77's cache answers the lab in 0.00 s, and the 13.56 s `first touch`
+is the operating system reading 77 MB of DuckDB, not Python. Real compute was
+**3.37 s cold / 1.09 s warm**, and `tools/bench_insights.py` now measures exactly
+that, through the function the route calls, so compute is separated from HTTP,
+JSON and gzip.
+
+- **Loader — one read and one parse per row.** One cold bundle made 99,563
+  `json.loads` calls and parsed the PR rows **twice**: prd/22's refs and prd/63's
+  line counts each ran their own `object_type='PR'` scan over the same file. The
+  whole `objects` table was read (44,964 rows) to keep 4,779 of them. Now the two
+  entry points share one parse, objects are read by type, `_state_after` advances
+  in place instead of copying four collections per event, and `_event_ts` skips a
+  timezone round-trip for 79,626 naive timestamps. `_analysis_bundle`
+  1.40 -> 1.12 s CPU.
+- **Jira — each story fact derived once.** `metrics` 1.563 -> 0.556 s profiled;
+  a segment reads its own slice instead of iterating every touch, `week_floor`
+  is bucketed per week rather than called per sample, and status pairs come from
+  one pass. `rules.insights` 1.47 -> 1.11 s.
+- **Calendar — the day table is built once.** `_window_for_day` was called
+  532,578 times per request and is now gone; `business_hours` replays
+  1.678 -> 0.289 s (5.8x) over the same 162,756 calls, bit-identical. `iso` gained
+  a cached date part: 0.275 -> 0.138 s profiled.
+- **A drill-down now ends in a total order.** `reviewer_responsiveness` rows are
+  per (person, PR); two reviewers of one PR with equal hours tied on hours, on
+  `affected` and on `object_id`, so the order fell through to dict insertion —
+  hash order. Four `PYTHONHASHSEED` values gave four different bodies for the
+  same request. `person` is the last resort of the sort key; three seeds across
+  four request shapes now give identical digests, which is also the precondition
+  for any byte-identical consumer.
+- **Measured result:** cold 3.37 -> **2.52 s**, warm 1.09 -> **0.73 s**, HTTP
+  cold 2.56 / warm 0.72 s. The payload is unchanged: 1.22 MB, byte-identical to
+  the service apart from `generated_at`, which is the request clock.
+- Tests: 2,751 pytest / 2,832 subtests, 126 scrape, 995 node, 134 plugin.
 
 ## v0.55.0 — exploratory testing, round two: five charters, one data-integrity P0
 
