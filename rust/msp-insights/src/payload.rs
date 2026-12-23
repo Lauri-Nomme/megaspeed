@@ -359,6 +359,20 @@ fn thread_label_disclosure(versions: &BTreeMap<String, i64>) -> Json {
     out
 }
 
+/// The earliest STORY start: its object timestamp, else its first event
+/// (analysis.jira.Story.start).
+fn first_story_start(db: &mut Duckdb) -> Result<Option<i64>, String> {
+    let mut query = db.query(
+        "select min(coalesce(epoch_us(o.created_at), (              select min(epoch_us(e.ts)) from events e              join event_objects eo on eo.event_key = e.event_key              where eo.object_type = 'STORY' and eo.object_id = o.object_id)) )          from objects o where o.object_type = 'STORY'",
+        &[Col::Int],
+    )?;
+    let mut out = None;
+    for row in query.by_ref() {
+        out = row[0].opt_int();
+    }
+    Ok(out)
+}
+
 /// CPython's "{:,}".format for a non-negative integer.
 fn thousands(value: i64) -> String {
     let digits = value.abs().to_string();
@@ -490,10 +504,15 @@ pub fn build(
     }
     body.set("thread_labels", thread_label_disclosure(&versions));
 
+    // dataset: the window is not the dataset (prd/55 §6). Its floor is the
+    // first observation, including a story when the store's ticket side is
+    // older than its PR side.
+    let first_story = first_story_start(db)?;
+    body.set("dataset", crate::blocks::dataset(court, window, first_story));
+
     Ok(Built {
         body,
         missing: vec![
-            "dataset",
             "sample",
             "targets",
             "metrics",

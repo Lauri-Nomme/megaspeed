@@ -5,6 +5,7 @@
 //!   --court-dump  one line per interval, for diffing the reconstruction
 //!   --json        the response body, byte for byte
 
+mod blocks;
 mod calendar;
 mod duck;
 mod json;

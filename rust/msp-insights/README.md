@@ -13,17 +13,23 @@ response body, byte for byte** — cmp between the two must print nothing.
 |---|---|
 | store read (same file, same tables, read-only) | done |
 | ball-court reconstruction (34,723 intervals) | **byte-identical to Python** |
-| payload envelope through thread_labels | **byte-identical: 3,393 bytes** (days=1882), 3,380 (days=28) |
-| dataset, sample, targets | not ported |
+| payload envelope through `thread_labels` | **byte-identical: 3,393 bytes** (days=1882), 3,380 (days=28) |
+| `dataset` | **byte-identical: offset now 3,555** (days=1882) |
+| `sample`, `targets` | not ported |
 | metrics (28 blocks, 1.06 MB) | not ported |
 | rework, suggestions, at_stake, note, tenant, calendar_id, repo, legend | not ported |
 
 compare.py reports the first differing byte and the block it falls in; it
 currently says:
 
-    identical      3393 bytes
-    first diff     byte 3393
-    block          dataset (next block)
+    identical      3555 bytes
+    first diff     byte 3555
+    block          sample (next block)
+
+The next offset-moving step is `sample`, and every one of its thirteen fields
+must be right at once: `stories_decomposed` comes from
+`analysis/jira.py`'s story-cycle decomposition, so the ticket engine is a
+precondition for that block, not a later nicety.
 
 dataset, sample and targets are projections of metrics (they quote
 cycle_time.n, cycle_time.censored, time_to_first_review.n,
