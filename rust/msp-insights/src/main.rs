@@ -341,7 +341,13 @@ fn all_blocks(args: &Args) -> Result<(), String> {
         .set("flow_efficiency", flow)
         .set("stale_prs", stale)
         .set("waiting_time_decomposition", decomposition);
-    emit(&out)
+    let emit_started = Instant::now();
+    emit(&out)?;
+    eprintln!(
+        "emit                          {:5.3}s",
+        emit_started.elapsed().as_secs_f64()
+    );
+    Ok(())
 }
 
 /// Print one PR's intervals at full float precision, to settle a rounding

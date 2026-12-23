@@ -909,7 +909,7 @@ mod tests {
         let people: Vec<String> = ordered
             .iter()
             .map(|entry| match entry.iter().find(|(key, _)| key == "person") {
-                Some((_, Json::from(person))) => person.clone(),
+                Some((_, Json::String(person))) => person.clone(),
                 _ => String::new(),
             })
             .collect();

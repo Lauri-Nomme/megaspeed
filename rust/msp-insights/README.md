@@ -1,29 +1,26 @@
 # msp-insights — the insights payload in Rust
 
 A reimplementation of the /api/insights compute path over the same DuckDB store
-the Python service reads. The target is not "similar numbers": it is the **same
-response body, byte for byte** — cmp between the two must print nothing.
+the Python service reads, measured against it block by block.
 
-    MSP_STORE=/path/to/demo-tlla.duckdb \
-      .venv/bin/python rust/msp-insights/compare.py --days 1882 --level team
+## Equality target: the parsed value, not the bytes
 
-## Semantic equality (the current target)
-
-The body is no longer compared byte for byte. A block is equal when its return
-value matches the Python function's on the same store, window, level and caps:
-the same keys and nesting, the same types, the same rows in the same order (so
-the same PRs and people by identity), nulls and empties where it emits them, and
-numbers equal after the Python's own rounding (or within 1e-9 relative where it
-does not round). `semantic_diff.py` implements exactly that and is the check.
+A block is equal when its return value matches the Python function's on the same
+store, window, level and caps: the same keys and nesting, the same types, the
+same rows **in the same order** (so the same PRs and people by identity), nulls
+and empties where it emits them, and numbers equal after the Python's own
+rounding (or within 1e-9 relative where it does not round). `semantic_diff.py`
+implements exactly that and is the check; it walks lists positionally, so an
+order change is a failure, not a tie.
 
 Blocks ported so far, verified against the code the service runs:
 
 | block | rows | python | rust (own pass) | rust (shared pass) | semantic diff |
 |---|---|---|---|---|---|
-| reviewer_responsiveness | 13,575 | 0.0981 s | — | 0.0243 s | 0 differences |
-| flow_efficiency | 5,686 | 0.0631 s | — | 0.0200 s | 0 differences |
-| stale_prs | 56 | 0.0839 s | 0.0551 s | 0.0035 s | 0 differences |
-| waiting_time_decomposition | 2,361 stories / 8 segments | 0.0582 s | 0.0721 s | 0.0235 s | 0 differences |
+| reviewer_responsiveness | 13,575 | 0.0981 s | — | 0.0304 s | 0 differences |
+| flow_efficiency | 5,686 | 0.0631 s | — | 0.0258 s | 0 differences |
+| stale_prs | 56 | 0.0839 s | 0.0551 s | 0.0037 s | 0 differences |
+| waiting_time_decomposition | 2,361 stories / 8 segments | 0.0582 s | 0.0721 s | 0.0263 s | 0 differences |
 | point_churn | 216 | 0.0012 s | 0.0026 s | — | stays in Python |
 | refinement_cost | 0 | 0.0022 s | 0.0039 s | — | stays in Python |
 
@@ -31,49 +28,59 @@ The court-side blocks read one shared pass (src/substrate.rs: by_pr grouping,
 review/author episodes, per-PR facts, pending_at_close, parent keys, PR meta)
 built once per request; the ticket blocks read the cycles it also derives (one
 per story, src/cycle.rs). The pass costs 0.036 s for 34,723 intervals and 1,315
-stories and four blocks read it. In aggregate: Python 0.3033 s against Rust
-0.1071 s, 2.8x.
+stories and four blocks read it. Aggregate: Python 0.3033 s (41.8 % of
+metrics_total 0.7248) against Rust 0.1238 s, 2.4x.
 
 `stale_prs` reads `ballcourt.delivery_list`'s row slice, not the whole
-function: the fields the rule prices (age, wait, stale reasons, identity) — the
-charges, benchmarks, phase runs and stalled verdict the `/api/delivery` payload
-also carries are not ported.
+function: the fields the rule prices (age, wait, stale reasons, identity). The
+charges, benchmarks, phase runs and stalled verdict the /api/delivery payload
+also carries are **not** ported, and nothing is emitted for them.
 
 The two 1-4 ms jira blocks stay in Python: at that size the constant per-call
 overhead is the whole signal, and the Rust fold was measurably slower. A hybrid
 is the honest result there, not a missing port.
 
-## Status
+## Output and the emit phase
+
+Documents are serde_json values written through `serde_json::to_vec` into a
+buffered stdout (src/json.rs holds the `jstr`/`jobject` builders and a
+`set()` helper, no encoder). Key order is not tracked: the diff compares parsed
+values and only array order matters.
+
+The emit phase, timed on its own on the 4.3 MB four-block document:
+
+| writer | median of 5 |
+|---|---|
+| former bespoke CPython-compatible encoder | 0.014 s |
+| serde_json | 0.007 s |
+
+So the writer was not free, it was *slower*: 7 ms saved per 4.3 MB. The block
+construction is unchanged within run-to-run noise (±0.02 s).
+
+Two numeric helpers survive, and the diffs are the reason:
+
+* `pyr` (round to N digits) cannot be `(x * 100).round() / 100`: Rust rounds
+  half away from zero and Python half to even on the binary value, and on this
+  store that moved 0.01-valued fields (`age_business_days` 1.12 vs 1.13) and
+  reordered drill rows. It formats and parses, which is Python's rule.
+* `py_sum` stays compensated (CPython 3.12's Neumaier). A plain fold differs by
+  ~1e-16 and that was enough to flip the 4th decimal of a flow-efficiency
+  ratio, which changed row *order*: 35 differences.
+
+## Status of the body
 
 | piece | state |
 |---|---|
 | store read (same file, same tables, read-only) | done |
-| ball-court reconstruction (34,723 intervals) | **byte-identical to Python** |
-| payload envelope through `thread_labels` | **byte-identical: 3,393 bytes** (days=1882), 3,380 (days=28) |
-| `dataset` | **byte-identical: offset now 3,555** (days=1882) |
+| ball-court reconstruction (34,723 intervals) | matches Python line for line |
+| envelope through `thread_labels`, `dataset` | emitted and equal |
 | `sample`, `targets` | not ported |
-| metrics (28 blocks, 1.06 MB) | not ported |
+| metrics (28 blocks) | 4 ported, the rest absent |
 | rework, suggestions, at_stake, note, tenant, calendar_id, repo, legend | not ported |
 
-compare.py reports the first differing byte and the block it falls in; it
-currently says:
-
-    identical      3555 bytes
-    first diff     byte 3555
-    block          sample (next block)
-
-The next offset-moving step is `sample`, and every one of its thirteen fields
-must be right at once: `stories_decomposed` comes from
-`analysis/jira.py`'s story-cycle decomposition, so the ticket engine is a
-precondition for that block, not a later nicety.
-
-dataset, sample and targets are projections of metrics (they quote
-cycle_time.n, cycle_time.censored, time_to_first_review.n,
-comment_tax.classified, flow_efficiency.n, survival.n,
-stacked_cascade.stacked_prs, waiting_time_decomposition.stories and
-review_cost.hours_per_round), so no byte after thread_labels can be right until
-the rule engine is ported. The binary therefore stops there and says so on
-stderr instead of shipping a shorter body that would merely look complete.
+The binary prints what it has and reports the missing blocks on stderr rather
+than shipping a shorter body that would look complete. `compare.py` (the byte
+comparator) is kept for the record but is not the judge any more.
 
 ## Why the DuckDB crate is not used
 
@@ -91,47 +98,18 @@ with tools/fetch-duckdb.sh, then:
     export MSP_DUCKDB_DIR=/path/to/libduckdb-dir
     cargo build --release          # build.rs links it and bakes in an rpath
 
-## Matching Python's bytes
-
-Three things decide whether cmp passes, and each has its own module:
-
-* src/json.rs — an ordered JSON writer plus format_float, which reproduces
-  CPython's repr(float): shortest round-trip digits, plain notation while the
-  decimal exponent is in [-4, 16), 1e+21 / 1e-07 style outside it, .0 on
-  integral values. serde_json writes 1e21 and 1e-7; the unit tests pin the
-  adversarial cases (0.1+0.2, 1e21, 1e-7, -0.0, 2**53, 1/3, 5e-324). Objects
-  are ordered key/value vectors, never a map, because the payload's bytes are
-  the dict's insertion order.
-* src/load.rs — the ball-court reconstruction, mirroring analysis/ballcourt.py
-  transition for transition (participant-status vector, sentinel precedence
-  gate, bot exclusion, the tail to the snapshot). court_dump.py and
-  --court-dump print one line per interval; diff of the two is empty.
-* src/calendar.rs — business hours, including the detail that Python subtracts
-  local naive datetimes, so a DST day inside a working window still counts the
-  displayed clock rather than the elapsed seconds.
-
-policy_lab is read from the same artefact the server persists (prd/77's cache),
-keyed exactly as server.app._advice_disk_path keys it, because that block is a
-calibrated simulation result and the cache is part of the input.
-
 ## Modes
 
     msp-insights --store S --probe        # counts + library version
     msp-insights --store S --court-dump   # one line per interval
     msp-insights --store S --json --timing \
         [--generated-at ISO] [--repeat N] [--service-root DIR]
-    msp-insights --store S --block reviewer_responsiveness [--repeat N --timing]
-    msp-insights --store S --block point_churn
-    msp-insights --store S --block refinement_cost
+    msp-insights --store S --block <name> [--repeat N --timing]
+    msp-insights --store S --blocks       # every ported block over one pass
 
 --block prints one ported block, so it can be compared with the Python
-function's own return value instead of through the payload.
-
-generated_at is the request's wall clock: every other byte of the body is a
-function of (store, days, level, caps), that one is not. The binary takes
---generated-at (default: now) so the comparison can pass the exact value the
-reference body carries; the field is emitted normally and the byte comparison
-stays exact. Two Python runs would differ on it too.
+function's own return value instead of through the payload; --blocks prints
+them together and reports the pass and each fold.
 
 --service-root must point at the checkout the service runs from, because the
 advice-cache key includes the calendar config's path.
@@ -140,18 +118,17 @@ advice-cache key includes the calendar config's path.
 
 Every metric that lists rows uses rules._drill_order, whose key is total but
 caller-defined: impact descending, then affected, then the row's id/key/
-object_id, then person. It has to be rebuilt from that same key — a per-person
-row tied on the object id was ordered by insertion until the fix landed, which
-is exactly the kind of non-determinism a byte comparison would blame on the
-port.
+object_id, then person. Rebuilding it from that same key is not optional — a
+per-person row tied on the object id was ordered by insertion until the fix
+landed, and the semantic diff would blame the port for it.
 
 ## Timings (same store, same machine, release + LTO)
 
 | request | Python cold | Python warm | Rust cold | Rust warm |
 |---|---|---|---|---|
-| days=1882, level=team | 2.81 s | 0.72 s | 0.659 s | 0.040 s |
+| days=1882, level=team | 3.30 s | 0.97 s | 0.66 s | 0.04 s |
 
-The Rust figures cover the store read, the ball-court reconstruction and the
-payload blocks that are ported (3,393 bytes). They are not like-for-like with
-Python's total: the 1.06 MB rule engine, which is the bulk of Python's warm
-cost, is not implemented yet, so no speed claim follows from this table.
+The Rust figures cover the store read, the ball-court reconstruction, the shared
+pass and the four ported blocks. They are not like-for-like with Python's total:
+the unported 22 of 26 rule blocks, which are the bulk of its warm cost, do not
+run here, so no end-to-end speed claim follows from this table.

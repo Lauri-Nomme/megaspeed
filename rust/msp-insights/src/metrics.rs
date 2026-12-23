@@ -7,11 +7,12 @@ use crate::model::Court;
 
 /// CPython's round(value, digits).
 ///
-/// Python rounds the *decimal* image of the binary value, half to even, and
-/// returns the nearest double to that decimal. Formatting with the same digit
-/// count and parsing back is exactly that (Rust's float formatting is
-/// correctly rounded too), which keeps the payload byte-identical where a
-/// naive (x * 100).round() / 100 would differ in the last bit.
+/// Kept because the cheap (x * 100).round() / 100 does not pass the block
+/// diffs on the real store: Rust's round() is half-away-from-zero and Python's
+/// is half-even on the decimal image of the binary value, and a tenth of a
+/// percent of the store's values sit on such a tie — 0.01 apart, far outside
+/// the 1e-9 tolerance, and enough to move drill rows. Format-and-parse is
+/// exactly Python's rule; it is the smallest thing that agrees.
 pub fn pyr(value: f64, digits: usize) -> f64 {
     let text = format!("{value:.digits$}");
     text.parse::<f64>().unwrap_or(value)
@@ -21,13 +22,13 @@ pub fn hours_of(seconds: f64) -> f64 {
     pyr(seconds.max(0.0) / 3600.0, 2)
 }
 
-/// CPython's sum() over floats.
+/// CPython 3.12's sum() over floats: Neumaier compensated.
 ///
-/// Since 3.12 the builtin uses Neumaier compensated summation for floats, so
-/// sum(...) is *more* accurate than a left fold — and a block that divides one
-/// sum by another lands on a half-even boundary with the last bit deciding the
-/// fourth decimal. A naive loop here produced 0.6263 where the Python's
-/// round(working / elapsed, 4) is 0.6262; this reproduces its arithmetic.
+/// Tried as a plain left fold (the byte rule is gone, and the difference is
+/// ~1e-16 relative): flow_efficiency went to 35 differences, all of them *row
+/// order*, because the block sorts by an efficiency computed from two sums and
+/// the fourth decimal flipped. The semantic diff compares lists positionally,
+/// so the tolerance does not save it. Kept, and the block diffs are why.
 pub fn py_sum(values: impl IntoIterator<Item = f64>) -> f64 {
     let mut hi = 0.0f64;
     let mut lo = 0.0f64;
