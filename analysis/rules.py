@@ -430,6 +430,12 @@ def _drill_order(rows: list[dict]) -> list[dict]:
         -float(row.get("hours") or row.get("wait_hours") or row.get("slip_hours") or 0.0),
         not row.get("affected", False),
         str(row.get("id") or row.get("key") or row.get("object_id") or ""),
+        # The last resort must be total. A per-(person, PR) row ties on the
+        # object id with another reviewer of the same PR and the same hours,
+        # and without this the order fell through to the dict's insertion
+        # order -- which is hash order, so the same request answered in a
+        # different order under a different PYTHONHASHSEED.
+        str(row.get("person") or ""),
     ))
     return rows
 
