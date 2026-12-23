@@ -3,6 +3,43 @@
 A reimplementation of the /api/insights compute path over the same DuckDB store
 the Python service reads, measured against it block by block.
 
+## Shape, not just language
+
+Three changes in this port are algorithmic, not constant-factor, and each was
+measured:
+
+* **business hours O(days) -> O(1).** The Python walks every day between the two
+  timestamps; a five-year cycle is 1,900 iterations per call, and the ticket
+  decomposition makes nine such calls per story. src/calendar.rs now builds a
+  day table once (business micros per local day plus a prefix) and answers in
+  two lookups. Verified with `--check-calendar` (20,000 random spans against the
+  day walk: 0 mismatches) and by the court dump (34,723 intervals, 0 diff lines).
+* **benchmark cohorts sorted once, not per row.** `benchmark.contrast` calls
+  `stats`, which calls `median`, which sorts the whole cohort — for every row
+  and every phase it quotes. delivery_list now sorts each cohort once
+  (O(rows x cohort log cohort) -> O(cohort log cohort + rows)).
+* **cycles for the window's cohort only.** `_cycle` is lazy per story in the
+  Python, so a days=28 request derives ~50 cycles. Building all 1,315 made that
+  request pay 24x the Python; the substrate now filters to the cohort.
+
+The substrate itself is store-scoped (parent keys, per-PR facts), which is why a
+single block at days=28 can look slow: the Python pays that work once in the
+bundle, outside any block's clock. The like-for-like number is `--blocks`.
+
+### Scaling, days=28 vs days=1882 (min of 5, own pass)
+
+| block | python 28 | python 1882 | rust 28 | rust 1882 | ratio 28 / 1882 |
+|---|---|---|---|---|---|
+| reviewer_responsiveness | 0.0208 | 0.1117 | 0.0158 | 0.0767 | 0.76 / 0.69 |
+| flow_efficiency | 0.0080 | 0.0698 | 0.0118 | 0.0653 | 1.48 / 0.94 |
+| stale_prs | 0.0897 | 0.0906 | 0.0396 | 0.0665 | 0.44 / 0.73 |
+| waiting_time_decomposition | 0.0016 | 0.0680 | 0.0104 | 0.0520 | 6.5 / 0.76 |
+| delivery_list | 0.0922 | 0.0919 | 0.0392 | 0.0653 | 0.43 / 0.71 |
+
+Aggregate (one pass + four folds): 0.0446 s at days=28 against Python's 0.1201 s
+(2.7x); 0.1348 s at days=1882 against 0.3401 s (2.5x). The ratio is flat as the
+window grows by 67x — the port is not recreating a quadratic walk.
+
 ## Equality target: the parsed value, not the bytes
 
 A block is equal when its return value matches the Python function's on the same

@@ -126,10 +126,18 @@ impl<'a> Substrate<'a> {
             .map(|state| (state.pr.object_id.as_str(), &state.pr))
             .collect();
         let parents = parent_keys(&court.prs);
+        // Cycles are built for the window's cohort only, the same scope the
+        // Python's lazy `_cycle` gets asked for. Building all 1,315 stories
+        // made a days=28 request pay the whole store's derivation (24x the
+        // Python at that window).
         let cycles: HashMap<String, Cycle> = match jira {
             Some(data) => data
                 .stories
                 .iter()
+                .filter(|story| match story.start() {
+                    Some(start) => start >= window.0 && start <= window.1,
+                    None => false,
+                })
                 .map(|story| (story.key.clone(), cycle::build(story, court)))
                 .collect(),
             None => HashMap::new(),

@@ -6,14 +6,94 @@
 //! the displayed clock, not the elapsed SI seconds, so a DST day inside a
 //! working window still counts eight hours. Matching that is the point.
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc, Weekday};
+use chrono::{Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc, Weekday};
 use chrono_tz::Tz;
+use std::cell::OnceCell;
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum HolidayKind {
     Full,
     Half,
+}
+
+#[derive(Clone)]
+pub struct DayIndex {
+    base: NaiveDate,
+    /// Cumulative business micros strictly before day i (len = days + 1).
+    prefix: Vec<i64>,
+    /// Each day's working window in UTC micros; (MAX, MAX) when closed.
+    win_start: Vec<i64>,
+    win_end: Vec<i64>,
+}
+
+impl DayIndex {
+    const FIRST_YEAR: i32 = 1990;
+    const LAST_YEAR: i32 = 2100;
+
+    fn build(calendar: &Calendar) -> Option<DayIndex> {
+        calendar.window?;
+        let base = NaiveDate::from_ymd_opt(Self::FIRST_YEAR, 1, 1)?;
+        let last = NaiveDate::from_ymd_opt(Self::LAST_YEAR, 12, 31)?;
+        let days = (last - base).num_days() as usize + 1;
+        let mut prefix = Vec::with_capacity(days + 1);
+        let mut win_start = Vec::with_capacity(days);
+        let mut win_end = Vec::with_capacity(days);
+        prefix.push(0);
+        let mut day = base;
+        for _ in 0..days {
+            let window = calendar.window_for_day(day);
+            let (start, end) = match window {
+                Some((start, end)) => {
+                    // A window that spills past its own day would break the
+                    // per-day partition: fall back to the walk.
+                    if start.date() != day || end.date() != day {
+                        return None;
+                    }
+                    (calendar.to_utc(start), calendar.to_utc(end))
+                }
+                None => (i64::MAX, i64::MAX),
+            };
+            let span = if start == i64::MAX { 0 } else { (end - start).max(0) };
+            win_start.push(start);
+            win_end.push(end);
+            prefix.push(prefix[prefix.len() - 1] + span);
+            day += Duration::days(1);
+        }
+        Some(DayIndex {
+            base,
+            prefix,
+            win_start,
+            win_end,
+        })
+    }
+
+    fn index_of(&self, date: NaiveDate) -> Option<usize> {
+        let offset = (date - self.base).num_days();
+        if offset < 0 || offset as usize >= self.win_start.len() {
+            return None;
+        }
+        Some(offset as usize)
+    }
+
+    fn overlap(&self, day: usize, low: i64, high: i64) -> i64 {
+        (high.min(self.win_end[day]) - low.max(self.win_start[day])).max(0)
+    }
+
+    fn hours(&self, first: NaiveDate, t1: i64, last: NaiveDate, t2: i64) -> f64 {
+        let (i1, i2) = match (self.index_of(first), self.index_of(last)) {
+            (Some(i1), Some(i2)) => (i1, i2),
+            _ => return 0.0,
+        };
+        let micros = if i1 == i2 {
+            self.overlap(i1, t1, t2)
+        } else {
+            self.overlap(i1, t1, i64::MAX)
+                + (self.prefix[i2] - self.prefix[i1 + 1])
+                + self.overlap(i2, i64::MIN, t2)
+        };
+        micros as f64 / 1e6 / 3600.0
+    }
 }
 
 #[derive(Clone)]
@@ -26,6 +106,11 @@ pub struct Calendar {
     half_dated: HashSet<NaiveDate>,
     recurring: HashSet<(u32, u32)>,
     half_recurring: HashSet<(u32, u32)>,
+    /// The day table, built once: business seconds per local day plus their
+    /// prefix, so a query is two lookups instead of a walk over every day
+    /// between the two timestamps (the Python walks them, and a five-year span
+    /// is 1,900 iterations per call).
+    index: OnceCell<Option<DayIndex>>,
 }
 
 fn easter_sunday(year: i32) -> NaiveDate {
@@ -230,6 +315,7 @@ impl Calendar {
             half_dated: HashSet::new(),
             recurring: HashSet::new(),
             half_recurring: HashSet::new(),
+            index: OnceCell::new(),
         };
         let text = std::fs::read_to_string(default_path)
             .map_err(|error| format!("{default_path}: {error}"))?;
@@ -317,7 +403,28 @@ impl Calendar {
     }
 
     /// The person's working hours inside [t1, t2), both naive-UTC microseconds.
+    ///
+    /// Two lookups in the day table instead of the Python's walk over every
+    /// day in the span: a block that prices a five-year cycle pays 1,900
+    /// iterations per call there and two array reads here.
     pub fn business_hours(&self, _person: Option<&str>, t1: i64, t2: i64) -> f64 {
+        if t2 <= t1 {
+            return 0.0;
+        }
+        let index = self.index.get_or_init(|| DayIndex::build(self));
+        match index {
+            Some(index) => index.hours(
+                self.local(t1).date(),
+                t1,
+                self.local(t2).date(),
+                t2,
+            ),
+            None => self.business_hours_walk(t1, t2),
+        }
+    }
+
+    /// analysis.calendar.business_hours as written: one iteration per day.
+    pub fn business_hours_walk(&self, t1: i64, t2: i64) -> f64 {
         if t2 <= t1 {
             return 0.0;
         }
@@ -337,6 +444,57 @@ impl Calendar {
             day += Duration::days(1);
         }
         micros as f64 / 1e6 / 3600.0
+    }
+
+    /// A local wall-clock instant as UTC micros (the day table's unit).
+    fn to_utc(&self, naive: NaiveDateTime) -> i64 {
+        match self.tz.from_local_datetime(&naive) {
+            LocalResult::Single(value) => value.timestamp_micros(),
+            LocalResult::Ambiguous(first, _second) => first.timestamp_micros(),
+            // A non-existent local time (the spring-forward gap): shift by an
+            // hour, which is the same wall clock the calendar would show.
+            LocalResult::None => self
+                .tz
+                .from_local_datetime(&(naive - Duration::hours(1)))
+                .earliest()
+                .map(|value| value.timestamp_micros())
+                .unwrap_or_else(|| naive.and_utc().timestamp_micros()),
+        }
+    }
+
+    /// Compare the day table with the day walk over random spans, for
+    /// `--check-calendar`. Returns (mismatches, worst absolute difference).
+    pub fn check_day_index(&self, samples: usize) -> (usize, f64) {
+        let mut state: u64 = 0x9E3779B97F4A7C15;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let base = chrono::NaiveDate::from_ymd_opt(2015, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_micros();
+        let span = 12i64 * 365 * 24 * 3600 * 1_000_000;
+        let mut mismatches = 0usize;
+        let mut worst: f64 = 0.0;
+        for _ in 0..samples {
+            let t1 = base + (next() % span as u64) as i64;
+            let t2 = t1 + ((next() % (60 * 24 * 3600 * 1_000_000u64)) as i64);
+            let fast = self.business_hours(None, t1, t2);
+            let slow = self.business_hours_walk(t1, t2);
+            let delta = (fast - slow).abs();
+            if delta > 1e-9 {
+                mismatches += 1;
+                if delta > worst {
+                    worst = delta;
+                }
+            }
+        }
+        (mismatches, worst)
     }
 
     fn local(&self, micros: i64) -> NaiveDateTime {

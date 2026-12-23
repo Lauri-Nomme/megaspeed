@@ -46,6 +46,7 @@ struct Args {
     json: bool,
     probe: bool,
     court_dump: bool,
+    check_calendar: bool,
     timing: bool,
     repeat: usize,
     block: Option<String>,
@@ -66,6 +67,7 @@ fn parse_args() -> Result<Args, String> {
         json: false,
         probe: false,
         court_dump: false,
+        check_calendar: false,
         timing: false,
         repeat: 1,
         block: None,
@@ -114,6 +116,7 @@ fn parse_args() -> Result<Args, String> {
             "--json" => args.json = true,
             "--probe" => args.probe = true,
             "--court-dump" => args.court_dump = true,
+            "--check-calendar" => args.check_calendar = true,
             "--timing" => args.timing = true,
             other => return Err(format!("unknown flag {other}")),
         }
@@ -362,6 +365,22 @@ fn all_blocks(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+fn check_calendar(args: &Args) -> Result<(), String> {
+    let (court, calendar) = court(args)?;
+    let calendar = calendar.ok_or_else(|| String::from("no calendar configured"))?;
+    let (mismatches, worst) = calendar.check_day_index(20_000);
+    println!(
+        "day table vs day walk: {mismatches} mismatches over 20,000 random spans (worst {worst:e} h); {} intervals at snapshot {}",
+        court.intervals.len(),
+        metrics::iso(court.snapshot)
+    );
+    if mismatches == 0 {
+        Ok(())
+    } else {
+        Err(format!("{mismatches} calendar mismatches"))
+    }
+}
+
 /// Print one PR's intervals at full float precision, to settle a rounding
 /// difference against the Python term by term.
 fn debug_pr(args: &Args, object_id: &str) -> Result<(), String> {
@@ -455,6 +474,8 @@ fn main() -> ExitCode {
     };
     let result = if args.probe {
         probe(&args)
+    } else if args.check_calendar {
+        check_calendar(&args)
     } else if args.court_dump {
         court_dump(&args)
     } else if let Some(object_id) = args.debug_pr.clone() {

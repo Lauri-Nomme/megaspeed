@@ -58,40 +58,59 @@ pub fn human_hours(hours: Option<f64>) -> String {
 // benchmark (analysis/benchmark.py): a value next to its cohort median
 // ------------------------------------------------------------------------- //
 
-/// benchmark.median: the cohort median, unrounded.
-fn cohort_median(values: &[f64]) -> Option<f64> {
-    let mut ordered: Vec<f64> = values.to_vec();
-    if ordered.is_empty() {
-        return None;
-    }
-    ordered.sort_by(|left, right| left.partial_cmp(right).unwrap());
-    let middle = ordered.len() / 2;
-    if ordered.len() % 2 == 1 {
-        Some(ordered[middle])
-    } else {
-        Some((ordered[middle - 1] + ordered[middle]) / 2.0)
+/// A cohort's size and median, computed once per cohort.
+///
+/// The Python recomputes both per row: `benchmark.contrast` calls
+/// `stats`, which calls `median`, which sorts the whole cohort — for each of
+/// the 56 rows and each of its phases. Sorting once per phase is the same
+/// answer for O(rows x phases) fewer sorts.
+pub struct Cohort {
+    n: usize,
+    median: Option<f64>,
+}
+
+impl Cohort {
+    fn of(values: &[f64]) -> Cohort {
+        let mut ordered: Vec<f64> = values.to_vec();
+        ordered.sort_by(|left, right| left.partial_cmp(right).unwrap());
+        let median = if ordered.is_empty() {
+            None
+        } else {
+            let middle = ordered.len() / 2;
+            if ordered.len() % 2 == 1 {
+                Some(ordered[middle])
+            } else {
+                Some((ordered[middle - 1] + ordered[middle]) / 2.0)
+            }
+        };
+        Cohort {
+            n: ordered.len(),
+            median,
+        }
     }
 }
 
 /// benchmark.stats: the cohort half of a contrast.
-fn bench_stats(values: &[f64], basis: &str) -> Json {
-    let median = cohort_median(values);
-    let available = matches!(median, Some(value) if value > 0.0) && values.len() >= BENCHMARK_MIN_N;
+fn bench_stats(cohort: &Cohort, basis: &str) -> Json {
+    let available =
+        matches!(cohort.median, Some(value) if value > 0.0) && cohort.n >= BENCHMARK_MIN_N;
     let note = if available {
         Json::Null
-    } else if values.len() < BENCHMARK_MIN_N && median.is_some() {
+    } else if cohort.n < BENCHMARK_MIN_N && cohort.median.is_some() {
         jstr(format!(
             "cohort too small (N={} < {}) — no benchmark shown",
-            values.len(),
-            BENCHMARK_MIN_N
+            cohort.n, BENCHMARK_MIN_N
         ))
     } else {
         jstr("no measured value in the cohort, so there is no median")
     };
     let mut out = jobject();
     out.set("available", Json::from(available))
-        .set("median", jopt_float(median.map(|value| pyr(value, 2))))
-        .set("n", Json::from(values.len() as i64))
+        .set(
+            "median",
+            jopt_float(cohort.median.map(|value| pyr(value, 2))),
+        )
+        .set("n", Json::from(cohort.n as i64))
         .set("min_n", Json::from(BENCHMARK_MIN_N as i64))
         .set("basis", jstr(basis))
         .set("note", note);
@@ -99,16 +118,10 @@ fn bench_stats(values: &[f64], basis: &str) -> Json {
 }
 
 /// benchmark.contrast: one duration, its cohort, the multiple.
-fn bench_contrast(value: Option<f64>, values: &[f64], basis: &str) -> Json {
-    let mut out = match bench_stats(values, basis) {
-        Json::Object(map) => Json::Object(map),
-        other => other,
-    };
-    out.set(
-        "value",
-        jopt_float(value.map(|value| pyr(value, 2))),
-    )
-    .set("multiple", Json::Null);
+fn bench_contrast(value: Option<f64>, cohort: &Cohort, basis: &str) -> Json {
+    let mut out = bench_stats(cohort, basis);
+    out.set("value", jopt_float(value.map(|value| pyr(value, 2))))
+        .set("multiple", Json::Null);
     let value = match value {
         Some(value) => value,
         None => {
@@ -120,9 +133,10 @@ fn bench_contrast(value: Option<f64>, values: &[f64], basis: &str) -> Json {
     if !available {
         return out;
     }
-    let median = out.get("median").and_then(|value| value.as_f64());
-    if let Some(median) = median {
-        out.set("multiple", Json::from(pyr(value / median, 2)));
+    if let Some(median) = cohort.median {
+        // The Python divides by the *rounded* median it publishes, not the raw
+        // one: `contrast` reads `result["median"]` back out of `stats`.
+        out.set("multiple", Json::from(pyr(value / pyr(median, 2), 2)));
     }
     out
 }
@@ -230,10 +244,14 @@ fn phase_cohort(court: &Court) -> HashMap<String, Vec<f64>> {
     out
 }
 
-fn phase_benchmarks(court: &Court) -> Json {
+fn phase_benchmarks(cohorts: &HashMap<String, Cohort>) -> Json {
     let mut out = jobject();
-    for (phase, values) in phase_cohort(court) {
-        out.set(&phase, bench_stats(&values, PHASE_BENCHMARK_BASIS));
+    let mut phases: Vec<&String> = cohorts.keys().collect();
+    phases.sort();
+    for phase in phases {
+        if let Some(cohort) = cohorts.get(phase) {
+            out.set(phase, bench_stats(cohort, PHASE_BENCHMARK_BASIS));
+        }
     }
     out
 }
@@ -803,19 +821,25 @@ pub fn delivery_list(
             )
     });
 
-    let mut wait_cohort: Vec<f64> = rows
+    let mut wait_cohort_values: Vec<f64> = rows
         .iter()
         .filter(|row| read_bool(row.get("in_window")))
         .filter_map(|row| read_f64(row.get("waiting_hours")))
         .collect();
-    if wait_cohort.is_empty() {
-        wait_cohort = rows
+    if wait_cohort_values.is_empty() {
+        wait_cohort_values = rows
             .iter()
             .filter_map(|row| read_f64(row.get("waiting_hours")))
             .collect();
     }
-    let phases = phase_cohort(court);
-    let empty: Vec<f64> = Vec::new();
+    // One cohort, one sort: the Python sorts the same cohort again for every
+    // row that quotes it.
+    let wait_cohort = Cohort::of(&wait_cohort_values);
+    let mut phase_cohorts: HashMap<String, Cohort> = HashMap::new();
+    for (phase, values) in phase_cohort(court) {
+        phase_cohorts.insert(phase, Cohort::of(&values));
+    }
+    let empty_cohort = Cohort { n: 0, median: None };
     for row in rows.iter_mut() {
         let wait = read_f64(row.get("waiting_hours"));
         row.set(
@@ -828,7 +852,7 @@ pub fn delivery_list(
         };
         let mut benchmarks = jobject();
         for (phase, hours) in &phase_hours {
-            let cohort = phases.get(phase).unwrap_or(&empty);
+            let cohort = phase_cohorts.get(phase).unwrap_or(&empty_cohort);
             benchmarks.set(
                 phase,
                 bench_contrast(hours.as_f64(), cohort, PHASE_BENCHMARK_BASIS),
@@ -971,7 +995,7 @@ shared parent/epic keys are excluded and a PR counts once"),
             "wait_benchmark",
             bench_stats(&wait_cohort, WAIT_BENCHMARK_BASIS),
         )
-        .set("phase_benchmarks", phase_benchmarks(court))
+        .set("phase_benchmarks", phase_benchmarks(&phase_cohorts))
         .set(
             "counts",
             {
