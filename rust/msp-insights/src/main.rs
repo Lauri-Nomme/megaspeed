@@ -1,0 +1,271 @@
+//! msp-insights: the /api/insights payload, reimplemented over the store.
+//!
+//! Modes:
+//!   --probe       open the store read-only and count the tables
+//!   --court-dump  one line per interval, for diffing the reconstruction
+//!   --json        the response body, byte for byte
+
+mod calendar;
+mod duck;
+mod json;
+mod load;
+mod metrics;
+mod model;
+mod payload;
+
+use std::env;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use duck::{Col, Duckdb};
+use model::Court;
+
+struct Args {
+    store: String,
+    tenant: String,
+    days: Option<f64>,
+    level: String,
+    day_string: String,
+    json: bool,
+    probe: bool,
+    court_dump: bool,
+    timing: bool,
+    repeat: usize,
+    now: Option<String>,
+    service_root: String,
+    data_dir: String,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut args = Args {
+        store: String::new(),
+        tenant: String::new(),
+        days: Some(1882.0),
+        day_string: String::from("1882"),
+        level: String::from("team"),
+        json: false,
+        probe: false,
+        court_dump: false,
+        timing: false,
+        repeat: 1,
+        now: None,
+        service_root: String::from("/vokk/home/lauri/dev/megaspeed"),
+        data_dir: String::new(),
+    };
+    let argv: Vec<String> = env::args().skip(1).collect();
+    let mut index = 0;
+    while index < argv.len() {
+        let flag = argv[index].clone();
+        let mut take = |name: &str| -> Result<String, String> {
+            index += 1;
+            argv.get(index)
+                .cloned()
+                .ok_or_else(|| format!("{name} needs a value"))
+        };
+        match flag.as_str() {
+            "--store" => args.store = take("--store")?,
+            "--tenant" => args.tenant = take("--tenant")?,
+            "--days" => {
+                let text = take("--days")?;
+                args.days = Some(text.parse().map_err(|_| "--days must be a number".to_string())?);
+                args.day_string = text;
+            }
+            "--level" => args.level = take("--level")?,
+            // The request's wall clock, supplied by the caller. Defaults to now;
+            // the comparison harness passes the reference body's own value,
+            // because that is the same input the Python got.
+            "--generated-at" | "--now" => args.now = Some(take("--generated-at")?),
+            "--service-root" => args.service_root = take("--service-root")?,
+            "--data-dir" => args.data_dir = take("--data-dir")?,
+            "--repeat" => {
+                args.repeat = take("--repeat")?
+                    .parse()
+                    .map_err(|_| "--repeat must be an integer".to_string())?
+            }
+            "--json" => args.json = true,
+            "--probe" => args.probe = true,
+            "--court-dump" => args.court_dump = true,
+            "--timing" => args.timing = true,
+            other => return Err(format!("unknown flag {other}")),
+        }
+        index += 1;
+    }
+    if args.store.is_empty() {
+        return Err("--store is required".into());
+    }
+    if args.tenant.is_empty() {
+        let stem = args
+            .store
+            .rsplit('/')
+            .next()
+            .unwrap_or(&args.store)
+            .trim_end_matches(".duckdb");
+        args.tenant = stem.to_string();
+    }
+    if args.data_dir.is_empty() {
+        args.data_dir = format!("{}/data", args.service_root);
+    }
+    Ok(args)
+}
+
+fn probe(args: &Args) -> Result<(), String> {
+    let started = Instant::now();
+    let mut db = Duckdb::open_read_only(&args.store)?;
+    println!("duckdb library  {}", duck::library_version());
+    println!("store           {}", args.store);
+    println!("opened in       {:.3}s", started.elapsed().as_secs_f64());
+    for (sql, column) in [
+        ("select count(*) from events", Col::Int),
+        ("select count(*) from objects", Col::Int),
+        ("select count(*) from event_objects", Col::Int),
+        ("select count(*) from ingest_runs", Col::Int),
+        ("select count(*) from objects where object_type = 'THREAD'", Col::Int),
+        ("select version()", Col::Text),
+    ] {
+        let mut query = db.query(sql, &[column])?;
+        let rows = query.by_ref().map(|row| row[0].text()).collect::<Vec<_>>();
+        println!("{sql:52} {}", rows.join(", "));
+    }
+    Ok(())
+}
+
+fn court(args: &Args) -> Result<(Court, Option<calendar::Calendar>), String> {
+    // The committed default calendar, resolved from the repo root this binary
+    // was built in, so the result does not depend on the caller's cwd.
+    let calendar_path = env::var("MSP_CALENDAR").unwrap_or_else(|_| {
+        let root = option_env!("CARGO_MANIFEST_DIR").unwrap_or(".");
+        format!("{root}/../../config/calendar.default.yaml")
+    });
+    let tenant_path = format!("{}/{}/calendar.yaml", store_dir(&args.store), args.tenant);
+    let calendar = if std::path::Path::new(&calendar_path).exists() {
+        Some(calendar::Calendar::load(&calendar_path, Some(&tenant_path))?)
+    } else {
+        None
+    };
+    let mut db = Duckdb::open_read_only(&args.store)?;
+    let court = load::load(&mut db, &args.store, &args.tenant, calendar.as_ref(), true)?;
+    Ok((court, calendar))
+}
+
+fn store_dir(store: &str) -> String {
+    match store.rsplit_once('/') {
+        Some((dir, _file)) => dir.to_string(),
+        None => String::from("."),
+    }
+}
+
+fn court_dump(args: &Args) -> Result<(), String> {
+    let (court, _calendar) = court(args)?;
+    println!("# snapshot {}", metrics::iso(court.snapshot));
+    println!("# prs {} intervals {}", court.prs.len(), court.intervals.len());
+    for interval in &court.intervals {
+        let holders: Vec<String> = interval
+            .holder_hours
+            .iter()
+            .map(|(person, hours)| format!("{person}={hours:.6}"))
+            .collect();
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            interval.object_id,
+            metrics::iso(interval.start),
+            metrics::iso(interval.end),
+            interval.phase,
+            interval.ball,
+            interval.ball_person.clone().unwrap_or_default(),
+            interval.by,
+            interval.kind,
+            interval.evidence.clone().unwrap_or_default(),
+            interval.commits,
+            interval.open,
+            interval.ball_people.join(","),
+            interval.roster.join(","),
+            interval.pending_all.join(","),
+            interval.approved.join(","),
+            interval.author_open,
+            interval.ready,
+            interval.ci,
+            interval.abandoned,
+            interval.activity,
+            format!("{:.6}", interval.hours()),
+            interval.person_holders().join(","),
+            holders.join(","),
+        );
+    }
+    Ok(())
+}
+
+fn json_body(args: &Args) -> Result<(), String> {
+    let started = Instant::now();
+    let (court, calendar) = court(args)?;
+    let load_seconds = started.elapsed().as_secs_f64();
+    let mut db = Duckdb::open_read_only(&args.store)?;
+    let now = match &args.now {
+        Some(now) => now.clone(),
+        None => metrics::iso(chrono::Utc::now().timestamp_micros()),
+    };
+    let options = payload::Options {
+        tenant: args.tenant.clone(),
+        level: args.level.clone(),
+        days: args.days,
+        now,
+        service_root: args.service_root.clone(),
+        data_dir: args.data_dir.clone(),
+        repo: None,
+    };
+    // A warm run is a second request in this process: the reconstructed court
+    // stays in memory, the request-dependent blocks are rebuilt. That is the
+    // same split the Python's per-store bundle cache gives it.
+    let mut payload_seconds = 0.0;
+    let mut built = None;
+    for run in 0..args.repeat.max(1) {
+        let build_started = Instant::now();
+        let body = payload::build(&mut db, &court, calendar.as_ref(), &options, &args.store)?;
+        payload_seconds = build_started.elapsed().as_secs_f64();
+        if run + 1 == args.repeat.max(1) {
+            built = Some(body);
+        }
+        if args.timing && run > 0 {
+            eprintln!("warm request {run}      {payload_seconds:7.3}s");
+        }
+    }
+    let built = built.ok_or_else(|| String::from("no payload built"))?;
+    println!("{}", built.body.write());
+    if args.timing {
+        eprintln!("court load          {load_seconds:7.3}s");
+        eprintln!("payload blocks      {payload_seconds:7.3}s");
+        eprintln!("cold (process)      {:7.3}s", started.elapsed().as_secs_f64());
+    }
+    if !built.missing.is_empty() {
+        return Err(format!(
+            "body is INCOMPLETE: not ported yet: {}",
+            built.missing.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args() {
+        Ok(args) => args,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::from(2);
+        }
+    };
+    let result = if args.probe {
+        probe(&args)
+    } else if args.court_dump {
+        court_dump(&args)
+    } else if args.json {
+        json_body(&args)
+    } else {
+        Err(String::from("nothing to do: pass --probe, --court-dump or --json"))
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::FAILURE
+        }
+    }
+}
