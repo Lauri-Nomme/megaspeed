@@ -239,7 +239,7 @@ pub fn share(part: f64, whole: f64) -> f64 {
     }
 }
 
-fn note(data: &JiraData, empty: &str, available: bool) -> Json {
+pub fn note(data: &JiraData, empty: &str, available: bool) -> Json {
     match &data.note {
         Some(text) => Json::Str(text.clone()),
         None => {
@@ -374,6 +374,49 @@ pub fn refinement_cost(
                 "no measured created → ready segment in this cohort"
             }),
         );
+    out
+}
+
+/// analysis.jira.done_keys: story keys whose cycle reaches a final done.
+///
+/// The cycle's done is the last status -> done stamp at or after the story
+/// started, else the object's own closed timestamp -- and None when the story
+/// was reopened after that stamp and left open ``(prd/36 §4)``, so an open
+/// story is never reported as Done.
+pub fn done_keys(data: &JiraData) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for story in &data.stories {
+        let started = first_status(story, "in_progress");
+        let status = story.of("status_changed");
+        let done_stamps: Vec<i64> = status
+            .iter()
+            .filter(|event| normalize_stage(event.attr_str("to_status")) == "done")
+            .filter(|event| started.map(|start| event.ts >= start).unwrap_or(true))
+            .map(|event| event.ts)
+            .collect();
+        let first_done = done_stamps.first().copied();
+        let last_reopen = status
+            .iter()
+            .filter(|event| normalize_stage(event.attr_str("from_status")) == "done")
+            .filter(|event| normalize_stage(event.attr_str("to_status")) != "done")
+            .filter(|event| first_done.map(|first| event.ts >= first).unwrap_or(true))
+            .map(|event| event.ts)
+            .last();
+        let last_done = done_stamps.iter().copied().fold(None::<i64>, |best, stamp| {
+            Some(match best {
+                Some(best) if best >= stamp => best,
+                _ => stamp,
+            })
+        });
+        let reopened_and_open = match (last_reopen, last_done) {
+            (Some(reopen), Some(done)) => reopen >= done,
+            _ => false,
+        };
+        let done = if reopened_and_open { None } else { last_done.or(story.closed) };
+        if done.is_some() {
+            out.insert(story.key.clone());
+        }
+    }
     out
 }
 

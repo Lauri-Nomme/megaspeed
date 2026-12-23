@@ -127,7 +127,7 @@ pub fn drill_order(mut rows: Vec<Vec<(String, Json)>>) -> Vec<Vec<(String, Json)
     rows
 }
 
-fn rows_json(rows: Vec<Vec<(String, Json)>>) -> Json {
+pub fn rows_json(rows: Vec<Vec<(String, Json)>>) -> Json {
     Json::Array(
         rows.into_iter()
             .map(|row| Json::Object(row.into_iter().collect()))
@@ -859,7 +859,7 @@ mod tests {
             ],
             1,
         );
-        let sub = Substrate::build(&court, (0, 4000));
+        let sub = Substrate::build(&court, (0, 4000), None);
         let window = (0, 4000);
         let block = flow_efficiency(&court, &sub, None, window);
         assert_eq!(block.get("n"), Some(&Json::Int(1)));
@@ -889,7 +889,7 @@ mod tests {
             ],
             1,
         );
-        let sub = Substrate::build(&court, (0, 4000));
+        let sub = Substrate::build(&court, (0, 4000), None);
         assert_eq!(sub.review_episodes.len(), 1);
         assert_eq!(sub.review_episodes[0].person, "BbBb");
         assert_eq!(sub.review_episodes[0].hours, 12.0);

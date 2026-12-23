@@ -18,18 +18,30 @@ does not round). `semantic_diff.py` implements exactly that and is the check.
 
 Blocks ported so far, verified against the code the service runs:
 
-| block | rows | python | rust | semantic diff |
-|---|---|---|---|---|
-| reviewer_responsiveness | 13,575 | 0.0981 s | 0.0425 s | 0 differences |
-| flow_efficiency | 5,686 | 0.0631 s | 0.0276 s | 0 differences |
-| point_churn | 216 | 0.0012 s | 0.0026 s | 0 differences |
-| refinement_cost | 0 | 0.0022 s | 0.0039 s | 0 differences |
+| block | rows | python | rust (own pass) | rust (shared pass) | semantic diff |
+|---|---|---|---|---|---|
+| reviewer_responsiveness | 13,575 | 0.0981 s | — | 0.0243 s | 0 differences |
+| flow_efficiency | 5,686 | 0.0631 s | — | 0.0200 s | 0 differences |
+| stale_prs | 56 | 0.0839 s | 0.0287 s | 0.0035 s | 0 differences |
+| waiting_time_decomposition | 2,361 stories / 8 segments | 0.0582 s | 0.0650 s | 0.0235 s | 0 differences |
+| point_churn | 216 | 0.0012 s | 0.0026 s | — | stays in Python |
+| refinement_cost | 0 | 0.0022 s | 0.0039 s | — | stays in Python |
 
 The court-side blocks read one shared pass (src/substrate.rs: by_pr grouping,
-review/author episodes, per-PR facts, pending_at_close, PR meta) built once per
-request: 0.0154 s for 34,723 intervals. Four blocks in aggregate: Python
-0.1646 s against Rust 0.0684 s, 2.4x. The two jira blocks read the story load
-instead and gain nothing from the pass — and are the two slower than Python.
+review/author episodes, per-PR facts, pending_at_close, parent keys, PR meta)
+built once per request; the ticket blocks read the cycles it also derives (one
+per story, src/cycle.rs). The pass costs 0.036 s for 34,723 intervals and 1,315
+stories and four blocks read it. In aggregate: Python 0.3033 s against Rust
+0.1071 s, 2.8x.
+
+`stale_prs` reads `ballcourt.delivery_list`'s row slice, not the whole
+function: the fields the rule prices (age, wait, stale reasons, identity) — the
+charges, benchmarks, phase runs and stalled verdict the `/api/delivery` payload
+also carries are not ported.
+
+The two 1-4 ms jira blocks stay in Python: at that size the constant per-call
+overhead is the whole signal, and the Rust fold was measurably slower. A hybrid
+is the honest result there, not a missing port.
 
 ## Status
 

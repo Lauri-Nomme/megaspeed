@@ -9,10 +9,42 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::time::Instant;
 
+use crate::cycle::{self, Cycle};
+use crate::jira::JiraData;
 use crate::load;
-use crate::model::{Court, Interval, PrState};
+use crate::model::{Court, Interval, Pr, PrState};
+
+/// analysis.ballcourt._parent_keys: a key on most PRs is a parent/epic link.
+pub const PARENT_KEY_SHARE: f64 = 0.25;
+pub const PARENT_KEY_MIN_PRS: i64 = 3;
+
+pub fn parent_keys(states: &[PrState]) -> HashSet<String> {
+    // The Python builds {object_id: pr} first, so a repeated object id counts
+    // once -- both in the corpus size and in every key's tally.
+    let mut seen: HashMap<&str, &Pr> = HashMap::new();
+    for state in states {
+        seen.entry(state.pr.object_id.as_str()).or_insert(&state.pr);
+    }
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    let total = seen.len() as i64;
+    for pr in seen.values() {
+        for key in &pr.ticket_keys {
+            *counts.entry(key.clone()).or_insert(0) += 1;
+        }
+    }
+    if total <= PARENT_KEY_MIN_PRS {
+        return HashSet::new();
+    }
+    let threshold = PARENT_KEY_MIN_PRS.max((total as f64 * PARENT_KEY_SHARE + 0.999) as i64);
+    counts
+        .into_iter()
+        .filter(|(_key, count)| *count >= threshold)
+        .map(|(key, _count)| key)
+        .collect()
+}
 
 /// One sample per run of intervals in which the same person held the ball on
 /// the same PR (analysis.rules._episodes).
@@ -52,6 +84,11 @@ pub struct Substrate<'a> {
     pub pending_at_close: HashMap<String, std::collections::BTreeSet<String>>,
     /// PR object id -> the PR, for the row builders.
     pub pr_meta: HashMap<&'a str, &'a crate::model::Pr>,
+    /// Ticket keys that are parent/epic links, not work items.
+    pub parents: HashSet<String>,
+    /// Story key -> its cycle, when the substrate was built with the ticket
+    /// layer. One derivation per story, read by every ticket block.
+    pub cycles: HashMap<String, Cycle>,
     pub build_seconds: f64,
 }
 
@@ -61,7 +98,7 @@ pub fn overlaps(interval: &Interval, window: (i64, i64)) -> bool {
 }
 
 impl<'a> Substrate<'a> {
-    pub fn build(court: &'a Court, window: (i64, i64)) -> Substrate<'a> {
+    pub fn build(court: &'a Court, window: (i64, i64), jira: Option<&JiraData>) -> Substrate<'a> {
         let started = Instant::now();
         // Pass 1: group the intervals by PR. court.intervals is sorted by
         // (start, object_id), so each PR's list comes out in start order.
@@ -88,6 +125,15 @@ impl<'a> Substrate<'a> {
             .iter()
             .map(|state| (state.pr.object_id.as_str(), &state.pr))
             .collect();
+        let parents = parent_keys(&court.prs);
+        let cycles: HashMap<String, Cycle> = match jira {
+            Some(data) => data
+                .stories
+                .iter()
+                .map(|story| (story.key.clone(), cycle::build(story, court)))
+                .collect(),
+            None => HashMap::new(),
+        };
         let build_seconds = started.elapsed().as_secs_f64();
         Substrate {
             by_pr,
@@ -96,6 +142,8 @@ impl<'a> Substrate<'a> {
             facts,
             pending_at_close,
             pr_meta,
+            parents,
+            cycles,
             build_seconds,
         }
     }
