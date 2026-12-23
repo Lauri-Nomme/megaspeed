@@ -610,6 +610,13 @@ def _state_after(
     responded at least once, for the sentinel gate) and the ``ci`` flag.
     Everything else — pending, author_open, ready, ball — is derived by
     :func:`_derive`; no transition flips a ball, it only changes a status.
+
+    The state is advanced **in place**: :func:`_timeline` keeps one live state
+    per PR and snapshots only what an interval carries (tuples and booleans), so
+    copying the roster, the status vector, the debt and the answered set on
+    every event bought nothing — 45k events on the live store, four fresh
+    collections each (prd/73). The caller starts from ``{}`` and drops the dict
+    at the next terminal event, exactly as it did with the copies.
     """
     activity = event["activity"]
     actor = event["actor"]
@@ -617,10 +624,18 @@ def _state_after(
     author = pr["actor"]
     since = event["_ts"]
 
-    reviewers = set(state.get("reviewers") or ())
-    status = dict(state.get("status") or {})
-    debt = set(state.get("debt") or ())
-    answered = set(state.get("answered") or ())
+    reviewers = state.get("reviewers")
+    if reviewers is None:
+        reviewers = state["reviewers"] = set()
+    status = state.get("status")
+    if status is None:
+        status = state["status"] = {}
+    debt = state.get("debt")
+    if debt is None:
+        debt = state["debt"] = set()
+    answered = state.get("answered")
+    if answered is None:
+        answered = state["answered"] = set()
     ci = bool(state.get("ci"))
 
     def enlist(person: str) -> None:
@@ -732,43 +747,29 @@ def _state_after(
         kind = activity
     else:
         # outside this slice's vocabulary but must not crash: keep the label
-        derived = _derive(
-            reviewers, status, debt, sentinels, sentinel_after_peers, answered
+        state.update(
+            _derive(
+                reviewers, status, debt, sentinels, sentinel_after_peers, answered
+            ),
+            ci=ci,
         )
-        previous = {
-            "by": state.get("by", actor),
-            "kind": state.get("kind", activity),
-            "since": state.get("since", since),
-        }
-        return {
-            **state,
-            "reviewers": frozenset(reviewers),
-            "status": status,
-            "debt": frozenset(debt),
-            "answered": frozenset(answered),
-            "ci": ci,
-            **derived,
-            **previous,
-            "activity": activity,
-        }
+        state.setdefault("by", actor)
+        state.setdefault("kind", activity)
+        state.setdefault("since", since)
+        state["activity"] = activity
+        return state
 
-    derived = _derive(
-        reviewers, status, debt, sentinels, sentinel_after_peers, answered
-    )
-    return {
-        "reviewers": frozenset(reviewers),
-        "status": status,
-        "debt": frozenset(debt),
-        "answered": frozenset(answered),
-        "ci": ci,
-        **derived,
-        "by": actor,
-        "kind": kind,
-        "since": since,
+    state.update(
+        _derive(reviewers, status, debt, sentinels, sentinel_after_peers, answered),
+        ci=ci,
+        by=actor,
+        kind=kind,
+        since=since,
         # prd/43 §5: the raw activity, so every surface names the last event the
         # same way (``kind`` is the derived label the phase logic reads).
-        "activity": activity,
-    }
+        activity=activity,
+    )
+    return state
 
 
 def _phase_for(state: dict, pr_author: str, next_event: dict, commits_in: int) -> tuple[str, str]:
@@ -965,6 +966,21 @@ def _timeline(
 
 
 
+def _event_ts(ts: datetime) -> str:
+    """The API timestamp string for one event, without the offset round-trip.
+
+    An event ``ts`` is a naive UTC timestamp read straight from the store, so
+    ``isoformat`` already emits the payload string and the tzinfo dance that
+    :func:`ingest.timeutil.iso` needs for an arbitrary datetime is skipped --
+    once per row, 79,626 rows on the live store (prd/73). An aware timestamp
+    (a store written by something other than the ingest) takes the general
+    path, so the two cannot disagree; the test file pins the equivalence.
+    """
+    if ts.tzinfo is not None:
+        return iso(ts)
+    return ts.isoformat(timespec="seconds") + "Z"
+
+
 def is_reply(event: dict) -> bool:
     """True for a nested-reply ``comment_added`` event (prd/76).
 
@@ -1003,19 +1019,28 @@ THREAD_OUTCOME_SQL = (
     "SELECT object_id, CAST(attributes AS VARCHAR) FROM objects"
     " WHERE object_type = 'THREAD' ORDER BY object_id"
 )
-OBJECT_SQL = (
-    "SELECT object_type, object_id, repo, pr_id, ticket_keys, actor, state, created_at, closed_at"
-    " FROM objects ORDER BY object_type, object_id"
+# The loader reads two of the nine object types. Reading them apart matters:
+# ticket_keys is a list column, and converting it for every COMMIT/THREAD/STORY
+# row costs more than the whole PR read (prd/73). Only a PR carries the list;
+# a commit needs three scalars.
+PR_OBJECT_SQL = (
+    "SELECT object_id, repo, pr_id, ticket_keys, actor, state, created_at, closed_at"
+    " FROM objects WHERE object_type = 'PR' ORDER BY object_id"
+)
+COMMIT_OBJECT_SQL = (
+    "SELECT repo, pr_id, created_at FROM objects"
+    " WHERE object_type = 'COMMIT' AND coalesce(repo, '') <> ''"
+    "   AND pr_id IS NOT NULL AND created_at IS NOT NULL"
+    " ORDER BY object_id"
 )
 # prd/22: the PR's source/target refs as one-way digests (never branch names).
+# prd/63 V-A6 rides the same row: a Done-with-open-PR story must be able to name
+# the share of its *change* that is unmerged, so the PR's own line counts (the
+# only size fact in the store, never the diff itself) are read from the same
+# attributes in the same pass.
 REF_SQL = (
     "SELECT object_id, CAST(attributes AS VARCHAR) FROM objects WHERE object_type = 'PR'"
 )
-#: prd/63 V-A6: a Done-with-open-PR story must be able to name the share of its
-#: *change* that is unmerged. The PR's own line counts are the only size fact in
-#: the store (never the diff itself), so they ride on the PR object beside the
-#: refs.
-PR_LINES_SQL = REF_SQL
 PERSON_SQL = (
     "SELECT object_id, CAST(attributes AS VARCHAR) FROM objects WHERE object_type = 'PERSON'"
 )
@@ -1050,38 +1075,18 @@ def load_bots(con) -> set[str]:
     return bots
 
 
-def _pr_refs(con) -> dict[str, dict]:
-    """``object_id -> {source_ref, target_ref}`` for the PRs that carry them.
+def _pr_attributes(con) -> dict[str, dict]:
+    """``object_id -> {source_ref, target_ref, lines_added, lines_removed}``.
 
-    Absent on a store ingested before prd/22 persisted the refs; the stack
-    analysis reads that as "stack depth unknown" (``available: false``), never
-    as "no stacks". The values are digests: comparable, never displayed.
-    """
-    columns = {
-        row[0]
-        for row in con.execute(
-            "SELECT column_name FROM information_schema.columns"
-            " WHERE table_schema = 'main' AND table_name = 'objects'"
-        ).fetchall()
-    }
-    if "attributes" not in columns:
-        return {}
-    refs: dict[str, dict] = {}
-    for object_id, attrs in con.execute(REF_SQL).fetchall():
-        payload = json.loads(attrs) if attrs else {}
-        entry = {key: payload[key] for key in ("source_ref", "target_ref") if payload.get(key)}
-        if entry:
-            refs[object_id] = entry
-    return refs
+    prd/22 (the stack edges are ref-digest equality) and prd/63 V-A6 (the
+    unmerged share of a story's change) read the same VARCHAR column of the same
+    2,758 rows. One query and one parse serves both: reading them apart ran the
+    scan twice and parsed every PR's JSON twice (prd/73).
 
-
-def _pr_lines(con) -> dict[str, dict]:
-    """``object_id -> {lines_added, lines_removed}`` for the PRs that carry them.
-
-    The store keeps only the two counts from the PR's attributes (never the
-    diff), which is enough for the one question prd/63 V-A6 asks: how much of a
-    story's change is still unmerged. A store ingested before the counts were
-    persisted simply has none and the share is ``None``, never a guess.
+    Absent on a store ingested before the columns were persisted; the stack
+    analysis reads that as "stack depth unknown" (``available: false``), never as
+    "no stacks", and the unmerged share is ``None``, never a guess. The refs are
+    digests: comparable, never displayed.
     """
     columns = {
         row[0]
@@ -1093,16 +1098,20 @@ def _pr_lines(con) -> dict[str, dict]:
     if "attributes" not in columns:
         return {}
     out: dict[str, dict] = {}
-    for object_id, attrs in con.execute(PR_LINES_SQL).fetchall():
+    for object_id, attrs in con.execute(REF_SQL).fetchall():
         payload = json.loads(attrs) if attrs else {}
+        entry = {
+            key: payload[key]
+            for key in ("source_ref", "target_ref")
+            if payload.get(key)
+        }
         added = payload.get("lines_added")
         removed = payload.get("lines_removed")
-        if added is None and removed is None:
-            continue
-        out[object_id] = {
-            "lines_added": int(added or 0),
-            "lines_removed": int(removed or 0),
-        }
+        if added is not None or removed is not None:
+            entry["lines_added"] = int(added or 0)
+            entry["lines_removed"] = int(removed or 0)
+        if entry:
+            out[object_id] = entry
     return out
 
 
@@ -1225,12 +1234,12 @@ def load(
     events = []
     for key, ts, activity, actor, repo, pr_id, attrs in conn.execute(EVENT_SQL).fetchall():
         attributes = json.loads(attrs) if attrs else {}
-        if is_reply({"attributes": attributes}):
+        if attributes.get("reply"):
             # Belt and braces (prd/76): the SQL predicate already dropped it.
             continue
         events.append({
             "key": key,
-            "ts": iso(ts),
+            "ts": _event_ts(ts),
             "_ts": ts,
             "activity": activity,
             "actor": actor,
@@ -1243,46 +1252,26 @@ def load(
             # event's THREAD; ``None`` when the store has no label for it.
             "comment_kind": kind_by_event.get(key),
         })
-    objects = []
-    for otype, oid, repo, pr_id, keys, actor, state, created, closed in conn.execute(OBJECT_SQL).fetchall():
-        objects.append({
-            "object_type": otype,
-            "object_id": oid,
-            "repo": repo,
-            "pr_id": pr_id,
-            "ticket_keys": list(keys or []),
-            "actor": actor,
-            "state": state,
-            "created_at": created,
-            "closed_at": closed,
-        })
-
     pr_objects: dict[str, dict] = {}
     commits_by_pr: dict[tuple[str, int], list[datetime]] = defaultdict(list)
-    for obj in objects:
-        if obj["object_type"] == "PR":
-            pr_objects[obj["object_id"]] = {
-                "object_id": obj["object_id"],
-                "repo": obj["repo"] or "",
-                "pr_id": obj["pr_id"],
-                "ticket_keys": obj["ticket_keys"],
-                "actor": obj["actor"] or "system",
-                "state": obj["state"] or "open",
-                "created_ts": to_naive_utc(obj["created_at"]) if obj["created_at"] else snapshot,
-                "closed_ts": to_naive_utc(obj["closed_at"]) if obj["closed_at"] else None,
-            }
-        elif obj["object_type"] == "COMMIT" and obj["repo"] and obj["pr_id"] is not None:
-            if obj["created_at"]:
-                commits_by_pr[(obj["repo"], int(obj["pr_id"]))].append(to_naive_utc(obj["created_at"]))
-    # prd/22: the stack edges are ref-digest equality, so they ride on the PR.
-    for object_id, refs in _pr_refs(conn).items():
+    for oid, repo, pr_id, keys, actor, state, created, closed in conn.execute(PR_OBJECT_SQL).fetchall():
+        pr_objects[oid] = {
+            "object_id": oid,
+            "repo": repo or "",
+            "pr_id": pr_id,
+            "ticket_keys": list(keys or []),
+            "actor": actor or "system",
+            "state": state or "open",
+            "created_ts": to_naive_utc(created) if created else snapshot,
+            "closed_ts": to_naive_utc(closed) if closed else None,
+        }
+    for repo, pr_id, created in conn.execute(COMMIT_OBJECT_SQL).fetchall():
+        commits_by_pr[(repo, int(pr_id))].append(to_naive_utc(created))
+    # prd/22 (stack edges are ref-digest equality) and prd/63 V-A6 (the
+    # unmerged share of a story's change) both ride on the PR, parsed once.
+    for object_id, extra in _pr_attributes(conn).items():
         if object_id in pr_objects:
-            pr_objects[object_id].update(refs)
-    # prd/63 V-A6: the PR's changed-line counts ride beside the refs, so the
-    # ticket view can state the unmerged share of a story's change.
-    for object_id, lines in _pr_lines(conn).items():
-        if object_id in pr_objects:
-            pr_objects[object_id].update(lines)
+            pr_objects[object_id].update(extra)
 
     by_pr: dict[str, list[dict]] = defaultdict(list)
     sentinels: set[str] = set()
