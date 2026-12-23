@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::calendar::Calendar;
 use crate::cycle::{bounds_for, label, raw_hours, segment_keys, Cycle};
 use crate::jira::{self, first_status, JiraData};
-use crate::json::Json;
+use crate::json::*;
 use crate::metrics::{self, pyr};
 use crate::model::Court;
 use crate::substrate::Substrate;
@@ -148,21 +148,21 @@ pub fn waiting_time_decomposition(
             if elapsed > 0.0 {
                 entry.efficiencies.push(pyr(active / elapsed, 4));
             }
-            segments_row.push((*key, Json::Float(elapsed)));
+            segments_row.push((*key, Json::from(elapsed)));
             if no_pr != 0.0 {
-                no_pr_row.push((*key, Json::Float(no_pr)));
+                no_pr_row.push((*key, Json::from(no_pr)));
             }
             measured += 1;
         }
         if measured > 0 {
             decomposed += 1;
         }
-        let mut row = Json::object();
-        row.set("key", Json::Str(story.key.clone()))
-            .set("cycle_hours", Json::Float(cycle_hours))
+        let mut row = jobject();
+        row.set("key", Json::from(story.key.clone()))
+            .set("cycle_hours", Json::from(cycle_hours))
             .set(
                 "segments",
-                Json::Object(
+                jobject_of(
                     segments_row
                         .into_iter()
                         .map(|(key, value)| (key.to_string(), value))
@@ -172,7 +172,7 @@ pub fn waiting_time_decomposition(
         if !no_pr_row.is_empty() {
             row.set(
                 "no_pr_open",
-                Json::Object(
+                jobject_of(
                     no_pr_row
                         .into_iter()
                         .map(|(key, value)| (key.to_string(), value))
@@ -199,36 +199,36 @@ pub fn waiting_time_decomposition(
         let hours = pyr(entry.hours, 2);
         let active = pyr(entry.active_hours, 2);
         let no_pr_open_hours = pyr(entry.no_pr_open_hours, 2);
-        let mut out = Json::object();
-        out.set("label", Json::Str(label(key).to_string()))
-            .set("hours", Json::Float(hours))
-            .set("share", Json::Float(jira::share(hours, total_hours)))
-            .set("active_hours", Json::Float(active))
+        let mut out = jobject();
+        out.set("label", Json::from(label(key).to_string()))
+            .set("hours", Json::from(hours))
+            .set("share", Json::from(jira::share(hours, total_hours)))
+            .set("active_hours", Json::from(active))
             .set(
                 "efficiency",
                 if hours > 0.0 {
-                    Json::Float(pyr(active / hours, 4))
+                    Json::from(pyr(active / hours, 4))
                 } else {
                     Json::Null
                 },
             )
             .set(
                 "median_efficiency",
-                Json::opt_float(metrics::median_digits(&entry.efficiencies, 4)),
+                jopt_float(metrics::median_digits(&entry.efficiencies, 4)),
             )
-            .set("no_pr_open_hours", Json::Float(no_pr_open_hours))
+            .set("no_pr_open_hours", Json::from(no_pr_open_hours))
             .set(
                 "no_pr_open_share",
-                Json::Float(jira::share(entry.no_pr_open_hours, hours)),
+                Json::from(jira::share(entry.no_pr_open_hours, hours)),
             )
-            .set("n", Json::Int(entry.n))
-            .set("missing", Json::Int(entry.missing))
-            .set("inverted", Json::Int(entry.inverted))
+            .set("n", Json::from(entry.n))
+            .set("missing", Json::from(entry.missing))
+            .set("inverted", Json::from(entry.inverted))
             .set(
                 "bounds",
                 Json::Array(vec![
-                    Json::str(bounds_for(key).0),
-                    Json::str(bounds_for(key).1),
+                    jstr(bounds_for(key).0),
+                    jstr(bounds_for(key).1),
                 ]),
             );
         out_segments.push((*key, out));
@@ -238,10 +238,7 @@ pub fn waiting_time_decomposition(
             .iter()
             .find(|(name, _value)| *name == key)
             .and_then(|(_name, value)| value.get("hours"))
-            .and_then(|value| match value {
-                Json::Float(hours) => Some(*hours),
-                _ => None,
-            })
+            .and_then(|value| value.as_f64())
             .unwrap_or(0.0)
     };
     let mut largest = keys[0];
@@ -270,25 +267,17 @@ pub fn waiting_time_decomposition(
     for row in rows.iter_mut() {
         let largest_hours = row
             .get("segments")
-            .and_then(|segments| match segments {
-                Json::Object(entries) => entries
-                    .iter()
-                    .find(|(key, _value)| *key == largest)
-                    .and_then(|(_key, value)| match value {
-                        Json::Float(hours) => Some(*hours),
-                        _ => None,
-                    }),
-                _ => None,
-            });
+            .and_then(|segments| segments.get(largest))
+            .and_then(|value| value.as_f64());
         row.set(
             "largest_hours",
             match largest_hours {
-                Some(hours) => Json::Float(hours),
+                Some(hours) => Json::from(hours),
                 None => Json::Null,
             },
         );
         let affected = matches!(largest_hours, Some(hours) if hours != 0.0);
-        row.set("affected", Json::Bool(affected));
+        row.set("affected", Json::from(affected));
         if let Some(hours) = largest_hours {
             if hours != 0.0 {
                 per_story_largest.push(hours);
@@ -299,11 +288,14 @@ pub fn waiting_time_decomposition(
     let mut examples: Vec<(String, f64)> = Vec::new();
     for row in &rows {
         let key = match row.get("key") {
-            Some(Json::Str(key)) => key.clone(),
+            Some(Json::String(key)) => key.clone(),
             _ => continue,
         };
-        let hours = match row.get("largest_hours") {
-            Some(Json::Float(hours)) if *hours != 0.0 => *hours,
+        let hours = match row
+            .get("largest_hours")
+            .and_then(|value| value.as_f64())
+        {
+            Some(hours) if hours != 0.0 => hours,
             _ => continue,
         };
         examples.push((key, hours));
@@ -318,17 +310,17 @@ pub fn waiting_time_decomposition(
     let largest_examples: Vec<Json> = examples
         .iter()
         .take(5)
-        .map(|(key, _hours)| Json::Str(key.clone()))
+        .map(|(key, _hours)| Json::from(key.clone()))
         .collect();
 
     let available = segments.values().any(|entry| entry.n > 0);
-    let mut out = Json::object();
-    out.set("available", Json::Bool(available))
-        .set("stories", Json::Int(stories.len() as i64))
-        .set("stories_decomposed", Json::Int(decomposed))
+    let mut out = jobject();
+    out.set("available", Json::from(available))
+        .set("stories", Json::from(stories.len() as i64))
+        .set("stories_decomposed", Json::from(decomposed))
         .set(
             "segments",
-            Json::Object(
+            jobject_of(
                 out_segments
                     .iter()
                     .map(|(key, value)| (key.to_string(), value.clone()))
@@ -337,27 +329,27 @@ pub fn waiting_time_decomposition(
         )
         .set(
             "order",
-            Json::Array(keys.iter().map(|key| Json::str(*key)).collect()),
+            Json::Array(keys.iter().map(|key| jstr(*key)).collect()),
         )
-        .set("total_hours", Json::Float(total_hours))
-        .set("cycle_hours", Json::Float(pyr(cycle_total, 2)))
+        .set("total_hours", Json::from(total_hours))
+        .set("cycle_hours", Json::from(pyr(cycle_total, 2)))
         .set(
             "explained_share",
-            Json::Float(jira::share(total_hours, cycle_total)),
+            Json::from(jira::share(total_hours, cycle_total)),
         )
-        .set("out_of_order_stories", Json::Int(out_of_order.len() as i64))
+        .set("out_of_order_stories", Json::from(out_of_order.len() as i64))
         .set(
             "out_of_order_examples",
             Json::Array({
                 let mut keys_out: Vec<String> = out_of_order.clone();
                 keys_out.sort();
-                keys_out.into_iter().take(5).map(Json::Str).collect()
+                keys_out.into_iter().take(5).map(Json::from).collect()
             }),
         )
-        .set("largest", Json::str(largest))
-        .set("largest_label", Json::str(label(largest)))
-        .set("largest_hours", Json::Float(hours_of_key(largest)))
-        .set("largest_share", Json::Float(largest_share))
+        .set("largest", jstr(largest))
+        .set("largest_label", jstr(label(largest)))
+        .set("largest_hours", Json::from(hours_of_key(largest)))
+        .set("largest_share", Json::from(largest_share))
         .set(
             "largest_efficiency",
             out_segments
@@ -369,41 +361,41 @@ pub fn waiting_time_decomposition(
         .set(
             "runner_up",
             match runner_up {
-                Some(key) => Json::str(key),
+                Some(key) => jstr(key),
                 None => Json::Null,
             },
         )
         .set(
             "runner_up_label",
             match runner_up {
-                Some(key) => Json::str(label(key)),
+                Some(key) => jstr(label(key)),
                 None => Json::Null,
             },
         )
         .set(
             "runner_up_hours",
             match runner_up {
-                Some(key) => Json::Float(hours_of_key(key)),
+                Some(key) => Json::from(hours_of_key(key)),
                 None => Json::Null,
             },
         )
         .set(
             "runner_up_share",
-            Json::opt_float(runner_share),
+            jopt_float(runner_share),
         )
-        .set("tie_points", Json::opt_float(tie_points))
-        .set("tie_threshold_points", Json::Float(SEGMENT_TIE_POINTS))
-        .set("tied", Json::Bool(tied))
+        .set("tie_points", jopt_float(tie_points))
+        .set("tie_threshold_points", Json::from(SEGMENT_TIE_POINTS))
+        .set("tied", Json::from(tied))
         .set(
             "largest_per_story_hours",
-            Json::opt_float(metrics::median(&per_story_largest)),
+            jopt_float(metrics::median(&per_story_largest)),
         )
         .set(
             "largest_per_story_mean_hours",
             if per_story_largest.is_empty() {
                 Json::Null
             } else {
-                Json::Float(pyr(
+                Json::from(pyr(
                     metrics::py_sum(per_story_largest.iter().copied())
                         / per_story_largest.len() as f64,
                     2,
@@ -412,45 +404,42 @@ pub fn waiting_time_decomposition(
         )
         .set(
             "largest_per_story_basis",
-            Json::str("median across the stories that measured it"),
+            jstr("median across the stories that measured it"),
         )
         .set(
             "largest_examples",
             Json::Array(largest_examples),
         )
-        .set("review_rounds", Json::Int(rounds_total))
-        .set("reopened_stories", Json::Int(reopened_stories))
-        .set("reopens", Json::Int(reopened_stories))
+        .set("review_rounds", Json::from(rounds_total))
+        .set("reopened_stories", Json::from(reopened_stories))
+        .set("reopens", Json::from(reopened_stories))
         .set(
             "no_pr_open_hours",
-            Json::Float(pyr(
+            Json::from(pyr(
                 metrics::py_sum(
                     out_segments
                         .iter()
                         .filter_map(|(_key, value)| value.get("no_pr_open_hours"))
-                        .filter_map(|value| match value {
-                            Json::Float(hours) => Some(*hours),
-                            _ => None,
-                        }),
+                        .filter_map(|value| value.as_f64()),
                 ),
                 2,
             )),
         )
         .set(
             "missing_boundaries",
-            Json::Object(
+            jobject_of(
                 missing_boundaries
                     .iter()
-                    .map(|(name, count)| (name.to_string(), Json::Int(*count)))
+                    .map(|(name, count)| (name.to_string(), Json::from(*count)))
                     .collect(),
             ),
         )
-        .set("clamped", Json::Int(clamped))
-        .set("hours_mode", Json::str(court.hours_mode()))
+        .set("clamped", Json::from(clamped))
+        .set("hours_mode", jstr(court.hours_mode()))
         .set("rows", Json::Array(rows))
         .set(
             "heuristic",
-            Json::str(
+            jstr(
                 "created → ready = created to the first status → ready, falling back \
 to the first 'pointed' event (the estimate refinement produces); ready → sprint = \
 that same ready boundary to the first 'sprint_added'; in progress / done = the \
@@ -463,7 +452,7 @@ otherwise it is counted as missing",
         )
         .set(
             "efficiency_note",
-            Json::Str(format!(
+            Json::from(format!(
                 "active = measured work spans inside the segment (PR intervals with \
 commits/pushes, worklog durations) plus {} h per touch (status change, re-point, \
 sprint move, comment, approval), clamped to the segment; elapsed is business \

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::calendar::Calendar;
-use crate::json::Json;
+use crate::json::*;
 use crate::load;
 use crate::metrics::{self, hours_of, pyr};
 use crate::substrate::Substrate;
@@ -34,18 +34,18 @@ pub fn span_hours(
 pub fn pr_row(pr: &Pr) -> Vec<(String, Json)> {
     let short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
     let mut row: Vec<(String, Json)> = Vec::new();
-    row.push((String::from("kind"), Json::str("pr")));
-    row.push((String::from("object_id"), Json::Str(pr.object_id.clone())));
-    row.push((String::from("repo"), Json::Str(pr.repo.clone())));
-    row.push((String::from("number"), Json::Int(pr.pr_id)));
-    row.push((String::from("id"), Json::Str(format!("{short}#{}", pr.pr_id))));
+    row.push((String::from("kind"), jstr("pr")));
+    row.push((String::from("object_id"), Json::from(pr.object_id.clone())));
+    row.push((String::from("repo"), Json::from(pr.repo.clone())));
+    row.push((String::from("number"), Json::from(pr.pr_id)));
+    row.push((String::from("id"), Json::from(format!("{short}#{}", pr.pr_id))));
     row.push((
         String::from("tickets"),
-        Json::Array(pr.ticket_keys.iter().cloned().map(Json::Str).collect()),
+        Json::Array(pr.ticket_keys.iter().cloned().map(Json::from).collect()),
     ));
     row.push((
         String::from("state"),
-        Json::Str(if pr.closed_ts.is_some() {
+        Json::from(if pr.closed_ts.is_some() {
             pr.state.clone()
         } else {
             String::from("open")
@@ -59,17 +59,13 @@ fn row_get<'a>(row: &'a [(String, Json)], key: &str) -> Option<&'a Json> {
 }
 
 fn row_float(row: &[(String, Json)], key: &str) -> Option<f64> {
-    match row_get(row, key) {
-        Some(Json::Float(value)) => Some(*value),
-        Some(Json::Int(value)) => Some(*value as f64),
-        _ => None,
-    }
+    row_get(row, key).and_then(|value| value.as_f64())
 }
 
 fn row_str(row: &[(String, Json)], key: &str) -> Option<String> {
     match row_get(row, key) {
-        Some(Json::Str(text)) => Some(text.clone()),
-        Some(Json::Int(value)) => Some(value.to_string()),
+        Some(Json::String(text)) => Some(text.clone()),
+        Some(Json::Number(number)) => Some(number.to_string()),
         _ => None,
     }
 }
@@ -130,7 +126,7 @@ pub fn drill_order(mut rows: Vec<Vec<(String, Json)>>) -> Vec<Vec<(String, Json)
 pub fn rows_json(rows: Vec<Vec<(String, Json)>>) -> Json {
     Json::Array(
         rows.into_iter()
-            .map(|row| Json::Object(row.into_iter().collect()))
+            .map(jobject_of)
             .collect(),
     )
 }
@@ -190,9 +186,9 @@ pub fn time_to_first_review(
                 missing += 1;
                 row.push((String::from("reviewer"), Json::Null));
                 row.push((String::from("first_review_hours"), Json::Null));
-                row.push((String::from("over_target"), Json::Bool(false)));
-                row.push((String::from("missing_review"), Json::Bool(true)));
-                row.push((String::from("affected"), Json::Bool(false)));
+                row.push((String::from("over_target"), Json::from(false)));
+                row.push((String::from("missing_review"), Json::from(true)));
+                row.push((String::from("affected"), Json::from(false)));
                 rows.push(row);
                 continue;
             }
@@ -203,38 +199,38 @@ pub fn time_to_first_review(
             by_reviewer.entry(first.actor.clone()).or_default().push(hours);
         }
         let over = hours > TARGET_FIRST_REVIEW_HOURS;
-        row.push((String::from("reviewer"), Json::Str(first.actor.clone())));
-        row.push((String::from("first_review_hours"), Json::Float(hours)));
-        row.push((String::from("over_target"), Json::Bool(over)));
-        row.push((String::from("missing_review"), Json::Bool(false)));
-        row.push((String::from("affected"), Json::Bool(over)));
+        row.push((String::from("reviewer"), Json::from(first.actor.clone())));
+        row.push((String::from("first_review_hours"), Json::from(hours)));
+        row.push((String::from("over_target"), Json::from(over)));
+        row.push((String::from("missing_review"), Json::from(false)));
+        row.push((String::from("affected"), Json::from(over)));
         rows.push(row);
     }
-    let mut out = Json::object();
-    out.set("n", Json::Int(samples.len() as i64))
-        .set("missing", Json::Int(missing))
-        .set("bots_skipped", Json::Int(bots_skipped))
-        .set("unlabeled_skipped", Json::Int(unlabeled_skipped))
-        .set("median_hours", Json::opt_float(metrics::median(&samples)))
-        .set("p90_hours", Json::opt_float(metrics::p90(&samples)))
-        .set("target_hours", Json::Float(TARGET_FIRST_REVIEW_HOURS))
+    let mut out = jobject();
+    out.set("n", Json::from(samples.len() as i64))
+        .set("missing", Json::from(missing))
+        .set("bots_skipped", Json::from(bots_skipped))
+        .set("unlabeled_skipped", Json::from(unlabeled_skipped))
+        .set("median_hours", jopt_float(metrics::median(&samples)))
+        .set("p90_hours", jopt_float(metrics::p90(&samples)))
+        .set("target_hours", Json::from(TARGET_FIRST_REVIEW_HOURS))
         .set(
             "over_target",
-            Json::Int(samples.iter().filter(|hours| **hours > TARGET_FIRST_REVIEW_HOURS).count() as i64),
+            Json::from(samples.iter().filter(|hours| **hours > TARGET_FIRST_REVIEW_HOURS).count() as i64),
         )
-        .set("basis", Json::str(FIRST_REVIEW_BASIS));
+        .set("basis", jstr(FIRST_REVIEW_BASIS));
     let mut bots: Vec<String> = court.bots.iter().cloned().collect();
     bots.sort();
     out.set(
         "bots_excluded",
-        Json::Array(bots.into_iter().map(Json::Str).collect()),
+        Json::Array(bots.into_iter().map(Json::from).collect()),
     );
-    let mut reviewers = Json::object();
+    let mut reviewers = jobject();
     for (person, values) in &by_reviewer {
-        let mut entry = Json::object();
+        let mut entry = jobject();
         entry
-            .set("n", Json::Int(values.len() as i64))
-            .set("median_hours", Json::opt_float(metrics::median(values)));
+            .set("n", Json::from(values.len() as i64))
+            .set("median_hours", jopt_float(metrics::median(values)));
         reviewers.set(person, entry);
     }
     out.set("by_reviewer", reviewers);
@@ -253,14 +249,14 @@ pub fn dataset(court: &Court, window: (i64, i64), first_story: Option<i64>) -> J
     };
     let prs = court.prs.len() as i64;
     let in_window = metrics::cohort(court, window).len() as i64;
-    let mut out = Json::object();
-    out.set("prs", Json::Int(prs))
-        .set("prs_in_window", Json::Int(in_window))
-        .set("prs_outside_window", Json::Int((prs - in_window).max(0)))
-        .set("days", Json::Float(dataset_days))
-        .set("window_days", Json::Float(window_days))
-        .set("start", Json::Str(metrics::iso(dataset_start)))
-        .set("end", Json::Str(metrics::iso(court.snapshot)));
+    let mut out = jobject();
+    out.set("prs", Json::from(prs))
+        .set("prs_in_window", Json::from(in_window))
+        .set("prs_outside_window", Json::from((prs - in_window).max(0)))
+        .set("days", Json::from(dataset_days))
+        .set("window_days", Json::from(window_days))
+        .set("start", Json::from(metrics::iso(dataset_start)))
+        .set("end", Json::from(metrics::iso(court.snapshot)));
     out
 }
 
@@ -358,22 +354,22 @@ pub fn reviewer_responsiveness(court: &Court, sub: &Substrate) -> Json {
             None => continue,
         };
         let mut row = pr_row(pr);
-        row.push((String::from("person"), Json::Str(entry.person.clone())));
-        row.push((String::from("ball"), Json::str(crate::model::REVIEW)));
-        row.push((String::from("hours"), Json::Float(pyr(entry.hours, 2))));
-        row.push((String::from("waits"), Json::Int(entry.waits)));
-        row.push((String::from("required_hours"), Json::Float(pyr(entry.required_hours, 2))));
+        row.push((String::from("person"), Json::from(entry.person.clone())));
+        row.push((String::from("ball"), jstr(crate::model::REVIEW)));
+        row.push((String::from("hours"), Json::from(pyr(entry.hours, 2))));
+        row.push((String::from("waits"), Json::from(entry.waits)));
+        row.push((String::from("required_hours"), Json::from(pyr(entry.required_hours, 2))));
         row.push((
             String::from("unrequired_hours"),
-            Json::Float(pyr(entry.unrequired_hours, 2)),
+            Json::from(pyr(entry.unrequired_hours, 2)),
         ));
-        row.push((String::from("unrequired"), Json::Bool(entry.required_waits == 0)));
-        row.push((String::from("longest_hours"), Json::Float(pyr(entry.longest_hours, 2))));
-        row.push((String::from("from_ts"), Json::Str(metrics::iso(entry.first_ts))));
-        row.push((String::from("to_ts"), Json::Str(metrics::iso(entry.last_ts))));
+        row.push((String::from("unrequired"), Json::from(entry.required_waits == 0)));
+        row.push((String::from("longest_hours"), Json::from(pyr(entry.longest_hours, 2))));
+        row.push((String::from("from_ts"), Json::from(metrics::iso(entry.first_ts))));
+        row.push((String::from("to_ts"), Json::from(metrics::iso(entry.last_ts))));
         row.push((
             String::from("affected"),
-            Json::Bool(entry.longest_hours >= TARGET_FIRST_REVIEW_HOURS),
+            Json::from(entry.longest_hours >= TARGET_FIRST_REVIEW_HOURS),
         ));
         rows.push(row);
     }
@@ -398,16 +394,16 @@ pub fn reviewer_responsiveness(court: &Court, sub: &Substrate) -> Json {
             .get(&person)
             .copied()
             .unwrap_or((0, 0.0));
-        let mut entry = Json::object();
+        let mut entry = jobject();
         entry
-            .set("person", Json::Str(person.clone()))
-            .set("review_n", Json::Int(review_hours.len() as i64))
-            .set("review_median_hours", Json::opt_float(review_median))
-            .set("author_n", Json::Int(author_hours.len() as i64))
-            .set("author_median_hours", Json::opt_float(author_median))
-            .set("unrequired_n", Json::Int(unrequired_n))
-            .set("unrequired_hours", Json::Float(pyr(unrequired_hours, 2)))
-            .set("flagged", Json::Bool(flag));
+            .set("person", Json::from(person.clone()))
+            .set("review_n", Json::from(review_hours.len() as i64))
+            .set("review_median_hours", jopt_float(review_median))
+            .set("author_n", Json::from(author_hours.len() as i64))
+            .set("author_median_hours", jopt_float(author_median))
+            .set("unrequired_n", Json::from(unrequired_n))
+            .set("unrequired_hours", Json::from(pyr(unrequired_hours, 2)))
+            .set("flagged", Json::from(flag));
         if flag {
             flagged.push(person.clone());
         }
@@ -422,15 +418,12 @@ pub fn reviewer_responsiveness(court: &Court, sub: &Substrate) -> Json {
     let author_median = metrics::median(&all_author);
     let medians: Vec<f64> = people
         .iter()
-        .filter_map(|person| match person.get("review_median_hours") {
-            Some(Json::Float(value)) => Some(*value),
-            _ => None,
-        })
+        .filter_map(|person| person.get("review_median_hours").and_then(|value| value.as_f64()))
         .collect();
     let spread = if medians.len() >= 2 {
         let min = medians.iter().cloned().fold(f64::INFINITY, f64::min);
         let max = medians.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-        Json::Float(pyr(max - min, 2))
+        Json::from(pyr(max - min, 2))
     } else {
         Json::Null
     };
@@ -440,20 +433,20 @@ pub fn reviewer_responsiveness(court: &Court, sub: &Substrate) -> Json {
     let mut bots: Vec<String> = court.bots.iter().cloned().collect();
     bots.sort();
 
-    let mut out = Json::object();
+    let mut out = jobject();
     out.set("people", Json::Array(people))
-        .set("flagged", Json::Array(flagged.into_iter().map(Json::Str).collect()))
-        .set("reviewers", Json::Int(review.len() as i64))
-        .set("bots_excluded", Json::Array(bots.into_iter().map(Json::Str).collect()))
-        .set("review_n", Json::Int(review_n))
-        .set("review_median_hours", Json::opt_float(review_median))
-        .set("author_n", Json::Int(author_n))
-        .set("author_median_hours", Json::opt_float(author_median))
-        .set("unrequired_n", Json::Int(unrequired_episodes))
-        .set("unrequired_hours", Json::Float(pyr(unrequired_hours, 2)))
+        .set("flagged", Json::Array(flagged.into_iter().map(Json::from).collect()))
+        .set("reviewers", Json::from(review.len() as i64))
+        .set("bots_excluded", Json::Array(bots.into_iter().map(Json::from).collect()))
+        .set("review_n", Json::from(review_n))
+        .set("review_median_hours", jopt_float(review_median))
+        .set("author_n", Json::from(author_n))
+        .set("author_median_hours", jopt_float(author_median))
+        .set("unrequired_n", Json::from(unrequired_episodes))
+        .set("unrequired_hours", Json::from(pyr(unrequired_hours, 2)))
         .set(
             "unrequired_note",
-            Json::str(
+            jstr(
                 "reviewers still pending when the PR merged were not required \
 (listed, not blamed); their episodes are excluded from the median",
             ),
@@ -576,46 +569,46 @@ pub fn flow_efficiency(
             waiting_all.push(waiting);
         }
         let short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
-        let mut row = Json::object();
-        row.set("kind", Json::str("pr"))
-            .set("object_id", Json::Str(pr.object_id.clone()))
-            .set("id", Json::Str(format!("{short}#{}", pr.pr_id)))
-            .set("repo", Json::Str(pr.repo.clone()))
-            .set("number", Json::Int(pr.pr_id))
+        let mut row = jobject();
+        row.set("kind", jstr("pr"))
+            .set("object_id", Json::from(pr.object_id.clone()))
+            .set("id", Json::from(format!("{short}#{}", pr.pr_id)))
+            .set("repo", Json::from(pr.repo.clone()))
+            .set("number", Json::from(pr.pr_id))
             .set(
                 "tickets",
-                Json::Array(pr.ticket_keys.iter().cloned().map(Json::Str).collect()),
+                Json::Array(pr.ticket_keys.iter().cloned().map(Json::from).collect()),
             )
-            .set("author", Json::Str(pr.actor.clone()))
+            .set("author", Json::from(pr.actor.clone()))
             .set(
                 "state",
-                Json::Str(if pr.closed_ts.is_some() {
+                Json::from(if pr.closed_ts.is_some() {
                     pr.state.clone()
                 } else {
                     String::from("open")
                 }),
             )
-            .set("elapsed_hours", Json::Float(pyr(elapsed, 2)))
-            .set("active_hours", Json::Float(pyr(active, 2)))
-            .set("rework_hours", Json::Float(pyr(rework, 2)))
-            .set("touch_hours", Json::Float(pyr(touch_hours, 2)))
-            .set("working_hours", Json::Float(pyr(working, 2)))
-            .set("waiting_hours", Json::Float(pyr(waiting, 2)))
-            .set("efficiency", Json::opt_float(efficiency))
+            .set("elapsed_hours", Json::from(pyr(elapsed, 2)))
+            .set("active_hours", Json::from(pyr(active, 2)))
+            .set("rework_hours", Json::from(pyr(rework, 2)))
+            .set("touch_hours", Json::from(pyr(touch_hours, 2)))
+            .set("working_hours", Json::from(pyr(working, 2)))
+            .set("waiting_hours", Json::from(pyr(waiting, 2)))
+            .set("efficiency", jopt_float(efficiency))
             .set(
                 "measured_efficiency",
-                Json::opt_float(if elapsed > 0.0 {
+                jopt_float(if elapsed > 0.0 {
                     Some(pyr(active / elapsed, 4))
                 } else {
                     None
                 }),
             )
-            .set("touches", Json::Int(touches.len() as i64))
-            .set("credited_touches", Json::Int(credited.len() as i64))
-            .set("commits", Json::Int(state.commits.len() as i64))
+            .set("touches", Json::from(touches.len() as i64))
+            .set("credited_touches", Json::from(credited.len() as i64))
+            .set("commits", Json::from(state.commits.len() as i64))
             .set(
                 "affected",
-                Json::Bool(elapsed > 0.0 && waiting > elapsed * (1.0 - TARGET_FLOW_EFFICIENCY)),
+                Json::from(elapsed > 0.0 && waiting > elapsed * (1.0 - TARGET_FLOW_EFFICIENCY)),
             );
         rows.push(row);
     }
@@ -623,12 +616,12 @@ pub fn flow_efficiency(
     // The Python sorts by (efficiency or 2.0, object_id); a None sorts as 2.0.
     rows.sort_by(|left, right| {
         let key = |row: &Json| -> (f64, String) {
-            let efficiency = match row.get("efficiency") {
-                Some(Json::Float(value)) => *value,
-                _ => 2.0,
-            };
+            let efficiency = row
+                .get("efficiency")
+                .and_then(|value| value.as_f64())
+                .unwrap_or(2.0);
             let object_id = match row.get("object_id") {
-                Some(Json::Str(text)) => text.clone(),
+                Some(Json::String(text)) => text.clone(),
                 _ => String::new(),
             };
             (efficiency, object_id)
@@ -647,24 +640,24 @@ pub fn flow_efficiency(
     };
     let mut by_state: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     for row in &rows {
-        if let Some(Json::Float(value)) = row.get("efficiency") {
-            if let Some(Json::Str(state)) = row.get("state") {
-                by_state.entry(state.clone()).or_default().push(*value);
+        if let Some(value) = row.get("efficiency").and_then(|value| value.as_f64()) {
+            if let Some(Json::String(state)) = row.get("state") {
+                by_state.entry(state.clone()).or_default().push(value);
             }
         }
     }
     let waiting_total: f64 = metrics::py_sum(waiting_by_phase.values().copied());
 
-    let mut out = Json::object();
-    out.set("available", Json::Bool(active_intervals > 0))
-        .set("n", Json::Int(efficiencies.len() as i64))
+    let mut out = jobject();
+    out.set("available", Json::from(active_intervals > 0))
+        .set("n", Json::from(efficiencies.len() as i64))
         .set(
             "median_efficiency",
-            Json::opt_float(metrics::median_digits(&efficiencies, 4)),
+            jopt_float(metrics::median_digits(&efficiencies, 4)),
         )
         .set(
             "mean_efficiency",
-            Json::opt_float(if efficiencies.is_empty() {
+            jopt_float(if efficiencies.is_empty() {
                 None
             } else {
                 Some(pyr(
@@ -675,45 +668,45 @@ pub fn flow_efficiency(
         )
         .set(
             "p10_efficiency",
-            Json::opt_float(metrics::percentile_digits(&efficiencies, 0.1, 4)),
+            jopt_float(metrics::percentile_digits(&efficiencies, 0.1, 4)),
         )
         .set(
             "p90_efficiency",
-            Json::opt_float(metrics::percentile_digits(&efficiencies, 0.9, 4)),
+            jopt_float(metrics::percentile_digits(&efficiencies, 0.9, 4)),
         )
-        .set("aggregate_efficiency", Json::opt_float(aggregate))
+        .set("aggregate_efficiency", jopt_float(aggregate))
         .set(
             "measured_median_efficiency",
-            Json::opt_float(metrics::median_digits(&measured, 4)),
+            jopt_float(metrics::median_digits(&measured, 4)),
         )
-        .set("elapsed_hours", Json::Float(pyr(elapsed_total, 1)))
-        .set("active_hours", Json::Float(pyr(active_total, 1)))
-        .set("rework_hours", Json::Float(pyr(rework_total, 1)))
-        .set("touch_hours", Json::Float(pyr(touch_total, 1)))
-        .set("working_hours", Json::Float(pyr(working_total, 1)))
-        .set("waiting_hours", Json::Float(pyr(waiting_total_acc, 1)))
+        .set("elapsed_hours", Json::from(pyr(elapsed_total, 1)))
+        .set("active_hours", Json::from(pyr(active_total, 1)))
+        .set("rework_hours", Json::from(pyr(rework_total, 1)))
+        .set("touch_hours", Json::from(pyr(touch_total, 1)))
+        .set("working_hours", Json::from(pyr(working_total, 1)))
+        .set("waiting_hours", Json::from(pyr(waiting_total_acc, 1)))
         .set(
             "median_elapsed_hours",
-            Json::opt_float(metrics::median(&elapsed_all)),
+            jopt_float(metrics::median(&elapsed_all)),
         )
         .set(
             "median_active_hours",
-            Json::opt_float(metrics::median(&active_all)),
+            jopt_float(metrics::median(&active_all)),
         )
         .set(
             "median_waiting_hours",
-            Json::opt_float(metrics::median(&waiting_all)),
+            jopt_float(metrics::median(&waiting_all)),
         )
-        .set("touches", Json::Int(touches_total))
-        .set("credited_touches", Json::Int(credited_total))
-        .set("touch_hours_per_touch", Json::Float(TOUCH_HOURS));
-    let mut breakdown = Json::object();
+        .set("touches", Json::from(touches_total))
+        .set("credited_touches", Json::from(credited_total))
+        .set("touch_hours_per_touch", Json::from(TOUCH_HOURS));
+    let mut breakdown = jobject();
     for phase in ["review", "ci", "waiting", "unobserved", "closed"] {
         let hours = waiting_by_phase.get(phase).copied().unwrap_or(0.0);
-        let mut entry = Json::object();
-        entry.set("hours", Json::Float(pyr(hours, 1))).set(
+        let mut entry = jobject();
+        entry.set("hours", Json::from(pyr(hours, 1))).set(
             "share",
-            Json::Float(if waiting_total > 0.0 {
+            Json::from(if waiting_total > 0.0 {
                 pyr(hours / waiting_total, 2)
             } else {
                 0.0
@@ -722,24 +715,24 @@ pub fn flow_efficiency(
         breakdown.set(phase, entry);
     }
     out.set("waiting_breakdown", breakdown);
-    let mut by_state_json = Json::object();
+    let mut by_state_json = jobject();
     for (state_name, values) in &by_state {
-        let mut entry = Json::object();
+        let mut entry = jobject();
         entry
-            .set("n", Json::Int(values.len() as i64))
+            .set("n", Json::from(values.len() as i64))
             .set(
                 "median_efficiency",
-                Json::opt_float(metrics::median_digits(values, 4)),
+                jopt_float(metrics::median_digits(values, 4)),
             );
         by_state_json.set(state_name, entry);
     }
     out.set("by_state", by_state_json)
-        .set("clamped", Json::Int(clamped))
-        .set("target_efficiency", Json::Float(TARGET_FLOW_EFFICIENCY))
-        .set("critical_efficiency", Json::Float(CRITICAL_FLOW_EFFICIENCY))
+        .set("clamped", Json::from(clamped))
+        .set("target_efficiency", Json::from(TARGET_FLOW_EFFICIENCY))
+        .set("critical_efficiency", Json::from(CRITICAL_FLOW_EFFICIENCY))
         .set(
             "heuristic",
-            Json::str(format!(
+            jstr(format!(
                 "active = intervals where the ball-holder left evidence of work \
 (commits, a push, a rebase, an author reply) plus {TOUCH_HOURS} h per activity touch \
 (comment/approval/needs-work) that ends a queue wait; everything else — review, CI, an \
@@ -748,13 +741,13 @@ idle author, the unobserved tail — is waiting"
         )
         .set(
             "elapsed_basis",
-            Json::str(
+            jstr(
                 "sum of the PR's measured intervals, in business hours when a calendar is attached",
             ),
         )
         .set(
             "accounting",
-            Json::str(
+            jstr(
                 "working = active + touch; waiting is the measured queue time, so working + \
 waiting = elapsed + touch_hours — a touch credit is attention spent inside time that is \
 otherwise waiting, so it is added to active without being removed from the queue it interrupted",
@@ -862,20 +855,20 @@ mod tests {
         let sub = Substrate::build(&court, (0, 4000), None);
         let window = (0, 4000);
         let block = flow_efficiency(&court, &sub, None, window);
-        assert_eq!(block.get("n"), Some(&Json::Int(1)));
-        assert_eq!(block.get("elapsed_hours"), Some(&Json::Float(12.0)));
-        assert_eq!(block.get("active_hours"), Some(&Json::Float(2.0)));
-        assert_eq!(block.get("waiting_hours"), Some(&Json::Float(10.0)));
+        assert_eq!(block.get("n"), Some(&Json::from(1)));
+        assert_eq!(block.get("elapsed_hours"), Some(&Json::from(12.0)));
+        assert_eq!(block.get("active_hours"), Some(&Json::from(2.0)));
+        assert_eq!(block.get("waiting_hours"), Some(&Json::from(10.0)));
         let prs = match block.get("prs") {
             Some(Json::Array(rows)) => rows,
             _ => panic!("prs must be an array"),
         };
         assert_eq!(prs.len(), 1);
         let row = &prs[0];
-        assert_eq!(row.get("elapsed_hours"), Some(&Json::Float(12.0)));
-        assert_eq!(row.get("active_hours"), Some(&Json::Float(2.0)));
-        assert_eq!(row.get("efficiency"), Some(&Json::Float(0.1667)));
-        assert_eq!(row.get("affected"), Some(&Json::Bool(true)));
+        assert_eq!(row.get("elapsed_hours"), Some(&Json::from(12.0)));
+        assert_eq!(row.get("active_hours"), Some(&Json::from(2.0)));
+        assert_eq!(row.get("efficiency"), Some(&Json::from(0.1667)));
+        assert_eq!(row.get("affected"), Some(&Json::from(true)));
     }
 
     /// One episode per (person, PR) run, not one per interval: two consecutive
@@ -902,10 +895,10 @@ mod tests {
     fn drill_order_is_total() {
         let row = |person: &str, hours: f64, affected: bool| -> Vec<(String, Json)> {
             vec![
-                (String::from("id"), Json::str("widget#1")),
-                (String::from("person"), Json::str(person)),
-                (String::from("hours"), Json::Float(hours)),
-                (String::from("affected"), Json::Bool(affected)),
+                (String::from("id"), jstr("widget#1")),
+                (String::from("person"), jstr(person)),
+                (String::from("hours"), Json::from(hours)),
+                (String::from("affected"), Json::from(affected)),
             ]
         };
         let ordered = drill_order(vec![
@@ -916,7 +909,7 @@ mod tests {
         let people: Vec<String> = ordered
             .iter()
             .map(|entry| match entry.iter().find(|(key, _)| key == "person") {
-                Some((_, Json::Str(person))) => person.clone(),
+                Some((_, Json::from(person))) => person.clone(),
                 _ => String::new(),
             })
             .collect();
@@ -929,7 +922,7 @@ mod tests {
     fn dataset_reports_the_first_observation_floor() {
         let court = court_with(vec![], 2);
         let block = dataset(&court, (1000, 2000), None);
-        assert_eq!(block.get("prs"), Some(&Json::Int(2)));
-        assert_eq!(block.get("window_days"), Some(&Json::Float(0.0)));
+        assert_eq!(block.get("prs"), Some(&Json::from(2)));
+        assert_eq!(block.get("window_days"), Some(&Json::from(0.0)));
     }
 }

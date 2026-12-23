@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use crate::blocks::{drill_order, rows_json};
 use crate::calendar::Calendar;
-use crate::json::Json;
+use crate::json::*;
 use crate::metrics::{self, hours_of, pyr};
 use crate::model::{is_synthetic, Court, Interval, Pr};
 use crate::substrate::Substrate;
@@ -238,33 +238,33 @@ pub fn stale_prs(
             age_excess
         };
         let mut row: Vec<(String, Json)> = vec![
-            (String::from("kind"), Json::str("pr")),
-            (String::from("object_id"), Json::Str(fact.object_id.clone())),
-            (String::from("repo"), Json::Str(fact.repo.clone())),
-            (String::from("number"), Json::Int(fact.number)),
-            (String::from("id"), Json::Str(fact.id.clone())),
+            (String::from("kind"), jstr("pr")),
+            (String::from("object_id"), Json::from(fact.object_id.clone())),
+            (String::from("repo"), Json::from(fact.repo.clone())),
+            (String::from("number"), Json::from(fact.number)),
+            (String::from("id"), Json::from(fact.id.clone())),
             (
                 String::from("tickets"),
-                Json::Array(fact.tickets.iter().cloned().map(Json::Str).collect()),
+                Json::Array(fact.tickets.iter().cloned().map(Json::from).collect()),
             ),
-            (String::from("state"), Json::Str(fact.state.clone())),
-            (String::from("hours"), Json::Float(pyr(impact, 2))),
-            (String::from("age_hours"), Json::Float(pyr(fact.age_hours, 2))),
+            (String::from("state"), Json::from(fact.state.clone())),
+            (String::from("hours"), Json::from(pyr(impact, 2))),
+            (String::from("age_hours"), Json::from(pyr(fact.age_hours, 2))),
             (
                 String::from("age_business_days"),
-                Json::Float(fact.age_business_days),
+                Json::from(fact.age_business_days),
             ),
             (
                 String::from("waiting_hours"),
-                Json::Float(pyr(fact.waiting_hours, 2)),
+                Json::from(pyr(fact.waiting_hours, 2)),
             ),
-            (String::from("limit_days"), Json::Float(limit_days)),
-            (String::from("ticket_done"), Json::Bool(ticket_done)),
+            (String::from("limit_days"), Json::from(limit_days)),
+            (String::from("ticket_done"), Json::from(ticket_done)),
             (
                 String::from("reasons"),
-                Json::Array(fact.reasons.iter().cloned().map(Json::Str).collect()),
+                Json::Array(fact.reasons.iter().cloned().map(Json::from).collect()),
             ),
-            (String::from("affected"), Json::Bool(fact.stale)),
+            (String::from("affected"), Json::from(fact.stale)),
         ];
         rows.push(std::mem::take(&mut row));
         if fact.stale {
@@ -297,23 +297,23 @@ pub fn stale_prs(
     });
     let stale_hours = metrics::py_sum(stale_rows.iter().map(|row| row.0));
     let cohort_end = stale_created.iter().max().map(|stamp| metrics::iso(*stamp));
-    let mut out = Json::object();
-    out.set("available", Json::Bool(true))
-        .set("open_prs", Json::Int(facts.len() as i64))
-        .set("stale_prs", Json::Int(stale_count))
-        .set("over_age", Json::Int(over_age))
-        .set("ticket_done_open", Json::Int(ticket_done_open))
-        .set("limit_days", Json::Float(limit_days))
-        .set("limit_hours", Json::Float(limit_hours))
-        .set("threshold_source", Json::Str(threshold_source))
-        .set("min_n", Json::opt_int(min_n))
-        .set("oldest_age_hours", Json::opt_float(oldest))
-        .set("cohort_end", Json::opt_str(cohort_end))
-        .set("hours", Json::Float(pyr(stale_hours, 2)))
+    let mut out = jobject();
+    out.set("available", Json::from(true))
+        .set("open_prs", Json::from(facts.len() as i64))
+        .set("stale_prs", Json::from(stale_count))
+        .set("over_age", Json::from(over_age))
+        .set("ticket_done_open", Json::from(ticket_done_open))
+        .set("limit_days", Json::from(limit_days))
+        .set("limit_hours", Json::from(limit_hours))
+        .set("threshold_source", Json::from(threshold_source))
+        .set("min_n", jopt_int(min_n))
+        .set("oldest_age_hours", jopt_float(oldest))
+        .set("cohort_end", jopt_str(cohort_end))
+        .set("hours", Json::from(pyr(stale_hours, 2)))
         .set("rows", rows_json(drill_order(rows)))
         .set(
             "note",
-            Json::Str(format!(
+            Json::from(format!(
                 "stale = open longer than {} or the ticket is Done in Jira while the PR is open; hours = the age past the limit, or the current wait when the ticket is Done",
                 human_hours(Some(limit_days * 8.0))
             )),

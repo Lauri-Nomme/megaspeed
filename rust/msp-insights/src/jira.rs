@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::calendar::Calendar;
 use crate::duck::{Col, Duckdb};
-use crate::json::Json;
+use crate::json::*;
 use crate::metrics::{self, pyr};
 use crate::model::{Court, PrState};
 
@@ -241,12 +241,12 @@ pub fn share(part: f64, whole: f64) -> f64 {
 
 pub fn note(data: &JiraData, empty: &str, available: bool) -> Json {
     match &data.note {
-        Some(text) => Json::Str(text.clone()),
+        Some(text) => Json::from(text.clone()),
         None => {
             if available {
                 Json::Null
             } else {
-                Json::Str(empty.to_string())
+                Json::from(empty.to_string())
             }
         }
     }
@@ -276,40 +276,40 @@ pub fn point_churn(data: &JiraData, window: (i64, i64)) -> Json {
         let points = last
             .attr_i64("points")
             .or(story.points)
-            .map(Json::Int)
+            .map(Json::from)
             .unwrap_or(Json::Null);
-        let mut row = Json::object();
-        row.set("kind", Json::str("story"))
-            .set("object_id", Json::Str(story.object_id.clone()))
-            .set("key", Json::Str(story.key.clone()))
+        let mut row = jobject();
+        row.set("kind", jstr("story"))
+            .set("object_id", Json::from(story.object_id.clone()))
+            .set("key", Json::from(story.key.clone()))
             .set(
                 "tickets",
-                Json::Array(vec![Json::Str(story.key.clone())]),
+                Json::Array(vec![Json::from(story.key.clone())]),
             )
-            .set("events", Json::Int(after.len() as i64))
-            .set("started", Json::Str(metrics::iso(started)))
-            .set("last_pointed", Json::Str(metrics::iso(last.ts)))
+            .set("events", Json::from(after.len() as i64))
+            .set("started", Json::from(metrics::iso(started)))
+            .set("last_pointed", Json::from(metrics::iso(last.ts)))
             .set("points", points)
-            .set("object_points", Json::opt_int(story.points))
-            .set("affected", Json::Bool(true));
+            .set("object_points", jopt_int(story.points))
+            .set("affected", Json::from(true));
         rows.push(row);
     }
     let churned = rows.len() as i64;
-    let mut out = Json::object();
-    out.set("available", Json::Bool(pointed_stories > 0))
-        .set("stories", Json::Int(stories.len() as i64))
-        .set("stories_pointed", Json::Int(pointed_stories))
-        .set("churned", Json::Int(churned))
-        .set("churned_events", Json::Int(churned_events))
+    let mut out = jobject();
+    out.set("available", Json::from(pointed_stories > 0))
+        .set("stories", Json::from(stories.len() as i64))
+        .set("stories_pointed", Json::from(pointed_stories))
+        .set("churned", Json::from(churned))
+        .set("churned_events", Json::from(churned_events))
         .set(
             "share",
-            Json::Float(share(churned as f64, pointed_stories as f64)),
+            Json::from(share(churned as f64, pointed_stories as f64)),
         )
         .set("rows", Json::Array(rows))
-        .set("target_share", Json::Float(POINT_CHURN_SHARE_TARGET))
+        .set("target_share", Json::from(POINT_CHURN_SHARE_TARGET))
         .set(
             "heuristic",
-            Json::str(
+            jstr(
                 "a 'pointed' event with a timestamp after the first status_changed \
                  to in_progress is a re-point after work started",
             ),
@@ -363,12 +363,12 @@ pub fn refinement_cost(
         spans.push(pyr(seconds / 3600.0, 2));
     }
     let measured = metrics::median(&spans);
-    let mut out = Json::object();
-    out.set("hours", Json::opt_float(measured))
-        .set("n", Json::Int(spans.len() as i64))
+    let mut out = jobject();
+    out.set("hours", jopt_float(measured))
+        .set("n", Json::from(spans.len() as i64))
         .set(
             "basis",
-            Json::str(if measured.is_some() {
+            jstr(if measured.is_some() {
                 "median created → ready segment of this cohort"
             } else {
                 "no measured created → ready segment in this cohort"

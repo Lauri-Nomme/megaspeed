@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::calendar::Calendar;
 use crate::duck::{Col, Duckdb};
-use crate::json::Json;
+use crate::json::*;
 use crate::metrics;
 use crate::model::Court;
 
@@ -110,19 +110,19 @@ pub fn load_ordered(path: &str) -> Result<Option<Json>, String> {
 fn convert(value: &Value) -> Json {
     match value {
         Value::Null => Json::Null,
-        Value::Bool(flag) => Json::Bool(*flag),
+        Value::Bool(flag) => Json::from(*flag),
         Value::Number(number) => {
             if let Some(int) = number.as_i64() {
-                Json::Int(int)
+                Json::from(int)
             } else if let Some(float) = number.as_f64() {
-                Json::Float(float)
+                Json::from(float)
             } else {
                 Json::Null
             }
         }
-        Value::String(text) => Json::Str(text.clone()),
+        Value::String(text) => Json::from(text.clone()),
         Value::Array(items) => Json::Array(items.iter().map(convert).collect()),
-        Value::Object(pairs) => Json::Object(
+        Value::Object(pairs) => jobject_of(
             pairs
                 .iter()
                 .map(|(key, item)| (key.clone(), convert(item)))
@@ -237,18 +237,18 @@ fn thread_label_disclosure(versions: &BTreeMap<String, i64>) -> Json {
         .collect();
     counts.sort_by(|left, right| (-left.1, left.0.clone()).cmp(&(-right.1, right.0.clone())));
     let total: i64 = counts.iter().map(|(_version, count)| *count).sum();
-    let mut out = Json::object();
+    let mut out = jobject();
     if total == 0 {
-        out.set("available", Json::Bool(false))
-            .set("total", Json::Int(0))
+        out.set("available", Json::from(false))
+            .set("total", Json::from(0))
             .set("version", Json::Null)
-            .set("share", Json::Float(0.0))
-            .set("kind", Json::str("none"))
-            .set("mock", Json::Bool(false))
-            .set("versions", Json::object())
+            .set("share", Json::from(0.0))
+            .set("kind", jstr("none"))
+            .set("mock", Json::from(false))
+            .set("versions", jobject())
             .set(
                 "note",
-                Json::str("no classified threads in this window"),
+                jstr("no classified threads in this window"),
             );
         return out;
     }
@@ -269,7 +269,7 @@ fn thread_label_disclosure(versions: &BTreeMap<String, i64>) -> Json {
     let model_total: i64 = model.iter().map(|(_version, count)| *count).sum();
     let (version, dominant) = counts[0].clone();
     let single = if counts.len() == 1 && version != "unknown" {
-        Json::Str(version.clone())
+        Json::from(version.clone())
     } else {
         Json::Null
     };
@@ -341,21 +341,21 @@ fn thread_label_disclosure(versions: &BTreeMap<String, i64>) -> Json {
         }
         ("mixed", note)
     };
-    let mut versions_out = Json::object();
+    let mut versions_out = jobject();
     for (version, count) in &counts {
-        versions_out.set(version, Json::Int(*count));
+        versions_out.set(version, Json::from(*count));
     }
-    out.set("available", Json::Bool(true))
-        .set("total", Json::Int(total))
+    out.set("available", Json::from(true))
+        .set("total", Json::from(total))
         .set("version", single)
         .set(
             "share",
-            Json::Float(metrics::pyr(dominant as f64 / total as f64, 2)),
+            Json::from(metrics::pyr(dominant as f64 / total as f64, 2)),
         )
-        .set("kind", Json::str(kind))
-        .set("mock", Json::Bool(mock_total > 0))
+        .set("kind", jstr(kind))
+        .set("mock", Json::from(mock_total > 0))
         .set("versions", versions_out)
-        .set("note", Json::Str(note));
+        .set("note", Json::from(note));
     out
 }
 
@@ -405,25 +405,25 @@ pub fn build(
     let window = metrics::window_for(court, options.days, None);
     let days = metrics::pyr(metrics::days_between(window.0, window.1), 1);
 
-    let mut body = Json::object();
-    body.set("ok", Json::Bool(true))
-        .set("generated_at", Json::Str(options.now.clone()))
-        .set("as_of", Json::Str(metrics::iso(court.snapshot)))
+    let mut body = jobject();
+    body.set("ok", Json::from(true))
+        .set("generated_at", Json::from(options.now.clone()))
+        .set("as_of", Json::from(metrics::iso(court.snapshot)))
         .set(
             "hours_mode",
-            Json::str(match calendar {
+            jstr(match calendar {
                 Some(_) => "business",
                 None => "wall-clock",
             }),
         )
         .set(
             "assumption",
-            Json::Str(match calendar {
+            Json::from(match calendar {
                 Some(calendar) => calendar.describe(),
                 None => String::from("wall-clock hours (no working-hours calendar configured)"),
             }),
         )
-        .set("level", Json::Str(options.level.clone()));
+        .set("level", Json::from(options.level.clone()));
 
     // policy_lab: the lab's own report, read from the same artefact the server
     // persists keyed by (store, calendar, window) — prd/43 §1, prd/77.
@@ -441,35 +441,35 @@ pub fn build(
     }
 
     let counts = jira_counts(db)?;
-    let mut jira = Json::object();
+    let mut jira = jobject();
     if counts.stories == 0 {
-        jira.set("available", Json::Bool(false))
-            .set("stories", Json::Int(0))
-            .set("epics", Json::Int(counts.epics))
-            .set("sprints", Json::Int(counts.sprints))
-            .set("events", Json::Int(0))
+        jira.set("available", Json::from(false))
+            .set("stories", Json::from(0))
+            .set("epics", Json::from(counts.epics))
+            .set("sprints", Json::from(counts.sprints))
+            .set("events", Json::from(0))
             .set(
                 "note",
-                Json::str("no STORY objects in this store: the ticket layer is absent"),
+                jstr("no STORY objects in this store: the ticket layer is absent"),
             );
     } else {
-        jira.set("available", Json::Bool(true))
-            .set("stories", Json::Int(counts.stories))
-            .set("epics", Json::Int(counts.epics))
-            .set("sprints", Json::Int(counts.sprints))
-            .set("events", Json::Int(counts.events))
+        jira.set("available", Json::from(true))
+            .set("stories", Json::from(counts.stories))
+            .set("epics", Json::from(counts.epics))
+            .set("sprints", Json::from(counts.sprints))
+            .set("events", Json::from(counts.events))
             .set(
                 "note",
-                Json::str("STORY/SPRINT/EPIC objects and the story-key join to PRs"),
+                jstr("STORY/SPRINT/EPIC objects and the story-key join to PRs"),
             );
     }
 
     body.set("jira", jira);
-    let mut window_json = Json::object();
+    let mut window_json = jobject();
     window_json
-        .set("start", Json::Str(metrics::iso(window.0)))
-        .set("end", Json::Str(metrics::iso(window.1)))
-        .set("days", Json::Float(days));
+        .set("start", Json::from(metrics::iso(window.0)))
+        .set("end", Json::from(metrics::iso(window.1)))
+        .set("days", Json::from(days));
     body.set("window", window_json);
 
     // thread_labels: comment_tax's classifier disclosure. The metric block

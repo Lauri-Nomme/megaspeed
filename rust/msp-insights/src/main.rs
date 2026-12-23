@@ -20,12 +20,22 @@ mod substrate;
 mod wtd;
 
 use std::env;
+use std::io::Write;
 use std::process::ExitCode;
 use std::time::Instant;
 
 use duck::{Col, Duckdb};
-use json::Json;
+use json::{jobject, Json, JsonSet};
 use model::Court;
+
+/// Write one document through serde_json, buffered.
+fn emit(value: &Json) -> Result<(), String> {
+    let bytes = json::to_bytes(value);
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    out.write_all(&bytes).map_err(|error| error.to_string())?;
+    out.write_all(b"\n").map_err(|error| error.to_string())?;
+    out.flush().map_err(|error| error.to_string())
+}
 
 struct Args {
     store: String,
@@ -261,7 +271,12 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
             eprintln!("run {run} {elapsed:.4}s");
         }
     }
-    println!("{}", block.write());
+    let emit_started = Instant::now();
+    emit(&block)?;
+    let emit_seconds = emit_started.elapsed().as_secs_f64();
+    if args.timing {
+        eprintln!("emit                {emit_seconds:7.3}s");
+    }
     if args.timing {
         let mut sorted = seconds.clone();
         sorted.sort_by(|left, right| left.partial_cmp(right).unwrap());
@@ -321,13 +336,12 @@ fn all_blocks(args: &Args) -> Result<(), String> {
     eprintln!("{}{:8.4}s", "court + jira load           ", load_seconds);
     eprintln!("{}{:8.4}s", "blocks + substrate          ", total + sub_seconds);
 
-    let mut out = Json::object();
+    let mut out = jobject();
     out.set("reviewer_responsiveness", responsiveness)
         .set("flow_efficiency", flow)
         .set("stale_prs", stale)
         .set("waiting_time_decomposition", decomposition);
-    println!("{}", out.write());
-    Ok(())
+    emit(&out)
 }
 
 /// Print one PR's intervals at full float precision, to settle a rounding
@@ -395,10 +409,13 @@ fn json_body(args: &Args) -> Result<(), String> {
         }
     }
     let built = built.ok_or_else(|| String::from("no payload built"))?;
-    println!("{}", built.body.write());
+    let emit_started = Instant::now();
+    emit(&built.body)?;
+    let emit_seconds = emit_started.elapsed().as_secs_f64();
     if args.timing {
         eprintln!("court load          {load_seconds:7.3}s");
         eprintln!("payload blocks      {payload_seconds:7.3}s");
+        eprintln!("emit                {emit_seconds:7.3}s");
         eprintln!("cold (process)      {:7.3}s", started.elapsed().as_secs_f64());
     }
     if !built.missing.is_empty() {
