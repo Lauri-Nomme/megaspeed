@@ -42,11 +42,33 @@ def to_naive_utc(value: datetime | int | float | str) -> datetime:
     return dt
 
 
+#: The formatted date part of each calendar day. A payload emits one timestamp
+#: per event and nearly all of them land on a day already formatted, so the
+#: expensive half of the string is built once per day rather than once per call
+#: (replace + isoformat + a string replace cost 1.4 us, 0.26 s of one payload).
+#: Bounded: a sweep over arbitrary days clears it rather than growing it.
+_DATE_PARTS: dict[int, str] = {}
+DATE_PARTS_MAX = 8_192
+
+
 def iso(ts: datetime | None) -> str | None:
-    """Naive UTC datetime -> ``2026-11-15T17:46:40Z`` (what the API emits)."""
+    """Naive UTC datetime -> ``2026-11-15T17:46:40Z`` (what the API emits).
+
+    The fields are read as they stand, which is what ``replace(tzinfo=utc)``
+    used to do: a naive-UTC timestamp and an aware one both print their own
+    wall clock, so one path serves both. Seconds only — the microseconds are
+    dropped, exactly as ``timespec="seconds"`` dropped them.
+    """
     if ts is None:
         return None
-    return ts.replace(tzinfo=timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    ordinal = ts.toordinal()
+    head = _DATE_PARTS.get(ordinal)
+    if head is None:
+        head = "%04d-%02d-%02d" % (ts.year, ts.month, ts.day)
+        if len(_DATE_PARTS) >= DATE_PARTS_MAX:
+            _DATE_PARTS.clear()
+        _DATE_PARTS[ordinal] = head
+    return "%sT%02d:%02d:%02dZ" % (head, ts.hour, ts.minute, ts.second)
 
 
 def iso_precise(ts: datetime | None) -> str | None:
