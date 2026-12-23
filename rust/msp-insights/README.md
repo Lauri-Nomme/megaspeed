@@ -22,8 +22,8 @@ Blocks ported so far, verified against the code the service runs:
 |---|---|---|---|---|---|
 | reviewer_responsiveness | 13,575 | 0.0981 s | — | 0.0243 s | 0 differences |
 | flow_efficiency | 5,686 | 0.0631 s | — | 0.0200 s | 0 differences |
-| stale_prs | 56 | 0.0839 s | 0.0287 s | 0.0035 s | 0 differences |
-| waiting_time_decomposition | 2,361 stories / 8 segments | 0.0582 s | 0.0650 s | 0.0235 s | 0 differences |
+| stale_prs | 56 | 0.0839 s | 0.0551 s | 0.0035 s | 0 differences |
+| waiting_time_decomposition | 2,361 stories / 8 segments | 0.0582 s | 0.0721 s | 0.0235 s | 0 differences |
 | point_churn | 216 | 0.0012 s | 0.0026 s | — | stays in Python |
 | refinement_cost | 0 | 0.0022 s | 0.0039 s | — | stays in Python |
 
