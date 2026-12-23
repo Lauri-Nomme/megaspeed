@@ -30,18 +30,25 @@ The substrate itself is store-scoped (parent keys, per-PR facts), which is why a
 single block at days=28 can look slow: the Python pays that work once in the
 bundle, outside any block's clock. The like-for-like number is `--blocks`.
 
-### Scaling, days=28 vs days=1882 (min of 5, own pass)
+### Scaling, days=28 vs days=1882 (min of 5, rust marginal, python whole block)
 
 | block | python 28 | python 1882 | rust 28 | rust 1882 | ratio 28 / 1882 |
 |---|---|---|---|---|---|
-| reviewer_responsiveness | 0.0208 | 0.1117 | 0.0092 | 0.0707 | 0.44 / 0.63 |
-| flow_efficiency | 0.0080 | 0.0698 | 0.0064 | 0.0582 | 0.80 / 0.83 |
-| stale_prs | 0.0897 | 0.0906 | 0.0338 | 0.0595 | 0.38 / 0.66 |
-| waiting_time_decomposition | 0.0016 | 0.0680 | 0.0039 | 0.0467 | 2.4 / 0.69 |
+| reviewer_responsiveness | 0.0172 | 0.1008 | 0.0055 | 0.0323 | 0.32 / 0.32 |
+| flow_efficiency | 0.0064 | 0.0634 | 0.0017 | 0.0258 | 0.27 / 0.41 |
+| stale_prs | 0.0852 | 0.0844 | 0.0290 | 0.0300 | 0.34 / 0.36 |
+| waiting_time_decomposition | 0.0015 | 0.0579 | 0.0005 | 0.0134 | 0.33 / 0.23 |
+| sprint_delivery | 0.0091 | 0.0107 | 0.0089 | 0.0087 | 0.98 / 0.81 |
+| carry_over | 0.0004 | 0.0049 | 0.0001 | 0.0050 | 0.25 / 1.0 |
+| jira_conformance | 0.0002 | 0.0016 | 0.0001 | 0.0029 | 0.5 / 1.8 |
+| sprint_outcomes (shared facts) | 0.0092 | 0.0092 | 0.0035 | 0.0036 | 0.38 / 0.39 |
 | delivery_list | 0.0922 | 0.0919 | 0.0326 | 0.0607 | 0.35 / 0.66 |
 
-Aggregate (one pass + four folds): 0.0416 s at days=28 against Python's 0.1201 s
-(2.9x); 0.1354 s at days=1882 against 0.3401 s (2.5x).
+Aggregate (one pass + nine folds): 0.0537 s at days=28 against Python's 0.1291 s
+(2.4x); 0.1519 s at days=1882 against 0.3338 s (2.2x). carry_over and
+conformance are the two that do not beat the Python at the wide window — they
+are folds over rows the Python already had in hand, and their cost is building
+the response dicts, not the computation.
 
 ## Equality target: the parsed value, not the bytes
 
