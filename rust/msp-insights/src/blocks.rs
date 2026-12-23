@@ -763,3 +763,173 @@ otherwise waiting, so it is added to active without being removed from the queue
         .set("prs", Json::Array(rows));
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Interval, PrState};
+    use crate::substrate::Substrate;
+
+    fn interval(
+        object_id: &str,
+        person: &str,
+        phase: &str,
+        start: i64,
+        end: i64,
+        hours: f64,
+    ) -> Interval {
+        Interval {
+            object_id: object_id.to_string(),
+            repo: String::from("demo/widget"),
+            number: 1,
+            tickets: vec![String::from("DEMO-1")],
+            author: String::from("AaAa"),
+            start,
+            end,
+            phase: phase.to_string(),
+            ball: String::from("review"),
+            ball_person: Some(person.to_string()),
+            by: String::from("AaAa"),
+            kind: String::from("pr_opened"),
+            evidence: Some(String::from("review")),
+            commits: 0,
+            open: false,
+            ball_people: vec![person.to_string()],
+            roster: vec![person.to_string()],
+            pending_all: vec![person.to_string()],
+            approved: Vec::new(),
+            author_open: false,
+            ready: false,
+            ci: false,
+            business_seconds: Some(hours * 3600.0),
+            holder_hours: [(person.to_string(), hours)].into_iter().collect(),
+            abandoned: false,
+            activity: String::from("pr_opened"),
+        }
+    }
+
+    fn court_with(intervals: Vec<Interval>, pr_count: i64) -> Court {
+        let mut prs: Vec<PrState> = Vec::new();
+        for index in 0..pr_count {
+            let object_id = format!("PR:demo/widget#{}", index + 1);
+            let own: Vec<Interval> = intervals
+                .iter()
+                .filter(|interval| interval.object_id == object_id)
+                .cloned()
+                .collect();
+            prs.push(PrState {
+                pr: Pr {
+                    object_id,
+                    repo: String::from("demo/widget"),
+                    pr_id: index + 1,
+                    ticket_keys: vec![String::from("DEMO-1")],
+                    actor: String::from("AaAa"),
+                    state: String::from("merged"),
+                    created_ts: 0,
+                    closed_ts: Some(1000),
+                    source_ref: None,
+                    target_ref: None,
+                    lines_added: None,
+                    lines_removed: None,
+                },
+                events: Vec::new(),
+                commits: Vec::new(),
+                intervals: own,
+                bots: std::collections::HashSet::new(),
+            });
+        }
+        Court {
+            intervals,
+            prs,
+            snapshot: 2_000_000_000,
+            sentinels: Default::default(),
+            bots: Default::default(),
+        }
+    }
+
+    /// A two-interval PR: 2 h active, 6 h review 4 h waiting. The block must
+    /// report the measured split, not the wall clock of the PR.
+    #[test]
+    fn flow_efficiency_splits_active_from_waiting() {
+        let court = court_with(
+            vec![
+                interval("PR:demo/widget#1", "BbBb", "review", 0, 1000, 6.0),
+                interval("PR:demo/widget#1", "AaAa", "active", 1000, 2000, 2.0),
+                interval("PR:demo/widget#1", "AaAa", "waiting", 2000, 3000, 4.0),
+            ],
+            1,
+        );
+        let sub = Substrate::build(&court, (0, 4000));
+        let window = (0, 4000);
+        let block = flow_efficiency(&court, &sub, None, window);
+        assert_eq!(block.get("n"), Some(&Json::Int(1)));
+        assert_eq!(block.get("elapsed_hours"), Some(&Json::Float(12.0)));
+        assert_eq!(block.get("active_hours"), Some(&Json::Float(2.0)));
+        assert_eq!(block.get("waiting_hours"), Some(&Json::Float(10.0)));
+        let prs = match block.get("prs") {
+            Some(Json::Array(rows)) => rows,
+            _ => panic!("prs must be an array"),
+        };
+        assert_eq!(prs.len(), 1);
+        let row = &prs[0];
+        assert_eq!(row.get("elapsed_hours"), Some(&Json::Float(12.0)));
+        assert_eq!(row.get("active_hours"), Some(&Json::Float(2.0)));
+        assert_eq!(row.get("efficiency"), Some(&Json::Float(0.1667)));
+        assert_eq!(row.get("affected"), Some(&Json::Bool(true)));
+    }
+
+    /// One episode per (person, PR) run, not one per interval: two consecutive
+    /// intervals with the same holder are a single wait.
+    #[test]
+    fn episodes_join_consecutive_intervals_for_one_holder() {
+        let court = court_with(
+            vec![
+                interval("PR:demo/widget#1", "BbBb", "review", 0, 1000, 6.0),
+                interval("PR:demo/widget#1", "BbBb", "review", 1000, 2000, 6.0),
+            ],
+            1,
+        );
+        let sub = Substrate::build(&court, (0, 4000));
+        assert_eq!(sub.review_episodes.len(), 1);
+        assert_eq!(sub.review_episodes[0].person, "BbBb");
+        assert_eq!(sub.review_episodes[0].hours, 12.0);
+        assert_eq!(sub.review_episodes[0].first_ts, 0);
+        assert_eq!(sub.review_episodes[0].last_ts, 2000);
+    }
+
+    /// The drill order is total: impact desc, affected first, identity, person.
+    #[test]
+    fn drill_order_is_total() {
+        let row = |person: &str, hours: f64, affected: bool| -> Vec<(String, Json)> {
+            vec![
+                (String::from("id"), Json::str("widget#1")),
+                (String::from("person"), Json::str(person)),
+                (String::from("hours"), Json::Float(hours)),
+                (String::from("affected"), Json::Bool(affected)),
+            ]
+        };
+        let ordered = drill_order(vec![
+            row("CcCc", 1.0, true),
+            row("BbBb", 1.0, true),
+            row("AaAa", 2.0, false),
+        ]);
+        let people: Vec<String> = ordered
+            .iter()
+            .map(|entry| match entry.iter().find(|(key, _)| key == "person") {
+                Some((_, Json::Str(person))) => person.clone(),
+                _ => String::new(),
+            })
+            .collect();
+        // 2 h beats 1 h; the two 1 h rows tie on everything but the person.
+        assert_eq!(people, vec!["AaAa", "BbBb", "CcCc"]);
+    }
+
+    /// dataset: the window is not the dataset.
+    #[test]
+    fn dataset_reports_the_first_observation_floor() {
+        let court = court_with(vec![], 2);
+        let block = dataset(&court, (1000, 2000), None);
+        assert_eq!(block.get("prs"), Some(&Json::Int(2)));
+        assert_eq!(block.get("window_days"), Some(&Json::Float(0.0)));
+    }
+}

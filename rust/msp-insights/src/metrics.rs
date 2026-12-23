@@ -172,3 +172,55 @@ pub fn after_days(stamp: i64, days: f64) -> i64 {
         .num_microseconds()
         .unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CPython values for the same lists, taken from sum() directly.
+    #[test]
+    fn py_sum_matches_the_builtin() {
+        let cases: &[(&[f64], f64)] = &[
+            (&[0.1, 0.2, 0.3], 0.6),
+            (&[0.7, 0.1, 0.2], 1.0),
+            (&[1e16, 1.0, -1e16], 1.0),
+            (&[0.1; 10], 1.0),
+            (&[], 0.0),
+            (
+                &[1.87, 0.13, 0.1, 12.96, 0.03, 0.08, 0.59, 15.3, 2.7],
+                33.760000000000005,
+            ),
+        ];
+        for (values, expected) in cases {
+            assert_eq!(py_sum(values.iter().copied()), *expected, "{values:?}");
+        }
+    }
+
+    /// The block case: a naive left fold gives 15.999999999999998 where the
+    /// Python divides by 16.0 exactly, which flips a half-even rounding.
+    #[test]
+    fn compensated_sum_beats_the_naive_accumulator() {
+        let values = [1.87, 0.13, 0.1, 12.96, 0.03, 0.08, 0.59, 15.3, 2.7];
+        assert_eq!(py_sum(values.iter().copied()), 33.760000000000005);
+        let naive: f64 = values.iter().sum();
+        assert_eq!(naive, 15.999999999999998_f64 + 17.760000000000005);
+    }
+
+    /// analysis.rules._percentile is nearest-rank, not interpolated.
+    #[test]
+    fn percentile_is_nearest_rank() {
+        assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0], 0.1), Some(1.0));
+        assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0], 0.9), Some(4.0));
+        assert_eq!(percentile(&[5.0], 0.5), Some(5.0));
+        assert_eq!(percentile(&[], 0.5), None);
+    }
+
+    /// round(x, 2) the way CPython does it (half to even on the decimal image).
+    #[test]
+    fn pyr_matches_python_round() {
+        assert_eq!(pyr(0.625, 2), 0.62);
+        assert_eq!(pyr(0.635, 2), 0.64);
+        assert_eq!(pyr(1.005, 2), 1.0);
+        assert_eq!(pyr(0.62625, 4), 0.6262);
+    }
+}
