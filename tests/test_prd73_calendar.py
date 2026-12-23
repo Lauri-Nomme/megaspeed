@@ -3,8 +3,9 @@
 ``business_hours`` was 1.26 s of an /api/insights payload: a calendar's day
 window was rebuilt per day per call, and 162,756 calls asked 576,741 day
 questions. It now keeps one table of days per (window, vacations) pair, in
-integer microseconds, and one running total per timestamp, so a pair costs two
-lookups and no day at all when its bounds carry whole seconds.
+integer microseconds and indexed by the day's distance from the table's base,
+and one running total per instant, so a call is two reads of that total and no
+day at all when its bounds carry whole seconds.
 
 Every test here counts something (a conversion, a day-table build, a walk), never
 a duration: a faster machine must not change the answer. The oracle is
@@ -80,23 +81,39 @@ def calendar_of(tz: str = "UTC", window=(9 * 60, 17 * 60), weekdays=range(1, 6),
 # 1. one table, one conversion: the shape the cost fix depends on
 # --------------------------------------------------------------------------- #
 class DayTableTests(unittest.TestCase):
-    def test_a_shared_instant_is_converted_once(self):
-        """A payload asks about one instant in many pairs; it is localised once."""
+    def test_a_shared_instant_is_priced_once(self):
+        """A payload asks about one instant in many pairs; it is priced once."""
         cal = calendar_of()
         t0 = datetime(2026, 3, 2, 8, 0)             # Monday, before the window
         ends = [datetime(2026, 3, 3 + offset, 17, 0) for offset in range(3)]
-        with mock.patch.object(cal, "_local", side_effect=cal._local) as spy:
+        with mock.patch.object(
+            cal, "_seconds_before", side_effect=cal._seconds_before
+        ) as spy:
             values = [cal.business_hours(None, t0, t2) for t2 in ends]
-        # t0 once, then each end once: three pairs, four conversions — not six.
+        # t0 once, then each end once: three pairs, four instants — not six.
         self.assertEqual(spy.call_count, 4)
         self.assertEqual(values, [16.0, 24.0, 32.0])
+
+    def test_an_instant_costs_no_zoneinfo_lookup(self):
+        """The offset of a day that does not move is one integer, not a conversion."""
+        cal = calendar_of(tz="Europe/Tallinn")
+        t1 = datetime(2026, 3, 2, 9, 0)             # Monday, 11:00 local
+        t2 = datetime(2026, 3, 6, 17, 0)            # Friday, 19:00 local
+        self.assertEqual(cal.business_hours(None, t1, t2), 38.0)
+        first = datetime(2026, 3, 9, 9, 0)
+        second = datetime(2026, 3, 10, 17, 0)
+        with mock.patch.object(cal, "_local", side_effect=cal._local) as spy:
+            cal.business_hours(None, first, second)
+        self.assertEqual(spy.call_count, 0)
+        # The days are all inside the table, so nothing is rebuilt either.
+        self.assertLess(len(cal._day_offsets), 20)
 
     def test_one_window_is_built_once_for_every_person(self):
         """Two people on the default window share one table, so it is built once."""
         cal = calendar_of()
         t1 = datetime(2026, 3, 2, 9, 0)             # Monday
         t2 = datetime(2026, 3, 6, 17, 0)            # Friday
-        with mock.patch.object(cal, "_window_on", side_effect=cal._window_on) as spy:
+        with mock.patch.object(cal, "_window_of", side_effect=cal._window_of) as spy:
             first = cal.business_hours("AaAa", t1, t2)
             built = spy.call_count
             second = cal.business_hours("BbBb", t1, t2)
@@ -106,6 +123,61 @@ class DayTableTests(unittest.TestCase):
         # The second person adds no day: the table is keyed by window, not person.
         self.assertEqual(spy.call_count, built)
         self.assertEqual(len(cal._day_tables), 1)
+
+    def test_a_span_costs_only_the_days_the_table_lacks(self):
+        """The day table is built once per (window, vacations) and then only read."""
+        cal = calendar_of()
+        monday = datetime(2026, 3, 2, 9, 0)
+        friday = datetime(2026, 3, 6, 17, 0)
+        table = None
+        with mock.patch.object(cal, "_day_row", side_effect=cal._day_row) as spy:
+            self.assertEqual(cal.business_hours(None, monday, friday), 40.0)
+            # The first query builds the year up to its latest bound, not the span:
+            # a running total needs every day before it. 1 Jan .. 6 Mar = 65 days.
+            self.assertEqual(spy.call_count, 65)
+            built = spy.call_count
+            table = cal._day_tables[(cal.window_for(None), ())]
+            # cum[i] is the total *before* day base + i, so it keeps one more
+            # entry than rows: the days behind the last one are already answered.
+            self.assertEqual(len(table.cum), len(table.rows) + 1)
+            self.assertEqual(table.base, date(2026, 1, 1).toordinal())
+            # A repeated span, and a narrower one inside the table, cost no day.
+            self.assertEqual(cal.business_hours(None, monday, friday), 40.0)
+            self.assertEqual(
+                cal.business_hours(None, datetime(2026, 3, 3, 9, 0),
+                                   datetime(2026, 3, 4, 17, 0)),
+                16.0,
+            )
+            self.assertEqual(spy.call_count, built)
+            # One day further on builds one day, not the whole span again.
+            cal.business_hours(None, monday, friday + timedelta(days=1))
+            self.assertEqual(spy.call_count, built + 1)
+
+    def test_the_offset_of_a_day_is_probed_once(self):
+        """A day's offset is measured three times, then it is an integer."""
+        cal = calendar_of(tz="Europe/Tallinn")
+        with mock.patch.object(cal, "_offset_at", side_effect=cal._offset_at) as spy:
+            cal.business_hours(None, datetime(2026, 3, 3, 9, 0),
+                               datetime(2026, 3, 3, 17, 0))
+            probed = spy.call_count
+            self.assertEqual(probed, 3)
+            cal.business_hours(None, datetime(2026, 3, 3, 10, 0),
+                               datetime(2026, 3, 3, 11, 0))
+        self.assertEqual(spy.call_count, probed)
+
+    def test_a_day_whose_offset_moves_is_not_cached(self):
+        """Europe/Tallinn moves on 29 Mar and 25 Oct 2026, at 01:00 UTC."""
+        cal = calendar_of(tz="Europe/Tallinn")
+        epoch_day = date(1970, 1, 1).toordinal()
+        spring = date(2026, 3, 29).toordinal() - epoch_day
+        autumn = date(2026, 10, 25).toordinal() - epoch_day
+        ordinary = date(2026, 3, 3).toordinal() - epoch_day
+        self.assertIsNone(cal._probe_day(spring))
+        self.assertIsNone(cal._probe_day(autumn))
+        self.assertEqual(cal._probe_day(ordinary), 2 * 3600 * 1_000_000)
+        # And the cache answers the same thing the second time.
+        self.assertIsNone(cal._probe_day(spring))
+        self.assertEqual(cal._probe_day(ordinary), 2 * 3600 * 1_000_000)
 
     def test_whole_second_bounds_never_walk_the_days(self):
         cal = calendar_of()
@@ -195,6 +267,7 @@ class DayTableEquivalenceTests(unittest.TestCase):
         ]
 
     def test_every_sampled_pair_matches_the_day_walk(self):
+        """126,000 seeded checks — 7 timezones x 2,250 pairs x 4 people x 2 views."""
         rng = random.Random(20261223)
         starts = [datetime(year, month, day, hour)
                   for year in (2025, 2026, 2027)
@@ -205,22 +278,25 @@ class DayTableEquivalenceTests(unittest.TestCase):
         spans = [0, 1, 30, 60, 600, 1440, 2000, 2880, 4320, 14400]
         checked = 0
         for calendar in self.calendars():
-            for _ in range(40):
+            for _ in range(2_250):
                 base = rng.choice(starts) + timedelta(minutes=rng.choice(offsets))
                 span = timedelta(minutes=rng.choice(spans))
                 t1 = base.replace(microsecond=rng.choice([0, 0, 0, 0, 1, 999999, 500000]))
                 t2 = (base + span).replace(microsecond=rng.choice([0, 0, 0, 7, 999999]))
                 for person in (None, "AaAa", "BbBb", "CcCc"):
                     for ignore in (False, True):
-                        with self.subTest(tz=calendar.timezone,
-                                          window=calendar.default_window,
-                                          person=person, t1=t1, t2=t2, ignore=ignore):
-                            self.assertEqual(
-                                calendar.business_hours(person, t1, t2, ignore),
-                                day_walk(calendar, person, t1, t2, ignore),
+                        got = calendar.business_hours(person, t1, t2, ignore)
+                        want = day_walk(calendar, person, t1, t2, ignore)
+                        if got != want:
+                            # A subTest per check costs 50 us of the 86 us a
+                            # check takes; the case belongs in the message.
+                            self.fail(
+                                f"{calendar.timezone} {calendar.default_window}"
+                                f" {person} {t1} .. {t2} ignore={ignore}:"
+                                f" {got} != {want}"
                             )
-                            checked += 1
-        self.assertGreater(checked, 2000)
+                        checked += 1
+        self.assertEqual(checked, 126_000)
 
     def test_an_aware_bound_is_the_instant_it_names(self):
         cal = calendar_of(tz="Europe/Tallinn")
@@ -295,6 +371,98 @@ class IsoTests(unittest.TestCase):
         self.assertLessEqual(len(timeutil._DATE_PARTS), timeutil.DATE_PARTS_MAX)
         self.assertEqual(timeutil.iso(datetime(2026, 11, 15, 17, 46, 40)),
                          shipped_iso(datetime(2026, 11, 15, 17, 46, 40)))
+
+
+# --------------------------------------------------------------------------- #
+# 4. the days where a wall clock is not a constant
+# --------------------------------------------------------------------------- #
+class EdgeTests(unittest.TestCase):
+    """DST, half-days, midnight windows and the window's own edges."""
+
+    def test_a_bound_whose_local_reading_crosses_midnight(self):
+        """Lord Howe is +11 in summer, so a late UTC bound is the next local day.
+
+        Which local day a bound belongs to decides the window it meets; reading
+        it as the previous day was the first thing this rewrite got wrong, and
+        only a zone east of the date line shows it.
+        """
+        cal = calendar_of(tz="Australia/Lord_Howe")
+        # 22:00 UTC on 28 Oct is 09:00 local on the 29th: the window's first second.
+        self.assertEqual(
+            cal.business_hours(None, datetime(2026, 10, 28, 22, 0),
+                               datetime(2026, 10, 28, 23, 0)),
+            1.0,
+        )
+        for t1, t2 in [
+            (datetime(2026, 10, 28, 23, 59), datetime(2026, 10, 30, 9, 19)),
+            (datetime(2026, 10, 28, 21, 59), datetime(2026, 10, 29, 7, 0)),
+            (datetime(2026, 4, 4, 20, 0), datetime(2026, 4, 5, 8, 0)),
+        ]:
+            self.assertEqual(cal.business_hours(None, t1, t2),
+                             day_walk(cal, None, t1, t2))
+
+    def test_a_full_day_window_across_the_spring_transition(self):
+        """A 24-hour window keeps 24 wall-clock hours on the night the clocks move."""
+        cal = calendar_of(tz="Europe/Tallinn", window=(0, 24 * 60), weekdays=range(1, 8))
+        t1 = datetime(2026, 3, 28, 22, 0)          # local 00:00, the night of the change
+        t2 = datetime(2026, 3, 30, 21, 0)          # local 00:00, two days on
+        self.assertEqual(cal.business_hours(None, t1, t2), 48.0)
+        self.assertEqual(cal.business_hours(None, t1, t2), day_walk(cal, None, t1, t2))
+
+    def test_a_midnight_transition_is_priced_by_the_wall_clock(self):
+        """Santiago moves at 00:00 local, so that day starts at 01:00 wall."""
+        cal = calendar_of(tz="America/Santiago", window=(0, 4 * 60), weekdays=range(1, 8))
+        for t1, t2 in [
+            (datetime(2026, 9, 5, 12, 0), datetime(2026, 9, 7, 12, 0)),
+            (datetime(2026, 9, 6, 0, 0), datetime(2026, 9, 6, 6, 0)),
+            (datetime(2026, 4, 4, 12, 0), datetime(2026, 4, 6, 12, 0)),
+        ]:
+            self.assertEqual(cal.business_hours(None, t1, t2),
+                             day_walk(cal, None, t1, t2))
+
+    def test_a_half_day_keeps_the_morning(self):
+        """24 Dec is a shortened day: the window is its first half, and no more."""
+        cal = calendar_of(tz="UTC", recurring_holidays={(12, 24): HALF})
+        day = datetime(2026, 12, 24, 0, 0)          # a Thursday
+        self.assertEqual(cal.business_hours(None, day.replace(hour=9), day.replace(hour=13)), 4.0)
+        self.assertEqual(cal.business_hours(None, day.replace(hour=13), day.replace(hour=17)), 0.0)
+        self.assertEqual(cal.business_hours(None, day.replace(hour=9), day.replace(hour=17)), 4.0)
+        # The half of the window that is left is still a whole number of hours,
+        # and the day either side of it is not shortened.
+        self.assertEqual(cal.business_hours(None, day.replace(hour=17), day.replace(day=25, hour=17)), 8.0)
+
+    def test_a_half_day_of_a_window_that_ends_at_midnight(self):
+        """Half of 00:00-24:00 is noon, and it stays on its own day."""
+        cal = calendar_of(tz="UTC", window=(0, 24 * 60), weekdays=range(1, 8),
+                          recurring_holidays={(12, 31): HALF})
+        t1 = datetime(2026, 12, 31, 0, 0)
+        t2 = datetime(2027, 1, 1, 0, 0)
+        self.assertEqual(cal.business_hours(None, t1, t2), 12.0)
+        self.assertEqual(cal.business_hours(None, t1, t2), day_walk(cal, None, t1, t2))
+        later = datetime(2027, 1, 2, 0, 0)
+        self.assertEqual(cal.business_hours(None, t2, later), 24.0)
+
+    def test_a_bound_on_the_edge_of_the_window(self):
+        """The window's own ends win both ties, exactly as min/max did."""
+        cal = calendar_of()
+        monday = datetime(2026, 3, 2, 0, 0)
+        self.assertEqual(cal.business_hours(None, monday.replace(hour=9),
+                                            monday.replace(hour=17)), 8.0)
+        self.assertEqual(cal.business_hours(None, monday.replace(hour=8),
+                                            monday.replace(hour=9)), 0.0)
+        self.assertEqual(cal.business_hours(None, monday.replace(hour=17),
+                                            monday.replace(hour=18)), 0.0)
+
+    def test_the_weekends_and_the_years_end_are_not_work(self):
+        """A Saturday, a national holiday and the year boundary in one span."""
+        cal = calendar_of(tz="UTC", recurring_holidays={(1, 1): FULL, (2, 24): FULL})
+        t1 = datetime(2026, 2, 20, 9, 0)            # Friday
+        t2 = datetime(2026, 3, 2, 17, 0)            # Monday, two weeks on
+        self.assertEqual(cal.business_hours(None, t1, t2),
+                         day_walk(cal, None, t1, t2))
+        # 24 Feb is a Tuesday and a holiday: eight hours of that week are gone.
+        self.assertEqual(cal.business_hours(None, datetime(2026, 2, 23, 9, 0),
+                                            datetime(2026, 2, 25, 17, 0)), 16.0)
 
 
 if __name__ == "__main__":

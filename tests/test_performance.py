@@ -371,13 +371,17 @@ class BusinessHoursMemoTests(unittest.TestCase):
         fresh = self.calendar()  # same config, no memo
         t1 = datetime(2026, 3, 2, 9)          # Monday
         t2 = datetime(2026, 3, 6, 17)         # Friday
-        with mock.patch.object(cal, "_local", side_effect=cal._local) as spy:
+        with mock.patch.object(
+            cal, "_seconds_before", side_effect=cal._seconds_before
+        ) as spy:
             first = cal.business_hours("AaAa", t1, t2)
+            priced = spy.call_count
             second = cal.business_hours("AaAa", t1, t2)
         self.assertEqual(first, second)
         self.assertEqual(first, fresh.business_hours("AaAa", t1, t2))
-        # one computation converts its two bounds; a second walk would add two
-        self.assertEqual(spy.call_count, 2)
+        # one computation prices its two instants; the repeat prices none
+        self.assertEqual(priced, 2)
+        self.assertEqual(spy.call_count, priced)
 
     def test_the_memo_key_keeps_ignore_vacations_apart(self):
         cal = self.calendar()
@@ -387,7 +391,8 @@ class BusinessHoursMemoTests(unittest.TestCase):
         without = cal.business_hours("AaAa", t1, t2, ignore_vacations=True)
         self.assertEqual(with_vacation, 16.0)
         self.assertEqual(without, 24.0)
-        # and both are memoised separately
+        # and the two are answered apart: they resolve to different tables,
+        # because a vacation is part of what a table is built from
         self.assertEqual(cal.business_hours("AaAa", t1, t2), 16.0)
         self.assertEqual(cal.business_hours("AaAa", t1, t2, ignore_vacations=True), 24.0)
 
@@ -404,7 +409,9 @@ class BusinessHoursMemoTests(unittest.TestCase):
         saturday = datetime(2026, 3, 7, 9)
         sunday = datetime(2026, 3, 8, 17)
         self.assertEqual(cal.business_hours("AaAa", saturday, sunday), 0.0)
-        with mock.patch.object(cal, "_local", side_effect=cal._local) as spy:
+        with mock.patch.object(
+            cal, "_seconds_before", side_effect=cal._seconds_before
+        ) as spy:
             self.assertEqual(cal.business_hours("AaAa", saturday, sunday), 0.0)
         self.assertEqual(spy.call_count, 0)
 
@@ -412,9 +419,10 @@ class BusinessHoursMemoTests(unittest.TestCase):
         before = self.calendar()
         monday = datetime(2026, 3, 2, 9)
         self.assertEqual(before.business_hours(None, monday, monday + timedelta(hours=8)), 8.0)
-        self.assertTrue(before._hours_cache)
+        table = before._day_tables[(before.window_for(None), ())]
+        self.assertTrue(table.total)      # the two instants are priced
         after = self.calendar(tenant="t")     # the tenant window wins: 4 h/day
-        self.assertFalse(after._hours_cache)
+        self.assertFalse(after._day_tables)
         self.assertEqual(after.business_hours(None, monday, monday + timedelta(hours=8)), 4.0)
 
 
