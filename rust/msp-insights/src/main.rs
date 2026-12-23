@@ -46,6 +46,7 @@ struct Args {
     day_string: String,
     json: bool,
     probe: bool,
+    load_only: bool,
     court_dump: bool,
     check_calendar: bool,
     timing: bool,
@@ -67,6 +68,7 @@ fn parse_args() -> Result<Args, String> {
         level: String::from("team"),
         json: false,
         probe: false,
+        load_only: false,
         court_dump: false,
         check_calendar: false,
         timing: false,
@@ -116,6 +118,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--json" => args.json = true,
             "--probe" => args.probe = true,
+            "--load" => args.load_only = true,
             "--court-dump" => args.court_dump = true,
             "--check-calendar" => args.check_calendar = true,
             "--timing" => args.timing = true,
@@ -162,19 +165,50 @@ fn probe(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
-fn court(args: &Args) -> Result<(Court, Option<calendar::Calendar>), String> {
-    // The committed default calendar, resolved from the repo root this binary
-    // was built in, so the result does not depend on the caller's cwd.
+/// The committed default calendar, resolved from the repo root this binary was
+/// built in, so the result does not depend on the caller's cwd, plus the
+/// tenant's own file beside the store when there is one.
+fn calendar_for(args: &Args) -> Result<Option<calendar::Calendar>, String> {
     let calendar_path = env::var("MSP_CALENDAR").unwrap_or_else(|_| {
         let root = option_env!("CARGO_MANIFEST_DIR").unwrap_or(".");
         format!("{root}/../../config/calendar.default.yaml")
     });
     let tenant_path = format!("{}/{}/calendar.yaml", store_dir(&args.store), args.tenant);
-    let calendar = if std::path::Path::new(&calendar_path).exists() {
-        Some(calendar::Calendar::load(&calendar_path, Some(&tenant_path))?)
+    if std::path::Path::new(&calendar_path).exists() {
+        Ok(Some(calendar::Calendar::load(
+            &calendar_path,
+            Some(&tenant_path),
+        )?))
     } else {
-        None
-    };
+        Ok(None)
+    }
+}
+
+/// The load on its own: open the store, reconstruct every PR's timeline, stop.
+/// No request, no blocks, no JSON, so this is the number a Python loader has to
+/// beat to be worth keeping. Set MSP_LOAD_TIMING=1 for the phase split.
+fn load_only(args: &Args) -> Result<(), String> {
+    let calendar = calendar_for(args)?;
+    let open_started = Instant::now();
+    let mut db = Duckdb::open_read_only(&args.store)?;
+    let open_seconds = open_started.elapsed().as_secs_f64();
+    let load_started = Instant::now();
+    let court = load::load(&mut db, &args.store, &args.tenant, calendar.as_ref(), true)?;
+    let load_seconds = load_started.elapsed().as_secs_f64();
+    println!(
+        "prs {} intervals {} snapshot {}",
+        court.prs.len(),
+        court.intervals.len(),
+        metrics::iso(court.snapshot)
+    );
+    println!("open   {open_seconds:8.4}s");
+    println!("load   {load_seconds:8.4}s");
+    println!("total  {:8.4}s", open_seconds + load_seconds);
+    Ok(())
+}
+
+fn court(args: &Args) -> Result<(Court, Option<calendar::Calendar>), String> {
+    let calendar = calendar_for(args)?;
     let mut db = Duckdb::open_read_only(&args.store)?;
     let court = load::load(&mut db, &args.store, &args.tenant, calendar.as_ref(), true)?;
     Ok((court, calendar))
@@ -520,6 +554,8 @@ fn main() -> ExitCode {
     };
     let result = if args.probe {
         probe(&args)
+    } else if args.load_only {
+        load_only(&args)
     } else if args.check_calendar {
         check_calendar(&args)
     } else if args.court_dump {
@@ -533,7 +569,9 @@ fn main() -> ExitCode {
     } else if args.json {
         json_body(&args)
     } else {
-        Err(String::from("nothing to do: pass --probe, --court-dump or --json"))
+        Err(String::from(
+            "nothing to do: pass --probe, --load, --court-dump, --blocks, --block or --json",
+        ))
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

@@ -14,6 +14,21 @@ struct Objects {
     commits_by_pr: HashMap<(String, i64), Vec<i64>>,
 }
 
+/// The two THREAD attributes the loader wants. Reading them through a typed
+/// deserialiser skips the rest of the blob instead of allocating a map for it:
+/// 14,204 threads make that the difference between a Value per row and none.
+#[derive(Default, serde::Deserialize)]
+struct ThreadAttributes {
+    #[serde(default)]
+    thread_outcome: Option<String>,
+    #[serde(default)]
+    comment_kind: Option<String>,
+}
+
+fn parse_thread(value: &Val) -> ThreadAttributes {
+    serde_json::from_str(&value.text()).unwrap_or_default()
+}
+
 fn text(value: &Val) -> String {
     value.text()
 }
@@ -58,6 +73,28 @@ fn attributes_of(db: &mut Duckdb, sql: &str, cols: &[Col]) -> Result<Vec<Vec<Val
     Ok(query.by_ref().collect())
 }
 
+/// Phase timing for `--load`, so the reconstruction can be attributed rather
+/// than asserted. Off unless MSP_LOAD_TIMING is set.
+struct Phase {
+    started: std::time::Instant,
+    enabled: bool,
+}
+
+impl Phase {
+    fn new() -> Phase {
+        Phase {
+            started: std::time::Instant::now(),
+            enabled: std::env::var("MSP_LOAD_TIMING").is_ok(),
+        }
+    }
+    fn mark(&mut self, name: &str) {
+        if self.enabled {
+            eprintln!("{:24} {:8.4}s", name, self.started.elapsed().as_secs_f64());
+        }
+        self.started = std::time::Instant::now();
+    }
+}
+
 pub fn load(
     db: &mut Duckdb,
     store: &str,
@@ -65,6 +102,7 @@ pub fn load(
     calendar: Option<&Calendar>,
     sentinel_after_peers: bool,
 ) -> Result<Court, String> {
+    let mut phase = Phase::new();
     let _ = store;
     // -- snapshot: the ingest watermark ------------------------------------
     let mut snapshot: Option<i64> = None;
@@ -78,6 +116,7 @@ pub fn load(
         }
     }
     let snapshot = snapshot.ok_or_else(|| String::from("store has no timestamps"))?;
+    phase.mark("snapshot");
 
     // -- who an event is about ---------------------------------------------
     let mut people_by_event: HashMap<String, Vec<String>> = HashMap::new();
@@ -95,21 +134,24 @@ pub fn load(
         }
     }
 
+    phase.mark("people (event_objects)");
     // -- thread outcome and comment kind (prd/41 B6, prd/81) ----------------
     let mut thread_outcome: HashMap<String, String> = HashMap::new();
     let mut thread_kind: HashMap<String, String> = HashMap::new();
-    for row in attributes_of(
+    let thread_rows = attributes_of(
         db,
         "select object_id, coalesce(cast(attributes as varchar), '') from objects \
          where object_type = 'THREAD' order by object_id",
         &[Col::Text, Col::Text],
-    )? {
+    )?;
+    phase.mark("threads (duckdb)");
+    for row in thread_rows {
         let object_id = text(&row[0]);
-        let payload = parse_attributes(&row[1]);
-        if let Some(outcome) = json_str(&payload, "thread_outcome") {
+        let attributes = parse_thread(&row[1]);
+        if let Some(outcome) = attributes.thread_outcome {
             thread_outcome.insert(object_id.clone(), outcome);
         }
-        if let Some(kind) = json_str(&payload, "comment_kind") {
+        if let Some(kind) = attributes.comment_kind {
             thread_kind.insert(object_id, kind);
         }
     }
@@ -133,16 +175,19 @@ pub fn load(
         }
     }
 
+    phase.mark("threads (parse + links)");
     // -- events ------------------------------------------------------------
-    let mut events: Vec<Event> = Vec::new();
-    for row in attributes_of(
+    let event_rows = attributes_of(
         db,
         "select event_key, epoch_us(ts), activity, actor, coalesce(repo, ''), pr_id, \
          coalesce(cast(attributes as varchar), '') from events \
          where coalesce(json_extract_string(attributes, '$.reply'), 'false') <> 'true' \
          order by ts asc, event_key asc",
         &[Col::Text, Col::Int, Col::Text, Col::Text, Col::Text, Col::Int, Col::Text],
-    )? {
+    )?;
+    phase.mark("events (duckdb)");
+    let mut events: Vec<Event> = Vec::with_capacity(event_rows.len());
+    for row in event_rows {
         let key = text(&row[0]);
         let attributes = parse_attributes(&row[6]);
         events.push(Event {
@@ -160,6 +205,7 @@ pub fn load(
     }
     let event_count = events.len();
 
+    phase.mark("events (parse)");
     // -- objects: PRs and the commits that carry a PR id --------------------
     let mut objects = Objects {
         prs: BTreeMap::new(),
@@ -219,6 +265,7 @@ pub fn load(
         }
     }
 
+    phase.mark("objects (PRs, commits)");
     // -- bots (concepts.md §2) ---------------------------------------------
     let mut bots: HashSet<String> = HashSet::new();
     for row in attributes_of(
@@ -235,6 +282,7 @@ pub fn load(
         }
     }
 
+    phase.mark("bots");
     // -- sentinels, and the events per PR -----------------------------------
     let mut sentinels: BTreeSet<String> = BTreeSet::new();
     let mut by_pr: HashMap<String, Vec<Event>> = HashMap::new();
@@ -253,6 +301,7 @@ pub fn load(
         }
     }
 
+    phase.mark("sentinels + by_pr");
     // -- one timeline per PR ------------------------------------------------
     let mut prs: Vec<PrState> = Vec::new();
     for (object_id, pr) in &objects.prs {
@@ -282,11 +331,37 @@ pub fn load(
         prs.push(state);
     }
 
+    phase.mark("timeline (per PR)");
+    // Price each PR's own list, then flatten. The court's interval list and the
+    // per-PR list are two owners of the same data, so one clone of each interval
+    // is unavoidable; pricing before the flatten keeps it to one. The first
+    // shape of this priced the flat list and then cloned it *back* per PR,
+    // which cost two clones of all 34,721 intervals (48 ms of the load).
+    for state in prs.iter_mut() {
+        price(&mut state.intervals, calendar);
+    }
+    phase.mark("business hours");
     let mut intervals: Vec<Interval> = Vec::new();
     for state in &prs {
         intervals.extend(state.intervals.iter().cloned());
     }
-    intervals.sort_by(|left, right| (left.start, &left.object_id).cmp(&(right.start, &right.object_id)));
+    intervals.sort_by(|left, right| {
+        (left.start, &left.object_id).cmp(&(right.start, &right.object_id))
+    });
+    phase.mark("flatten + sort");
+    let _ = tenant;
+    let _ = event_count;
+    Ok(Court {
+        intervals,
+        prs,
+        snapshot,
+        sentinels,
+        bots,
+    })
+}
+
+/// Business hours per interval and per holder (prd/19, prd/40 S8).
+fn price(intervals: &mut [Interval], calendar: Option<&Calendar>) {
     for interval in intervals.iter_mut() {
         interval.business_seconds = calendar
             .map(|calendar| calendar.business_hours(None, interval.start, interval.end) * 3600.0);
@@ -300,30 +375,6 @@ pub fn load(
         }
         interval.holder_hours = holder_hours;
     }
-    // The court's interval list is the priced one; the per-PR copies must carry
-    // the same business hours, or a block reading state.intervals would silently
-    // price wall clock.
-    let mut by_object: HashMap<String, Vec<Interval>> = HashMap::new();
-    for interval in &intervals {
-        by_object
-            .entry(interval.object_id.clone())
-            .or_default()
-            .push(interval.clone());
-    }
-    for state in prs.iter_mut() {
-        if let Some(priced) = by_object.remove(&state.pr.object_id) {
-            state.intervals = priced;
-        }
-    }
-    let _ = tenant;
-    let _ = event_count;
-    Ok(Court {
-        intervals,
-        prs,
-        snapshot,
-        sentinels,
-        bots,
-    })
 }
 
 fn reviewers_of(state: &Option<Status>) -> BTreeSet<String> {
