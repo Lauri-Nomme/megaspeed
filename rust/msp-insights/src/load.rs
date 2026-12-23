@@ -300,6 +300,21 @@ pub fn load(
         }
         interval.holder_hours = holder_hours;
     }
+    // The court's interval list is the priced one; the per-PR copies must carry
+    // the same business hours, or a block reading state.intervals would silently
+    // price wall clock.
+    let mut by_object: HashMap<String, Vec<Interval>> = HashMap::new();
+    for interval in &intervals {
+        by_object
+            .entry(interval.object_id.clone())
+            .or_default()
+            .push(interval.clone());
+    }
+    for state in prs.iter_mut() {
+        if let Some(priced) = by_object.remove(&state.pr.object_id) {
+            state.intervals = priced;
+        }
+    }
     let _ = tenant;
     let _ = event_count;
     Ok(Court {

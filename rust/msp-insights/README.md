@@ -18,11 +18,18 @@ does not round). `semantic_diff.py` implements exactly that and is the check.
 
 Blocks ported so far, verified against the code the service runs:
 
-| block | rows | python | rust | ratio | semantic diff |
-|---|---|---|---|---|---|
-| reviewer_responsiveness | 13,575 | 0.0981 s | 0.0455 s | **2.16x faster** | 0 differences |
-| point_churn | 216 | 0.0012 s | 0.0010 s | 1.2x faster | 0 differences |
-| refinement_cost | 0 | 0.0022 s | 0.0029 s | 0.76x (slower) | 0 differences |
+| block | rows | python | rust | semantic diff |
+|---|---|---|---|---|
+| reviewer_responsiveness | 13,575 | 0.0981 s | 0.0425 s | 0 differences |
+| flow_efficiency | 5,686 | 0.0631 s | 0.0276 s | 0 differences |
+| point_churn | 216 | 0.0012 s | 0.0026 s | 0 differences |
+| refinement_cost | 0 | 0.0022 s | 0.0039 s | 0 differences |
+
+The court-side blocks read one shared pass (src/substrate.rs: by_pr grouping,
+review/author episodes, per-PR facts, pending_at_close, PR meta) built once per
+request: 0.0154 s for 34,723 intervals. Four blocks in aggregate: Python
+0.1646 s against Rust 0.0684 s, 2.4x. The two jira blocks read the story load
+instead and gain nothing from the pass — and are the two slower than Python.
 
 ## Status
 

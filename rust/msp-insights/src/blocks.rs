@@ -6,6 +6,7 @@ use crate::calendar::Calendar;
 use crate::json::Json;
 use crate::load;
 use crate::metrics::{self, hours_of, pyr};
+use crate::substrate::Substrate;
 use crate::model::{Court, Event, Interval, Pr, PrState};
 
 pub const TARGET_FIRST_REVIEW_HOURS: f64 = 24.0;
@@ -267,100 +268,9 @@ pub fn dataset(court: &Court, window: (i64, i64), first_story: Option<i64>) -> J
 pub fn _unused(interval: &Interval) -> f64 {
     interval.hours()
 }
-
 // --------------------------------------------------------------------------- #
-// reviewer responsiveness (analysis.rules:1351) — episodes, not intervals
+// reviewer responsiveness (analysis.rules:1351): a fold over the substrate
 // --------------------------------------------------------------------------- #
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum EpisodeKind {
-    Review,
-    Author,
-}
-
-#[derive(Clone, Debug)]
-struct Episode {
-    person: String,
-    object_id: String,
-    hours: f64,
-    first_ts: i64,
-    last_ts: i64,
-}
-
-/// analysis.rules._overlap: a measured interval that intersects the window.
-fn overlaps(interval: &Interval, window: (i64, i64)) -> bool {
-    interval.measured() && interval.start < window.1 && interval.end > window.0
-}
-
-/// analysis.rules._episodes: one sample per run of intervals in which the same
-/// person holds the ball on the same PR, priced on that person's calendar.
-fn episodes(court: &Court, window: (i64, i64), kind: EpisodeKind) -> Vec<Episode> {
-    let mut order: Vec<String> = Vec::new();
-    let mut by_pr: std::collections::HashMap<String, Vec<&Interval>> =
-        std::collections::HashMap::new();
-    for interval in &court.intervals {
-        if !overlaps(interval, window) {
-            continue;
-        }
-        let entry = by_pr.entry(interval.object_id.clone()).or_default();
-        if entry.is_empty() {
-            order.push(interval.object_id.clone());
-        }
-        entry.push(interval);
-    }
-    let mut out: Vec<Episode> = Vec::new();
-    for object_id in order {
-        let mut intervals = by_pr.remove(&object_id).unwrap_or_default();
-        intervals.sort_by_key(|interval| interval.start);
-        // Insertion-ordered open episodes (a Python dict).
-        let mut open: Vec<Episode> = Vec::new();
-        for interval in intervals {
-            let people: Vec<String> = match kind {
-                EpisodeKind::Author => {
-                    if interval.author_open && !court.bots.contains(&interval.author) {
-                        vec![interval.author.clone()]
-                    } else {
-                        Vec::new()
-                    }
-                }
-                EpisodeKind::Review => interval
-                    .person_holders()
-                    .into_iter()
-                    .filter(|person| *person != interval.author)
-                    .collect(),
-            };
-            open.retain(|episode| {
-                let keep = people.iter().any(|person| *person == episode.person);
-                if !keep {
-                    out.push(episode.clone());
-                }
-                keep
-            });
-            for person in people {
-                let hours = interval.hours_for(&person);
-                match open.iter_mut().find(|episode| episode.person == person) {
-                    Some(episode) => {
-                        episode.hours += hours;
-                        episode.last_ts = interval.end;
-                        if hours > 0.0 {
-                            // longest_hours is tracked by the caller from hours,
-                            // but the Python only updates it per interval.
-                        }
-                    }
-                    None => open.push(Episode {
-                        person: person.clone(),
-                        object_id: interval.object_id.clone(),
-                        hours,
-                        first_ts: interval.start,
-                        last_ts: interval.end,
-                    }),
-                }
-            }
-        }
-        out.extend(open);
-    }
-    out
-}
 
 struct WaitEntry {
     person: String,
@@ -376,22 +286,15 @@ struct WaitEntry {
     last_ts: i64,
 }
 
-/// analysis.rules.reviewer_responsiveness.
-pub fn reviewer_responsiveness(court: &Court, window: (i64, i64)) -> Json {
-    let unrequired = load::pending_at_close(court);
-    let mut review: std::collections::BTreeMap<String, Vec<f64>> =
-        std::collections::BTreeMap::new();
-    let mut author: std::collections::BTreeMap<String, Vec<f64>> =
-        std::collections::BTreeMap::new();
-    let mut unrequired_by_person: std::collections::BTreeMap<String, (i64, f64)> =
-        std::collections::BTreeMap::new();
+pub fn reviewer_responsiveness(court: &Court, sub: &Substrate) -> Json {
+    let unrequired = &sub.pending_at_close;
+    let mut review: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut author: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut unrequired_by_person: BTreeMap<String, (i64, f64)> = BTreeMap::new();
     let mut waits: Vec<WaitEntry> = Vec::new();
-    // (person, PR) -> row index. The Python keys a dict here; a linear scan per
-    // episode is quadratic on 60k episodes and was measurably slower than the
-    // Python it replaces.
     let mut wait_index: std::collections::HashMap<(String, String), usize> =
         std::collections::HashMap::new();
-    for episode in episodes(court, window, EpisodeKind::Review) {
+    for episode in &sub.review_episodes {
         let key = (episode.person.clone(), episode.object_id.clone());
         let index = match wait_index.get(&key).copied() {
             Some(index) => index,
@@ -418,11 +321,11 @@ pub fn reviewer_responsiveness(court: &Court, window: (i64, i64)) -> Json {
         entry.waits += 1;
         entry.first_ts = entry.first_ts.min(episode.first_ts);
         entry.last_ts = entry.last_ts.max(episode.last_ts);
-        let was_required = unrequired
+        let unrequired_here = unrequired
             .get(&episode.object_id)
             .map(|people| people.contains(&episode.person))
             .unwrap_or(false);
-        if was_required {
+        if unrequired_here {
             entry.unrequired_hours += episode.hours;
             let slot = unrequired_by_person
                 .entry(episode.person.clone())
@@ -440,18 +343,14 @@ pub fn reviewer_responsiveness(court: &Court, window: (i64, i64)) -> Json {
                 .push(episode.hours);
         }
     }
-    for episode in episodes(court, window, EpisodeKind::Author) {
+    for episode in &sub.author_episodes {
         author
             .entry(episode.person.clone())
             .or_default()
             .push(episode.hours);
     }
 
-    let pr_meta: std::collections::HashMap<&str, &Pr> = court
-        .prs
-        .iter()
-        .map(|state| (state.pr.object_id.as_str(), &state.pr))
-        .collect();
+    let pr_meta = &sub.pr_meta;
     let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
     for entry in &waits {
         let pr = match pr_meta.get(entry.object_id.as_str()) {
@@ -463,22 +362,13 @@ pub fn reviewer_responsiveness(court: &Court, window: (i64, i64)) -> Json {
         row.push((String::from("ball"), Json::str(crate::model::REVIEW)));
         row.push((String::from("hours"), Json::Float(pyr(entry.hours, 2))));
         row.push((String::from("waits"), Json::Int(entry.waits)));
-        row.push((
-            String::from("required_hours"),
-            Json::Float(pyr(entry.required_hours, 2)),
-        ));
+        row.push((String::from("required_hours"), Json::Float(pyr(entry.required_hours, 2))));
         row.push((
             String::from("unrequired_hours"),
             Json::Float(pyr(entry.unrequired_hours, 2)),
         ));
-        row.push((
-            String::from("unrequired"),
-            Json::Bool(entry.required_waits == 0),
-        ));
-        row.push((
-            String::from("longest_hours"),
-            Json::Float(pyr(entry.longest_hours, 2)),
-        ));
+        row.push((String::from("unrequired"), Json::Bool(entry.required_waits == 0)));
+        row.push((String::from("longest_hours"), Json::Float(pyr(entry.longest_hours, 2))));
         row.push((String::from("from_ts"), Json::Str(metrics::iso(entry.first_ts))));
         row.push((String::from("to_ts"), Json::Str(metrics::iso(entry.last_ts))));
         row.push((
@@ -502,11 +392,8 @@ pub fn reviewer_responsiveness(court: &Court, window: (i64, i64)) -> Json {
         let author_hours = author.get(&person).cloned().unwrap_or_default();
         let review_median = metrics::median(&review_hours);
         let author_median = metrics::median(&author_hours);
-        let flag = review_median.is_some_and(|median| median >= TARGET_FIRST_REVIEW_HOURS)
-            && author_median.is_some_and(|median| match review_median {
-                Some(other) => median * 2.0 <= other,
-                None => false,
-            });
+        let flag = matches!(review_median, Some(median) if median >= TARGET_FIRST_REVIEW_HOURS)
+            && matches!((author_median, review_median), (Some(a), Some(r)) if a * 2.0 <= r);
         let (unrequired_n, unrequired_hours) = unrequired_by_person
             .get(&person)
             .copied()
@@ -527,8 +414,8 @@ pub fn reviewer_responsiveness(court: &Court, window: (i64, i64)) -> Json {
         people.push(entry);
     }
 
-    let mut all_review: Vec<f64> = review.values().flatten().copied().collect();
-    let mut all_author: Vec<f64> = author.values().flatten().copied().collect();
+    let all_review: Vec<f64> = review.values().flatten().copied().collect();
+    let all_author: Vec<f64> = author.values().flatten().copied().collect();
     let review_n = all_review.len() as i64;
     let author_n = all_author.len() as i64;
     let review_median = metrics::median(&all_review);
@@ -548,23 +435,16 @@ pub fn reviewer_responsiveness(court: &Court, window: (i64, i64)) -> Json {
         Json::Null
     };
     let unrequired_episodes: i64 = unrequired_by_person.values().map(|(waits, _h)| *waits).sum();
-    let unrequired_hours: f64 = unrequired_by_person.values().map(|(_w, hours)| *hours).sum();
+    let unrequired_hours: f64 =
+        metrics::py_sum(unrequired_by_person.values().map(|(_w, hours)| *hours));
     let mut bots: Vec<String> = court.bots.iter().cloned().collect();
     bots.sort();
-    all_review.clear();
-    all_author.clear();
 
     let mut out = Json::object();
     out.set("people", Json::Array(people))
-        .set(
-            "flagged",
-            Json::Array(flagged.into_iter().map(Json::Str).collect()),
-        )
+        .set("flagged", Json::Array(flagged.into_iter().map(Json::Str).collect()))
         .set("reviewers", Json::Int(review.len() as i64))
-        .set(
-            "bots_excluded",
-            Json::Array(bots.into_iter().map(Json::Str).collect()),
-        )
+        .set("bots_excluded", Json::Array(bots.into_iter().map(Json::Str).collect()))
         .set("review_n", Json::Int(review_n))
         .set("review_median_hours", Json::opt_float(review_median))
         .set("author_n", Json::Int(author_n))
@@ -583,3 +463,303 @@ pub fn reviewer_responsiveness(court: &Court, window: (i64, i64)) -> Json {
     out
 }
 
+// --------------------------------------------------------------------------- #
+// flow efficiency (analysis.rules:983): a fold over the substrate
+// --------------------------------------------------------------------------- #
+
+pub const TOUCH_HOURS: f64 = 0.5;
+pub const TARGET_FLOW_EFFICIENCY: f64 = 0.25;
+pub const CRITICAL_FLOW_EFFICIENCY: f64 = 0.10;
+const ACTIVE_PHASES: [&str; 2] = ["active", "rebasing"];
+const TOUCH_ACTIVITIES: [&str; 8] = [
+    "comment_added", "pr_approved", "pr_needs_work", "pr_unapproved",
+    "pr_pushed", "rebased", "question_raised", "question_answered",
+];
+
+/// analysis.rules._within: a stamp inside one of the spans (inclusive).
+fn within(stamp: i64, spans: &[(i64, i64)]) -> bool {
+    spans
+        .iter()
+        .any(|(start, end)| *start <= stamp && stamp <= *end)
+}
+
+pub fn flow_efficiency(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+) -> Json {
+    let states = metrics::cohort(court, window);
+    let mut rows: Vec<Json> = Vec::new();
+    let mut efficiencies: Vec<f64> = Vec::new();
+    let mut measured: Vec<f64> = Vec::new();
+    let mut elapsed_all: Vec<f64> = Vec::new();
+    let mut active_all: Vec<f64> = Vec::new();
+    let mut waiting_all: Vec<f64> = Vec::new();
+    let mut elapsed_total = 0.0;
+    let mut active_total = 0.0;
+    let mut touch_total = 0.0;
+    let mut working_total = 0.0;
+    let mut waiting_total_acc = 0.0;
+    let mut rework_total = 0.0;
+    let mut waiting_by_phase: BTreeMap<String, f64> = BTreeMap::new();
+    let mut touches_total = 0i64;
+    let mut credited_total = 0i64;
+    let mut clamped = 0i64;
+    let mut active_intervals = 0i64;
+
+    for state in &states {
+        let pr = &state.pr;
+        let empty: Vec<&Interval> = Vec::new();
+        let intervals = sub.by_pr.get(pr.object_id.as_str()).unwrap_or(&empty);
+        let mut elapsed: f64 =
+            metrics::py_sum(intervals.iter().map(|interval| interval.hours()));
+        if intervals.is_empty() {
+            elapsed = span_hours(
+                calendar,
+                None,
+                pr.created_ts,
+                pr.closed_ts.unwrap_or(court.snapshot),
+            );
+        }
+        let mut active = 0.0;
+        let mut rework = 0.0;
+        let mut spans: Vec<(i64, i64)> = Vec::new();
+        for interval in intervals {
+            let hours = interval.hours();
+            if ACTIVE_PHASES.contains(&interval.phase.as_str()) {
+                active += hours;
+                active_intervals += 1;
+                spans.push((interval.start, interval.end));
+                if interval.phase == "rebasing" {
+                    rework += hours;
+                }
+            } else {
+                *waiting_by_phase.entry(interval.phase.clone()).or_insert(0.0) += hours;
+            }
+        }
+        let touches: Vec<&Event> = state
+            .events
+            .iter()
+            .filter(|event| TOUCH_ACTIVITIES.contains(&event.activity.as_str()))
+            .filter(|event| event.ts >= pr.created_ts)
+            .collect();
+        let credited: Vec<&&Event> = touches
+            .iter()
+            .filter(|event| !within(event.ts, &spans))
+            .collect();
+        let touch_hours = credited.len() as f64 * TOUCH_HOURS;
+        let mut working = active + touch_hours;
+        if working > elapsed {
+            working = elapsed;
+            clamped += 1;
+        }
+        let waiting = (elapsed - active).max(0.0);
+        let efficiency = if elapsed > 0.0 {
+            Some(pyr(working / elapsed, 4))
+        } else {
+            None
+        };
+        elapsed_total += elapsed;
+        active_total += active;
+        touch_total += touch_hours;
+        working_total += working;
+        waiting_total_acc += waiting;
+        rework_total += rework;
+        touches_total += touches.len() as i64;
+        credited_total += credited.len() as i64;
+        if elapsed > 0.0 && efficiency.is_some() {
+            efficiencies.push(efficiency.unwrap());
+            measured.push(pyr(active / elapsed, 4));
+            elapsed_all.push(elapsed);
+            active_all.push(active);
+            waiting_all.push(waiting);
+        }
+        let short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
+        let mut row = Json::object();
+        row.set("kind", Json::str("pr"))
+            .set("object_id", Json::Str(pr.object_id.clone()))
+            .set("id", Json::Str(format!("{short}#{}", pr.pr_id)))
+            .set("repo", Json::Str(pr.repo.clone()))
+            .set("number", Json::Int(pr.pr_id))
+            .set(
+                "tickets",
+                Json::Array(pr.ticket_keys.iter().cloned().map(Json::Str).collect()),
+            )
+            .set("author", Json::Str(pr.actor.clone()))
+            .set(
+                "state",
+                Json::Str(if pr.closed_ts.is_some() {
+                    pr.state.clone()
+                } else {
+                    String::from("open")
+                }),
+            )
+            .set("elapsed_hours", Json::Float(pyr(elapsed, 2)))
+            .set("active_hours", Json::Float(pyr(active, 2)))
+            .set("rework_hours", Json::Float(pyr(rework, 2)))
+            .set("touch_hours", Json::Float(pyr(touch_hours, 2)))
+            .set("working_hours", Json::Float(pyr(working, 2)))
+            .set("waiting_hours", Json::Float(pyr(waiting, 2)))
+            .set("efficiency", Json::opt_float(efficiency))
+            .set(
+                "measured_efficiency",
+                Json::opt_float(if elapsed > 0.0 {
+                    Some(pyr(active / elapsed, 4))
+                } else {
+                    None
+                }),
+            )
+            .set("touches", Json::Int(touches.len() as i64))
+            .set("credited_touches", Json::Int(credited.len() as i64))
+            .set("commits", Json::Int(state.commits.len() as i64))
+            .set(
+                "affected",
+                Json::Bool(elapsed > 0.0 && waiting > elapsed * (1.0 - TARGET_FLOW_EFFICIENCY)),
+            );
+        rows.push(row);
+    }
+
+    // The Python sorts by (efficiency or 2.0, object_id); a None sorts as 2.0.
+    rows.sort_by(|left, right| {
+        let key = |row: &Json| -> (f64, String) {
+            let efficiency = match row.get("efficiency") {
+                Some(Json::Float(value)) => *value,
+                _ => 2.0,
+            };
+            let object_id = match row.get("object_id") {
+                Some(Json::Str(text)) => text.clone(),
+                _ => String::new(),
+            };
+            (efficiency, object_id)
+        };
+        key(left)
+            .0
+            .partial_cmp(&key(right).0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(key(left).1.cmp(&key(right).1))
+    });
+
+    let aggregate = if elapsed_total > 0.0 {
+        Some(pyr(working_total / elapsed_total, 4))
+    } else {
+        None
+    };
+    let mut by_state: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    for row in &rows {
+        if let Some(Json::Float(value)) = row.get("efficiency") {
+            if let Some(Json::Str(state)) = row.get("state") {
+                by_state.entry(state.clone()).or_default().push(*value);
+            }
+        }
+    }
+    let waiting_total: f64 = metrics::py_sum(waiting_by_phase.values().copied());
+
+    let mut out = Json::object();
+    out.set("available", Json::Bool(active_intervals > 0))
+        .set("n", Json::Int(efficiencies.len() as i64))
+        .set(
+            "median_efficiency",
+            Json::opt_float(metrics::median_digits(&efficiencies, 4)),
+        )
+        .set(
+            "mean_efficiency",
+            Json::opt_float(if efficiencies.is_empty() {
+                None
+            } else {
+                Some(pyr(
+                    metrics::py_sum(efficiencies.iter().copied()) / efficiencies.len() as f64,
+                    4,
+                ))
+            }),
+        )
+        .set(
+            "p10_efficiency",
+            Json::opt_float(metrics::percentile_digits(&efficiencies, 0.1, 4)),
+        )
+        .set(
+            "p90_efficiency",
+            Json::opt_float(metrics::percentile_digits(&efficiencies, 0.9, 4)),
+        )
+        .set("aggregate_efficiency", Json::opt_float(aggregate))
+        .set(
+            "measured_median_efficiency",
+            Json::opt_float(metrics::median_digits(&measured, 4)),
+        )
+        .set("elapsed_hours", Json::Float(pyr(elapsed_total, 1)))
+        .set("active_hours", Json::Float(pyr(active_total, 1)))
+        .set("rework_hours", Json::Float(pyr(rework_total, 1)))
+        .set("touch_hours", Json::Float(pyr(touch_total, 1)))
+        .set("working_hours", Json::Float(pyr(working_total, 1)))
+        .set("waiting_hours", Json::Float(pyr(waiting_total_acc, 1)))
+        .set(
+            "median_elapsed_hours",
+            Json::opt_float(metrics::median(&elapsed_all)),
+        )
+        .set(
+            "median_active_hours",
+            Json::opt_float(metrics::median(&active_all)),
+        )
+        .set(
+            "median_waiting_hours",
+            Json::opt_float(metrics::median(&waiting_all)),
+        )
+        .set("touches", Json::Int(touches_total))
+        .set("credited_touches", Json::Int(credited_total))
+        .set("touch_hours_per_touch", Json::Float(TOUCH_HOURS));
+    let mut breakdown = Json::object();
+    for phase in ["review", "ci", "waiting", "unobserved", "closed"] {
+        let hours = waiting_by_phase.get(phase).copied().unwrap_or(0.0);
+        let mut entry = Json::object();
+        entry.set("hours", Json::Float(pyr(hours, 1))).set(
+            "share",
+            Json::Float(if waiting_total > 0.0 {
+                pyr(hours / waiting_total, 2)
+            } else {
+                0.0
+            }),
+        );
+        breakdown.set(phase, entry);
+    }
+    out.set("waiting_breakdown", breakdown);
+    let mut by_state_json = Json::object();
+    for (state_name, values) in &by_state {
+        let mut entry = Json::object();
+        entry
+            .set("n", Json::Int(values.len() as i64))
+            .set(
+                "median_efficiency",
+                Json::opt_float(metrics::median_digits(values, 4)),
+            );
+        by_state_json.set(state_name, entry);
+    }
+    out.set("by_state", by_state_json)
+        .set("clamped", Json::Int(clamped))
+        .set("target_efficiency", Json::Float(TARGET_FLOW_EFFICIENCY))
+        .set("critical_efficiency", Json::Float(CRITICAL_FLOW_EFFICIENCY))
+        .set(
+            "heuristic",
+            Json::str(format!(
+                "active = intervals where the ball-holder left evidence of work \
+(commits, a push, a rebase, an author reply) plus {TOUCH_HOURS} h per activity touch \
+(comment/approval/needs-work) that ends a queue wait; everything else — review, CI, an \
+idle author, the unobserved tail — is waiting"
+            )),
+        )
+        .set(
+            "elapsed_basis",
+            Json::str(
+                "sum of the PR's measured intervals, in business hours when a calendar is attached",
+            ),
+        )
+        .set(
+            "accounting",
+            Json::str(
+                "working = active + touch; waiting is the measured queue time, so working + \
+waiting = elapsed + touch_hours — a touch credit is attention spent inside time that is \
+otherwise waiting, so it is added to active without being removed from the queue it interrupted",
+            ),
+        )
+        .set("prs", Json::Array(rows));
+    out
+}

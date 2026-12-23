@@ -14,6 +14,7 @@ mod load;
 mod metrics;
 mod model;
 mod payload;
+mod substrate;
 
 use std::env;
 use std::process::ExitCode;
@@ -35,6 +36,8 @@ struct Args {
     timing: bool,
     repeat: usize,
     block: Option<String>,
+    blocks: bool,
+    debug_pr: Option<String>,
     now: Option<String>,
     service_root: String,
     data_dir: String,
@@ -53,6 +56,8 @@ fn parse_args() -> Result<Args, String> {
         timing: false,
         repeat: 1,
         block: None,
+        blocks: false,
+        debug_pr: None,
         now: None,
         service_root: String::from("/vokk/home/lauri/dev/megaspeed"),
         data_dir: String::new(),
@@ -88,6 +93,11 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|_| "--repeat must be an integer".to_string())?
             }
             "--block" => args.block = Some(take("--block")?),
+            "--blocks" => args.blocks = true,
+            "--debug-pr" => {
+                let id = take("--debug-pr")?;
+                args.debug_pr = Some(id);
+            }
             "--json" => args.json = true,
             "--probe" => args.probe = true,
             "--court-dump" => args.court_dump = true,
@@ -214,7 +224,14 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
         block = match name {
             "point_churn" => jira::point_churn(&data, window),
             "refinement_cost" => jira::refinement_cost(&data, window, calendar.as_ref()),
-            "reviewer_responsiveness" => blocks::reviewer_responsiveness(&court, window),
+            "reviewer_responsiveness" => {
+            let sub = substrate::Substrate::build(&court, window);
+            blocks::reviewer_responsiveness(&court, &sub)
+        }
+        "flow_efficiency" => {
+            let sub = substrate::Substrate::build(&court, window);
+            blocks::flow_efficiency(&court, &sub, calendar.as_ref(), window)
+        }
             "time_to_first_review" => {
                 blocks::time_to_first_review(&court, calendar.as_ref(), window)
             }
@@ -235,6 +252,87 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
             sorted[sorted.len() / 2],
             seconds.len()
         );
+    }
+    Ok(())
+}
+
+/// Every ported block, reading one shared substrate. This is the aggregate the
+/// per-block ratios cannot show: the Python pays the same interval walk once per
+/// block, this pays it once.
+fn all_blocks(args: &Args) -> Result<(), String> {
+    let load_started = Instant::now();
+    let (court, calendar) = court(args)?;
+    let window = metrics::window_for(&court, args.days, None);
+    let mut db = Duckdb::open_read_only(&args.store)?;
+    let data = jira::load(&mut db, &court)?;
+    let load_seconds = load_started.elapsed().as_secs_f64();
+
+    let sub_started = Instant::now();
+    let sub = substrate::Substrate::build(&court, window);
+    let sub_seconds = sub_started.elapsed().as_secs_f64();
+
+    let mut total = 0.0;
+    let mut run = |name: &str, started: Instant, seconds: &mut f64| {
+        let elapsed = started.elapsed().as_secs_f64();
+        *seconds += elapsed;
+        eprintln!("{name:28} {elapsed:8.4}s");
+    };
+    let mut block_seconds = 0.0;
+    let started = Instant::now();
+    let responsiveness = blocks::reviewer_responsiveness(&court, &sub);
+    run("reviewer_responsiveness", started, &mut block_seconds);
+    let started = Instant::now();
+    let flow = blocks::flow_efficiency(&court, &sub, calendar.as_ref(), window);
+    run("flow_efficiency", started, &mut block_seconds);
+    let started = Instant::now();
+    let churn = jira::point_churn(&data, window);
+    run("point_churn", started, &mut block_seconds);
+    let started = Instant::now();
+    let refinement = jira::refinement_cost(&data, window, calendar.as_ref());
+    run("refinement_cost", started, &mut block_seconds);
+    total += block_seconds;
+
+    eprintln!("{:-<28} {:>8}", "", "--------");
+    eprintln!("{}{:8.4}s", "blocks (shared substrate)   ", block_seconds);
+    eprintln!("{}{:8.4}s", "substrate build             ", sub_seconds);
+    eprintln!("{}{:8.4}s", "court + jira load           ", load_seconds);
+    eprintln!("{}{:8.4}s", "blocks + substrate          ", total + sub_seconds);
+
+    let mut out = Json::object();
+    out.set("reviewer_responsiveness", responsiveness)
+        .set("flow_efficiency", flow)
+        .set("point_churn", churn)
+        .set("refinement_cost", refinement);
+    println!("{}", out.write());
+    Ok(())
+}
+
+/// Print one PR's intervals at full float precision, to settle a rounding
+/// difference against the Python term by term.
+fn debug_pr(args: &Args, object_id: &str) -> Result<(), String> {
+    let (court, _calendar) = court(args)?;
+    for state in &court.prs {
+        if state.pr.object_id != object_id {
+            continue;
+        }
+        for interval in &state.intervals {
+            println!(
+                "{} {} {:.17} {}",
+                metrics::iso(interval.start),
+                metrics::iso(interval.end),
+                interval.hours(),
+                interval.phase
+            );
+        }
+        let elapsed: f64 = state.intervals.iter().map(|i| i.hours()).sum();
+        let active: f64 = state
+            .intervals
+            .iter()
+            .filter(|i| i.phase == "active" || i.phase == "rebasing")
+            .map(|i| i.hours())
+            .sum();
+        let working = active + 17.0 * 0.5;
+        println!("elapsed {elapsed:.17} active {active:.17} working {working:.17} ratio {:.17}", working / elapsed);
     }
     Ok(())
 }
@@ -301,6 +399,10 @@ fn main() -> ExitCode {
         probe(&args)
     } else if args.court_dump {
         court_dump(&args)
+    } else if let Some(object_id) = args.debug_pr.clone() {
+        debug_pr(&args, &object_id)
+    } else if args.blocks {
+        all_blocks(&args)
     } else if let Some(name) = args.block.clone() {
         one_block(&args, &name)
     } else if args.json {

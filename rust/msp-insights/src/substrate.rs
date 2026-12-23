@@ -1,0 +1,195 @@
+//! The shared substrate: one pass over the court producing the facts every
+//! block folds over.
+//!
+//! The Python calls ~20 block functions, each taking `(court, window)` and each
+//! walking the same 34,723 intervals to rebuild its own grouping. That walk is
+//! paid once here and read by every ported block, which is where the multiplier
+//! against the Python comes from — a block that rebuilds its own walk cannot
+//! beat it by much, however fast the fold is.
+
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::time::Instant;
+
+use crate::load;
+use crate::model::{Court, Interval, PrState};
+
+/// One sample per run of intervals in which the same person held the ball on
+/// the same PR (analysis.rules._episodes).
+#[derive(Clone, Debug)]
+pub struct Episode {
+    pub person: String,
+    pub object_id: String,
+    pub hours: f64,
+    pub first_ts: i64,
+    pub last_ts: i64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum EpisodeKind {
+    // (variant bodies follow)
+
+    Review,
+    Author,
+}
+
+/// Per-PR facts that would otherwise be an event scan inside every block.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PrFacts {
+    pub first_review_ts: Option<i64>,
+    pub merge_ts: Option<i64>,
+    pub rounds: i64,
+    pub commits: i64,
+}
+
+pub struct Substrate<'a> {
+    /// PR object id -> its measured intervals, in start order.
+    pub by_pr: HashMap<&'a str, Vec<&'a Interval>>,
+    pub review_episodes: Vec<Episode>,
+    pub author_episodes: Vec<Episode>,
+    pub facts: HashMap<&'a str, PrFacts>,
+    /// PR object id -> reviewers still pending at merge (rules: S7).
+    pub pending_at_close: HashMap<String, std::collections::BTreeSet<String>>,
+    /// PR object id -> the PR, for the row builders.
+    pub pr_meta: HashMap<&'a str, &'a crate::model::Pr>,
+    pub build_seconds: f64,
+}
+
+/// analysis.rules._overlap: a measured interval that intersects the window.
+pub fn overlaps(interval: &Interval, window: (i64, i64)) -> bool {
+    interval.measured() && interval.start < window.1 && interval.end > window.0
+}
+
+impl<'a> Substrate<'a> {
+    pub fn build(court: &'a Court, window: (i64, i64)) -> Substrate<'a> {
+        let started = Instant::now();
+        // Pass 1: group the intervals by PR. court.intervals is sorted by
+        // (start, object_id), so each PR's list comes out in start order.
+        let mut by_pr: HashMap<&'a str, Vec<&'a Interval>> = HashMap::new();
+        let mut order: Vec<&'a str> = Vec::new();
+        for interval in &court.intervals {
+            let entry = by_pr.entry(interval.object_id.as_str()).or_default();
+            if entry.is_empty() {
+                order.push(interval.object_id.as_str());
+            }
+            entry.push(interval);
+        }
+        // Pass 2: the episode runs, for both resolutions, once.
+        let review_episodes = episodes(&by_pr, &order, court, window, EpisodeKind::Review);
+        let author_episodes = episodes(&by_pr, &order, court, window, EpisodeKind::Author);
+        // Pass 3: per-PR facts from the event log, once.
+        let mut facts: HashMap<&'a str, PrFacts> = HashMap::new();
+        for state in &court.prs {
+            facts.insert(state.pr.object_id.as_str(), pr_facts(state, court));
+        }
+        let pending_at_close = load::pending_at_close(court);
+        let pr_meta: HashMap<&'a str, &'a crate::model::Pr> = court
+            .prs
+            .iter()
+            .map(|state| (state.pr.object_id.as_str(), &state.pr))
+            .collect();
+        let build_seconds = started.elapsed().as_secs_f64();
+        Substrate {
+            by_pr,
+            review_episodes,
+            author_episodes,
+            facts,
+            pending_at_close,
+            pr_meta,
+            build_seconds,
+        }
+    }
+
+    pub fn facts_of(&self, object_id: &str) -> PrFacts {
+        self.facts.get(object_id).copied().unwrap_or_default()
+    }
+
+    /// The waiting breakdown a block may want: phase -> hours, over the court.
+    pub fn phase_hours(&self) -> BTreeMap<String, f64> {
+        let mut out: BTreeMap<String, f64> = BTreeMap::new();
+        for interval in self.by_pr.values().flatten() {
+            *out.entry(interval.phase.clone()).or_insert(0.0) += interval.hours();
+        }
+        out
+    }
+}
+
+fn pr_facts(state: &PrState, court: &Court) -> PrFacts {
+    let first = load::first_review(state, &court.bots);
+    let (pushes, unapprovals) = load::review_round_events(state, &court.bots);
+    PrFacts {
+        first_review_ts: first.map(|event| event.ts),
+        merge_ts: if state.pr.state == "merged" {
+            state.pr.closed_ts
+        } else {
+            None
+        },
+        rounds: (pushes.len() + unapprovals.len()) as i64,
+        commits: state.commits.len() as i64,
+    }
+}
+
+fn episodes<'a>(
+    by_pr: &HashMap<&'a str, Vec<&'a Interval>>,
+    order: &[&'a str],
+    court: &Court,
+    window: (i64, i64),
+    kind: EpisodeKind,
+) -> Vec<Episode> {
+    let mut out: Vec<Episode> = Vec::new();
+    // First-encounter order, the same order the Python's dict iteration gives.
+    for object_id in order {
+        let intervals = match by_pr.get(*object_id) {
+            Some(intervals) => intervals,
+            None => continue,
+        };
+        if !intervals.iter().any(|interval| overlaps(interval, window)) {
+            continue;
+        }
+        let mut open: Vec<Episode> = Vec::new();
+        for interval in intervals {
+            if !overlaps(interval, window) {
+                continue;
+            }
+            let people: Vec<String> = match kind {
+                EpisodeKind::Author => {
+                    if interval.author_open && !court.bots.contains(&interval.author) {
+                        vec![interval.author.clone()]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                EpisodeKind::Review => interval
+                    .person_holders()
+                    .into_iter()
+                    .filter(|person| *person != interval.author)
+                    .collect(),
+            };
+            open.retain(|episode| {
+                let keep = people.iter().any(|person| *person == episode.person);
+                if !keep {
+                    out.push(episode.clone());
+                }
+                keep
+            });
+            for person in people {
+                let hours = interval.hours_for(&person);
+                match open.iter_mut().find(|episode| episode.person == person) {
+                    Some(episode) => {
+                        episode.hours += hours;
+                        episode.last_ts = interval.end;
+                    }
+                    None => open.push(Episode {
+                        person,
+                        object_id: object_id.to_string(),
+                        hours,
+                        first_ts: interval.start,
+                        last_ts: interval.end,
+                    }),
+                }
+            }
+        }
+        out.extend(open);
+    }
+    out
+}

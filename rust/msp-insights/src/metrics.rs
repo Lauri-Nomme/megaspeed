@@ -21,6 +21,50 @@ pub fn hours_of(seconds: f64) -> f64 {
     pyr(seconds.max(0.0) / 3600.0, 2)
 }
 
+/// CPython's sum() over floats.
+///
+/// Since 3.12 the builtin uses Neumaier compensated summation for floats, so
+/// sum(...) is *more* accurate than a left fold — and a block that divides one
+/// sum by another lands on a half-even boundary with the last bit deciding the
+/// fourth decimal. A naive loop here produced 0.6263 where the Python's
+/// round(working / elapsed, 4) is 0.6262; this reproduces its arithmetic.
+pub fn py_sum(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut hi = 0.0f64;
+    let mut lo = 0.0f64;
+    for value in values {
+        if !value.is_finite() {
+            return hi + value;
+        }
+        let next = hi + value;
+        if hi.abs() >= value.abs() {
+            lo += (hi - next) + value;
+        } else {
+            lo += (value - next) + hi;
+        }
+        hi = next;
+    }
+    if !lo.is_finite() {
+        return hi;
+    }
+    hi + lo
+}
+
+/// An interval's hours as exact hundredths.
+///
+/// Every interval's hours is itself round(..., 2), so it is a two-decimal
+/// value. Adding those as f64 accumulates representation error, and a block
+/// that divides a sum by a sum lands on a half-even boundary (0.62625) with the
+/// last bit deciding the 4th decimal. Summing hundredths as integers makes the
+/// quotient the exact decimal one, which is the value the Python's rounded
+/// float stands for.
+pub fn hundredths(hours: f64) -> i64 {
+    (hours * 100.0).round() as i64
+}
+
+pub fn from_hundredths(value: i64) -> f64 {
+    value as f64 / 100.0
+}
+
 /// analysis.rules._median: sorted middle (or the mean of the two middles),
 /// rounded to two digits.
 pub fn median(values: &[f64]) -> Option<f64> {
@@ -38,19 +82,37 @@ pub fn median(values: &[f64]) -> Option<f64> {
     Some(pyr(value, 2))
 }
 
-/// analysis.rules._percentile (linear interpolation between closest ranks).
-pub fn percentile(values: &[f64], q: f64) -> Option<f64> {
+/// analysis.rules._median with a custom digit count (4 for efficiencies).
+pub fn median_digits(values: &[f64], digits: usize) -> Option<f64> {
     if values.is_empty() {
         return None;
     }
     let mut sorted = values.to_vec();
     sorted.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
-    let position = (sorted.len() - 1) as f64 * q;
-    let lower = position.floor() as usize;
-    let upper = position.ceil() as usize;
-    let weight = position - lower as f64;
-    let value = sorted[lower] * (1.0 - weight) + sorted[upper] * weight;
-    Some(pyr(value, 2))
+    let count = sorted.len();
+    let value = if count % 2 == 1 {
+        sorted[count / 2]
+    } else {
+        (sorted[count / 2 - 1] + sorted[count / 2]) / 2.0
+    };
+    Some(pyr(value, digits))
+}
+
+/// analysis.rules._percentile: the **nearest-rank** percentile, not an
+/// interpolated one (index = ceil(q*n) - 1, clamped).
+pub fn percentile_digits(values: &[f64], q: f64, digits: usize) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
+    let count = sorted.len() as f64;
+    let index = ((q * count).ceil() as i64 - 1).clamp(0, sorted.len() as i64 - 1) as usize;
+    Some(pyr(sorted[index], digits))
+}
+
+pub fn percentile(values: &[f64], q: f64) -> Option<f64> {
+    percentile_digits(values, q, 2)
 }
 
 pub fn p90(values: &[f64]) -> Option<f64> {
