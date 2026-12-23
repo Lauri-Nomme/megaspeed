@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import json
 import math
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -348,6 +349,13 @@ class Story:
     # recurses through ``Cycle.story``. A store reload builds new Story objects,
     # which is exactly the invalidation the other caches use.
     _cycle_cache: Cycle | None = field(default=None, repr=False, compare=False)
+    #: Memo for the story's read-only derivations: :meth:`of`, the status
+    #: helpers below and the gaps between its PRs. Each is a pure function of
+    #: ``events`` and ``prs``, so a reloaded store (new Story objects) can never
+    #: read a stale answer. A clone that replaces ``prs`` starts from an empty
+    #: dict (``scope_to_repo``); a clone that does not shares it, because it
+    #: derived from the same rows.
+    _derived: dict = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def first_event(self) -> datetime | None:
@@ -359,7 +367,18 @@ class Story:
         return self.created or self.first_event
 
     def of(self, activity: str) -> list[dict]:
-        return [event for event in self.events if event["activity"] == activity]
+        """The story's events of one activity, in store order.
+
+        Built once per story and shared: the metrics ask the same story for
+        ``sprint_added`` four times over one payload. Every caller only reads
+        the list, so a reader must not mutate what it gets back.
+        """
+        hits = self._derived.get(activity)
+        if hits is None:
+            hits = self._derived[activity] = [
+                event for event in self.events if event["activity"] == activity
+            ]
+        return hits
 
 
 @dataclass
@@ -647,7 +666,11 @@ def scope_to_repo(data: JiraData, repo: str) -> JiraData:
         prs = [state for state in story.prs if state.pr.get("repo") == wanted]
         if not prs:
             continue
-        stories.append(replace(story, prs=prs, _cycle_cache=None))
+        # A clone with a different PR list must not inherit either memo: the
+        # cycle and the PR gaps are both derived from the PRs it just lost.
+        stories.append(
+            replace(story, prs=prs, _cycle_cache=None, _derived={})
+        )
     return replace(
         data,
         stories=stories,
@@ -762,17 +785,24 @@ def _first_status(story: Story, to_status: str, after: datetime | None = None) -
 
     A pre-prd/29 store wrote ``todo`` where the stage vocabulary writes
     ``backlog``; ``normalize_stage`` makes both read the same (prd/29).
+
+    Memoised on the story: the answer is a pure function of its own events,
+    and one payload asks it five times over (the cycle, ``_done_at``, the
+    yield steps, the delivery list).
     """
+    key = ("first_status", to_status, after)
+    slot = story._derived
+    if key in slot:
+        return slot[key]
     found = None
-    for event in story.events:
-        if event["activity"] != "status_changed":
-            continue
+    for event in story.of("status_changed"):
         if normalize_stage(_attrs(event).get("to_status")) != to_status:
             continue
         if after is not None and event["_ts"] < after:
             continue
         if found is None or event["_ts"] < found:
             found = event["_ts"]
+    slot[key] = found
     return found
 
 
@@ -843,6 +873,56 @@ class Cycle:
     #: prd/46 §1: every boundary the clamp had to move, with the raw timestamp,
     #: the value used and the reason. A data quirk, named as one.
     out_of_order: list[dict] = field(default_factory=list)
+    #: Filled on the first touch query: ``spans`` merged into disjoint windows,
+    #: as parallel start/end lists so a membership test is a bisect. A pure
+    #: function of ``spans``, which this object owns.
+    _span_windows: tuple[list[datetime], list[datetime]] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    def touches_between(self, t1: datetime, t2: datetime) -> list[datetime]:
+        """The touches strictly inside ``(t1, t2)``, by bisect on a sorted list.
+
+        ``touches`` is sorted at construction, and a segment asks for its own
+        slice: the cost is the slice it uses, never the whole history.
+        """
+        return self.touches[
+            bisect_right(self.touches, t1):bisect_left(self.touches, t2)
+        ]
+
+    def inside_span(self, stamp: datetime) -> bool:
+        """Is ``stamp`` inside this cycle's measured work? (a merged window)"""
+        windows = self._span_windows
+        if windows is None:
+            windows = self._span_windows = _merged_windows(self.spans)
+        starts, ends = windows
+        index = bisect_right(starts, stamp) - 1
+        return index >= 0 and stamp <= ends[index]
+
+
+def _merged_windows(
+    spans: list[tuple[datetime, datetime, str | None]],
+) -> tuple[list[datetime], list[datetime]]:
+    """The spans' union as disjoint, sorted windows: starts and ends apart.
+
+    Two spans that touch merge, because a stamp on the shared instant is
+    inside measured work either way — the same ``start <= stamp <= end`` test
+    the per-span scan makes. A span with no duration covers nothing (the scan
+    skipped it too: its clipped ``[low, high)`` is empty), so it is dropped
+    rather than merged.
+    """
+    starts: list[datetime] = []
+    ends: list[datetime] = []
+    for start, end, _person in sorted(spans, key=lambda span: span[0]):
+        if end <= start:
+            continue
+        if starts and start <= ends[-1]:
+            if end > ends[-1]:
+                ends[-1] = end
+            continue
+        starts.append(start)
+        ends.append(end)
+    return starts, ends
 
 
 def no_pr_open_spans(story: Story, t1: datetime, t2: datetime) -> list[tuple[datetime, datetime]]:
@@ -863,7 +943,16 @@ def no_pr_open_spans(story: Story, t1: datetime, t2: datetime) -> list[tuple[dat
 
 
 def between_pr_gaps(story: Story) -> list[dict]:
-    """The gaps between consecutive PRs, with the PRs on each side."""
+    """The gaps between consecutive PRs, with the PRs on each side.
+
+    Derived once per story and kept: it is a pure function of the PR list, and
+    the decomposition asks for it once per segment — eight times a story — plus
+    once for the cycle itself. Readers must not mutate the list; every one of
+    them builds its own answer from it.
+    """
+    cached = story._derived.get("pr_gaps")
+    if cached is not None:
+        return cached
     prs = sorted(
         (
             (state.pr["created_ts"], state.pr["closed_ts"] or story.snapshot, state.pr["pr_id"])
@@ -882,6 +971,7 @@ def between_pr_gaps(story: Story) -> list[dict]:
             "from_pr": number,
             "to_pr": next_number,
         })
+    story._derived["pr_gaps"] = gaps
     return gaps
 
 
@@ -985,14 +1075,21 @@ def _cycle(story: Story) -> Cycle:
     pointed = _first_event_at(story, "pointed")
     sprint = _first_event_at(story, "sprint_added")
     started = _first_status(story, "in_progress")
+    # Every boundary below reads the same status history, and each one needs the
+    # normalised stages: one pass derives the transitions, rather than three
+    # scans that re-normalise the same attributes.
+    transitions = [
+        (
+            event["_ts"],
+            normalize_stage(_attrs(event).get("from_status")),
+            normalize_stage(_attrs(event).get("to_status")),
+        )
+        for event in _status_events(story)
+    ]
     # The refinement boundary is the first status → ``ready`` *before* work
     # started: a ``done → ready`` reopen (prd/36 §4) moves a finished story back
     # to ready, which is not the refinement the first segment measures.
-    ready_stamps = sorted(
-        event["_ts"] for event in story.events
-        if event["activity"] == "status_changed"
-        and normalize_stage(_attrs(event).get("to_status")) == "ready"
-    )
+    ready_stamps = sorted(ts for ts, _from, to in transitions if to == "ready")
     ready_status = next(
         (stamp for stamp in ready_stamps if started is None or stamp <= started),
         None,
@@ -1007,23 +1104,15 @@ def _cycle(story: Story) -> Cycle:
     # done (the end state the ticket really reached); ``first_done`` is the end
     # of the first cycle, and the difference between them is the reopen.
     done_stamps = sorted(
-        event["_ts"] for event in story.events
-        if event["activity"] == "status_changed"
-        and normalize_stage(_attrs(event).get("to_status")) == "done"
-        and (started is None or event["_ts"] >= started)
+        ts for ts, _from, to in transitions
+        if to == "done" and (started is None or ts >= started)
     )
     first_done = done_stamps[0] if done_stamps else None
     reopens = [
-        {
-            "ts": event["_ts"],
-            "from": normalize_stage(_attrs(event).get("from_status")),
-            "to": normalize_stage(_attrs(event).get("to_status")),
-        }
-        for event in story.events
-        if event["activity"] == "status_changed"
-        and normalize_stage(_attrs(event).get("from_status")) == "done"
-        and normalize_stage(_attrs(event).get("to_status")) != "done"
-        and (first_done is None or event["_ts"] >= first_done)
+        {"ts": ts, "from": from_stage, "to": to_stage}
+        for ts, from_stage, to_stage in transitions
+        if from_stage == "done" and to_stage != "done"
+        and (first_done is None or ts >= first_done)
     ]
     # prd/36 §4: the *final* done is the end state only when the story has not
     # been reopened after it. A story done → ready and left open is still open:
@@ -1156,14 +1245,17 @@ def _active_hours(
     clamp count travels in the payload.
     """
     total = 0.0
-    covered: list[tuple[datetime, datetime]] = []
     for start, end, person in cycle.spans:
         low, high = max(start, t1), min(end, t2)
         if high > low:
             total += court.business_hours(person, low, high)
-            covered.append((low, high))
-    for stamp in cycle.touches:
-        if t1 < stamp < t2 and not any(low <= stamp <= high for low, high in covered):
+    # A touch is credited when it lands strictly inside the segment and outside
+    # the measured work. Both are properties of the cycle, not of the clamp: for
+    # a stamp strictly inside ``[t1, t2)``, "inside a span clipped to the
+    # segment" is "inside the span", so one merged window list answers every
+    # segment with a bisect instead of a scan of every span and every touch.
+    for stamp in cycle.touches_between(t1, t2):
+        if not cycle.inside_span(stamp):
             total += TOUCH_HOURS
     return total
 
@@ -1597,6 +1689,7 @@ def carry_over(
     data: JiraData,
     window: tuple[datetime, datetime],
     delivery: dict | None = None,
+    sprint_facts: tuple[dict, dict, dict] | None = None,
 ) -> dict:
     """Stories committed to a sprint but not done by its close (prd/37 §1).
 
@@ -1619,7 +1712,9 @@ def carry_over(
     window. No number of the metric itself changes.
     """
     stories = cohort(data, window)
-    memberships, outcomes, boundaries = sprint_outcomes(court, data)
+    memberships, outcomes, boundaries = (
+        sprint_facts if sprint_facts is not None else sprint_outcomes(court, data)
+    )
     # prd/70 F-16: the rows name sprints by id; the numbers let every surface
     # print `S352` instead of `S4392` without a second lookup.
     sprint_numbers = {
@@ -1641,6 +1736,7 @@ def carry_over(
             continue
         wait = _slip_hours(court, story, outcome, boundaries, missed)
         done = outcome["done_at"]
+        started = _first_status(story, "in_progress")
         rows.append({
             "kind": "story",
             "object_id": story.object_id,
@@ -1654,7 +1750,7 @@ def carry_over(
             "done_at": iso(done) if done else None,
             "added_events": len(added),
             "first_added": iso(min(event["_ts"] for event in added)),
-            "started": iso(_first_status(story, "in_progress")) if _first_status(story, "in_progress") else None,
+            "started": iso(started) if started else None,
             "wait_hours": wait,
             "slip_hours": wait,
             "points": story.points,
@@ -1748,7 +1844,7 @@ REWORK_RECOVERY: dict[str, frozenset[str]] = {
 
 def _status_events(story: Story) -> list[dict]:
     """The story's ``status_changed`` events, in time order."""
-    return [event for event in story.events if event["activity"] == "status_changed"]
+    return story.of("status_changed")
 
 
 def _rework_loops(
@@ -2046,14 +2142,31 @@ def _is_completed(story: Story) -> bool:
     return begin is not None and done is not None and done > begin
 
 
+def _status_flips(story: Story) -> dict[tuple[str, str], int]:
+    """How many times each ``(from_stage, to_stage)`` transition happened.
+
+    One pass over the story's status events, memoised on the story: the yield
+    steps ask "was this pair ever seen", the stability lens asks "how many
+    times", and both used to rebuild the same list for every question.
+    """
+    key = ("status_flips",)
+    slot = story._derived
+    flips = slot.get(key)
+    if flips is None:
+        flips = {}
+        for event in _status_events(story):
+            attributes = _attrs(event)
+            pair = (
+                normalize_stage(attributes.get("from_status")),
+                normalize_stage(attributes.get("to_status")),
+            )
+            flips[pair] = flips.get(pair, 0) + 1
+        slot[key] = flips
+    return flips
+
+
 def _status_pairs(story: Story) -> set[tuple[str, str]]:
-    return {
-        (
-            normalize_stage(_attrs(event).get("from_status")),
-            normalize_stage(_attrs(event).get("to_status")),
-        )
-        for event in _status_events(story)
-    }
+    return set(_status_flips(story))
 
 
 def _merged_prs(story: Story) -> list:
@@ -2309,11 +2422,7 @@ STABILITY_FLIPS: tuple[tuple[str, str, str, str], ...] = (
 
 
 def _flip_count(story: Story, from_stage: str, to_stage: str) -> int:
-    return sum(
-        1 for event in _status_events(story)
-        if normalize_stage(_attrs(event).get("from_status")) == from_stage
-        and normalize_stage(_attrs(event).get("to_status")) == to_stage
-    )
+    return _status_flips(story).get((from_stage, to_stage), 0)
 
 
 def stability(
@@ -2508,6 +2617,7 @@ def sprint_delivery(
     court: ballcourt.BallCourt,
     data: JiraData,
     window: tuple[datetime, datetime],
+    sprint_facts: tuple[dict, dict, dict] | None = None,
 ) -> dict:
     """Did each closed sprint deliver what it committed, measured at its close?
 
@@ -2516,9 +2626,35 @@ def sprint_delivery(
     — ``done_by_end`` / ``done_late`` / ``never_done`` — and ``late_hours`` is
     the business time between the close and the eventual done, the cost of the
     slip. The rules page turns the worst sprint into the on-time-delivery rule.
+
+    ``sprint_facts`` is :func:`sprint_outcomes`' own triple when the caller has
+    already derived it: one payload asks for the membership, the outcome and the
+    boundaries in three metrics, and they are the same three answers.
     """
-    memberships, outcomes, boundaries = sprint_outcomes(court, data)
+    memberships, outcomes, boundaries = (
+        sprint_facts if sprint_facts is not None else sprint_outcomes(court, data)
+    )
     sprint_index = _sprint_index(data)
+    # Inverted once, in store order: a sprint asks for its own members instead
+    # of every sprint rescanning every story. `data.stories` order is preserved
+    # inside each bucket, so the rows come out in the order they always did.
+    members_of: dict[int, list[Story]] = defaultdict(list)
+    for story in data.stories:
+        for sid in memberships[story.key]["sprints"]:
+            members_of[sid].append(story)
+    # The stories that reached done, by when: the per-sprint "what shipped in
+    # these dates" count is a slice of this, not a walk of the whole store per
+    # sprint.
+    done_at_story = sorted(
+        (
+            (done_at, story)
+            for story in data.stories
+            if (done_at := (outcomes.get(story.key) or {}).get("done_at")) is not None
+        ),
+        key=lambda pair: pair[0],
+    )
+    done_stamps = [stamp for stamp, _story in done_at_story]
+    done_stories = [story for _stamp, story in done_at_story]
     sprints: list[dict] = []
     rows: list[dict] = []
     for sid in sorted(boundaries):
@@ -2526,10 +2662,7 @@ def sprint_delivery(
         sprint = boundary["sprint"]
         if not boundary["closed"]:
             continue
-        members = [
-            story for story in data.stories
-            if sid in memberships[story.key]["sprints"]
-        ]
+        members = members_of.get(sid) or []
         if not members:
             continue
         end = boundary["end"]
@@ -2587,8 +2720,15 @@ def sprint_delivery(
             if outcome == "late":
                 done = outcomes[story.key]["done_at"]
                 start = boundary["end"]
+                # One measurement serves both the row and the sprint total:
+                # the slip is priced once, not twice for the same story.
+                slip = (
+                    court.business_hours(story.actor, start, done)
+                    if start is not None and done is not None
+                    else 0.0
+                )
                 if start is not None and done is not None and done > start:
-                    late_hours += court.business_hours(story.actor, start, done)
+                    late_hours += slip
                 rows.append({
                     "kind": "story",
                     "object_id": story.object_id,
@@ -2598,9 +2738,7 @@ def sprint_delivery(
                     "sprint_no": sprint_no,
                     "status": "late",
                     "points": story.points,
-                    "slip_hours": round(
-                        court.business_hours(story.actor, start, done), 2
-                    ) if start is not None and done is not None else 0.0,
+                    "slip_hours": round(slip, 2),
                     "done_at": iso(done),
                     "affected": True,
                 })
@@ -2632,17 +2770,19 @@ def sprint_delivery(
         # the sprint's window, and split the ones this sprint did not plan.
         window_done = window_carry_in = window_points = window_carry_points = 0
         start = sprint.get("start")
-        for story in data.stories:
-            outcome = outcomes.get(story.key) or {}
-            done_at = outcome.get("done_at")
-            if done_at is None or end is None or not (start < done_at <= end):
-                continue
-            story_points = story.points or 0
-            window_done += 1
-            window_points += story_points
-            if sid not in memberships[story.key]["sprints"]:
-                window_carry_in += 1
-                window_carry_points += story_points
+        # The sprint's own dates, as a slice of the done index: ``start <
+        # done_at <= end`` is two bisects, not a walk of the store. A sprint with
+        # no start has no window to count, so it credits nothing.
+        if start is not None and end is not None:
+            low = bisect_right(done_stamps, start)
+            high = bisect_right(done_stamps, end)
+            for story in done_stories[low:high]:
+                story_points = story.points or 0
+                window_done += 1
+                window_points += story_points
+                if sid not in memberships[story.key]["sprints"]:
+                    window_carry_in += 1
+                    window_carry_points += story_points
         sprint_row = {
             "sprint_id": sid,
             # prd/70 F-16: the drill-down's `S352`, from the same attribute.
@@ -3738,6 +3878,12 @@ def _size_key(points) -> str:
     return str(points)
 
 
+def _week_floor(stamp: datetime) -> datetime:
+    """The Monday 00:00 of ``stamp``'s week — the trend's bucket key (prd/53 §3)."""
+    day = stamp.replace(hour=0, minute=0, second=0, microsecond=0)
+    return day - timedelta(days=day.weekday())
+
+
 def worklog_cross_check(
     court: ballcourt.BallCourt,
     data: JiraData,
@@ -3859,17 +4005,16 @@ def worklog_cross_check(
     per_point_all = [hours / points for points, hours in points_logged if points > 0]
     trend: list[dict] = []
     if timeline:
-        def week_floor(stamp: datetime) -> datetime:
-            day = stamp.replace(hour=0, minute=0, second=0, microsecond=0)
-            return day - timedelta(days=day.weekday())
-
-        weeks = [week_floor(start) for start, _points, _hours in timeline if start]
-        cursor, last_week = min(weeks), max(weeks)
+        # One bucket per story, keyed by the week it started: the week walk
+        # below only asks for its own bucket, so a dense timeline costs one
+        # pass instead of a rescan of every story for every week.
+        by_week: dict[datetime, list[tuple[float, float]]] = {}
+        for start, points, hours in timeline:
+            if start is not None:
+                by_week.setdefault(_week_floor(start), []).append((points, hours))
+        cursor, last_week = min(by_week), max(by_week)
         while cursor <= last_week:
-            entries = [
-                (points, hours) for start, points, hours in timeline
-                if start is not None and week_floor(start) == cursor
-            ]
+            entries = by_week.get(cursor, [])
             per_point = [hours / points for points, hours in entries if points > 0]
             trend.append({
                 "week_start": iso(cursor),
@@ -4151,8 +4296,11 @@ def metrics(
     # prd/67 W-05: the carry-over metric states the store's whole scope beside
     # its window cohort, and it reads that scope from these same delivery rows —
     # one pass, no second walk of the store.
-    delivery = sprint_delivery(court, data, window)
-    carry = carry_over(court, data, window, delivery=delivery)
+    facts = sprint_outcomes(court, data)
+    delivery = sprint_delivery(court, data, window, sprint_facts=facts)
+    carry = carry_over(
+        court, data, window, delivery=delivery, sprint_facts=facts
+    )
     churn = point_churn(court, data, window)
     return {
         "jira": data.summary(),
