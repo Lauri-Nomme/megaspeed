@@ -56,6 +56,9 @@ def main() -> int:
         "reviewer_responsiveness": lambda: rules.reviewer_responsiveness(court, window),
         "flow_efficiency": lambda: rules.flow_efficiency(court, window),
         "stale_prs": lambda: rules.stale_prs(court, window, jira_mod.done_keys(data)),
+        "delivery_list": lambda: __import__(
+            "analysis.ballcourt", fromlist=["x"]
+        ).delivery_list(court, window, done_tickets=jira_mod.done_keys(data)),
         "comment_tax": lambda: rules.comment_tax(court, threads, window),
         "rework_loops": lambda: rules.rework_loops(court, window),
         "cycle_time": lambda: rules.cycle_time(court, window),

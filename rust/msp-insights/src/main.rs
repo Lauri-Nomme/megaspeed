@@ -253,6 +253,18 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
                 let done = jira::done_keys(&data);
                 delivery::stale_prs(&court, &sub, calendar.as_ref(), &done, None, window)
             }
+            "delivery_list" => {
+                let sub = substrate::Substrate::build(&court, window, Some(&data));
+                let done = jira::done_keys(&data);
+                delivery::delivery_list(
+                    &court,
+                    &sub,
+                    calendar.as_ref(),
+                    window,
+                    delivery::STALE_BUSINESS_DAYS,
+                    &done,
+                )
+            }
             "waiting_time_decomposition" => {
                 let sub = substrate::Substrate::build(&court, window, Some(&data));
                 wtd::waiting_time_decomposition(

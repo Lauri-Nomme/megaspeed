@@ -17,10 +17,11 @@ Blocks ported so far, verified against the code the service runs:
 
 | block | rows | python | rust (own pass) | rust (shared pass) | semantic diff |
 |---|---|---|---|---|---|
-| reviewer_responsiveness | 13,575 | 0.0981 s | — | 0.0304 s | 0 differences |
-| flow_efficiency | 5,686 | 0.0631 s | — | 0.0258 s | 0 differences |
-| stale_prs | 56 | 0.0839 s | 0.0551 s | 0.0037 s | 0 differences |
-| waiting_time_decomposition | 2,361 stories / 8 segments | 0.0582 s | 0.0721 s | 0.0263 s | 0 differences |
+| reviewer_responsiveness | 13,575 | 0.1035 s | — | 0.0303 s | 0 differences |
+| flow_efficiency | 5,686 | 0.0650 s | — | 0.0258 s | 0 differences |
+| stale_prs | 56 | 0.0883 s | — | 0.0388 s | 0 differences |
+| waiting_time_decomposition | 2,361 stories / 8 segments | 0.0610 s | 0.0721 s | 0.0259 s | 0 differences |
+| delivery_list (not in metrics; /api/delivery) | 56 open PRs, full rows + envelope | 0.0848 s | 0.0740 s | — | 0 differences |
 | point_churn | 216 | 0.0012 s | 0.0026 s | — | stays in Python |
 | refinement_cost | 0 | 0.0022 s | 0.0039 s | — | stays in Python |
 
@@ -28,13 +29,18 @@ The court-side blocks read one shared pass (src/substrate.rs: by_pr grouping,
 review/author episodes, per-PR facts, pending_at_close, parent keys, PR meta)
 built once per request; the ticket blocks read the cycles it also derives (one
 per story, src/cycle.rs). The pass costs 0.036 s for 34,723 intervals and 1,315
-stories and four blocks read it. Aggregate: Python 0.3033 s (41.8 % of
-metrics_total 0.7248) against Rust 0.1238 s, 2.4x.
+stories and four blocks read it. Aggregate: Python 0.3177 s (36 % of
+metrics_total 0.8809) against Rust 0.1579 s, 2.0x.
 
-`stale_prs` reads `ballcourt.delivery_list`'s row slice, not the whole
-function: the fields the rule prices (age, wait, stale reasons, identity). The
-charges, benchmarks, phase runs and stalled verdict the /api/delivery payload
-also carries are **not** ported, and nothing is emitted for them.
+`delivery_list` is whole: every row field the /api/delivery payload carries
+(charges, phase runs, wait and phase benchmarks, unobserved/stalled, dependents,
+commits, in_window) plus the envelope (parent keys, counts, notes, window).
+`stale_prs` prices the same rows, so the rule and the delivery page cannot
+disagree.
+
+`stale_prs` reads the rows `delivery_list` built — the same builder, not a
+second walk — so the rule and the delivery page can never quote a different
+fact.
 
 The two 1-4 ms jira blocks stay in Python: at that size the constant per-call
 overhead is the whole signal, and the Rust fold was measurably slower. A hybrid
