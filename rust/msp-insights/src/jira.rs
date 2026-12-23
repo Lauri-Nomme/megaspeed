@@ -89,8 +89,20 @@ pub fn first_status(story: &Story, stage: &str) -> Option<i64> {
         .min()
 }
 
+#[derive(Clone, Debug)]
+pub struct SprintRow {
+    pub object_id: String,
+    pub id: Option<i64>,
+    pub sprint_no: Option<i64>,
+    pub state: Option<String>,
+    pub start: Option<i64>,
+    pub end: Option<i64>,
+    pub planned_end: Option<String>,
+}
+
 pub struct JiraData {
     pub stories: Vec<Story>,
+    pub sprint_rows: Vec<SprintRow>,
     pub sprints: i64,
     pub epics: i64,
     pub events: i64,
@@ -107,6 +119,7 @@ impl JiraData {
 /// with their attributes, their events, and the PR states joined on the key.
 pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
     let mut stories: Vec<Story> = Vec::new();
+    let mut sprint_rows: Vec<SprintRow> = Vec::new();
     let mut sprints = 0i64;
     let mut epics = 0i64;
     let mut query = db.query(
@@ -119,7 +132,30 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
     while let Some(row) = query.next() {
         let kind = row[0].text();
         match kind.as_str() {
-            "SPRINT" => sprints += 1,
+            "SPRINT" => {
+                sprints += 1;
+                let object_id = row[1].text();
+                let attributes: Value =
+                    serde_json::from_str(&row[7].text()).unwrap_or(Value::Null);
+                let id = object_id
+                    .split_once('#')
+                    .and_then(|(_head, rest)| rest.parse::<i64>().ok());
+                sprint_rows.push(SprintRow {
+                    object_id,
+                    id,
+                    sprint_no: attributes.get("sprint_no").and_then(|value| value.as_i64()),
+                    state: match row[4].text() {
+                        text if text.is_empty() => None,
+                        text => Some(text),
+                    },
+                    start: row[5].opt_int(),
+                    end: row[6].opt_int(),
+                    planned_end: attributes
+                        .get("end_date")
+                        .and_then(|value| value.as_str())
+                        .map(|text| text.to_string()),
+                });
+            }
             "EPIC" => epics += 1,
             "STORY" => {
                 let object_id = row[1].text();
@@ -212,6 +248,7 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
 
     Ok(JiraData {
         stories,
+        sprint_rows,
         sprints,
         epics,
         events: event_count,

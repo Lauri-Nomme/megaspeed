@@ -16,6 +16,7 @@ mod load;
 mod metrics;
 mod model;
 mod payload;
+mod sprint;
 mod substrate;
 mod wtd;
 
@@ -268,6 +269,24 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
                     &done,
                 )
             }
+            "sprint_delivery" => {
+                let facts = sprint::SprintFacts::build(&data, &court);
+                sprint::sprint_delivery(&court, calendar.as_ref(), &data, &facts)
+            }
+            "carry_over" => {
+                let facts = sprint::SprintFacts::build(&data, &court);
+                let delivery = sprint::sprint_delivery(&court, calendar.as_ref(), &data, &facts);
+                sprint::carry_over(&court, calendar.as_ref(), &data, &facts, window, Some(&delivery))
+            }
+            "jira_conformance" => {
+                let facts = sprint::SprintFacts::build(&data, &court);
+                let delivery = sprint::sprint_delivery(&court, calendar.as_ref(), &data, &facts);
+                let carry =
+                    sprint::carry_over(&court, calendar.as_ref(), &data, &facts, window, Some(&delivery));
+                let churn = jira::point_churn(&data, window);
+                let sub = substrate::Substrate::build(&court, window, Some(&data));
+                sprint::conformance(&court, &sub, &data, window, &carry, &churn)
+            }
             "waiting_time_decomposition" => {
                 let sub = substrate::Substrate::build(&court, window, Some(&data));
                 wtd::waiting_time_decomposition(
@@ -343,6 +362,30 @@ fn all_blocks(args: &Args) -> Result<(), String> {
     let decomposition =
         wtd::waiting_time_decomposition(&court, &sub, calendar.as_ref(), &data, window);
     run("waiting_time_decomposition", started, &mut block_seconds);
+    let started = Instant::now();
+    let facts_started = Instant::now();
+    let sprint_facts = sprint::SprintFacts::build(&data, &court);
+    run("sprint_outcomes", facts_started, &mut block_seconds);
+    let _ = started;
+    let started = Instant::now();
+    let delivery = sprint::sprint_delivery(&court, calendar.as_ref(), &data, &sprint_facts);
+    run("sprint_delivery", started, &mut block_seconds);
+    let started = Instant::now();
+    let carry = sprint::carry_over(
+        &court,
+        calendar.as_ref(),
+        &data,
+        &sprint_facts,
+        window,
+        Some(&delivery),
+    );
+    run("carry_over", started, &mut block_seconds);
+    let started = Instant::now();
+    let churn = jira::point_churn(&data, window);
+    run("point_churn", started, &mut block_seconds);
+    let started = Instant::now();
+    let conformance = sprint::conformance(&court, &sub, &data, window, &carry, &churn);
+    run("jira_conformance", started, &mut block_seconds);
     total += block_seconds;
 
     eprintln!("{:-<28} {:>8}", "", "--------");
@@ -355,7 +398,10 @@ fn all_blocks(args: &Args) -> Result<(), String> {
     out.set("reviewer_responsiveness", responsiveness)
         .set("flow_efficiency", flow)
         .set("stale_prs", stale)
-        .set("waiting_time_decomposition", decomposition);
+        .set("waiting_time_decomposition", decomposition)
+        .set("sprint_delivery", delivery)
+        .set("carry_over", carry)
+        .set("jira_conformance", conformance);
     let emit_started = Instant::now();
     emit(&out)?;
     eprintln!(
