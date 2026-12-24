@@ -177,17 +177,19 @@ pub fn load(
 
     phase.mark("threads (parse + links)");
     // -- events ------------------------------------------------------------
-    let event_rows = attributes_of(
-        db,
+    // Streamed, not collected: materialising all 79,626 rows as owned Vals and
+    // then parsing them held both the raw rows and the structs at once, 64 MB of
+    // peak for nothing. The phase marks now name the stream rather than
+    // pretending the C API fetch and our parse are separable.
+    let mut query = db.query(
         "select event_key, epoch_us(ts), activity, actor, coalesce(repo, ''), pr_id, \
          coalesce(cast(attributes as varchar), '') from events \
          where coalesce(json_extract_string(attributes, '$.reply'), 'false') <> 'true' \
          order by ts asc, event_key asc",
         &[Col::Text, Col::Int, Col::Text, Col::Text, Col::Text, Col::Int, Col::Text],
     )?;
-    phase.mark("events (duckdb)");
-    let mut events: Vec<Event> = Vec::with_capacity(event_rows.len());
-    for row in event_rows {
+    let mut events: Vec<Event> = Vec::new();
+    while let Some(row) = query.next() {
         let key = text(&row[0]);
         let attributes = parse_attributes(&row[6]);
         events.push(Event {
@@ -203,9 +205,15 @@ pub fn load(
             attributes,
         });
     }
+    drop(query);
     let event_count = events.len();
+    // The thread maps were read per event above; nothing reads them again, and
+    // they are 14,204 threads' worth of attributes.
+    drop(people_by_event);
+    drop(outcome_by_event);
+    drop(kind_by_event);
 
-    phase.mark("events (parse)");
+    phase.mark("events (stream + parse)");
     // -- objects: PRs and the commits that carry a PR id --------------------
     let mut objects = Objects {
         prs: BTreeMap::new(),
@@ -286,7 +294,10 @@ pub fn load(
     // -- sentinels, and the events per PR -----------------------------------
     let mut sentinels: BTreeSet<String> = BTreeSet::new();
     let mut by_pr: HashMap<String, Vec<Event>> = HashMap::new();
-    for event in &events {
+    // Consumed, not borrowed: every event belongs to at most one PR, so the
+    // grouping can move it. Cloning held all 79,626 events twice (the list and
+    // the grouped copy) through the whole timeline phase.
+    for event in events {
         if event.attributes.get("sentinel") == Some(&Value::Bool(true)) {
             sentinels.insert(event.actor.clone());
             for person in &event.people {
@@ -296,7 +307,7 @@ pub fn load(
         if let Some(pr_id) = event.pr_id {
             let key = pr_key(&event.repo, pr_id);
             if objects.prs.contains_key(&key) {
-                by_pr.entry(key).or_default().push(event.clone());
+                by_pr.entry(key).or_default().push(event);
             }
         }
     }
