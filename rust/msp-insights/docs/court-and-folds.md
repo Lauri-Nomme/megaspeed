@@ -56,12 +56,12 @@ prefix selector); the court is the opposite shape.
 What it does mean is that the court's memory is **representation, not flow**:
 retained events and retained intervals. The two contained levers:
 
-* **project event attributes at load.** 79,626 events keep a
-  `serde_json::Value` each. The raw attributes are 5.6 MB and carry 33 distinct
-  keys; the port reads about ten (`to_status`, `push_class`, `from_status`,
-  `change`, `cause`, `approvals_lost`, `points`, `sentinel`, …). A `Value` map
-  costs roughly 10–15× the bytes it parses, so this is ~60–85 MB (estimate;
-  exact after a projection, measured against the same gates).
+* **project event attributes at load** — **done** (`976db55`): `Attributes` is a
+  closed struct, and a test scans the crate for attribute-key literals so a new
+  read fails loudly instead of silently returning `None`. Measured **−38 MB**
+  (293 → 255 MB peak, load 0.419 → 0.380 s), not the 60–85 MB estimated: the
+  5.6 MB of raw JSON is ~71 B/event over 79,626 events, and the `Value` overhead
+  being removed is ~330 B/event, not a multiple of the payload.
 * **one owner for intervals.** See §3: the flat list is a full copy of every
   interval.
 
