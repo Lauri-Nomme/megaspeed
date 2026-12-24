@@ -50,6 +50,18 @@ fn parse_attributes(value: &Val) -> Value {
     }
 }
 
+/// One event's attributes, projected into the closed struct the blocks read.
+fn parse_event_attributes(value: &Val) -> crate::model::Attributes {
+    let text = value.text();
+    if text.is_empty() {
+        return crate::model::Attributes::default();
+    }
+    match serde_json::from_str::<Value>(&text) {
+        Ok(raw) => crate::model::Attributes::from_value(&raw),
+        Err(_) => crate::model::Attributes::default(),
+    }
+}
+
 fn split_tickets(value: &Val) -> Vec<String> {
     let text = value.text();
     if text.is_empty() {
@@ -191,7 +203,7 @@ pub fn load(
     let mut events: Vec<Event> = Vec::new();
     while let Some(row) = query.next() {
         let key = text(&row[0]);
-        let attributes = parse_attributes(&row[6]);
+        let attributes = parse_event_attributes(&row[6]);
         events.push(Event {
             people: people_by_event.get(&key).cloned().unwrap_or_default(),
             thread_outcome: outcome_by_event.get(&key).cloned(),
@@ -298,7 +310,7 @@ pub fn load(
     // grouping can move it. Cloning held all 79,626 events twice (the list and
     // the grouped copy) through the whole timeline phase.
     for event in events {
-        if event.attributes.get("sentinel") == Some(&Value::Bool(true)) {
+        if event.attributes.sentinel == Some(true) {
             sentinels.insert(event.actor.clone());
             for person in &event.people {
                 sentinels.insert(person.clone());

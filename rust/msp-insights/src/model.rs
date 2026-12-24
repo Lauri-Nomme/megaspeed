@@ -29,6 +29,153 @@ pub fn in_list(list: &[&str], value: &str) -> bool {
     list.contains(&value)
 }
 
+/// The closed set of event-attribute keys the analysis reads, projected at
+/// load. A `serde_json::Value` map per event is ~1.5 KB of map/index overhead
+/// for what the blocks read as at most a handful of scalars; this is the same
+/// accessor surface over named fields.
+#[derive(Clone, Debug, Default)]
+pub struct Attributes {
+    pub to_status: Option<Box<str>>,
+    pub from_status: Option<Box<str>>,
+    pub change: Option<Box<str>>,
+    pub push_class: Option<Box<str>>,
+    pub cause: Option<Box<str>>,
+    pub severity: Option<Box<str>>,
+    pub result: Option<Box<str>>,
+    pub state: Option<Box<str>>,
+    pub log_delay_bucket: Option<Box<str>>,
+    /// `attr_bool`'s coercion, applied once at load: a bool, a non-empty
+    /// string other than "false", or a non-zero number.
+    pub approvals_lost: bool,
+    pub sentinel: Option<bool>,
+    pub at_start: Option<bool>,
+    pub points: Option<i64>,
+    pub sprint_id: Option<i64>,
+    pub time_spent_seconds: Option<i64>,
+    pub log_delay_seconds: Option<i64>,
+}
+
+impl Attributes {
+    /// Every key the projection carries; the closed-set test compares the
+    /// crate's read literals against this list.
+    #[cfg(test)]
+    pub const KEYS: [&'static str; 16] = [
+        "to_status",
+        "from_status",
+        "change",
+        "push_class",
+        "cause",
+        "severity",
+        "result",
+        "state",
+        "log_delay_bucket",
+        "approvals_lost",
+        "sentinel",
+        "at_start",
+        "points",
+        "sprint_id",
+        "time_spent_seconds",
+        "log_delay_seconds",
+    ];
+
+    /// Project one parsed attribute object. Missing and null keys both read as
+    /// absent, and a key of the wrong JSON type reads as absent, exactly as
+    /// the old `Value::get` + `as_str`/`as_i64`/`as_bool` helpers did.
+    pub fn from_value(value: &Value) -> Attributes {
+        let map = match value {
+            Value::Object(map) => map,
+            _ => return Attributes::default(),
+        };
+        let text = |key: &str| -> Option<Box<str>> {
+            match map.get(key) {
+                Some(Value::String(text)) => Some(text.as_str().into()),
+                _ => None,
+            }
+        };
+        let int = |key: &str| -> Option<i64> {
+            match map.get(key) {
+                Some(Value::Number(number)) => number.as_i64(),
+                _ => None,
+            }
+        };
+        let flag = |key: &str| -> Option<bool> {
+            match map.get(key) {
+                Some(Value::Bool(flag)) => Some(*flag),
+                _ => None,
+            }
+        };
+        Attributes {
+            to_status: text("to_status"),
+            from_status: text("from_status"),
+            change: text("change"),
+            push_class: text("push_class"),
+            cause: text("cause"),
+            severity: text("severity"),
+            result: text("result"),
+            state: text("state"),
+            log_delay_bucket: text("log_delay_bucket"),
+            approvals_lost: map
+                .get("approvals_lost")
+                .map(bool_like)
+                .unwrap_or(false),
+            sentinel: flag("sentinel"),
+            at_start: flag("at_start"),
+            points: int("points"),
+            // The sprint id was read as a number or a numeric string.
+            sprint_id: match map.get("sprint_id") {
+                Some(Value::Number(number)) => number.as_i64(),
+                Some(Value::String(text)) => text.parse::<i64>().ok(),
+                _ => None,
+            },
+            time_spent_seconds: int("time_spent_seconds"),
+            log_delay_seconds: int("log_delay_seconds"),
+        }
+    }
+
+    pub fn attr_str(&self, key: &str) -> Option<&str> {
+        match key {
+            "to_status" => self.to_status.as_deref(),
+            "from_status" => self.from_status.as_deref(),
+            "change" => self.change.as_deref(),
+            "push_class" => self.push_class.as_deref(),
+            "cause" => self.cause.as_deref(),
+            "severity" => self.severity.as_deref(),
+            "result" => self.result.as_deref(),
+            "state" => self.state.as_deref(),
+            "log_delay_bucket" => self.log_delay_bucket.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn attr_i64(&self, key: &str) -> Option<i64> {
+        match key {
+            "points" => self.points,
+            "sprint_id" => self.sprint_id,
+            "time_spent_seconds" => self.time_spent_seconds,
+            "log_delay_seconds" => self.log_delay_seconds,
+            _ => None,
+        }
+    }
+
+    pub fn attr_bool(&self, key: &str) -> bool {
+        match key {
+            "approvals_lost" => self.approvals_lost,
+            _ => false,
+        }
+    }
+
+}
+
+/// The old `attr_bool` coercion, kept for `approvals_lost`.
+fn bool_like(value: &Value) -> bool {
+    match value {
+        Value::Bool(flag) => *flag,
+        Value::String(text) => !text.is_empty() && text != "false",
+        Value::Number(number) => number.as_f64().map(|v| v != 0.0).unwrap_or(false),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Event {
     pub key: String,
@@ -37,7 +184,7 @@ pub struct Event {
     pub actor: String,
     pub repo: String,
     pub pr_id: Option<i64>,
-    pub attributes: Value,
+    pub attributes: Attributes,
     pub people: Vec<String>,
     pub thread_outcome: Option<String>,
     pub comment_kind: Option<String>,
@@ -45,16 +192,11 @@ pub struct Event {
 
 impl Event {
     pub fn attr_str(&self, key: &str) -> Option<&str> {
-        self.attributes.get(key).and_then(|value| value.as_str())
+        self.attributes.attr_str(key)
     }
 
     pub fn attr_bool(&self, key: &str) -> bool {
-        match self.attributes.get(key) {
-            Some(Value::Bool(flag)) => *flag,
-            Some(Value::String(text)) => !text.is_empty() && text != "false",
-            Some(Value::Number(number)) => number.as_f64().map(|v| v != 0.0).unwrap_or(false),
-            _ => false,
-        }
+        self.attributes.attr_bool(key)
     }
 }
 
@@ -317,4 +459,98 @@ pub fn pr_key(repo: &str, pr_id: i64) -> String {
 
 pub fn map_get<'a, V>(map: &'a HashMap<String, V>, key: &str) -> Option<&'a V> {
     map.get(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn object(json: &str) -> Attributes {
+        Attributes::from_value(&serde_json::from_str(json).unwrap())
+    }
+
+    /// The loader's projection has the same read semantics as the old
+    /// `Value` helpers: missing and null are absent, wrong-typed keys are
+    /// absent, and `approvals_lost` keeps `attr_bool`'s coercion.
+    #[test]
+    fn attribute_projection_preserves_helper_semantics() {
+        let attrs = object(
+            r#"{"to_status":"done","from_status":null,"change":"added",
+                "points":2,"sprint_id":"17","time_spent_seconds":90,
+                "approvals_lost":"true","sentinel":true,"at_start":false,
+                "severity":3,"result":"passed"}"#,
+        );
+        assert_eq!(attrs.attr_str("to_status"), Some("done"));
+        assert_eq!(attrs.attr_str("from_status"), None);
+        assert_eq!(attrs.attr_str("change"), Some("added"));
+        assert_eq!(attrs.attr_str("severity"), None);
+        assert_eq!(attrs.attr_str("result"), Some("passed"));
+        assert_eq!(attrs.attr_i64("points"), Some(2));
+        assert_eq!(attrs.attr_i64("sprint_id"), Some(17));
+        assert_eq!(attrs.attr_i64("time_spent_seconds"), Some(90));
+        assert_eq!(attrs.attr_i64("log_delay_seconds"), None);
+        assert!(attrs.attr_bool("approvals_lost"));
+        assert_eq!(attrs.sentinel, Some(true));
+        assert_eq!(attrs.at_start, Some(false));
+        assert!(!attrs.attr_bool("sentinel"));
+
+        let empty = Attributes::default();
+        assert_eq!(empty.attr_str("to_status"), None);
+        assert!(!empty.attr_bool("approvals_lost"));
+        assert_eq!(empty.sentinel, None);
+        // A non-object payload reads as all-absent.
+        let scalar = Attributes::from_value(&Value::from(1));
+        assert_eq!(scalar.attr_i64("points"), None);
+    }
+
+    /// Every attribute key the crate reads must be in `Attributes::KEYS`.
+    /// A block that starts reading a new key fails here instead of silently
+    /// getting `None`.
+    #[test]
+    fn attribute_reads_are_a_closed_set() {
+        let known: std::collections::BTreeSet<&str> = Attributes::KEYS.iter().copied().collect();
+        let mut read: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let dir = format!("{}/src", env!("CARGO_MANIFEST_DIR"));
+        let mut files = 0;
+        for entry in std::fs::read_dir(&dir).expect("src/ is readable") {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                continue;
+            }
+            files += 1;
+            let text = std::fs::read_to_string(&path).unwrap();
+            // Built at runtime so this test's own needles are not in the source.
+            let needles = [
+                format!("attr_{}(", "str") + "\"",
+                format!("attr_{}(", "i64") + "\"",
+                format!("attr_{}(", "bool") + "\"",
+                format!("event.attributes.{}(", "get") + "\"",
+            ];
+            for needle in &needles {
+                let mut rest = text.as_str();
+                while let Some(position) = rest.find(needle.as_str()) {
+                    rest = &rest[position + needle.len()..];
+                    match rest.find('"') {
+                        Some(end) => {
+                            read.insert(rest[..end].to_string());
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+        assert!(files > 10, "scanned {files} source files");
+        let unexpected: Vec<&String> = read
+            .iter()
+            .filter(|key| !known.contains(key.as_str()))
+            .collect();
+        assert!(
+            unexpected.is_empty(),
+            "attribute keys read but not projected: {unexpected:?}"
+        );
+        // The scan must actually see the reads it exists for.
+        assert!(read.contains("to_status"));
+        assert!(read.contains("push_class"));
+        assert!(read.contains("approvals_lost"));
+    }
 }

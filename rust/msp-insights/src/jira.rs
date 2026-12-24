@@ -26,15 +26,15 @@ pub struct StoryEvent {
     pub ts: i64,
     pub activity: String,
     pub actor: String,
-    pub attributes: Value,
+    pub attributes: crate::model::Attributes,
 }
 
 impl StoryEvent {
     pub fn attr_str(&self, key: &str) -> Option<&str> {
-        self.attributes.get(key).and_then(|value| value.as_str())
+        self.attributes.attr_str(key)
     }
     pub fn attr_i64(&self, key: &str) -> Option<i64> {
-        self.attributes.get(key).and_then(|value| value.as_i64())
+        self.attributes.attr_i64(key)
     }
 }
 
@@ -246,7 +246,8 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
             Some(index) => *index,
             None => continue,
         };
-        let attributes: Value = serde_json::from_str(&row[4].text()).unwrap_or(Value::Null);
+        let raw: Value = serde_json::from_str(&row[4].text()).unwrap_or(Value::Null);
+        let attributes = crate::model::Attributes::from_value(&raw);
         stories[index].events.push(StoryEvent {
             key: row[0].text(),
             ts: row[1].int(),

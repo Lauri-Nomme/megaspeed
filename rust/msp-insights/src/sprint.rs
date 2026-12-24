@@ -41,22 +41,11 @@ pub struct SprintFacts<'a> {
 }
 
 fn event_sprint_id(event: &crate::jira::StoryEvent) -> Option<i64> {
-    if let Some(value) = event.attributes.get("sprint_id") {
-        if let Some(number) = value.as_i64() {
-            return Some(number);
-        }
-        if let Some(text) = value.as_str() {
-            return text.parse::<i64>().ok();
-        }
-    }
-    None
+    event.attributes.sprint_id
 }
 
 fn at_start(event: &crate::jira::StoryEvent) -> bool {
-    matches!(
-        event.attributes.get("at_start").and_then(|value| value.as_bool()),
-        Some(true)
-    )
+    event.attributes.at_start == Some(true)
 }
 
 /// analysis.jira._membership.
