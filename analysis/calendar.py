@@ -446,12 +446,16 @@ class Calendar:
         This is the 38 % of the /api/insights spans whose two instants are not both
         known yet, and it keeps the whole of their arithmetic: the day table is
         built lazily beneath it, so one computation holds the lock from here on.
+
+        A bound with a fraction of a second needs no special case. The running
+        totals are integer microseconds (``_seconds_before`` folds the stamp's
+        own microseconds in), and every day's window is a whole number of
+        minutes, so ``F(t2) - F(t1)`` is exact for a fractional bound too. The
+        day walk that used to price these was a leftover from the seconds era,
+        and it is uncached: on the real store its 245 fractional spans per
+        request (every story priced against the snapshot's microseconds) cost
+        0.107 s of ``waiting_time_decomposition`` on every call.
         """
-        if t1.microsecond or t2.microsecond:
-            # A fraction of a second would round once per day, and only the walk's
-            # order reproduces the sum. Rare: store timestamps carry whole
-            # seconds.
-            return self._walk(table, self._local(t1), self._local(t2)) / 3600.0
         total = table.total         # cleared in place, never replaced
         try:
             # One computation at a time: the running totals are built lazily
@@ -481,9 +485,9 @@ class Calendar:
             working[t1, t2) = (whole days before t2 + t2's day up to t2)
                             - (whole days before t1 + t1's day up to t1)
 
-        and every term is a whole number of microseconds (the caller has ruled out
-        a fractional second), so no rounding depends on the order the days were
-        added in.
+        and every term is a whole number of microseconds — a fractional second in
+        a bound is just more microseconds — so no rounding depends on the order
+        the days were added in.
 
         The conversion is integer arithmetic on the stamp's own fields: a naive
         bound *is* an instant here, so its UTC day and its time of day are four
@@ -574,11 +578,13 @@ class Calendar:
         return _offset_us(datetime.fromtimestamp(micros // _MICRO, self._tz))
 
     def _walk(self, table: _DayTable, start: datetime, end: datetime) -> float:
-        """The day-by-day sum, for bounds with a fraction of a second in them.
+        """The day-by-day sum, the fallback when a running total would outgrow it.
 
-        Reads the days directly rather than through the running total: a walk is
-        the reference the tables are checked against, so it must not depend on a
-        base, a limit, or a memo it would have to invalidate — it touches nothing.
+        Reached only through ``_TooWide``: a span so wide that the day table
+        would pass ``PREFIX_MAX_DAYS``. Reads the days directly rather than
+        through the running total: a walk is the reference the tables are checked
+        against, so it must not depend on a base, a limit, or a memo it would have
+        to invalidate — it touches nothing.
         """
         start_wall = _wall_us(start)
         end_wall = _wall_us(end)

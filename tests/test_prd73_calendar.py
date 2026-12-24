@@ -5,7 +5,7 @@ window was rebuilt per day per call, and 162,756 calls asked 576,741 day
 questions. It now keeps one table of days per (window, vacations) pair, in
 integer microseconds and indexed by the day's distance from the table's base,
 and one running total per instant, so a call is two reads of that total and no
-day at all when its bounds carry whole seconds.
+day at all, whatever the bounds carry.
 
 Every test here counts something (a conversion, a day-table build, a walk), never
 a duration: a faster machine must not change the answer. The oracle is
@@ -179,21 +179,38 @@ class DayTableTests(unittest.TestCase):
         self.assertIsNone(cal._probe_day(spring))
         self.assertEqual(cal._probe_day(ordinary), 2 * 3600 * 1_000_000)
 
-    def test_whole_second_bounds_never_walk_the_days(self):
+    def test_no_bound_walks_the_days(self):
+        """Whole seconds and fractions both price from the running totals.
+
+        The running totals are integer microseconds, so a bound with a fraction
+        of a second is not a special case: ``F(t2) - F(t1)`` is exact for it. The
+        walk used to price these, uncached, and on the real store 245 such spans
+        per request (every story priced against the snapshot's microseconds) made
+        it 0.107 s of ``waiting_time_decomposition`` on *every* call.
+        """
         cal = calendar_of()
         t1 = datetime(2026, 3, 2, 9, 0)
         t2 = datetime(2026, 3, 30, 17, 0)
         with mock.patch.object(cal, "_walk", side_effect=cal._walk) as spy:
             whole = cal.business_hours(None, t1, t2)
+            fractional = t1.replace(microsecond=500000)
+            walked = cal.business_hours(None, fractional, t2)
         self.assertEqual(spy.call_count, 0)
         self.assertEqual(whole, day_walk(cal, None, t1, t2))
-        # A fraction of a second is the one case only the walk can price.
-        fractional = t1.replace(microsecond=500000)
-        with mock.patch.object(cal, "_walk", side_effect=cal._walk) as spy:
-            walked = cal.business_hours(None, fractional, t2)
-        self.assertEqual(spy.call_count, 1)
         self.assertEqual(walked, day_walk(cal, None, fractional, t2))
         self.assertNotEqual(walked, whole)
+
+    def test_a_fractional_bound_is_remembered_like_a_whole_one(self):
+        """The second call about the same instant is a read, not a recompute."""
+        cal = calendar_of()
+        cal._lock = CountingLock()
+        t1 = datetime(2026, 3, 2, 9, 0, 0, 896222)
+        t2 = datetime(2026, 3, 30, 17, 0, 0, 12)
+        first = cal.business_hours(None, t1, t2)
+        self.assertEqual(first, day_walk(cal, None, t1, t2))
+        entries = cal._lock.entries
+        self.assertEqual(cal.business_hours(None, t1, t2), first)
+        self.assertEqual(cal._lock.entries, entries)
 
     def test_a_span_wider_than_the_table_falls_back_to_the_walk(self):
         cal = calendar_of()
@@ -288,6 +305,19 @@ class DayTableEquivalenceTests(unittest.TestCase):
                         got = calendar.business_hours(person, t1, t2, ignore)
                         want = day_walk(calendar, person, t1, t2, ignore)
                         if got != want:
+                            # Whole-second bounds are exact on both sides: the
+                            # walk adds exact floats and divides once, and so does
+                            # the integer total. A fractional bound makes the
+                            # walk add two rounded floats, so its last bit is the
+                            # accumulation order rather than the semantics; the
+                            # integer total still divides once. Compare those
+                            # within the port's 1e-9 contract instead of pinning
+                            # an artefact (seen: 0.9836111108333333 against
+                            # 0.9836111108333334, one ULP).
+                            if t1.microsecond or t2.microsecond:
+                                if abs(got - want) <= 1e-9 * max(1.0, abs(want)):
+                                    checked += 1
+                                    continue
                             # A subTest per check costs 50 us of the 86 us a
                             # check takes; the case belongs in the message.
                             self.fail(
