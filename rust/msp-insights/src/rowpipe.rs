@@ -297,6 +297,14 @@ pub enum FieldId {
     LongestHours,
     FromTs,
     ToTs,
+    AgeHours,
+    AgeBusinessDays,
+    LimitDays,
+    TicketDone,
+    Reasons,
+    Repo,
+    Number,
+    Id,
 }
 
 impl FieldId {
@@ -376,6 +384,14 @@ impl FieldId {
             FieldId::LongestHours => "longest_hours",
             FieldId::FromTs => "from_ts",
             FieldId::ToTs => "to_ts",
+            FieldId::AgeHours => "age_hours",
+            FieldId::AgeBusinessDays => "age_business_days",
+            FieldId::LimitDays => "limit_days",
+            FieldId::TicketDone => "ticket_done",
+            FieldId::Reasons => "reasons",
+            FieldId::Repo => "repo",
+            FieldId::Number => "number",
+            FieldId::Id => "id",
         }
     }
 }
@@ -806,7 +822,7 @@ impl KeptRow {
         Ok(())
     }
 
-    fn to_json(&self) -> Json {
+    pub fn to_json(&self) -> Json {
         let mut out = crate::json::jobject();
         match &self.body {
             KeptBody::Review(row) => {
@@ -1223,6 +1239,12 @@ impl RowSet {
             }
         }
         scopes
+    }
+
+    /// The kept rows in the block's own order (for a rule layer that needs
+    /// evidence examples now that the block ships no row list).
+    pub fn rows_in_order(&self, names: Option<&BTreeSet<String>>) -> Vec<&KeptRow> {
+        self.kept(names)
     }
 
     /// Write the rows block: totals, the kept rows, and the named scope counts.

@@ -885,22 +885,25 @@ pub fn templates(
         if ticket_done_open != 0 {
             reasons.push(format!("{ticket_done_open} with the ticket already Done"));
         }
-        let examples = list(at(sp, "rows"))
-            .iter()
-            .filter(|row| flag(at(row, "affected")))
-            .map(|row| {
-                let tickets = list(at(row, "tickets"));
-                match tickets.last() {
-                    Some(ticket) => format!(
-                        "{} {}",
-                        ticket.as_str().unwrap_or(""),
-                        fstr(at(row, "id"))
-                    ),
-                    None => fstr(at(row, "id")),
-                }
-            })
-            .collect::<Vec<String>>()
-            .join(", ");
+        let examples = match example_keys.get("stale_prs") {
+            Some(values) => values.join(", "),
+            None => list(at(sp, "rows"))
+                .iter()
+                .filter(|row| flag(at(row, "affected")))
+                .map(|row| {
+                    let tickets = list(at(row, "tickets"));
+                    match tickets.last() {
+                        Some(ticket) => format!(
+                            "{} {}",
+                            ticket.as_str().unwrap_or(""),
+                            fstr(at(row, "id"))
+                        ),
+                        None => fstr(at(row, "id")),
+                    }
+                })
+                .collect::<Vec<String>>()
+                .join(", "),
+        };
         let mut evidence = object();
         evidence
             .set("stale_prs", Json::from(stale))

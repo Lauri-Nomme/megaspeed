@@ -12,6 +12,7 @@ use crate::calendar::Calendar;
 use crate::json::*;
 use crate::metrics::{self, hours_of, pyr};
 use crate::model::{is_synthetic, Court, Interval, Pr};
+use crate::rowpipe::{feed_fields, FieldId, RowSet, Scalar, Scope, SortTerm};
 use crate::substrate::Substrate;
 
 pub const BUSINESS_HOURS_PER_DAY: f64 = 8.0;
@@ -409,14 +410,34 @@ fn last_by_end<'a>(intervals: &[&'a Interval], measured_only: bool) -> Option<&'
 }
 
 /// analysis.ballcourt.delivery_list.
-pub fn delivery_list(
+/// One consumer of the delivery walk. The producer runs once; the page, the
+/// stale rule and the body's row set each keep their own selection over the
+/// same rows.
+pub trait DeliveryConsumer {
+    fn consume(&mut self, pr: &Pr, row: &Json);
+}
+
+#[derive(Default)]
+struct CollectRows {
+    rows: Vec<Json>,
+}
+
+impl DeliveryConsumer for CollectRows {
+    fn consume(&mut self, _pr: &Pr, row: &Json) {
+        self.rows.push(row.clone());
+    }
+}
+
+/// The delivery walk: one row per open PR, fanned out to every consumer.
+fn walk_delivery(
     court: &Court,
     sub: &Substrate,
     calendar: Option<&Calendar>,
     window: (i64, i64),
     stale_business_days: f64,
     done_tickets: &BTreeSet<String>,
-) -> Json {
+    consumers: &mut [&mut dyn DeliveryConsumer],
+) -> BTreeSet<String> {
     let (start, end) = window;
     let snapshot = court.snapshot;
     let parents = sub.parents(court);
@@ -475,7 +496,6 @@ pub fn delivery_list(
     }
 
     let charges = open_charges(court);
-    let mut rows: Vec<Json> = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
     for state in &court.prs {
         let pr: &Pr = &state.pr;
@@ -800,8 +820,34 @@ pub fn delivery_list(
                     if interval.start < end && interval.end > start)),
             );
         let _ = owner;
-        rows.push(row);
+        for consumer in consumers.iter_mut() {
+            consumer.consume(pr, &row);
+        }
     }
+    parents.iter().cloned().collect()
+}
+
+pub fn delivery_list(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+    stale_business_days: f64,
+    done_tickets: &BTreeSet<String>,
+) -> Json {
+    let mut collector = CollectRows::default();
+    let parents = walk_delivery(
+        court,
+        sub,
+        calendar,
+        window,
+        stale_business_days,
+        done_tickets,
+        &mut [&mut collector],
+    );
+    let mut rows = collector.rows;
+    let (start, end) = window;
+    let snapshot = court.snapshot;
     let open_total = rows.len();
 
     rows.sort_by(|left, right| {
@@ -1032,6 +1078,285 @@ fn states_intervals<'a>(sub: &'a Substrate, object_id: &str) -> &'a [&'a Interva
 }
 
 /// analysis.rules.stale_prs, priced off the delivery rows the list already built.
+/// The fields the stale rule reads off a delivery row, and its own priced row.
+struct StaleInfo {
+    object_id: String,
+    repo: Option<String>,
+    number: Option<i64>,
+    id: Option<String>,
+    tickets: Vec<String>,
+    state: Option<String>,
+    hours: f64,
+    age_hours: f64,
+    age_business_days: Option<f64>,
+    waiting_hours: f64,
+    limit_days: f64,
+    ticket_done: bool,
+    reasons: Vec<String>,
+    affected: bool,
+}
+
+fn stale_info(row: &Json, limit_hours: f64, limit_days: f64) -> StaleInfo {
+    let reasons: Vec<String> = match row.get("stale_reasons") {
+        Some(Json::Array(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                Json::String(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let ticket_done = reasons.iter().any(|reason| reason.contains("Done in Jira"));
+    let age_hours = read_f64(row.get("age_hours")).unwrap_or(0.0);
+    let waiting_hours = read_f64(row.get("waiting_hours")).unwrap_or(0.0);
+    let age_excess = (age_hours - limit_hours).max(0.0);
+    let impact = if ticket_done {
+        age_excess.max(waiting_hours)
+    } else {
+        age_excess
+    };
+    let object_id = match row.get("object_id") {
+        Some(Json::String(text)) => text.clone(),
+        _ => String::new(),
+    };
+    let tickets: Vec<String> = match row.get("tickets") {
+        Some(Json::Array(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                Json::String(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    StaleInfo {
+        object_id,
+        repo: row.get("repo").and_then(|value| value.as_str()).map(str::to_string),
+        number: row.get("number").and_then(|value| value.as_i64()),
+        id: row.get("id").and_then(|value| value.as_str()).map(str::to_string),
+        tickets,
+        state: row.get("state").and_then(|value| value.as_str()).map(str::to_string),
+        hours: pyr(impact, 2),
+        age_hours,
+        age_business_days: read_f64(row.get("age_business_days")),
+        waiting_hours,
+        limit_days,
+        ticket_done,
+        reasons,
+        affected: read_bool(row.get("stale")),
+    }
+}
+
+/// Counters over the whole stream, never over the kept rows.
+#[derive(Default)]
+struct StaleMeta {
+    open_prs: i64,
+    stale: i64,
+    over_age: i64,
+    ticket_done_open: i64,
+    oldest: Option<f64>,
+    hours: f64,
+    cohort_end: Option<i64>,
+}
+
+impl StaleMeta {
+    fn add(&mut self, info: &StaleInfo, created: Option<i64>) {
+        self.open_prs += 1;
+        if !info.affected {
+            return;
+        }
+        self.stale += 1;
+        if matches!(info.age_business_days, Some(days) if days > info.limit_days) {
+            self.over_age += 1;
+        }
+        if info.ticket_done {
+            self.ticket_done_open += 1;
+        }
+        self.oldest = Some(match self.oldest {
+            Some(current) if current >= info.age_hours => current,
+            _ => info.age_hours,
+        });
+        self.hours += info.hours;
+        if let Some(created) = created {
+            self.cohort_end = Some(match self.cohort_end {
+                Some(current) if current >= created => current,
+                _ => created,
+            });
+        }
+    }
+}
+
+fn stale_block(
+    meta: &StaleMeta,
+    limit_hours: f64,
+    limit_days: f64,
+    threshold_source: &str,
+    min_n: Option<i64>,
+) -> Json {
+    let mut out = jobject();
+    out.set("available", Json::from(true))
+        .set("open_prs", Json::from(meta.open_prs))
+        .set("stale_prs", Json::from(meta.stale))
+        .set("over_age", Json::from(meta.over_age))
+        .set("ticket_done_open", Json::from(meta.ticket_done_open))
+        .set("limit_days", Json::from(limit_days))
+        .set("limit_hours", Json::from(limit_hours))
+        .set("threshold_source", jstr(threshold_source))
+        .set("min_n", jopt_int(min_n))
+        .set("oldest_age_hours", jopt_float(meta.oldest))
+        .set(
+            "cohort_end",
+            jopt_str(meta.cohort_end.map(metrics::iso)),
+        )
+        .set("hours", Json::from(pyr(meta.hours, 2)))
+        .set(
+            "note",
+            jstr(format!(
+                "stale = open longer than {} or the ticket is Done in Jira while the PR is open; hours = the age past the limit, or the current wait when the ticket is Done",
+                human_hours(Some(limit_days * 8.0))
+            )),
+        );
+    out
+}
+
+/// The stale rule as a consumer of the delivery walk: its own rows and its own
+/// counters, over the same stream.
+struct StaleCollect<'a> {
+    limit_hours: f64,
+    limit_days: f64,
+    created: &'a HashMap<&'a str, i64>,
+    rows: Vec<Vec<(String, Json)>>,
+    meta: StaleMeta,
+}
+
+impl DeliveryConsumer for StaleCollect<'_> {
+    fn consume(&mut self, _pr: &Pr, row: &Json) {
+        let info = stale_info(row, self.limit_hours, self.limit_days);
+        let mut out = jobject();
+        out.set("kind", jstr("pr"))
+            .set("object_id", jstr(&info.object_id))
+            .set("repo", jopt_str(info.repo.clone()))
+            .set("number", jopt_int(info.number))
+            .set("id", jopt_str(info.id.clone()))
+            .set(
+                "tickets",
+                Json::Array(info.tickets.iter().cloned().map(Json::from).collect()),
+            )
+            .set("state", jopt_str(info.state.clone()))
+            .set("hours", Json::from(info.hours))
+            .set("age_hours", Json::from(pyr(info.age_hours, 2)))
+            .set("age_business_days", jopt_float(info.age_business_days))
+            .set("waiting_hours", Json::from(pyr(info.waiting_hours, 2)))
+            .set("limit_days", Json::from(info.limit_days))
+            .set("ticket_done", Json::from(info.ticket_done))
+            .set(
+                "reasons",
+                Json::Array(info.reasons.iter().cloned().map(Json::from).collect()),
+            )
+            .set("affected", Json::from(info.affected));
+        self.rows.push(
+            match out {
+                Json::Object(map) => map.into_iter().collect(),
+                _ => Vec::new(),
+            },
+        );
+        let created = self.created.get(info.object_id.as_str()).copied();
+        self.meta.add(&info, created);
+    }
+}
+
+/// The body's consumer: the same stream, only the typed rows a drill-down can
+/// render, written through `json::Out`.
+struct StaleSink<'a> {
+    limit_hours: f64,
+    limit_days: f64,
+    created: &'a HashMap<&'a str, i64>,
+    rows: RowSet,
+    meta: StaleMeta,
+    seq: u64,
+}
+
+impl DeliveryConsumer for StaleSink<'_> {
+    fn consume(&mut self, _pr: &Pr, row: &Json) {
+        let info = stale_info(row, self.limit_hours, self.limit_days);
+        let fields: Vec<(FieldId, Scalar<'_>)> = vec![
+            (FieldId::Kind, Scalar::Str("pr")),
+            (FieldId::ObjectId, Scalar::Str(&info.object_id)),
+            (
+                FieldId::Repo,
+                match info.repo.as_deref() {
+                    Some(repo) => Scalar::Str(repo),
+                    None => Scalar::Null,
+                },
+            ),
+            (
+                FieldId::Number,
+                match info.number {
+                    Some(number) => Scalar::I64(number),
+                    None => Scalar::Null,
+                },
+            ),
+            (
+                FieldId::Id,
+                match info.id.as_deref() {
+                    Some(id) => Scalar::Str(id),
+                    None => Scalar::Null,
+                },
+            ),
+            (FieldId::Tickets, Scalar::StrArray(&info.tickets)),
+            (
+                FieldId::State,
+                match info.state.as_deref() {
+                    Some(state) => Scalar::Str(state),
+                    None => Scalar::Null,
+                },
+            ),
+            (FieldId::Hours, Scalar::F64(info.hours)),
+            (FieldId::AgeHours, Scalar::F64(pyr(info.age_hours, 2))),
+            (
+                FieldId::AgeBusinessDays,
+                match info.age_business_days {
+                    Some(days) => Scalar::F64(days),
+                    None => Scalar::Null,
+                },
+            ),
+            (
+                FieldId::WaitingHours,
+                Scalar::F64(pyr(info.waiting_hours, 2)),
+            ),
+            (FieldId::LimitDays, Scalar::F64(info.limit_days)),
+            (FieldId::TicketDone, Scalar::Bool(info.ticket_done)),
+            (FieldId::Reasons, Scalar::StrArray(&info.reasons)),
+            (FieldId::Affected, Scalar::Bool(info.affected)),
+        ];
+        let id = info.id.clone().unwrap_or_else(|| info.object_id.clone());
+        // The reference's wire order for this metric: (-hours, affected, id,
+        // person, sequence).
+        let wire = [
+            SortTerm::F64(-info.hours),
+            SortTerm::Bool(!info.affected),
+            SortTerm::Str(id.as_str()),
+            SortTerm::Str(""),
+            SortTerm::I64(self.seq as i64),
+        ];
+        feed_fields(
+            &mut self.rows,
+            &id,
+            info.hours,
+            info.affected,
+            Scope::Team,
+            &wire,
+            &fields,
+            self.seq,
+        );
+        let created = self.created.get(info.object_id.as_str()).copied();
+        self.meta.add(&info, created);
+        self.seq += 1;
+    }
+}
+
+/// analysis.rules.stale_prs: the value pass (`--block` oracle).
 pub fn stale_prs(
     court: &Court,
     sub: &Substrate,
@@ -1049,134 +1374,181 @@ pub fn stale_prs(
         ),
     };
     let limit_days = pyr(limit_hours / BUSINESS_HOURS_PER_DAY, 2);
-    let delivery = delivery_list(
+    let created: HashMap<&str, i64> = court
+        .prs
+        .iter()
+        .map(|state| (state.pr.object_id.as_str(), state.pr.created_ts))
+        .collect();
+    let mut collect = StaleCollect {
+        limit_hours,
+        limit_days,
+        created: &created,
+        rows: Vec::new(),
+        meta: StaleMeta::default(),
+    };
+    walk_delivery(
         court,
         sub,
         calendar,
         window,
         limit_days,
         done_tickets,
+        &mut [&mut collect],
     );
-    let empty: Vec<Json> = Vec::new();
-    let delivery_rows = match delivery.get("rows") {
-        Some(Json::Array(rows)) => rows,
-        _ => &empty,
+    let StaleCollect { rows, meta, .. } = collect;
+    let mut out = stale_block(&meta, limit_hours, limit_days, &threshold_source, min_n);
+    out.set("rows", rows_json(drill_order(rows)));
+    out
+}
+
+/// The push producer: one delivery walk feeds the stale rule's typed row set;
+/// the delivery page is the same walk with its own consumer.
+pub fn stale_prs_streamed(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    done_tickets: &BTreeSet<String>,
+    threshold: Option<(f64, String, Option<i64>)>,
+    window: (i64, i64),
+    cap: usize,
+) -> (Json, RowSet, Vec<String>) {
+    let (limit_hours, threshold_source, min_n) = match threshold {
+        Some((hours, source, min_n)) => (hours, source, min_n),
+        None => (
+            STALE_BUSINESS_DAYS * BUSINESS_HOURS_PER_DAY,
+            format!("fixed ({} business days)", STALE_BUSINESS_DAYS as i64),
+            None,
+        ),
     };
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
-    let mut stale: Vec<(f64, f64, bool, bool, i64)> = Vec::new();
-    let mut stale_created: Vec<i64> = Vec::new();
+    let limit_days = pyr(limit_hours / BUSINESS_HOURS_PER_DAY, 2);
     let created: HashMap<&str, i64> = court
         .prs
         .iter()
         .map(|state| (state.pr.object_id.as_str(), state.pr.created_ts))
         .collect();
-    for row in delivery_rows {
-        let reasons: Vec<String> = match row.get("stale_reasons") {
-            Some(Json::Array(items)) => items
-                .iter()
-                .filter_map(|item| match item {
-                    Json::String(text) => Some(text.clone()),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        let ticket_done = reasons.iter().any(|reason| reason.contains("Done in Jira"));
-        let age_hours = read_f64(row.get("age_hours")).unwrap_or(0.0);
-        let waiting_hours = read_f64(row.get("waiting_hours")).unwrap_or(0.0);
-        let age_excess = (age_hours - limit_hours).max(0.0);
-        let impact = if ticket_done {
-            age_excess.max(waiting_hours)
-        } else {
-            age_excess
-        };
-        let object_id = match row.get("object_id") {
-            Some(Json::String(text)) => text.clone(),
-            _ => String::new(),
-        };
-        let tickets: Vec<Json> = match row.get("tickets") {
-            Some(Json::Array(items)) => items.clone(),
-            _ => Vec::new(),
-        };
-        let affected = read_bool(row.get("stale"));
-        let mut out = jobject();
-        out.set("kind", jstr("pr"))
-            .set("object_id", jstr(&object_id))
-            .set(
-                "repo",
-                row.get("repo").cloned().unwrap_or(Json::Null),
-            )
-            .set("number", row.get("number").cloned().unwrap_or(Json::Null))
-            .set("id", row.get("id").cloned().unwrap_or(Json::Null))
-            .set("tickets", Json::Array(tickets))
-            .set("state", row.get("state").cloned().unwrap_or(Json::Null))
-            .set("hours", Json::from(pyr(impact, 2)))
-            .set("age_hours", Json::from(pyr(age_hours, 2)))
-            .set(
-                "age_business_days",
-                row.get("age_business_days").cloned().unwrap_or(Json::Null),
-            )
-            .set("waiting_hours", Json::from(pyr(waiting_hours, 2)))
-            .set("limit_days", Json::from(limit_days))
-            .set("ticket_done", Json::from(ticket_done))
-            .set(
-                "reasons",
-                Json::Array(reasons.iter().cloned().map(Json::from).collect()),
-            )
-            .set("affected", Json::from(affected));
-        rows.push(
-            match out {
-                Json::Object(map) => map.into_iter().collect(),
-                _ => Vec::new(),
-            },
-        );
-        if affected {
-            let age_days = read_f64(row.get("age_business_days")).unwrap_or(0.0);
-            stale.push((
-                pyr(impact, 2),
-                age_hours,
-                age_days > limit_days,
-                ticket_done,
-                read_f64(row.get("number")).map(|number| number as i64).unwrap_or(0),
-            ));
-            if let Some(created_ts) = created.get(object_id.as_str()) {
-                stale_created.push(*created_ts);
+    let mut sink = StaleSink {
+        limit_hours,
+        limit_days,
+        created: &created,
+        rows: RowSet::new(cap),
+        meta: StaleMeta::default(),
+        seq: 0,
+    };
+    walk_delivery(
+        court,
+        sub,
+        calendar,
+        window,
+        limit_days,
+        done_tickets,
+        &mut [&mut sink],
+    );
+    let StaleSink { rows, meta, .. } = sink;
+    let out = stale_block(&meta, limit_hours, limit_days, &threshold_source, min_n);
+    let examples = rows
+        .rows_in_order(None)
+        .iter()
+        .map(|row| row.to_json())
+        .filter(|row| crate::insights::flag(crate::insights::at(row, "affected")))
+        .map(|row| {
+            let id = crate::insights::text(crate::insights::at(&row, "id"))
+                .unwrap_or("")
+                .to_string();
+            match crate::insights::list(crate::insights::at(&row, "tickets")).last() {
+                Some(ticket) => format!(
+                    "{} {}",
+                    ticket.as_str().unwrap_or(""),
+                    id
+                ),
+                None => id,
             }
+        })
+        .collect();
+    (out, rows, examples)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pr() -> Pr {
+        Pr {
+            object_id: String::from("PR:widget#0"),
+            repo: String::from("demo/widget"),
+            pr_id: 0,
+            ticket_keys: vec![String::from("DEMO-1")],
+            actor: String::from("author"),
+            state: String::from("open"),
+            created_ts: 0,
+            closed_ts: None,
+            source_ref: None,
+            target_ref: None,
+            lines_added: None,
+            lines_removed: None,
         }
     }
-    let stale_count = stale.len() as i64;
-    let over_age = stale.iter().filter(|row| row.2).count() as i64;
-    let ticket_done_open = stale.iter().filter(|row| row.3).count() as i64;
-    let oldest = stale.iter().map(|row| row.1).fold(None::<f64>, |best, value| {
-        Some(match best {
-            Some(best) if best >= value => best,
-            _ => value,
-        })
-    });
-    let hours = metrics::py_sum(stale.iter().map(|row| row.0));
-    let mut out = jobject();
-    out.set("available", Json::from(true))
-        .set("open_prs", Json::from(delivery_rows.len() as i64))
-        .set("stale_prs", Json::from(stale_count))
-        .set("over_age", Json::from(over_age))
-        .set("ticket_done_open", Json::from(ticket_done_open))
-        .set("limit_days", Json::from(limit_days))
-        .set("limit_hours", Json::from(limit_hours))
-        .set("threshold_source", jstr(threshold_source))
-        .set("min_n", jopt_int(min_n))
-        .set("oldest_age_hours", jopt_float(oldest))
-        .set(
-            "cohort_end",
-            jopt_str(stale_created.iter().max().map(|stamp| metrics::iso(*stamp))),
-        )
-        .set("hours", Json::from(pyr(hours, 2)))
-        .set("rows", rows_json(drill_order(rows)))
-        .set(
-            "note",
-            jstr(format!(
-                "stale = open longer than {} or the ticket is Done in Jira while the PR is open; hours = the age past the limit, or the current wait when the ticket is Done",
-                human_hours(Some(limit_days * 8.0))
-            )),
+
+    fn delivery_row(id: &str, stale: bool, age: f64, waiting: f64) -> Json {
+        let number: i64 = id.rsplit('#').next().unwrap().parse().unwrap();
+        let mut row = jobject();
+        row.set("object_id", jstr(&format!("PR:{id}")))
+            .set("repo", jstr("demo/widget"))
+            .set("number", Json::from(number))
+            .set("id", jstr(id))
+            .set("tickets", Json::Array(vec![jstr("DEMO-1")]))
+            .set("state", jstr("open"))
+            .set("age_hours", Json::from(age))
+            .set("waiting_hours", Json::from(waiting))
+            .set("age_business_days", Json::from(age / 8.0))
+            .set("stale", Json::from(stale))
+            .set("stale_reasons", Json::Array(Vec::new()));
+        row
+    }
+
+    /// One delivery stream, two consumers: the page keeps every row in feed
+    /// order; the stale rule keeps only its own top two, in its own order.
+    #[test]
+    fn one_delivery_stream_feeds_two_consumers_with_their_own_selection() {
+        let pr = pr();
+        let rows = [
+            delivery_row("widget#1", true, 100.0, 10.0),
+            delivery_row("widget#2", false, 10.0, 1.0),
+            delivery_row("widget#3", true, 200.0, 20.0),
+        ];
+        let mut created: HashMap<&str, i64> = HashMap::new();
+        created.insert("PR:widget#1", 1);
+        created.insert("PR:widget#2", 2);
+        created.insert("PR:widget#3", 3);
+        let mut collector = CollectRows::default();
+        let mut sink = StaleSink {
+            limit_hours: 40.0,
+            limit_days: 5.0,
+            created: &created,
+            rows: RowSet::new(2),
+            meta: StaleMeta::default(),
+            seq: 0,
+        };
+        for row in &rows {
+            collector.consume(&pr, row);
+            sink.consume(&pr, row);
+        }
+        assert_eq!(collector.rows.len(), 3, "the page keeps every row");
+        let value = sink.rows.to_json(None);
+        assert_eq!(value["rows_total"], Json::from(3));
+        assert_eq!(value["rows_affected"], Json::from(2));
+        let ids: Vec<&str> = value["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["widget#3", "widget#1"],
+            "the stale rule's own hours key, not the page's feed order"
         );
-    out
+        assert_eq!(sink.meta.open_prs, 3);
+        assert_eq!(sink.meta.stale, 2);
+        assert_eq!(sink.meta.hours, 220.0);
+    }
 }

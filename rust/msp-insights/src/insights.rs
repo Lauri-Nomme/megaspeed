@@ -257,11 +257,25 @@ fn metrics(
         stack::metrics_streamed(court, calendar, window, DRILL_CAP)
     );
     row_sets.insert(String::from("stacked_cascade"), stacked_cascade_rows);
+    let (stale_prs, stale_prs_rows, stale_examples) = timed!(
+        "stale_prs",
+        delivery::stale_prs_streamed(
+            court,
+            sub,
+            calendar,
+            &done,
+            stale_threshold,
+            window,
+            DRILL_CAP
+        )
+    );
+    row_sets.insert(String::from("stale_prs"), stale_prs_rows);
 
     // The rule layer reads the first few row keys for its evidence examples;
     // the streamed block has no row list, so the folds hand them over.
     let mut example_keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
     example_keys.insert(String::from("carry_over"), sprint::carry_example_keys(&carry));
+    example_keys.insert(String::from("stale_prs"), stale_examples);
     example_keys.insert(
         String::from("point_churn"),
         churn
@@ -297,13 +311,6 @@ fn metrics(
             )
         ),
     )
-    .set(
-        "stale_prs",
-        timed!(
-            "stale_prs",
-            delivery::stale_prs(court, sub, calendar, &done, stale_threshold, window)
-        ),
-    )
     .set("aging", thresholds.clone())
     .set(
         "vacation_blocking",
@@ -313,6 +320,7 @@ fn metrics(
         ),
     )
     .set("stacked_cascade", stacked_cascade)
+    .set("stale_prs", stale_prs)
     .set(
         "review_cost",
         timed!("review_cost", rules::review_cost(court, sub, calendar, window)),
