@@ -1131,7 +1131,7 @@ pub fn rework(
                 .iter()
                 .rev()
                 .find(|event| event.activity == "pr_declined" || event.activity == "pr_closed")
-                .map(|event| event.actor.clone());
+                .map(|event| event.actor.to_string());
             let repo_short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo).to_string();
             let mut row = jobject();
             row.set("kind", jstr("pr"))
@@ -1143,7 +1143,7 @@ pub fn rework(
                 .set("repo", Json::from(pr.repo.clone()))
                 .set("repo_short", Json::from(repo_short.clone()))
                 .set("state", jopt_str(Some(pr.state.clone())))
-                .set("author", jopt_str(Some(pr.actor.clone())))
+                .set("author", jopt_str(Some(pr.actor.to_string())))
                 .set("points", jopt_int(story.points))
                 .set("count", Json::from(1))
                 .set("hours", Json::from(hours))
@@ -1165,7 +1165,7 @@ pub fn rework(
                 )
                 .set(
                     "waiting_on",
-                    Json::Array(vec![Json::from(pr.actor.clone())]),
+                    Json::Array(vec![Json::from(pr.actor.to_string())]),
                 )
                 .set("affected", Json::from(true));
             unmerged.push(row);

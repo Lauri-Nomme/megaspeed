@@ -107,15 +107,15 @@ fn sentinel_wait(
         let mut answered: BTreeSet<&str> = BTreeSet::new();
         let mut peer_responses: Vec<i64> = Vec::new();
         for event in &state.events {
-            let activity = event.activity.as_str();
-            let actor = event.actor.as_str();
+            let activity = event.activity;
+            let actor = event.actor;
             if activity == "reviewer_changed" && event.attr_str("change") == Some("added") {
                 for person in &event.people {
-                    if person.is_empty() || person == author || bots.contains(person) {
+                    if person.is_empty() || *person == author || bots.contains(*person) {
                         continue;
                     }
-                    if !added.iter().any(|(name, _stamp)| *name == person) {
-                        added.push((person.as_str(), event.ts));
+                    if !added.iter().any(|(name, _stamp)| *name == *person) {
+                        added.push((*person, event.ts));
                     }
                 }
             }

@@ -178,16 +178,16 @@ fn bool_like(value: &Value) -> bool {
 
 #[derive(Clone, Debug)]
 pub struct Event {
+    /// The event's store key, needed only for the per-PR ordering during load;
+    /// the loader clears it once the PR's events are sorted.
     pub key: String,
     pub ts: i64,
-    pub activity: String,
-    pub actor: String,
-    pub repo: String,
-    pub pr_id: Option<i64>,
+    pub activity: &'static str,
+    pub actor: &'static str,
     pub attributes: Attributes,
-    pub people: Vec<String>,
-    pub thread_outcome: Option<String>,
-    pub comment_kind: Option<String>,
+    pub people: Vec<&'static str>,
+    pub thread_outcome: Option<&'static str>,
+    pub comment_kind: Option<&'static str>,
 }
 
 impl Event {

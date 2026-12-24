@@ -551,7 +551,7 @@ fn walk_delivery(
         let waiting_on: Vec<String> = if !roster.is_empty() || !owes.is_empty() {
             let mut people: BTreeSet<String> = owes.into_iter().collect();
             if author_open && !court.bots.contains(&pr.actor) {
-                people.insert(pr.actor.clone());
+                people.insert(pr.actor.to_string());
             }
             people.into_iter().collect()
         } else {

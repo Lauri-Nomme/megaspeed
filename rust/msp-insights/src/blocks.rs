@@ -134,7 +134,7 @@ pub fn rows_json(rows: Vec<Vec<(String, Json)>>) -> Json {
 fn first_review_candidate(state: &PrState) -> Option<&Event> {
     state.events.iter().find(|event| {
         event.ts >= state.pr.created_ts
-            && REVIEW_ACTIONS.contains(&event.activity.as_str())
+            && REVIEW_ACTIONS.contains(&event.activity)
             && event.actor != state.pr.actor
     })
 }
@@ -179,7 +179,7 @@ fn fold_time_to_first_review<'a>(
                 None => false,
             };
             if !is_first {
-                if court.bots.contains(&candidate.actor) {
+                if court.bots.contains(candidate.actor) {
                     bots_skipped += 1;
                 } else if candidate.activity == "comment_added"
                     && candidate.comment_kind.is_none()
@@ -204,8 +204,8 @@ fn fold_time_to_first_review<'a>(
         };
         let hours = span_hours(calendar, Some(&first.actor), pr.created_ts, first.ts);
         samples.push(hours);
-        if !court.bots.contains(&first.actor) {
-            by_reviewer.entry(first.actor.clone()).or_default().push(hours);
+        if !court.bots.contains(first.actor) {
+            by_reviewer.entry(first.actor.to_string()).or_default().push(hours);
         }
         let over = hours > TARGET_FIRST_REVIEW_HOURS;
         sources.push(TfrSource {
@@ -777,7 +777,7 @@ fn fold_flow_efficiency<'a>(
         let touches: Vec<&Event> = state
             .events
             .iter()
-            .filter(|event| TOUCH_ACTIVITIES.contains(&event.activity.as_str()))
+            .filter(|event| TOUCH_ACTIVITIES.contains(&event.activity))
             .filter(|event| event.ts >= pr.created_ts)
             .collect();
         let credited: Vec<&&Event> = touches
@@ -1009,7 +1009,7 @@ fn flow_rows(fold: &Flow<'_>) -> Json {
                 "tickets",
                 Json::Array(pr.ticket_keys.iter().cloned().map(Json::from).collect()),
             )
-            .set("author", Json::from(pr.actor.clone()))
+            .set("author", Json::from(pr.actor.to_string()))
             .set(
                 "state",
                 Json::from(if pr.closed_ts.is_some() {

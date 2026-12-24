@@ -100,6 +100,7 @@ pub fn load(
     sentinel_after_peers: bool,
 ) -> Result<Court, String> {
     let mut phase = Phase::new();
+    let mut interner = Interner::default();
     let _ = store;
     // -- snapshot: the ingest watermark ------------------------------------
     let mut snapshot: Option<i64> = None;
@@ -116,7 +117,7 @@ pub fn load(
     phase.mark("snapshot");
 
     // -- who an event is about ---------------------------------------------
-    let mut people_by_event: HashMap<String, Vec<String>> = HashMap::new();
+    let mut people_by_event: HashMap<String, Vec<&'static str>> = HashMap::new();
     let mut people_query = db.query(
         "select event_key, object_id from event_objects where object_type = 'PERSON' \
          order by event_key, object_id",
@@ -126,7 +127,10 @@ pub fn load(
         let key = text(&row[0]);
         if let Some(person) = person_of(&text(&row[1])) {
             if !person.is_empty() {
-                people_by_event.entry(key).or_default().push(person);
+                people_by_event
+                    .entry(key)
+                    .or_default()
+                    .push(interner.intern(&person));
             }
         }
     }
@@ -134,8 +138,8 @@ pub fn load(
 
     phase.mark("people (event_objects)");
     // -- thread outcome and comment kind (prd/41 B6, prd/81) ----------------
-    let mut thread_outcome: HashMap<String, String> = HashMap::new();
-    let mut thread_kind: HashMap<String, String> = HashMap::new();
+    let mut thread_outcome: HashMap<String, &'static str> = HashMap::new();
+    let mut thread_kind: HashMap<String, &'static str> = HashMap::new();
     let mut thread_query = db.query(
         "select object_id, json_extract_string(attributes, '$.thread_outcome'), \
          json_extract_string(attributes, '$.comment_kind') from objects \
@@ -145,15 +149,15 @@ pub fn load(
     while let Some(row) = thread_query.next() {
         let object_id = text(&row[0]);
         if let Some(outcome) = opt_text(&row[1]) {
-            thread_outcome.insert(object_id.clone(), outcome);
+            thread_outcome.insert(object_id.clone(), interner.intern(&outcome));
         }
         if let Some(kind) = opt_text(&row[2]) {
-            thread_kind.insert(object_id, kind);
+            thread_kind.insert(object_id, interner.intern(&kind));
         }
     }
     drop(thread_query);
-    let mut outcome_by_event: HashMap<String, String> = HashMap::new();
-    let mut kind_by_event: HashMap<String, String> = HashMap::new();
+    let mut outcome_by_event: HashMap<String, &'static str> = HashMap::new();
+    let mut kind_by_event: HashMap<String, &'static str> = HashMap::new();
     if !thread_outcome.is_empty() || !thread_kind.is_empty() {
         let mut link_query = db.query(
             "select event_key, object_id from event_objects where object_type = 'THREAD' \
@@ -164,10 +168,10 @@ pub fn load(
             let key = text(&row[0]);
             let object_id = text(&row[1]);
             if let Some(outcome) = thread_outcome.get(&object_id) {
-                outcome_by_event.insert(key.clone(), outcome.clone());
+                outcome_by_event.insert(key.clone(), *outcome);
             }
             if let Some(kind) = thread_kind.get(&object_id) {
-                kind_by_event.insert(key, kind.clone());
+                kind_by_event.insert(key, *kind);
             }
         }
         drop(link_query);
@@ -278,27 +282,29 @@ pub fn load(
     while let Some(row) = query.next() {
         let key = text(&row[0]);
         let attributes = parse_event_attributes(&row[6]);
+        let activity = interner.intern(&text(&row[2]));
+        let actor = interner.intern(&text(&row[3]));
+        let repo = text(&row[4]);
+        let pr_id = row[5].opt_int();
         let event = Event {
             people: people_by_event.get(&key).cloned().unwrap_or_default(),
-            thread_outcome: outcome_by_event.get(&key).cloned(),
-            comment_kind: kind_by_event.get(&key).cloned(),
+            thread_outcome: outcome_by_event.get(&key).copied(),
+            comment_kind: kind_by_event.get(&key).copied(),
             key,
             ts: row[1].int(),
-            activity: text(&row[2]),
-            actor: text(&row[3]),
-            repo: text(&row[4]),
-            pr_id: row[5].opt_int(),
+            activity,
+            actor,
             attributes,
         };
         event_count += 1;
         if event.attributes.sentinel == Some(true) {
-            sentinels.insert(event.actor.clone());
+            sentinels.insert(event.actor.to_string());
             for person in &event.people {
-                sentinels.insert(person.clone());
+                sentinels.insert(person.to_string());
             }
         }
-        if let Some(pr_id) = event.pr_id {
-            let pr_key_value = pr_key(&event.repo, pr_id);
+        if let Some(pr_id) = pr_id {
+            let pr_key_value = pr_key(&repo, pr_id);
             if let Some(index) = pr_index.get(&pr_key_value) {
                 by_pr[*index].push(event);
             }
@@ -318,10 +324,14 @@ pub fn load(
     // the walk, so there is no second vector and no clone.
     let mut prs: Vec<PrState> = Vec::new();
     let mut intervals: Vec<Interval> = Vec::new();
-    let mut interner = Interner::default();
     for (index, (object_id, pr)) in objects.prs.iter().enumerate() {
         let mut pr_events = std::mem::take(&mut by_pr[index]);
         pr_events.sort_by(|left, right| (left.ts, &left.key).cmp(&(right.ts, &right.key)));
+        // The store key is only the ordering tiebreak; nothing outside load
+        // reads it, so free its allocation before the events are retained.
+        for event in &mut pr_events {
+            event.key = String::new();
+        }
         let mut commits = objects
             .commits_by_pr
             .get(&(pr.repo.clone(), pr.pr_id))
@@ -453,8 +463,8 @@ pub fn state_after(
     sentinel_after_peers: bool,
 ) -> Option<Status> {
     let mut state = previous.cloned().unwrap_or_default();
-    let activity = event.activity.as_str();
-    let actor = event.actor.as_str();
+    let activity = event.activity;
+    let actor = event.actor;
     let author = pr.actor.as_str();
     let since = event.ts;
 
@@ -472,8 +482,8 @@ pub fn state_after(
         let people: Vec<String> = event
             .people
             .iter()
-            .filter(|person| !person.is_empty() && person.as_str() != author)
-            .cloned()
+            .filter(|person| !person.is_empty() && **person != author)
+            .map(|person| person.to_string())
             .collect();
         match event.attr_str("change") {
             Some("added") => {
@@ -635,8 +645,8 @@ fn phase_for(state: &Status, pr_author: &str, next: &Event, commits_in: i64) -> 
     if state.ci && !state.author_open && state.pending.is_empty() {
         return (String::from("ci"), String::from("build status"));
     }
-    let activity = next.activity.as_str();
-    let actor = next.actor.as_str();
+    let activity = next.activity;
+    let actor = next.actor;
     if activity == "pr_pushed" {
         let push_class = next.attr_str("push_class").unwrap_or("other");
         let phase = if push_class == "pure_rebase" || push_class == "rebase_conflict" {
@@ -688,18 +698,18 @@ fn person_for(pr: &Pr, state: &Status, next: &Event, bots: &HashSet<String>) -> 
         return if bots.contains(&pr.actor) {
             None
         } else {
-            Some(pr.actor.clone())
+            Some(pr.actor.to_string())
         };
     }
     if ball == CI {
         return None;
     }
     if ball == REVIEW || ball == CALENDAR {
-        let actor = next.actor.as_str();
+        let actor = next.actor;
         if bots.contains(actor) {
             return None;
         }
-        if actor != pr.actor && in_list(&REVIEWER_ACTIONS, next.activity.as_str()) {
+        if actor != pr.actor && in_list(&REVIEWER_ACTIONS, next.activity) {
             return Some(actor.to_string());
         }
         if next.activity == "comment_added" && actor != pr.actor {
@@ -722,7 +732,7 @@ fn holders_of(
     interner: &mut Interner,
 ) -> Vec<&'static str> {
     if let Some(event) = next {
-        if event.activity == "pr_declined" && bots.contains(&event.actor) {
+        if event.activity == "pr_declined" && bots.contains(event.actor) {
             return Vec::new();
         }
     }
@@ -738,10 +748,10 @@ fn holders_of(
     }
     if state.reviewers.is_empty() {
         if let Some(event) = next {
-            let actor = event.actor.as_str();
+            let actor = event.actor;
             if actor != author
                 && !bots.contains(actor)
-                && (in_list(&REVIEWER_ACTIONS, event.activity.as_str())
+                && (in_list(&REVIEWER_ACTIONS, event.activity)
                     || event.activity == "comment_added")
             {
                 people.insert(actor.to_string());
@@ -937,7 +947,7 @@ fn timeline(
     bots: &HashSet<String>,
 ) {
     let pr = state.pr.clone();
-    let author = pr.actor.clone();
+    let author = pr.actor.to_string();
     let person_events: Vec<Event> = state
         .events
         .iter()
@@ -949,7 +959,7 @@ fn timeline(
     }
     let declined_ts = person_events
         .iter()
-        .filter(|event| event.activity == "pr_declined" && bots.contains(&event.actor))
+        .filter(|event| event.activity == "pr_declined" && bots.contains(event.actor))
         .map(|event| event.ts)
         .min();
 
@@ -1000,7 +1010,7 @@ fn timeline(
 /// Reviews, rounds and the pending set at close: the three functions every
 /// metric block shares (analysis/ballcourt.py).
 pub fn counts_as_review(event: &Event, pr: &Pr, bots: &HashSet<String>) -> bool {
-    let actor = event.actor.as_str();
+    let actor = event.actor;
     if actor == pr.actor || bots.contains(actor) {
         return false;
     }

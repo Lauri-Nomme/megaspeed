@@ -269,7 +269,7 @@ fn trigger(event: &crate::model::Event) -> Option<&'static str> {
     if event.activity == "pr_merged" {
         return Some("merge");
     }
-    if TRIGGER_PUSHES.contains(&event.activity.as_str()) {
+    if TRIGGER_PUSHES.contains(&event.activity) {
         if event.activity == "rebased" {
             return Some("rebase");
         }
@@ -390,7 +390,7 @@ fn compute<'a>(
                 .events
                 .iter()
                 .find(|event| {
-                    event.ts >= *at && TRIGGER_PUSHES.contains(&event.activity.as_str())
+                    event.ts >= *at && TRIGGER_PUSHES.contains(&event.activity)
                 });
             let push = match push {
                 Some(push) => push,

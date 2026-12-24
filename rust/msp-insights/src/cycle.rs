@@ -418,11 +418,11 @@ pub fn build(story: &Story, court: &Court) -> Cycle {
     for state in &states {
         for interval in court.intervals_of(state) {
             if ACTIVE_PHASES.contains(&interval.phase) {
-                spans.push((interval.start, interval.end, Some(state.pr.actor.clone())));
+                spans.push((interval.start, interval.end, Some(state.pr.actor.to_string())));
             }
         }
         for event in &state.events {
-            if TOUCH_ACTIVITIES.contains(&event.activity.as_str()) {
+            if TOUCH_ACTIVITIES.contains(&event.activity) {
                 touches.push(event.ts);
             }
         }
@@ -433,7 +433,7 @@ pub fn build(story: &Story, court: &Court) -> Cycle {
         let seconds = event.attr_i64("time_spent_seconds").unwrap_or(0);
         let delay = event.attr_i64("log_delay_seconds").unwrap_or(0);
         let start = event.ts - delay * 1_000_000;
-        spans.push((start, start + seconds * 1_000_000, Some(event.actor.clone())));
+        spans.push((start, start + seconds * 1_000_000, Some(event.actor.to_string())));
     }
     touches.extend(
         story
@@ -448,7 +448,7 @@ pub fn build(story: &Story, court: &Court) -> Cycle {
     let person = story
         .actor
         .clone()
-        .or_else(|| states.first().map(|state| state.pr.actor.clone()));
+        .or_else(|| states.first().map(|state| state.pr.actor.to_string()));
     let cycle_end = done.unwrap_or(court.snapshot);
     let (ordered, out_of_order) = ordered_bounds(&boundaries, cycle_end);
 

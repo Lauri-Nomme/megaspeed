@@ -67,7 +67,7 @@ pub fn person_legend(court: &Court, data: &JiraData, window: (i64, i64)) -> Json
             }
         }
         for event in &state.events {
-            let actor = event.actor.as_str();
+            let actor = event.actor;
             let windowed = in_window(event.ts);
             if windowed && bots.contains(actor) {
                 bots_active.insert(actor.to_string());
@@ -78,7 +78,7 @@ pub fn person_legend(court: &Court, data: &JiraData, window: (i64, i64)) -> Json
             if event.activity == "pr_approved" {
                 bump(&mut approvals_all, actor);
             }
-            if RESPONSE_ACTIONS.contains(&event.activity.as_str()) {
+            if RESPONSE_ACTIONS.contains(&event.activity) {
                 bump(&mut reviews_all, actor);
             }
             if !windowed {
@@ -87,7 +87,7 @@ pub fn person_legend(court: &Court, data: &JiraData, window: (i64, i64)) -> Json
             if event.activity == "pr_approved" {
                 bump(&mut approvals, actor);
             }
-            if RESPONSE_ACTIONS.contains(&event.activity.as_str()) {
+            if RESPONSE_ACTIONS.contains(&event.activity) {
                 bump(&mut reviews, actor);
             }
         }
