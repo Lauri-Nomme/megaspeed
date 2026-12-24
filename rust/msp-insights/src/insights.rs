@@ -180,49 +180,70 @@ fn metrics(input: &MetricsInput) -> (Json, BTreeMap<String, rowpipe::RowSet>) {
     );
     row_sets.insert(String::from("comment_tax"), comment_tax_rows);
 
+    // The PR-row family: one typed PR item per row, a team heap plus counts.
+    let (time_to_first_review, time_to_first_review_rows) = timed!(
+        "time_to_first_review",
+        blocks::time_to_first_review_streamed(court, calendar, window, DRILL_CAP)
+    );
+    row_sets.insert(
+        String::from("time_to_first_review"),
+        time_to_first_review_rows,
+    );
+    let (cycle_time, cycle_time_rows) = timed!(
+        "cycle_time",
+        rules::cycle_time_streamed(court, sub, calendar, window, DRILL_CAP)
+    );
+    row_sets.insert(String::from("cycle_time"), cycle_time_rows);
+    let (flow_efficiency, flow_efficiency_rows) = timed!(
+        "flow_efficiency",
+        blocks::flow_efficiency_streamed(court, sub, calendar, window, DRILL_CAP)
+    );
+    row_sets.insert(String::from("flow_efficiency"), flow_efficiency_rows);
+    let (survival_block, survival_rows) = timed!(
+        "survival",
+        survival::time_to_merge_streamed(court, sub, calendar, window, DRILL_CAP)
+    );
+    row_sets.insert(String::from("survival"), survival_rows);
+    let (rework_loops, rework_loops_rows) = timed!(
+        "rework_loops",
+        rules::rework_loops_streamed(court, sub, calendar, window, DRILL_CAP)
+    );
+    row_sets.insert(String::from("rework_loops"), rework_loops_rows);
+    let (pr_size, pr_size_rows) = timed!(
+        "pr_size",
+        rules::pr_size_streamed(
+            court,
+            sub,
+            calendar,
+            window,
+            sizes,
+            (Some(caps.0), Some(caps.1)),
+            DRILL_CAP,
+        )
+    );
+    row_sets.insert(String::from("pr_size"), pr_size_rows);
+    let (rebase_waste, rebase_waste_rows) = timed!(
+        "rebase_waste",
+        rules::rebase_waste_streamed(court, window, DRILL_CAP)
+    );
+    row_sets.insert(String::from("rebase_waste"), rebase_waste_rows);
+    let (conformance, conformance_rows) = timed!(
+        "conformance",
+        rules::conformance_streamed(court, sub, calendar, window, DRILL_CAP)
+    );
+    row_sets.insert(String::from("conformance"), conformance_rows);
+
     let mut out = jobject();
     out.set("reviewer_responsiveness", responsiveness)
         .set("comment_tax", comment_tax)
-        .set(
-            "time_to_first_review",
-            timed!(
-                "time_to_first_review",
-                blocks::time_to_first_review(court, calendar, window)
-            ),
-        )
-    .set(
-        "cycle_time",
-        timed!("cycle_time", rules::cycle_time(court, sub, calendar, window)),
-    )
-    .set(
-        "flow_efficiency",
-        timed!(
-            "flow_efficiency",
-            blocks::flow_efficiency(court, sub, calendar, window)
-        ),
-    )
-    .set(
-        "survival",
-        timed!("survival", survival::time_to_merge(court, sub, calendar)),
-    )
-    .set(
-        "rework_loops",
-        timed!(
-            "rework_loops",
-            rules::rework_loops(court, sub, calendar, window)
-        ),
-    )
-    .set(
-        "rebase_waste",
-        timed!("rebase_waste", rules::rebase_waste(court, window)),
-    )
-    .set(
-        "conformance",
-        timed!(
-            "conformance",
-            rules::conformance(court, sub, calendar, window)
-        ),
-    )
+        .set("time_to_first_review", time_to_first_review)
+        .set("cycle_time", cycle_time)
+        .set("flow_efficiency", flow_efficiency)
+        .set("survival", survival_block)
+        .set("rework_loops", rework_loops)
+        .set("pr_size", pr_size)
+        .set("rebase_waste", rebase_waste)
+        .set("conformance", conformance)
     .set(
         "sentinel_queue",
         timed!(
@@ -251,20 +272,6 @@ fn metrics(input: &MetricsInput) -> (Json, BTreeMap<String, rowpipe::RowSet>) {
         ),
     )
     .set("aging", thresholds.clone())
-    .set(
-        "pr_size",
-        timed!(
-            "pr_size",
-            rules::pr_size(
-                court,
-                sub,
-                calendar,
-                window,
-                sizes,
-                (Some(caps.0), Some(caps.1)),
-            )
-        ),
-    )
     .set(
         "vacation_blocking",
         timed!(

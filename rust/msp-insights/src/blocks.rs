@@ -139,25 +139,36 @@ fn first_review_candidate(state: &PrState) -> Option<&Event> {
     })
 }
 
-/// analysis.rules.time_to_first_review.
-///
-/// Ported and checked field by field against the reference body, but not yet
-/// emitted: the body's rows are the *capped* drill-down (cap_drill_down keeps
-/// the top 200 in the page's order, then re-sorts them into the metric's wire
-/// order), and that cap needs the suggestion list. Emitting the raw rows here
-/// would put 680 KB where the page's 51 KB belongs.
-#[allow(dead_code)]
-pub fn time_to_first_review(
-    court: &Court,
+/// One PR's first-review row source.
+struct TfrSource<'a> {
+    pr: &'a Pr,
+    reviewer: Option<&'a str>,
+    hours: Option<f64>,
+    over: bool,
+    missing: bool,
+}
+
+struct Tfr<'a> {
+    samples: Vec<f64>,
+    by_reviewer: BTreeMap<String, Vec<f64>>,
+    missing: i64,
+    bots_skipped: i64,
+    unlabeled_skipped: i64,
+    sources: Vec<TfrSource<'a>>,
+}
+
+/// analysis.rules.time_to_first_review: the cohort pass and its aggregates.
+fn fold_time_to_first_review<'a>(
+    court: &'a Court,
     calendar: Option<&Calendar>,
     window: (i64, i64),
-) -> Json {
+) -> Tfr<'a> {
     let mut samples: Vec<f64> = Vec::new();
     let mut by_reviewer: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut missing = 0i64;
     let mut bots_skipped = 0i64;
     let mut unlabeled_skipped = 0i64;
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
+    let mut sources: Vec<TfrSource<'a>> = Vec::new();
     for state in metrics::cohort(court, window) {
         let pr = &state.pr;
         let first = load::first_review(state, &court.bots);
@@ -177,17 +188,17 @@ pub fn time_to_first_review(
                 }
             }
         }
-        let mut row = pr_row(pr);
         let first = match first {
             Some(first) => first,
             None => {
                 missing += 1;
-                row.push((String::from("reviewer"), Json::Null));
-                row.push((String::from("first_review_hours"), Json::Null));
-                row.push((String::from("over_target"), Json::from(false)));
-                row.push((String::from("missing_review"), Json::from(true)));
-                row.push((String::from("affected"), Json::from(false)));
-                rows.push(row);
+                sources.push(TfrSource {
+                    pr,
+                    reviewer: None,
+                    hours: None,
+                    over: false,
+                    missing: true,
+                });
                 continue;
             }
         };
@@ -197,20 +208,34 @@ pub fn time_to_first_review(
             by_reviewer.entry(first.actor.clone()).or_default().push(hours);
         }
         let over = hours > TARGET_FIRST_REVIEW_HOURS;
-        row.push((String::from("reviewer"), Json::from(first.actor.clone())));
-        row.push((String::from("first_review_hours"), Json::from(hours)));
-        row.push((String::from("over_target"), Json::from(over)));
-        row.push((String::from("missing_review"), Json::from(false)));
-        row.push((String::from("affected"), Json::from(over)));
-        rows.push(row);
+        sources.push(TfrSource {
+            pr,
+            reviewer: Some(&first.actor),
+            hours: Some(hours),
+            over,
+            missing: false,
+        });
     }
+    Tfr {
+        samples,
+        by_reviewer,
+        missing,
+        bots_skipped,
+        unlabeled_skipped,
+        sources,
+    }
+}
+
+/// The block's own numbers, everything except the drill rows.
+fn tfr_block(court: &Court, fold: &Tfr<'_>) -> Json {
+    let samples = &fold.samples;
     let mut out = jobject();
     out.set("n", Json::from(samples.len() as i64))
-        .set("missing", Json::from(missing))
-        .set("bots_skipped", Json::from(bots_skipped))
-        .set("unlabeled_skipped", Json::from(unlabeled_skipped))
-        .set("median_hours", jopt_float(metrics::median(&samples)))
-        .set("p90_hours", jopt_float(metrics::p90(&samples)))
+        .set("missing", Json::from(fold.missing))
+        .set("bots_skipped", Json::from(fold.bots_skipped))
+        .set("unlabeled_skipped", Json::from(fold.unlabeled_skipped))
+        .set("median_hours", jopt_float(metrics::median(samples)))
+        .set("p90_hours", jopt_float(metrics::p90(samples)))
         .set("target_hours", Json::from(TARGET_FIRST_REVIEW_HOURS))
         .set(
             "over_target",
@@ -224,7 +249,7 @@ pub fn time_to_first_review(
         Json::Array(bots.into_iter().map(Json::from).collect()),
     );
     let mut reviewers = jobject();
-    for (person, values) in &by_reviewer {
+    for (person, values) in &fold.by_reviewer {
         let mut entry = jobject();
         entry
             .set("n", Json::from(values.len() as i64))
@@ -232,8 +257,100 @@ pub fn time_to_first_review(
         reviewers.set(person, entry);
     }
     out.set("by_reviewer", reviewers);
-    out.set("rows", rows_json(drill_order(rows)));
     out
+}
+
+/// The value pass's rows, drill-ordered.
+fn tfr_rows(fold: &Tfr<'_>) -> Json {
+    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
+    for source in &fold.sources {
+        let mut row = pr_row(source.pr);
+        row.push((
+            String::from("reviewer"),
+            match source.reviewer {
+                Some(reviewer) => Json::from(reviewer.to_string()),
+                None => Json::Null,
+            },
+        ));
+        row.push((
+            String::from("first_review_hours"),
+            match source.hours {
+                Some(hours) => Json::from(hours),
+                None => Json::Null,
+            },
+        ));
+        row.push((String::from("over_target"), Json::from(source.over)));
+        row.push((
+            String::from("missing_review"),
+            Json::from(source.missing),
+        ));
+        row.push((String::from("affected"), Json::from(source.over)));
+        rows.push(row);
+    }
+    rows_json(drill_order(rows))
+}
+
+pub fn time_to_first_review(
+    court: &Court,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+) -> Json {
+    let fold = fold_time_to_first_review(court, calendar, window);
+    let mut out = tfr_block(court, &fold);
+    out.set("rows", tfr_rows(&fold));
+    out
+}
+
+/// The push producer: the same fold and numbers, one typed PR item per row.
+pub fn time_to_first_review_streamed(
+    court: &Court,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let fold = fold_time_to_first_review(court, calendar, window);
+    let out = tfr_block(court, &fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(4);
+    for (seq, source) in fold.sources.iter().enumerate() {
+        let id = rowpipe::pr_label(source.pr);
+        fields.clear();
+        fields.push((
+            rowpipe::FieldId::Reviewer,
+            match source.reviewer {
+                Some(reviewer) => rowpipe::Scalar::Str(reviewer),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::FirstReviewHours,
+            match source.hours {
+                Some(hours) => rowpipe::Scalar::F64(hours),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::OverTarget,
+            rowpipe::Scalar::Bool(source.over),
+        ));
+        fields.push((
+            rowpipe::FieldId::MissingReview,
+            rowpipe::Scalar::Bool(source.missing),
+        ));
+        rowpipe::feed_pr(
+            &mut rows,
+            source.pr,
+            &id,
+            0.0,
+            source.hours.unwrap_or(0.0),
+            source.over,
+            rowpipe::Order::Drill,
+            0.0,
+            &fields,
+            seq as u64,
+        );
+    }
+    (out, rows)
 }
 
 /// analysis.rules.insights's dataset block: the window is not the dataset.
@@ -524,6 +641,8 @@ pub fn reviewer_responsiveness_streamed(
                 seq: seq as u64,
             },
             scope: rowpipe::Scope::Person(&entry.person),
+            order: rowpipe::Order::Drill,
+            rank: 0.0,
             body: rowpipe::ItemBody::Review(rowpipe::ReviewBody {
                 pr,
                 waits: entry.waits,
@@ -560,14 +679,51 @@ fn within(stamp: i64, spans: &[(i64, i64)]) -> bool {
         .any(|(start, end)| *start <= stamp && stamp <= *end)
 }
 
-pub fn flow_efficiency(
-    court: &Court,
+/// One PR's flow-efficiency row source.
+struct FlowSource<'a> {
+    pr: &'a Pr,
+    elapsed: f64,
+    active: f64,
+    rework: f64,
+    touch_hours: f64,
+    working: f64,
+    waiting: f64,
+    efficiency: Option<f64>,
+    measured: Option<f64>,
+    touches: i64,
+    credited: i64,
+    commits: i64,
+    affected: bool,
+}
+
+struct Flow<'a> {
+    active_intervals: i64,
+    efficiencies: Vec<f64>,
+    measured: Vec<f64>,
+    elapsed_total: f64,
+    active_total: f64,
+    rework_total: f64,
+    touch_total: f64,
+    working_total: f64,
+    waiting_total: f64,
+    elapsed_all: Vec<f64>,
+    active_all: Vec<f64>,
+    waiting_all: Vec<f64>,
+    waiting_by_phase: BTreeMap<String, f64>,
+    by_state: BTreeMap<String, Vec<f64>>,
+    touches_total: i64,
+    credited_total: i64,
+    clamped: i64,
+    sources: Vec<FlowSource<'a>>,
+}
+
+fn fold_flow_efficiency<'a>(
+    court: &'a Court,
     sub: &Substrate,
     calendar: Option<&Calendar>,
     window: (i64, i64),
-) -> Json {
+) -> Flow<'a> {
     let states = metrics::cohort(court, window);
-    let mut rows: Vec<Json> = Vec::new();
     let mut efficiencies: Vec<f64> = Vec::new();
     let mut measured: Vec<f64> = Vec::new();
     let mut elapsed_all: Vec<f64> = Vec::new();
@@ -580,10 +736,12 @@ pub fn flow_efficiency(
     let mut waiting_total_acc = 0.0;
     let mut rework_total = 0.0;
     let mut waiting_by_phase: BTreeMap<String, f64> = BTreeMap::new();
+    let mut by_state: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut touches_total = 0i64;
     let mut credited_total = 0i64;
     let mut clamped = 0i64;
     let mut active_intervals = 0i64;
+    let mut sources: Vec<FlowSource<'a>> = Vec::new();
 
     for state in &states {
         let pr = &state.pr;
@@ -652,84 +810,77 @@ pub fn flow_efficiency(
             active_all.push(active);
             waiting_all.push(waiting);
         }
-        let short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
-        let mut row = jobject();
-        row.set("kind", jstr("pr"))
-            .set("object_id", Json::from(pr.object_id.clone()))
-            .set("id", Json::from(format!("{short}#{}", pr.pr_id)))
-            .set("repo", Json::from(pr.repo.clone()))
-            .set("number", Json::from(pr.pr_id))
-            .set(
-                "tickets",
-                Json::Array(pr.ticket_keys.iter().cloned().map(Json::from).collect()),
-            )
-            .set("author", Json::from(pr.actor.clone()))
-            .set(
-                "state",
-                Json::from(if pr.closed_ts.is_some() {
-                    pr.state.clone()
-                } else {
-                    String::from("open")
-                }),
-            )
-            .set("elapsed_hours", Json::from(pyr(elapsed, 2)))
-            .set("active_hours", Json::from(pyr(active, 2)))
-            .set("rework_hours", Json::from(pyr(rework, 2)))
-            .set("touch_hours", Json::from(pyr(touch_hours, 2)))
-            .set("working_hours", Json::from(pyr(working, 2)))
-            .set("waiting_hours", Json::from(pyr(waiting, 2)))
-            .set("efficiency", jopt_float(efficiency))
-            .set(
-                "measured_efficiency",
-                jopt_float(if elapsed > 0.0 {
-                    Some(pyr(active / elapsed, 4))
-                } else {
-                    None
-                }),
-            )
-            .set("touches", Json::from(touches.len() as i64))
-            .set("credited_touches", Json::from(credited.len() as i64))
-            .set("commits", Json::from(state.commits.len() as i64))
-            .set(
-                "affected",
-                Json::from(elapsed > 0.0 && waiting > elapsed * (1.0 - TARGET_FLOW_EFFICIENCY)),
-            );
-        rows.push(row);
-    }
-
-    // The Python sorts by (efficiency or 2.0, object_id); a None sorts as 2.0.
-    rows.sort_by(|left, right| {
-        let key = |row: &Json| -> (f64, String) {
-            let efficiency = row
-                .get("efficiency")
-                .and_then(|value| value.as_f64())
-                .unwrap_or(2.0);
-            let object_id = match row.get("object_id") {
-                Some(Json::String(text)) => text.clone(),
-                _ => String::new(),
+        if let Some(value) = efficiency {
+            let state_name = if pr.closed_ts.is_some() {
+                pr.state.clone()
+            } else {
+                String::from("open")
             };
-            (efficiency, object_id)
-        };
-        key(left)
-            .0
-            .partial_cmp(&key(right).0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(key(left).1.cmp(&key(right).1))
-    });
+            by_state.entry(state_name).or_default().push(value);
+        }
+        sources.push(FlowSource {
+            pr,
+            elapsed,
+            active,
+            rework,
+            touch_hours,
+            working,
+            waiting,
+            efficiency,
+            measured: Some(pyr(active / elapsed, 4)).filter(|_| elapsed > 0.0),
+            touches: touches.len() as i64,
+            credited: credited.len() as i64,
+            commits: state.commits.len() as i64,
+            affected: elapsed > 0.0
+                && waiting > elapsed * (1.0 - TARGET_FLOW_EFFICIENCY),
+        });
+    }
+    Flow {
+        active_intervals,
+        efficiencies,
+        measured,
+        elapsed_total,
+        active_total,
+        rework_total,
+        touch_total,
+        working_total,
+        waiting_total: waiting_total_acc,
+        elapsed_all,
+        active_all,
+        waiting_all,
+        waiting_by_phase,
+        by_state,
+        touches_total,
+        credited_total,
+        clamped,
+        sources,
+    }
+}
 
+/// The block's own numbers, everything except the rows.
+fn flow_block(fold: &Flow<'_>) -> Json {
+    let active_intervals = fold.active_intervals;
+    let efficiencies = &fold.efficiencies;
+    let measured = &fold.measured;
+    let elapsed_total = fold.elapsed_total;
+    let active_total = fold.active_total;
+    let rework_total = fold.rework_total;
+    let touch_total = fold.touch_total;
+    let working_total = fold.working_total;
+    let waiting_total_acc = fold.waiting_total;
+    let elapsed_all = &fold.elapsed_all;
+    let active_all = &fold.active_all;
+    let waiting_all = &fold.waiting_all;
+    let waiting_by_phase = &fold.waiting_by_phase;
+    let by_state = &fold.by_state;
+    let touches_total = fold.touches_total;
+    let credited_total = fold.credited_total;
+    let clamped = fold.clamped;
     let aggregate = if elapsed_total > 0.0 {
         Some(pyr(working_total / elapsed_total, 4))
     } else {
         None
     };
-    let mut by_state: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-    for row in &rows {
-        if let Some(value) = row.get("efficiency").and_then(|value| value.as_f64()) {
-            if let Some(Json::String(state)) = row.get("state") {
-                by_state.entry(state.clone()).or_default().push(value);
-            }
-        }
-    }
     let waiting_total: f64 = metrics::py_sum(waiting_by_phase.values().copied());
 
     let mut out = jobject();
@@ -800,7 +951,7 @@ pub fn flow_efficiency(
     }
     out.set("waiting_breakdown", breakdown);
     let mut by_state_json = jobject();
-    for (state_name, values) in &by_state {
+    for (state_name, values) in by_state {
         let mut entry = jobject();
         entry
             .set("n", Json::from(values.len() as i64))
@@ -836,9 +987,166 @@ idle author, the unobserved tail — is waiting"
 waiting = elapsed + touch_hours — a touch credit is attention spent inside time that is \
 otherwise waiting, so it is added to active without being removed from the queue it interrupted",
             ),
-        )
-        .set("prs", Json::Array(rows));
+        );
     out
+}
+
+
+/// The value pass's rows, in the block's own (efficiency, object_id) order.
+fn flow_rows(fold: &Flow<'_>) -> Json {
+    let mut rows: Vec<Json> = Vec::new();
+    for source in &fold.sources {
+        let pr = source.pr;
+        let short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
+        let mut row = jobject();
+        row.set("kind", jstr("pr"))
+            .set("object_id", Json::from(pr.object_id.clone()))
+            .set("id", Json::from(format!("{short}#{}", pr.pr_id)))
+            .set("repo", Json::from(pr.repo.clone()))
+            .set("number", Json::from(pr.pr_id))
+            .set(
+                "tickets",
+                Json::Array(pr.ticket_keys.iter().cloned().map(Json::from).collect()),
+            )
+            .set("author", Json::from(pr.actor.clone()))
+            .set(
+                "state",
+                Json::from(if pr.closed_ts.is_some() {
+                    pr.state.clone()
+                } else {
+                    String::from("open")
+                }),
+            )
+            .set("elapsed_hours", Json::from(pyr(source.elapsed, 2)))
+            .set("active_hours", Json::from(pyr(source.active, 2)))
+            .set("rework_hours", Json::from(pyr(source.rework, 2)))
+            .set("touch_hours", Json::from(pyr(source.touch_hours, 2)))
+            .set("working_hours", Json::from(pyr(source.working, 2)))
+            .set("waiting_hours", Json::from(pyr(source.waiting, 2)))
+            .set("efficiency", jopt_float(source.efficiency))
+            .set("measured_efficiency", jopt_float(source.measured))
+            .set("touches", Json::from(source.touches))
+            .set("credited_touches", Json::from(source.credited))
+            .set("commits", Json::from(source.commits))
+            .set("affected", Json::from(source.affected));
+        rows.push(row);
+    }
+    rows.sort_by(|left, right| {
+        let key = |row: &Json| -> (f64, String) {
+            let efficiency = row
+                .get("efficiency")
+                .and_then(|value| value.as_f64())
+                .unwrap_or(2.0);
+            let object_id = match row.get("object_id") {
+                Some(Json::String(text)) => text.clone(),
+                _ => String::new(),
+            };
+            (efficiency, object_id)
+        };
+        key(left)
+            .0
+            .partial_cmp(&key(right).0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(key(left).1.cmp(&key(right).1))
+    });
+    Json::Array(rows)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn flow_efficiency(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+) -> Json {
+    let fold = fold_flow_efficiency(court, sub, calendar, window);
+    let mut out = flow_block(&fold);
+    out.set("prs", flow_rows(&fold));
+    out
+}
+
+pub fn flow_efficiency_streamed(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let fold = fold_flow_efficiency(court, sub, calendar, window);
+    let out = flow_block(&fold);
+    let mut rows = rowpipe::RowSet::prs(cap);
+    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(12);
+    for (seq, source) in fold.sources.iter().enumerate() {
+        let id = rowpipe::pr_label(source.pr);
+        fields.clear();
+        fields.push((
+            rowpipe::FieldId::Author,
+            rowpipe::Scalar::Str(&source.pr.actor),
+        ));
+        fields.push((
+            rowpipe::FieldId::ElapsedHours,
+            rowpipe::Scalar::F64(pyr(source.elapsed, 2)),
+        ));
+        fields.push((
+            rowpipe::FieldId::ActiveHours,
+            rowpipe::Scalar::F64(pyr(source.active, 2)),
+        ));
+        fields.push((
+            rowpipe::FieldId::ReworkHours,
+            rowpipe::Scalar::F64(pyr(source.rework, 2)),
+        ));
+        fields.push((
+            rowpipe::FieldId::TouchHours,
+            rowpipe::Scalar::F64(pyr(source.touch_hours, 2)),
+        ));
+        fields.push((
+            rowpipe::FieldId::WorkingHours,
+            rowpipe::Scalar::F64(pyr(source.working, 2)),
+        ));
+        fields.push((
+            rowpipe::FieldId::WaitingHours,
+            rowpipe::Scalar::F64(pyr(source.waiting, 2)),
+        ));
+        fields.push((
+            rowpipe::FieldId::Efficiency,
+            match source.efficiency {
+                Some(value) => rowpipe::Scalar::F64(value),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::MeasuredEfficiency,
+            match source.measured {
+                Some(value) => rowpipe::Scalar::F64(value),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::Touches,
+            rowpipe::Scalar::I64(source.touches),
+        ));
+        fields.push((
+            rowpipe::FieldId::CreditedTouches,
+            rowpipe::Scalar::I64(source.credited),
+        ));
+        fields.push((
+            rowpipe::FieldId::Commits,
+            rowpipe::Scalar::I64(source.commits),
+        ));
+        rowpipe::feed_pr(
+            &mut rows,
+            source.pr,
+            &id,
+            0.0,
+            source.waiting,
+            source.affected,
+            rowpipe::Order::Ranked,
+            source.efficiency.unwrap_or(2.0),
+            &fields,
+            seq as u64,
+        );
+    }
+    (out, rows)
 }
 
 #[cfg(test)]

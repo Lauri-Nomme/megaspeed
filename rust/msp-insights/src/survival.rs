@@ -14,6 +14,7 @@ use crate::json::*;
 use crate::metrics::{self, pyr};
 use crate::blocks::{drill_order, pr_row, rows_json};
 use crate::model::Court;
+use crate::rowpipe;
 use crate::substrate::Substrate;
 
 /// A "small" survival curve: enough points to draw, not the whole risk set.
@@ -184,29 +185,40 @@ pub fn fit_median(fit: &Json) -> Option<f64> {
     fit.get("median_hours").and_then(|value| value.as_f64())
 }
 
-/// analysis.rules.time_to_merge, read from the substrate's one fit.
-pub fn time_to_merge(
-    court: &Court,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-) -> Json {
-    sub.survival(court, calendar).clone()
+/// One PR's time-to-merge row source.
+struct SurvSource<'a> {
+    pr: &'a crate::model::Pr,
+    hours: f64,
+    event: bool,
+    censored: bool,
+    declined: bool,
+    over: bool,
 }
 
-/// analysis.rules.time_to_merge: Kaplan-Meier over the opened cohort.
-pub fn compute(
-    court: &Court,
+struct SurvFold<'a> {
+    observations: Vec<Observation>,
+    merged: Vec<f64>,
+    open_ages: Vec<f64>,
+    open_excess: f64,
+    declined: i64,
+    cohort: i64,
+    sources: Vec<SurvSource<'a>>,
+}
+
+/// analysis.rules.time_to_merge: the cohort pass and its Kaplan-Meier inputs.
+fn fold<'a>(
+    court: &'a Court,
     sub: &Substrate,
     calendar: Option<&Calendar>,
     window: (i64, i64),
-) -> Json {
+) -> SurvFold<'a> {
     let states = metrics::cohort(court, window);
     let mut observations: Vec<Observation> = Vec::new();
     let mut merged: Vec<f64> = Vec::new();
     let mut open_ages: Vec<f64> = Vec::new();
     let mut open_excess = 0.0;
     let mut declined = 0i64;
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
+    let mut sources: Vec<SurvSource<'a>> = Vec::new();
     for state in &states {
         let pr = &state.pr;
         let facts: &PrFacts = match sub.facts_for(court, calendar).get(pr.object_id.as_str()) {
@@ -221,20 +233,14 @@ pub fn compute(
                 time: hours,
                 event: false,
             });
-            let mut row = pr_row(pr);
-            row.push((String::from("hours"), Json::from(hours)));
-            row.push((String::from("event"), Json::from(false)));
-            row.push((String::from("censored"), Json::from(true)));
-            row.push((String::from("declined"), Json::from(false)));
-            row.push((
-                String::from("over_target"),
-                Json::from(hours > TARGET_CYCLE_HOURS),
-            ));
-            row.push((
-                String::from("affected"),
-                Json::from(hours > TARGET_CYCLE_HOURS),
-            ));
-            rows.push(row);
+            sources.push(SurvSource {
+                pr,
+                hours,
+                event: false,
+                censored: true,
+                declined: false,
+                over: hours > TARGET_CYCLE_HOURS,
+            });
             continue;
         }
         let hours = match facts.closed_hours {
@@ -247,40 +253,51 @@ pub fn compute(
                 time: hours,
                 event: true,
             });
-            let mut row = pr_row(pr);
-            row.push((String::from("hours"), Json::from(hours)));
-            row.push((String::from("event"), Json::from(true)));
-            row.push((String::from("censored"), Json::from(false)));
-            row.push((String::from("declined"), Json::from(false)));
-            row.push((
-                String::from("over_target"),
-                Json::from(hours > TARGET_CYCLE_HOURS),
-            ));
-            row.push((
-                String::from("affected"),
-                Json::from(hours > TARGET_CYCLE_HOURS),
-            ));
-            rows.push(row);
+            sources.push(SurvSource {
+                pr,
+                hours,
+                event: true,
+                censored: false,
+                declined: false,
+                over: hours > TARGET_CYCLE_HOURS,
+            });
         } else {
             declined += 1;
             observations.push(Observation {
                 time: hours,
                 event: false,
             });
-            let mut row = pr_row(pr);
-            row.push((String::from("hours"), Json::from(hours)));
-            row.push((String::from("event"), Json::from(false)));
-            row.push((String::from("censored"), Json::from(true)));
-            row.push((String::from("declined"), Json::from(true)));
-            row.push((String::from("over_target"), Json::from(false)));
-            row.push((String::from("affected"), Json::from(false)));
-            rows.push(row);
+            sources.push(SurvSource {
+                pr,
+                hours,
+                event: false,
+                censored: true,
+                declined: true,
+                over: false,
+            });
         }
     }
+    SurvFold {
+        observations,
+        merged,
+        open_ages,
+        open_excess,
+        declined,
+        cohort: states.len() as i64,
+        sources,
+    }
+}
 
-    let fit = kaplan_meier(&observations);
-    let merged_median = metrics::median(&merged);
-    let merged_p90 = metrics::p90(&merged);
+/// The block's own numbers, everything except the drill rows.
+fn block(fold: &SurvFold<'_>) -> Json {
+    let observations = &fold.observations;
+    let merged = &fold.merged;
+    let open_ages = &fold.open_ages;
+    let open_excess = fold.open_excess;
+    let declined = fold.declined;
+    let fit = kaplan_meier(observations);
+    let merged_median = metrics::median(merged);
+    let merged_p90 = metrics::p90(merged);
     let fit_median = fit_median(&fit);
     let understatement = match (fit_median, merged_median) {
         (Some(fit), Some(merged)) => Some(pyr(fit - merged, 2)),
@@ -297,7 +314,7 @@ pub fn compute(
         .set("total", Json::from(open_ages.len() as i64 + declined))
         .set(
             "open_median_age_hours",
-            jopt_float(metrics::median(&open_ages)),
+            jopt_float(metrics::median(open_ages)),
         )
         .set(
             "open_over_target",
@@ -334,7 +351,7 @@ their close time",
             "events",
             fit.get("events").cloned().unwrap_or(Json::from(0)),
         )
-        .set("cohort", Json::from(states.len() as i64))
+        .set("cohort", Json::from(fold.cohort))
         .set(
             "median_hours",
             fit.get("median_hours").cloned().unwrap_or(Json::Null),
@@ -365,10 +382,99 @@ their close time",
                     .count() as i64,
             ),
         )
-        .set("rows", rows_json(drill_order(rows)))
         .set("censored", censored)
         .set("note", fit.get("note").cloned().unwrap_or(Json::Null));
     out
+}
+
+fn rows(fold: &SurvFold<'_>) -> Json {
+    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
+    for source in &fold.sources {
+        let mut row = pr_row(source.pr);
+        row.push((String::from("hours"), Json::from(source.hours)));
+        row.push((String::from("event"), Json::from(source.event)));
+        row.push((String::from("censored"), Json::from(source.censored)));
+        row.push((String::from("declined"), Json::from(source.declined)));
+        row.push((String::from("over_target"), Json::from(source.over)));
+        row.push((String::from("affected"), Json::from(source.over)));
+        rows.push(row);
+    }
+    rows_json(drill_order(rows))
+}
+
+/// The cached fit: numbers only, no rows. The body streams the rows; the
+/// `--block` oracle rebuilds them from the same fold.
+pub fn compute(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+) -> Json {
+    let fold = fold(court, sub, calendar, window);
+    block(&fold)
+}
+
+/// analysis.rules.time_to_merge, the value pass (the `--block` oracle).
+pub fn time_to_merge(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+) -> Json {
+    let fold = fold(court, sub, calendar, sub.window);
+    let mut out = block(&fold);
+    out.set("rows", rows(&fold));
+    out
+}
+
+/// The push producer: one typed PR item per survival row.
+pub fn time_to_merge_streamed(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let fold = fold(court, sub, calendar, window);
+    let out = block(&fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(5);
+    for (seq, source) in fold.sources.iter().enumerate() {
+        let id = rowpipe::pr_label(source.pr);
+        fields.clear();
+        fields.push((
+            rowpipe::FieldId::Hours,
+            rowpipe::Scalar::F64(source.hours),
+        ));
+        fields.push((
+            rowpipe::FieldId::Event,
+            rowpipe::Scalar::Bool(source.event),
+        ));
+        fields.push((
+            rowpipe::FieldId::Censored,
+            rowpipe::Scalar::Bool(source.censored),
+        ));
+        fields.push((
+            rowpipe::FieldId::Declined,
+            rowpipe::Scalar::Bool(source.declined),
+        ));
+        fields.push((
+            rowpipe::FieldId::OverTarget,
+            rowpipe::Scalar::Bool(source.over),
+        ));
+        rowpipe::feed_pr(
+            &mut rows,
+            source.pr,
+            &id,
+            source.hours,
+            source.hours,
+            source.over,
+            rowpipe::Order::Drill,
+            0.0,
+            &fields,
+            seq as u64,
+        );
+    }
+    (out, rows)
 }
 
 #[cfg(test)]
