@@ -1196,13 +1196,15 @@ mod tests {
 
     fn court_with(intervals: Vec<Interval>, pr_count: i64) -> Court {
         let mut prs: Vec<PrState> = Vec::new();
+        let mut flat: Vec<Interval> = Vec::new();
         for index in 0..pr_count {
             let object_id = format!("PR:demo/widget#{}", index + 1);
-            let own: Vec<Interval> = intervals
-                .iter()
-                .filter(|interval| interval.object_id == object_id)
-                .cloned()
-                .collect();
+            let start = flat.len();
+            for interval in &intervals {
+                if interval.object_id == object_id {
+                    flat.push(interval.clone());
+                }
+            }
             prs.push(PrState {
                 pr: Pr {
                     object_id,
@@ -1220,12 +1222,20 @@ mod tests {
                 },
                 events: Vec::new(),
                 commits: Vec::new(),
-                intervals: own,
+                interval_start: start as u32,
+                interval_len: (flat.len() - start) as u32,
                 bots: std::collections::HashSet::new(),
             });
         }
+        let mut order: Vec<u32> = (0..flat.len() as u32).collect();
+        order.sort_by(|left, right| {
+            let left = &flat[*left as usize];
+            let right = &flat[*right as usize];
+            (left.start, &left.object_id).cmp(&(right.start, &right.object_id))
+        });
         Court {
-            intervals,
+            intervals: flat,
+            order,
             prs,
             snapshot: 2_000_000_000,
             sentinels: Default::default(),

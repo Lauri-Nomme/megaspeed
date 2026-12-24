@@ -199,13 +199,27 @@ pub struct PrState {
     pub pr: Pr,
     pub events: Vec<Event>,
     pub commits: Vec<i64>,
-    pub intervals: Vec<Interval>,
+    /// The PR's intervals are the contiguous range
+    /// `court.intervals[start .. start + len]`; the court owns them.
+    pub interval_start: u32,
+    pub interval_len: u32,
     pub bots: HashSet<String>,
+}
+
+impl PrState {
+    pub fn interval_range(&self) -> std::ops::Range<usize> {
+        let start = self.interval_start as usize;
+        start..start + self.interval_len as usize
+    }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Court {
+    /// The only owner of the intervals, grouped by PR in build order.
     pub intervals: Vec<Interval>,
+    /// Positions into `intervals`, sorted by `(start, object_id)`: the time
+    /// order the blocks used to get by sorting the interval list itself.
+    pub order: Vec<u32>,
     pub prs: Vec<PrState>,
     pub snapshot: i64,
     pub sentinels: BTreeSet<String>,
@@ -225,6 +239,18 @@ impl Court {
 
     pub fn first_interval_start(&self) -> Option<i64> {
         self.intervals.iter().map(|interval| interval.start).min()
+    }
+
+    /// One PR's intervals, in the order the walk produced them (start order).
+    pub fn intervals_of<'a>(&'a self, state: &PrState) -> &'a [Interval] {
+        &self.intervals[state.interval_range()]
+    }
+
+    /// Every interval in time order `(start, object_id)`.
+    pub fn ordered(&self) -> impl Iterator<Item = &Interval> {
+        self.order
+            .iter()
+            .map(move |index| &self.intervals[*index as usize])
     }
 
     pub fn open_prs(&self) -> Vec<&PrState> {

@@ -106,11 +106,12 @@ pub fn overlaps(interval: &Interval, window: (i64, i64)) -> bool {
 impl<'a> Substrate<'a> {
     pub fn build(court: &'a Court, window: (i64, i64), jira: Option<&JiraData>) -> Substrate<'a> {
         let started = Instant::now();
-        // Pass 1: group the intervals by PR. court.intervals is sorted by
-        // (start, object_id), so each PR's list comes out in start order.
+        // Pass 1: group the intervals by PR. court.ordered() walks the flat
+        // list in (start, object_id) order, so each PR's list comes out in
+        // start order.
         let mut by_pr: HashMap<&'a str, Vec<&'a Interval>> = HashMap::new();
         let mut order: Vec<&'a str> = Vec::new();
-        for interval in &court.intervals {
+        for interval in court.ordered() {
             let entry = by_pr.entry(interval.object_id.as_str()).or_default();
             if entry.is_empty() {
                 order.push(interval.object_id.as_str());

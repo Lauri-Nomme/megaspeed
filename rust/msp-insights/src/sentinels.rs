@@ -781,7 +781,7 @@ pub fn vacation_blocking(
             continue;
         }
         let mut per_item: BTreeMap<&str, f64> = BTreeMap::new();
-        for interval in &court.intervals {
+        for interval in court.ordered() {
             if !interval.measured()
                 || !interval.holders().iter().any(|holder| holder == person)
                 || interval.start >= v_end
@@ -796,8 +796,7 @@ pub fn vacation_blocking(
             *per_item.entry(interval.object_id.as_str()).or_insert(0.0) += hours;
         }
         let delegated: BTreeSet<&str> = court
-            .intervals
-            .iter()
+            .ordered()
             .filter(|interval| {
                 interval.measured()
                     && interval

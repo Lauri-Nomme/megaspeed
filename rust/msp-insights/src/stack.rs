@@ -323,7 +323,7 @@ fn compute<'a>(
     let graph = build(court);
     let descendants = graph.descendants();
     let mut intervals: HashMap<&str, Vec<&crate::model::Interval>> = HashMap::new();
-    for interval in &court.intervals {
+    for interval in court.ordered() {
         intervals
             .entry(interval.object_id.as_str())
             .or_default()

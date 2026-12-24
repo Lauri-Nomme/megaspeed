@@ -233,7 +233,7 @@ fn phase_cohort(court: &Court) -> HashMap<String, Vec<f64>> {
             continue;
         }
         let mut spans: BTreeMap<String, f64> = BTreeMap::new();
-        for interval in &state.intervals {
+        for interval in court.intervals_of(state) {
             if interval.hours() > 0.0 {
                 *spans.entry(interval.phase.clone()).or_insert(0.0) += pyr(interval.hours(), 2);
             }
@@ -285,7 +285,7 @@ impl Charge {
 fn open_charges(court: &Court) -> HashMap<(String, String), Charge> {
     let mut out: HashMap<(String, String), Charge> = HashMap::new();
     for state in &court.prs {
-        let ordered = sorted_intervals(&state.intervals.iter().collect::<Vec<_>>());
+        let ordered = sorted_intervals(&court.intervals_of(state).iter().collect::<Vec<_>>());
         if ordered.is_empty() {
             continue;
         }
@@ -444,7 +444,7 @@ fn walk_delivery(
 
     let mut last_event: HashMap<&str, &Interval> = HashMap::new();
     let mut last_measured: HashMap<&str, &Interval> = HashMap::new();
-    for interval in &court.intervals {
+    for interval in court.ordered() {
         match last_event.get(interval.object_id.as_str()) {
             Some(previous) if interval.end < previous.end => {}
             _ => {
@@ -467,7 +467,7 @@ fn walk_delivery(
     for state in &court.prs {
         commit_totals.insert(state.pr.object_id.as_str(), state.commits.len() as i64);
         let mut spans: BTreeMap<String, f64> = BTreeMap::new();
-        for interval in &state.intervals {
+        for interval in court.intervals_of(state) {
             if interval.hours() > 0.0 {
                 *spans.entry(interval.phase.clone()).or_insert(0.0) += pyr(interval.hours(), 2);
             }

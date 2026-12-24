@@ -283,7 +283,7 @@ fn court_dump(args: &Args) -> Result<(), String> {
     let (court, _calendar) = court(args)?;
     println!("# snapshot {}", metrics::iso(court.snapshot));
     println!("# prs {} intervals {}", court.prs.len(), court.intervals.len());
-    for interval in &court.intervals {
+    for interval in court.ordered() {
         let holders: Vec<String> = interval
             .holder_hours
             .iter()
@@ -792,7 +792,7 @@ fn debug_pr(args: &Args, object_id: &str) -> Result<(), String> {
         if state.pr.object_id != object_id {
             continue;
         }
-        for interval in &state.intervals {
+        for interval in court.intervals_of(state) {
             println!(
                 "{} {} {:.17} {}",
                 metrics::iso(interval.start),
@@ -801,9 +801,9 @@ fn debug_pr(args: &Args, object_id: &str) -> Result<(), String> {
                 interval.phase
             );
         }
-        let elapsed: f64 = state.intervals.iter().map(|i| i.hours()).sum();
-        let active: f64 = state
-            .intervals
+        let elapsed: f64 = court.intervals_of(state).iter().map(|i| i.hours()).sum();
+        let active: f64 = court
+            .intervals_of(state)
             .iter()
             .filter(|i| i.phase == "active" || i.phase == "rebasing")
             .map(|i| i.hours())

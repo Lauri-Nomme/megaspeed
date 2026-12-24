@@ -416,7 +416,7 @@ pub fn build(story: &Story, court: &Court) -> Cycle {
     let mut touches: Vec<i64> = Vec::new();
     let mut rounds = 0i64;
     for state in &states {
-        for interval in &state.intervals {
+        for interval in court.intervals_of(state) {
             if ACTIVE_PHASES.contains(&interval.phase.as_str()) {
                 spans.push((interval.start, interval.end, Some(state.pr.actor.clone())));
             }

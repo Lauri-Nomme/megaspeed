@@ -92,9 +92,9 @@ fn entry(id: &str, label: &str, values: &[f64], basis: &str, with_p75: bool) -> 
 }
 
 /// analysis.aging.review_hours: one merged PR's review wait.
-fn review_hours(state: &crate::model::PrState) -> f64 {
+fn review_hours(court: &Court, state: &crate::model::PrState) -> f64 {
     let mut total = 0.0;
-    for interval in &state.intervals {
+    for interval in court.intervals_of(state) {
         if interval.ball != crate::model::REVIEW {
             continue;
         }
@@ -120,7 +120,7 @@ fn review_thresholds(court: &Court, window: (i64, i64)) -> Json {
         if closed < window.0 || closed > window.1 {
             continue;
         }
-        values.push(review_hours(state));
+        values.push(review_hours(court, state));
     }
     let mut block = entry(REVIEW_TIME, "Time in review", &values, BASIS_REVIEW, true);
     let p85 = percentile(&values, 0.85);

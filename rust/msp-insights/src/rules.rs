@@ -715,8 +715,7 @@ pub fn review_cost(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, 
     }
     let (start, end) = window;
     let waits: Vec<f64> = court
-        .intervals
-        .iter()
+        .ordered()
         .filter(|interval| interval.ball == "review")
         .filter(|interval| crate::substrate::overlaps(interval, (start, end)))
         .map(|interval| interval.hours())

@@ -314,7 +314,11 @@ pub fn load(
 
     phase.mark("sentinels + by_pr");
     // -- one timeline per PR ------------------------------------------------
+    // The court's flat vector is the only owner of the intervals; each PR
+    // records its contiguous range. Pricing happens on that range right after
+    // the walk, so there is no second vector and no clone.
     let mut prs: Vec<PrState> = Vec::new();
+    let mut intervals: Vec<Interval> = Vec::new();
     for (object_id, pr) in &objects.prs {
         let mut pr_events = by_pr.remove(object_id).unwrap_or_default();
         pr_events.sort_by(|left, right| (left.ts, &left.key).cmp(&(right.ts, &right.key)));
@@ -324,46 +328,44 @@ pub fn load(
             .cloned()
             .unwrap_or_default();
         commits.sort();
+        let start = intervals.len();
         let mut state = PrState {
             pr: pr.clone(),
             events: pr_events,
             commits,
-            intervals: Vec::new(),
+            interval_start: start as u32,
+            interval_len: 0,
             bots: bots.clone(),
         };
         timeline(
             &mut state,
+            &mut intervals,
             snapshot,
             pr.closed_ts.is_none(),
             &sentinels,
             sentinel_after_peers,
             &bots,
         );
+        state.interval_len = (intervals.len() - start) as u32;
+        price(&mut intervals[start..], calendar);
         prs.push(state);
     }
 
-    phase.mark("timeline (per PR)");
-    // Price each PR's own list, then flatten. The court's interval list and the
-    // per-PR list are two owners of the same data, so one clone of each interval
-    // is unavoidable; pricing before the flatten keeps it to one. The first
-    // shape of this priced the flat list and then cloned it *back* per PR,
-    // which cost two clones of all 34,721 intervals (48 ms of the load).
-    for state in prs.iter_mut() {
-        price(&mut state.intervals, calendar);
-    }
-    phase.mark("business hours");
-    let mut intervals: Vec<Interval> = Vec::new();
-    for state in &prs {
-        intervals.extend(state.intervals.iter().cloned());
-    }
-    intervals.sort_by(|left, right| {
+    phase.mark("timeline + business hours");
+    // Time order is a position list, not a move: the intervals stay in build
+    // order and the blocks iterate `order`.
+    let mut order: Vec<u32> = (0..intervals.len() as u32).collect();
+    order.sort_by(|left, right| {
+        let left = &intervals[*left as usize];
+        let right = &intervals[*right as usize];
         (left.start, &left.object_id).cmp(&(right.start, &right.object_id))
     });
-    phase.mark("flatten + sort");
+    phase.mark("interval order");
     let _ = tenant;
     let _ = event_count;
     Ok(Court {
         intervals,
+        order,
         prs,
         snapshot,
         sentinels,
@@ -876,6 +878,7 @@ fn tail_interval(
 
 fn timeline(
     state: &mut PrState,
+    intervals: &mut Vec<Interval>,
     snapshot: i64,
     open_pr: bool,
     sentinels: &BTreeSet<String>,
@@ -913,7 +916,7 @@ fn timeline(
                     bots,
                     declined_ts,
                 );
-                state.intervals.push(interval);
+                intervals.push(interval);
             }
         }
         current = state_after(
@@ -935,7 +938,7 @@ fn timeline(
         let interval = tail_interval(
             &pr, &author, &current, tail_start, end, open_pr, bots, declined_ts,
         );
-        state.intervals.push(interval);
+        intervals.push(interval);
     }
 }
 
@@ -992,7 +995,7 @@ pub fn review_round_events<'a>(
 
 pub fn pending_at_close(court: &Court) -> HashMap<String, BTreeSet<String>> {
     let mut last: HashMap<String, &Interval> = HashMap::new();
-    for interval in &court.intervals {
+    for interval in court.ordered() {
         let replace = match last.get(&interval.object_id) {
             Some(previous) => interval.end >= previous.end,
             None => true,

@@ -1101,7 +1101,7 @@ pub fn rework(
             if pr.state == "merged" {
                 continue;
             }
-            let latest = match state.intervals.last() {
+            let latest = match court.intervals_of(state).last() {
                 Some(latest) if !latest.roster.is_empty() => latest,
                 _ => continue,
             };
