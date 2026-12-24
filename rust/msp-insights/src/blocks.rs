@@ -8,6 +8,7 @@ use crate::load;
 use crate::metrics::{self, hours_of, pyr};
 use crate::substrate::Substrate;
 use crate::model::{Court, Event, Interval, Pr, PrState};
+use crate::rowpipe;
 
 pub const TARGET_FIRST_REVIEW_HOURS: f64 = 24.0;
 pub const TARGET_CYCLE_HOURS: f64 = 72.0;
@@ -279,7 +280,18 @@ struct WaitEntry {
     last_ts: i64,
 }
 
-pub fn reviewer_responsiveness(court: &Court, sub: &Substrate) -> Json {
+/// The episode fold and the per-person series the aggregate numbers need.
+struct ReviewFold {
+    review: BTreeMap<String, Vec<f64>>,
+    author: BTreeMap<String, Vec<f64>>,
+    unrequired_by_person: BTreeMap<String, (i64, f64)>,
+    waits: Vec<WaitEntry>,
+}
+
+/// analysis.rules.reviewer_responsiveness, step 1: fold the review and author
+/// episodes exactly as the reference does. The (person, PR) waits are the row
+/// source; the per-person series are the medians' source.
+fn fold_review(court: &Court, sub: &Substrate) -> ReviewFold {
     let unrequired = sub.pending_at_close(court);
     let mut review: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut author: BTreeMap<String, Vec<f64>> = BTreeMap::new();
@@ -343,34 +355,19 @@ pub fn reviewer_responsiveness(court: &Court, sub: &Substrate) -> Json {
             .push(episode.hours);
     }
 
-    let pr_meta = &sub.pr_meta;
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
-    for entry in &waits {
-        let pr = match pr_meta.get(entry.object_id.as_str()) {
-            Some(pr) => *pr,
-            None => continue,
-        };
-        let mut row = pr_row(pr);
-        row.push((String::from("person"), Json::from(entry.person.clone())));
-        row.push((String::from("ball"), jstr(crate::model::REVIEW)));
-        row.push((String::from("hours"), Json::from(pyr(entry.hours, 2))));
-        row.push((String::from("waits"), Json::from(entry.waits)));
-        row.push((String::from("required_hours"), Json::from(pyr(entry.required_hours, 2))));
-        row.push((
-            String::from("unrequired_hours"),
-            Json::from(pyr(entry.unrequired_hours, 2)),
-        ));
-        row.push((String::from("unrequired"), Json::from(entry.required_waits == 0)));
-        row.push((String::from("longest_hours"), Json::from(pyr(entry.longest_hours, 2))));
-        row.push((String::from("from_ts"), Json::from(metrics::iso(entry.first_ts))));
-        row.push((String::from("to_ts"), Json::from(metrics::iso(entry.last_ts))));
-        row.push((
-            String::from("affected"),
-            Json::from(entry.longest_hours >= TARGET_FIRST_REVIEW_HOURS),
-        ));
-        rows.push(row);
+    ReviewFold {
+        review,
+        author,
+        unrequired_by_person,
+        waits,
     }
+}
 
+/// The block's own numbers, everything except the drill rows.
+fn review_block(court: &Court, fold: &ReviewFold) -> Json {
+    let review = &fold.review;
+    let author = &fold.author;
+    let unrequired_by_person = &fold.unrequired_by_person;
     let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     names.extend(review.keys().cloned());
     names.extend(author.keys().cloned());
@@ -448,9 +445,98 @@ pub fn reviewer_responsiveness(court: &Court, sub: &Substrate) -> Json {
 (listed, not blamed); their episodes are excluded from the median",
             ),
         )
-        .set("spread_hours", spread)
-        .set("rows", rows_json(drill_order(rows)));
+        .set("spread_hours", spread);
     out
+}
+
+/// The value pass: every row, drill-ordered. Kept as the `--block` oracle while
+/// the streaming producer below is the body's path (docs/row-pipeline.md).
+pub fn reviewer_responsiveness(court: &Court, sub: &Substrate) -> Json {
+    let fold = fold_review(court, sub);
+    let mut out = review_block(court, &fold);
+    out.set("rows", review_rows(sub, &fold));
+    out
+}
+
+fn review_rows(sub: &Substrate, fold: &ReviewFold) -> Json {
+    let pr_meta = &sub.pr_meta;
+    let waits = &fold.waits;
+    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
+    for entry in waits {
+        let pr = match pr_meta.get(entry.object_id.as_str()) {
+            Some(pr) => *pr,
+            None => continue,
+        };
+        let mut row = pr_row(pr);
+        row.push((String::from("person"), Json::from(entry.person.clone())));
+        row.push((String::from("ball"), jstr(crate::model::REVIEW)));
+        row.push((String::from("hours"), Json::from(pyr(entry.hours, 2))));
+        row.push((String::from("waits"), Json::from(entry.waits)));
+        row.push((String::from("required_hours"), Json::from(pyr(entry.required_hours, 2))));
+        row.push((
+            String::from("unrequired_hours"),
+            Json::from(pyr(entry.unrequired_hours, 2)),
+        ));
+        row.push((String::from("unrequired"), Json::from(entry.required_waits == 0)));
+        row.push((String::from("longest_hours"), Json::from(pyr(entry.longest_hours, 2))));
+        row.push((String::from("from_ts"), Json::from(metrics::iso(entry.first_ts))));
+        row.push((String::from("to_ts"), Json::from(metrics::iso(entry.last_ts))));
+        row.push((
+            String::from("affected"),
+            Json::from(entry.longest_hours >= TARGET_FIRST_REVIEW_HOURS),
+        ));
+        rows.push(row);
+    }
+
+    rows_json(drill_order(rows))
+}
+
+/// The push producer: the same fold and the same block numbers, but the rows
+/// are typed items fed into the sinks instead of collected. Only the retained
+/// prefixes are ever materialised.
+pub fn reviewer_responsiveness_streamed(
+    court: &Court,
+    sub: &Substrate,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let fold = fold_review(court, sub);
+    let out = review_block(court, &fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    for entry in &fold.waits {
+        let pr = match sub.pr_meta.get(entry.object_id.as_str()) {
+            Some(pr) => *pr,
+            None => continue,
+        };
+        let short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
+        let id = format!("{short}#{}", pr.pr_id);
+        let hours = pyr(entry.hours, 2);
+        let affected = entry.longest_hours >= TARGET_FIRST_REVIEW_HOURS;
+        let item = rowpipe::Item {
+            render: rowpipe::RenderKey {
+                affected,
+                impact: hours,
+            },
+            drill: rowpipe::DrillKey {
+                hours,
+                affected,
+                id: &id,
+                person: &entry.person,
+            },
+            scope: rowpipe::Scope::Person(&entry.person),
+            body: rowpipe::ReviewBody {
+                pr,
+                waits: entry.waits,
+                required_hours: pyr(entry.required_hours, 2),
+                unrequired_hours: pyr(entry.unrequired_hours, 2),
+                unrequired: entry.required_waits == 0,
+                longest_hours: pyr(entry.longest_hours, 2),
+                first_ts: entry.first_ts,
+                last_ts: entry.last_ts,
+            },
+        };
+        rows.feed(&item);
+    }
+    (out, rows)
 }
 
 // --------------------------------------------------------------------------- #

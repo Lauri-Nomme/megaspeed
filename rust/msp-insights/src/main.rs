@@ -20,6 +20,7 @@ mod load;
 mod metrics;
 mod model;
 mod payload;
+mod rowpipe;
 mod rules;
 mod sentinels;
 mod sprint;
@@ -492,7 +493,7 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
                 let sub = substrate::Substrate::build(&court, window, Some(&data));
                 let facts = sprint::SprintFacts::build(&data, &court);
                 let caps = rules::size_caps(None, None);
-                let pipeline = insights::run(
+                let mut pipeline = insights::run(
                     &court,
                     &sub,
                     calendar.as_ref(),
@@ -506,6 +507,7 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
                     &court.bots,
                     &Json::Null,
                 );
+                pipeline.materialise_rows();
                 let mut out = jobject();
                 out.set("metrics", pipeline.metrics)
                     .set("suggestions", Json::Array(pipeline.suggestions))

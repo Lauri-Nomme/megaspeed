@@ -399,6 +399,8 @@ fn write_body<W: std::io::Write>(
         metrics: computed,
         suggestions,
         at_stake,
+        mut rows,
+        scopes,
     } = pipeline;
 
     // prd/21: the ticket layer's availability travels next to the numbers.
@@ -438,11 +440,30 @@ fn write_body<W: std::io::Write>(
     // The 27 metrics read each other only inside `metrics()`, which has already
     // returned: writing them one at a time lets the writer hand its buffer on
     // and lets each block's tree go as soon as it is encoded.
+    //
+    // A metric migrated to the push pipeline has no `rows` array in `metrics`:
+    // its block's numbers are written here and its retained rows stream out of
+    // the sinks, so the drill list is never a second tree.
     match computed {
         Json::Object(map) => {
             out.key("metrics")?.begin_object()?;
             for (name, value) in map {
-                out.key(&name)?.value(&value)?;
+                out.key(&name)?;
+                match rows.remove(&name) {
+                    Some(row_set) => {
+                        out.begin_object()?;
+                        if let Json::Object(fields) = &value {
+                            for (field, field_value) in fields {
+                                out.key(field)?.value(field_value)?;
+                            }
+                        }
+                        row_set.write(out, scopes.get(&name))?;
+                        out.end_object()?;
+                    }
+                    None => {
+                        out.value(&value)?;
+                    }
+                }
             }
             out.end_object()?;
         }

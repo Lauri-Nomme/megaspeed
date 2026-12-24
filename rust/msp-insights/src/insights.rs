@@ -16,6 +16,7 @@ use crate::jira::{self, JiraData};
 use crate::json::*;
 use crate::metrics::{self, pyr};
 use crate::model::Court;
+use crate::rowpipe;
 use crate::rules;
 use crate::sentinels;
 use crate::sprint::{self, SprintFacts};
@@ -86,7 +87,7 @@ struct MetricsInput<'a> {
 }
 
 /// analysis.rules.metrics: every prd/17 metric, in one deterministic pass.
-fn metrics(input: &MetricsInput) -> Json {
+fn metrics(input: &MetricsInput) -> (Json, BTreeMap<String, rowpipe::RowSet>) {
     let MetricsInput {
         court,
         sub,
@@ -165,14 +166,24 @@ fn metrics(input: &MetricsInput) -> Json {
             value
         }};
     }
+    // docs/row-pipeline.md step 1: this metric's rows are fed into sinks while
+    // the block's numbers are computed, so only a bounded prefix is retained.
+    let mut row_sets: BTreeMap<String, rowpipe::RowSet> = BTreeMap::new();
+    let (responsiveness, responsiveness_rows) = timed!(
+        "reviewer_responsiveness",
+        blocks::reviewer_responsiveness_streamed(court, sub, DRILL_CAP)
+    );
+    row_sets.insert(String::from("reviewer_responsiveness"), responsiveness_rows);
+
     let mut out = jobject();
-    out.set(
-        "time_to_first_review",
-        timed!(
+    out.set("reviewer_responsiveness", responsiveness)
+        .set(
             "time_to_first_review",
-            blocks::time_to_first_review(court, calendar, window)
-        ),
-    )
+            timed!(
+                "time_to_first_review",
+                blocks::time_to_first_review(court, calendar, window)
+            ),
+        )
     .set(
         "cycle_time",
         timed!("cycle_time", rules::cycle_time(court, sub, calendar, window)),
@@ -187,13 +198,6 @@ fn metrics(input: &MetricsInput) -> Json {
     .set(
         "survival",
         timed!("survival", survival::time_to_merge(court, sub, calendar)),
-    )
-    .set(
-        "reviewer_responsiveness",
-        timed!(
-            "reviewer_responsiveness",
-            blocks::reviewer_responsiveness(court, sub)
-        ),
     )
     .set(
         "rework_loops",
@@ -317,7 +321,7 @@ fn metrics(input: &MetricsInput) -> Json {
             jira::refinement_cost(data, window, calendar)
         ),
     );
-    out
+    (out, row_sets)
 }
 
 /// analysis.rules._confidence: a sample-size ramp in [0.05, 1].
@@ -734,52 +738,85 @@ fn render_prefix(keys: &[(bool, f64)], candidates: &[usize], cap: usize) -> Vec<
     entries.into_iter().map(|(_affected, _impact, index)| index).collect()
 }
 
+/// The scopes the suggestions drill into, as `rows_scopes` keys
+/// (`"person:x"` / `"sprint:y"`), one set per metric.
+///
+/// The same keys drive the emit step for streamed metrics, so the two paths
+/// cannot disagree about which scope a suggestion names.
+pub fn suggestion_scopes(suggestions: &[Json]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut scopes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for suggestion in suggestions {
+        let scope = at(suggestion, "scope");
+        let metric = text(at(suggestion, "metric")).unwrap_or("").to_string();
+        let key = match text(at(scope, "kind")) {
+            Some("person") => text(at(scope, "person"))
+                .filter(|person| !person.is_empty())
+                .map(|person| format!("person:{person}")),
+            Some("sprint") => sprint_scope_value(at(scope, "sprint"))
+                .map(|sprint| format!("sprint:{sprint}")),
+            _ => None,
+        };
+        if let Some(key) = key {
+            scopes.entry(metric).or_default().insert(key);
+        }
+    }
+    scopes
+}
+
+/// `str(scope["sprint"])` for the value shapes a suggestion can carry.
+fn sprint_scope_value(value: &Json) -> Option<String> {
+    match value {
+        Json::Number(number) => match number.as_i64() {
+            Some(value) => Some(value.to_string()),
+            None => number.as_f64().map(|value| {
+                if value == value.trunc() {
+                    format!("{}", value as i64)
+                } else {
+                    value.to_string()
+                }
+            }),
+        },
+        Json::String(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// `str(row.get("sprint_id")) == value`, for the shapes a row can carry.
+fn sprint_matches(row: &Json, value: &str) -> bool {
+    match row.get("sprint_id") {
+        Some(Json::Number(number)) => match number.as_i64() {
+            Some(id) => id.to_string() == value,
+            None => number
+                .as_f64()
+                .map(|id| {
+                    if id == id.trunc() {
+                        format!("{}", id as i64)
+                    } else {
+                        id.to_string()
+                    }
+                })
+                .map(|id| id == value)
+                .unwrap_or(false),
+        },
+        Some(Json::String(text)) => text == value,
+        Some(Json::Null) | None => false,
+        Some(other) => other.to_string() == value,
+    }
+}
+
 /// analysis.rules.cap_drill_down: ship the rows the page renders, count the rest.
 ///
 /// The rows are moved, not cloned: the Python replaces `block[key]` with the
 /// survivors and drops the rest, and copying ~90,000 row objects first cost
 /// 0.082 s of the body build (a select-then-move pass is 0.046 s).
-pub fn cap_drill_down(mut computed: Json, suggestions: &[Json], cap: usize) -> Json {
-    // metric -> the (kind, value) scopes the suggestions drill into.
-    let mut scopes: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
-    for suggestion in suggestions {
-        let scope = at(suggestion, "scope");
-        let metric = text(at(suggestion, "metric")).unwrap_or("").to_string();
-        match text(at(scope, "kind")) {
-            Some("person") => {
-                if let Some(person) = text(at(scope, "person")).filter(|p| !p.is_empty()) {
-                    scopes
-                        .entry(metric)
-                        .or_default()
-                        .insert((String::from("person"), person.to_string()));
-                }
-            }
-            Some("sprint") => {
-                let sprint = at(scope, "sprint");
-                let value = match sprint {
-                    Json::Number(number) => match number.as_i64() {
-                        Some(value) => Some(value.to_string()),
-                        None => number.as_f64().map(|value| {
-                            if value == value.trunc() {
-                                format!("{}", value as i64)
-                            } else {
-                                value.to_string()
-                            }
-                        }),
-                    },
-                    Json::String(text) => Some(text.clone()),
-                    _ => None,
-                };
-                if let Some(value) = value {
-                    scopes
-                        .entry(metric)
-                        .or_default()
-                        .insert((String::from("sprint"), value));
-                }
-            }
-            _ => {}
-        }
-    }
+///
+/// A metric migrated to the push pipeline has no `rows` array here; its rows
+/// are emitted from the `rowpipe` sinks and already carry their counts.
+pub fn cap_drill_down(
+    mut computed: Json,
+    scopes: &BTreeMap<String, BTreeSet<String>>,
+    cap: usize,
+) -> Json {
     let metric_names: Vec<String> = match &computed {
         Json::Object(map) => map.keys().cloned().collect(),
         _ => Vec::new(),
@@ -813,32 +850,14 @@ pub fn cap_drill_down(mut computed: Json, suggestions: &[Json], cap: usize) -> J
             let mut scope_totals = jobject();
             let empty = BTreeSet::new();
             let metric_scopes = scopes.get(&metric).unwrap_or(&empty);
-            for (kind, value) in metric_scopes {
+            for wanted in metric_scopes {
                 let matches: Vec<usize> = (0..rows.len())
                     .filter(|index| {
                         let row = &rows[*index];
-                        if kind == "person" {
-                            text(at(row, "person")) == Some(value.as_str())
-                        } else {
-                            match row.get("sprint_id") {
-                                Some(Json::Number(number)) => match number.as_i64() {
-                                    Some(id) => id.to_string() == *value,
-                                    None => number
-                                        .as_f64()
-                                        .map(|id| {
-                                            if id == id.trunc() {
-                                                format!("{}", id as i64)
-                                            } else {
-                                                id.to_string()
-                                            }
-                                        })
-                                        .map(|id| id == *value)
-                                        .unwrap_or(false),
-                                },
-                                Some(Json::String(text)) => text == value,
-                                Some(Json::Null) | None => false,
-                                Some(other) => other.to_string() == *value,
-                            }
+                        match wanted.split_once(':') {
+                            Some(("person", value)) => text(at(row, "person")) == Some(value),
+                            Some(("sprint", value)) => sprint_matches(row, value),
+                            _ => false,
                         }
                     })
                     .collect();
@@ -853,7 +872,7 @@ pub fn cap_drill_down(mut computed: Json, suggestions: &[Json], cap: usize) -> J
                 entry
                     .set("total", Json::from(matches.len() as i64))
                     .set("affected", Json::from(scope_affected));
-                scope_totals.set(&format!("{kind}:{value}"), entry);
+                scope_totals.set(wanted, entry);
                 for index in render_prefix(&keys, &matches, cap) {
                     selected.insert(index);
                 }
@@ -974,6 +993,35 @@ pub struct Pipeline {
     pub metrics: Json,
     pub suggestions: Vec<Json>,
     pub at_stake: Json,
+    /// Drill rows retained by the push pipeline, keyed by metric. A metric in
+    /// here has no `rows` array in `metrics`; the emitter writes it.
+    pub rows: BTreeMap<String, rowpipe::RowSet>,
+    /// `rows_scopes` keys the suggestions name, per metric.
+    pub scopes: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Pipeline {
+    /// Put the streamed rows into `metrics` as JSON (the `--block insights`
+    /// path, which prints a value rather than streaming a body).
+    pub fn materialise_rows(&mut self) {
+        let row_sets = std::mem::take(&mut self.rows);
+        if row_sets.is_empty() {
+            return;
+        }
+        let Json::Object(metrics) = &mut self.metrics else {
+            return;
+        };
+        for (metric, row_set) in row_sets {
+            let Some(Json::Object(block)) = metrics.get_mut(&metric) else {
+                continue;
+            };
+            if let Json::Object(extra) = row_set.to_json(self.scopes.get(&metric)) {
+                for (key, value) in extra {
+                    block.insert(key, value);
+                }
+            }
+        }
+    }
 }
 
 pub fn run(
@@ -1001,7 +1049,7 @@ pub fn run(
         window,
         sprint_facts,
     };
-    let computed = metrics(&input);
+    let (computed, rows) = metrics(&input);
     let round_hours = num_or(at(at(&computed, "review_cost"), "hours_per_round"), 24.0);
     let debug = std::env::var_os("MSP_BUILD_TIMING").is_some();
     let mark = |name: &str, started: &mut std::time::Instant| {
@@ -1025,12 +1073,15 @@ pub fn run(
     mark("attach + rank(lab)", &mut phase);
     let at_stake = attribute_at_stake(&mut suggestions);
     mark("at_stake", &mut phase);
-    let computed = cap_drill_down(computed, &suggestions, DRILL_CAP);
+    let scopes = suggestion_scopes(&suggestions);
+    let computed = cap_drill_down(computed, &scopes, DRILL_CAP);
     mark("cap_drill_down", &mut phase);
     Pipeline {
         metrics: computed,
         suggestions,
         at_stake,
+        rows,
+        scopes,
     }
 }
 
@@ -1204,7 +1255,7 @@ mod tests {
             parse(r#"{"id":"reviewer-a","metric":"cycle_time","scope":{"kind":"person","person":"a"}}"#),
             parse(r#"{"id":"reviewer-b","metric":"cycle_time","scope":{"kind":"person","person":"b"}}"#),
         ];
-        let out = cap_drill_down(computed, &suggestions, 2);
+        let out = cap_drill_down(computed, &suggestion_scopes(&suggestions), 2);
         assert_eq!(out, parse(CAP_EXPECTED));
     }
 }
