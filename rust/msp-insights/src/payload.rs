@@ -1,8 +1,13 @@
-//! The /api/insights body, assembled in the Python's construction order.
+//! The /api/insights body, written key by key as each value is finished.
 //!
-//! Every key is added by the same name, in the same position, with the same
-//! value the Python computes; a block that is not ported is *absent* and named
-//! by `Built::missing`, because a placeholder that happens to compare equal
+//! The Python builds a dict; this writes the object straight into the response
+//! writer, so the body is never resident as one tree. Key order follows the
+//! Python's construction order for everything the pipeline produces together
+//! and is otherwise free (the semantic comparison reads parsed values).
+//!
+//! Every key is added by the same name, with the same value the Python
+//! computes; a block that is not ported is *absent* and named by
+//! `Built::missing`, because a placeholder that happens to compare equal
 //! would make the comparison meaningless.
 
 use std::fs;
@@ -159,7 +164,6 @@ impl Inputs {
 }
 
 pub struct Built {
-    pub body: Json,
     pub missing: Vec<&'static str>,
 }
 
@@ -291,7 +295,8 @@ fn note_text(calendar: Option<&Calendar>) -> String {
     )
 }
 
-pub fn build(
+pub fn build<W: std::io::Write>(
+    out: &mut Out<W>,
     court: &Court,
     calendar: Option<&Calendar>,
     inputs: &Inputs,
@@ -304,8 +309,8 @@ pub fn build(
              binary would answer the unscoped store"
         ));
     }
-    let data = &inputs.data;
-    let first_story = data
+    let first_story = inputs
+        .data
         .stories
         .iter()
         .filter_map(|story| story.start())
@@ -313,29 +318,9 @@ pub fn build(
     let window = metrics::window_for(court, options.days, first_story);
     let days = metrics::pyr(metrics::days_between(window.0, window.1), 1);
 
-    let mut body = jobject();
-    body.set("ok", Json::from(true))
-        .set("generated_at", Json::from(options.now.clone()))
-        .set("as_of", Json::from(metrics::iso(court.snapshot)))
-        .set(
-            "hours_mode",
-            jstr(if calendar.is_some() {
-                "business"
-            } else {
-                "wall-clock"
-            }),
-        )
-        .set(
-            "assumption",
-            Json::from(match calendar {
-                Some(calendar) => calendar.describe(),
-                None => String::from("wall-clock hours (no working-hours calendar configured)"),
-            }),
-        )
-        .set("level", Json::from(options.level.clone()));
-
     // policy_lab: the lab's own report, read from the same artefact the server
-    // persists keyed by (store, calendar, window) — prd/43 §1, prd/77.
+    // persists keyed by (store, calendar, window) — prd/43 §1, prd/77. Read
+    // before the body starts so a refusal is not a truncated object.
     let path = advice_path(options, store, window);
     let policy_lab = match load_ordered(&path)? {
         Some(report) => report,
@@ -346,7 +331,51 @@ pub fn build(
             ))
         }
     };
-    body.set("policy_lab", policy_lab.clone());
+    write_body(out, court, calendar, inputs, options, window, days, first_story, policy_lab)
+        .map_err(|error| error.to_string())?;
+    Ok(Built {
+        missing: Vec::new(),
+    })
+}
+
+/// Emit the body key by key.
+///
+/// Every value is written the moment it is finished and dropped before the next
+/// one is built. The `metrics` map and the `suggestions` list cannot be produced
+/// piecemeal — the suggestion templates read the whole metrics tree, `cap_drill_
+/// down` rewrites its row lists from the suggestions' scopes, and `at_stake`
+/// stamps every suggestion — so those two stay materialised until the pipeline
+/// returns; they are still written entry by entry and dropped before `rework`
+/// and `legend` are computed.
+#[allow(clippy::too_many_arguments)]
+fn write_body<W: std::io::Write>(
+    out: &mut Out<W>,
+    court: &Court,
+    calendar: Option<&Calendar>,
+    inputs: &Inputs,
+    options: &Options,
+    window: (i64, i64),
+    days: f64,
+    first_story: Option<i64>,
+    policy_lab: Json,
+) -> std::io::Result<()> {
+    let data = &inputs.data;
+    out.begin_object()?;
+    out.key("ok")?.bool(true)?;
+    out.key("generated_at")?.string(&options.now)?;
+    out.key("as_of")?.string(&metrics::iso(court.snapshot))?;
+    out.key("hours_mode")?
+        .string(if calendar.is_some() {
+            "business"
+        } else {
+            "wall-clock"
+        })?;
+    out.key("assumption")?.string(&match calendar {
+        Some(calendar) => calendar.describe(),
+        None => String::from("wall-clock hours (no working-hours calendar configured)"),
+    })?;
+    out.key("level")?.string(&options.level)?;
+    out.key("policy_lab")?.value(&policy_lab)?;
 
     let sub = Substrate::build(court, window, Some(data));
     let facts = sprint::SprintFacts::build(data, court);
@@ -365,55 +394,93 @@ pub fn build(
         &court.bots,
         &policy_lab,
     );
-    let computed = &pipeline.metrics;
+    drop(policy_lab);
+    let insights::Pipeline {
+        metrics: computed,
+        suggestions,
+        at_stake,
+    } = pipeline;
 
     // prd/21: the ticket layer's availability travels next to the numbers.
-    body.set("jira", insights::at(computed, "jira").clone());
-    let mut window_json = jobject();
-    window_json
-        .set("start", Json::from(metrics::iso(window.0)))
-        .set("end", Json::from(metrics::iso(window.1)))
-        .set("days", Json::from(days));
-    body.set("window", window_json);
+    out.key("jira")?.value(insights::at(&computed, "jira"))?;
+    out.key("window")?
+        .begin_object()?
+        .key("start")?
+        .string(&metrics::iso(window.0))?
+        .key("end")?
+        .string(&metrics::iso(window.1))?
+        .key("days")?
+        .number(days)?
+        .end_object()?;
 
     // prd/70 F-10: which classifier produced the review-thread labels.
-    let classifier = insights::at(insights::at(computed, "comment_tax"), "classifier");
+    let classifier = insights::at(insights::at(&computed, "comment_tax"), "classifier");
     let labels = match classifier {
         Json::Object(map) if !map.is_empty() => classifier.clone(),
         _ => threads::thread_label_disclosure(&std::collections::BTreeMap::new()),
     };
-    body.set("thread_labels", labels);
+    out.key("thread_labels")?.value(&labels)?;
+    drop(labels);
 
     // prd/55 §6: the window is not the dataset. Its floor is the first
     // observation, including a story when the ticket side is older.
     let dataset = blocks::dataset(court, window, first_story);
-    body.set("dataset", dataset);
-    body.set("sample", sample_block(court, window, days, computed));
-    body.set("targets", targets_block(calendar, computed));
-    body.set("metrics", pipeline.metrics.clone());
-    body.set(
-        "rework",
-        jira::rework(court, data, &sub, calendar),
-    );
-    body.set(
-        "suggestions",
-        Json::Array(pipeline.suggestions.clone()),
-    );
-    body.set("at_stake", pipeline.at_stake);
-    body.set("note", Json::from(note_text(calendar)));
-    body.set("tenant", Json::from(options.tenant.clone()));
-    body.set(
-        "calendar_id",
-        jstr(match calendar {
-            Some(calendar) => calendar.calendar_id(),
-            None => String::from("none"),
-        }),
-    );
-    body.set("repo", jopt_str(options.repo.clone()));
-    body.set("legend", crate::legend::person_legend(court, data, window));
+    out.key("dataset")?.value(&dataset)?;
+    drop(dataset);
 
-    Ok(Built {
-        body,
-        missing: Vec::new(),
-    })
+    let sample = sample_block(court, window, days, &computed);
+    out.key("sample")?.value(&sample)?;
+    drop(sample);
+    let targets = targets_block(calendar, &computed);
+    out.key("targets")?.value(&targets)?;
+    drop(targets);
+
+    // The 27 metrics read each other only inside `metrics()`, which has already
+    // returned: writing them one at a time lets the writer hand its buffer on
+    // and lets each block's tree go as soon as it is encoded.
+    match computed {
+        Json::Object(map) => {
+            out.key("metrics")?.begin_object()?;
+            for (name, value) in map {
+                out.key(&name)?.value(&value)?;
+            }
+            out.end_object()?;
+        }
+        other => {
+            out.key("metrics")?.value(&other)?;
+        }
+    }
+
+    out.key("suggestions")?.begin_array()?;
+    for suggestion in suggestions {
+        out.value(&suggestion)?;
+    }
+    out.end_array()?;
+    out.key("at_stake")?.value(&at_stake)?;
+    drop(at_stake);
+
+    out.key("note")?.string(&note_text(calendar))?;
+    out.key("tenant")?.string(&options.tenant)?;
+    let calendar_id = match calendar {
+        Some(calendar) => calendar.calendar_id(),
+        None => String::from("none"),
+    };
+    out.key("calendar_id")?.string(&calendar_id)?;
+    out.key("repo")?;
+    match &options.repo {
+        Some(repo) => out.string(repo)?,
+        None => out.null()?,
+    };
+
+    // The two store-wide lists are independent of `metrics`, so they are built
+    // only after the metrics tree has been written and dropped.
+    let rework = jira::rework(court, data, &sub, calendar);
+    out.key("rework")?.value(&rework)?;
+    drop(rework);
+    let legend = crate::legend::person_legend(court, data, window);
+    out.key("legend")?.value(&legend)?;
+
+    out.end_object()?;
+    Ok(())
 }
+

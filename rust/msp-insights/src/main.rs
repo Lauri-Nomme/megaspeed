@@ -50,6 +50,38 @@ fn emit(value: &Json) -> Result<(), String> {
     out.flush().map_err(|error| error.to_string())
 }
 
+/// A writer that records how long its `write`/`flush` calls took, so the
+/// streamed body can report the emit cost apart from the build cost.
+struct TimedWriter<W: Write> {
+    inner: W,
+    elapsed: std::time::Duration,
+}
+
+impl<W: Write> TimedWriter<W> {
+    fn new(inner: W) -> TimedWriter<W> {
+        TimedWriter {
+            inner,
+            elapsed: std::time::Duration::ZERO,
+        }
+    }
+}
+
+impl<W: Write> Write for TimedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let started = Instant::now();
+        let result = self.inner.write(buf);
+        self.elapsed += started.elapsed();
+        result
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let started = Instant::now();
+        let result = self.inner.flush();
+        self.elapsed += started.elapsed();
+        result
+    }
+}
+
 struct Args {
     store: String,
     tenant: String,
@@ -787,32 +819,69 @@ fn json_body(args: &Args) -> Result<(), String> {
     };
     // A warm run is a second request in this process: the reconstructed court
     // stays in memory, the request-dependent blocks are rebuilt. That is the
-    // same split the Python's per-store bundle cache gives it.
+    // same split the Python's per-store bundle cache gives it. The body is
+    // written as it is built, so every run before the last writes to the sink
+    // (build cost) and the last one streams to stdout (build + emit).
     let inputs_started = Instant::now();
     let inputs = payload::Inputs::load(&mut db, &court)?;
     let inputs_seconds = inputs_started.elapsed().as_secs_f64();
+    let repeat = args.repeat.max(1);
+    let stdout = std::io::stdout();
+    let mut timed = TimedWriter::new(stdout.lock());
+    let mut writer = std::io::BufWriter::with_capacity(1 << 20, &mut timed);
     let mut payload_seconds = 0.0;
+    let mut stream_seconds = 0.0;
     let mut built = None;
-    for run in 0..args.repeat.max(1) {
+    for run in 0..repeat {
+        let last = run + 1 == repeat;
         let build_started = Instant::now();
-        let body = payload::build(&court, calendar.as_ref(), &inputs, &options, &args.store)?;
-        payload_seconds = build_started.elapsed().as_secs_f64();
-        if run + 1 == args.repeat.max(1) {
-            built = Some(body);
+        let result = if last {
+            let mut out = json::Out::new(&mut writer);
+            payload::build(
+                &mut out,
+                &court,
+                calendar.as_ref(),
+                &inputs,
+                &options,
+                &args.store,
+            )
+        } else {
+            let mut out = json::Out::new(std::io::sink());
+            payload::build(
+                &mut out,
+                &court,
+                calendar.as_ref(),
+                &inputs,
+                &options,
+                &args.store,
+            )
+        };
+        let elapsed = build_started.elapsed().as_secs_f64();
+        built = Some(result?);
+        if last {
+            stream_seconds = elapsed;
+        } else {
+            payload_seconds = elapsed;
         }
         if args.timing && run > 0 {
-            eprintln!("warm request {run}      {payload_seconds:7.3}s");
+            eprintln!("warm request {run}      {elapsed:7.3}s");
         }
     }
+    writer
+        .write_all(b"\n")
+        .map_err(|error| error.to_string())?;
+    writer.flush().map_err(|error| error.to_string())?;
+    drop(writer);
+    let emit_seconds = timed.elapsed.as_secs_f64();
     let built = built.ok_or_else(|| String::from("no payload built"))?;
-    let emit_started = Instant::now();
-    emit(&built.body)?;
-    let emit_seconds = emit_started.elapsed().as_secs_f64();
     if args.timing {
         eprintln!("court load          {load_seconds:7.3}s");
         eprintln!("store inputs        {inputs_seconds:7.3}s");
-        eprintln!("payload blocks      {payload_seconds:7.3}s");
-        eprintln!("emit                {emit_seconds:7.3}s");
+        if repeat > 1 {
+            eprintln!("payload blocks      {payload_seconds:7.3}s   (sink, build only)");
+        }
+        eprintln!("stream + emit       {stream_seconds:7.3}s");
+        eprintln!("emit                {emit_seconds:7.3}s   (writer calls + flush)");
         eprintln!("cold (process)      {:7.3}s", started.elapsed().as_secs_f64());
     }
     if !built.missing.is_empty() {
