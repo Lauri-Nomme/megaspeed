@@ -10,15 +10,21 @@ mod calendar;
 mod cycle;
 mod delivery;
 mod duck;
+mod facts;
 mod jira;
 mod json;
 mod load;
 mod metrics;
 mod model;
 mod payload;
+mod rules;
 mod sprint;
 mod substrate;
+mod survival;
+mod threads;
+mod worklog;
 mod wtd;
+mod yield_block;
 
 use std::env;
 use std::io::Write;
@@ -283,9 +289,6 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
             let sub = substrate::Substrate::build(&court, window, Some(&data));
             blocks::flow_efficiency(&court, &sub, calendar.as_ref(), window)
         }
-            "time_to_first_review" => {
-                blocks::time_to_first_review(&court, calendar.as_ref(), window)
-            }
             "stale_prs" => {
                 let sub = substrate::Substrate::build(&court, window, Some(&data));
                 let done = jira::done_keys(&data);
@@ -331,6 +334,66 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
                     window,
                 )
             }
+            "rework_loops" => {
+                let sub = substrate::Substrate::build(&court, window, Some(&data));
+                rules::rework_loops(&court, &sub, calendar.as_ref(), window)
+            }
+            "rebase_waste" => rules::rebase_waste(&court, window),
+            "conformance" => {
+                let sub = substrate::Substrate::build(&court, window, Some(&data));
+                rules::conformance(&court, &sub, calendar.as_ref(), window)
+            }
+            "review_cost" => {
+                let sub = substrate::Substrate::build(&court, window, Some(&data));
+                rules::review_cost(&court, &sub, calendar.as_ref(), window)
+            }
+            "cycle_time" => {
+                let sub = substrate::Substrate::build(&court, window, Some(&data));
+                rules::cycle_time(&court, &sub, calendar.as_ref(), window)
+            }
+            "survival" => {
+                let sub = substrate::Substrate::build(&court, window, Some(&data));
+                survival::time_to_merge(&court, &sub, calendar.as_ref())
+            }
+            "pr_size" => {
+                let sub = substrate::Substrate::build(&court, window, Some(&data));
+                let sizes = rules::load_pr_sizes(&mut db)?;
+                rules::pr_size(
+                    &court,
+                    &sub,
+                    calendar.as_ref(),
+                    window,
+                    &sizes,
+                    (None, None),
+                )
+            }
+            "time_to_first_review" => {
+                blocks::time_to_first_review(&court, calendar.as_ref(), window)
+            }
+            "worklog_cross_check" => {
+                let sub = substrate::Substrate::build(&court, window, Some(&data));
+                worklog::worklog_cross_check(
+                    &court,
+                    &data,
+                    &sub,
+                    calendar.as_ref(),
+                    window,
+                )
+            }
+            "yield" => {
+                let sub = substrate::Substrate::build(&court, window, Some(&data));
+                yield_block::first_pass_yield(
+                    &court,
+                    &sub,
+                    &data,
+                    calendar.as_ref(),
+                    window,
+                )
+            }
+            "comment_tax" => {
+                let threads = threads::load(&mut db)?;
+                rules::comment_tax(&court, &threads, window)
+            }
             other => return Err(format!("unknown or unported block {other}")),
         };
         let elapsed = started.elapsed().as_secs_f64();
@@ -366,6 +429,8 @@ fn all_blocks(args: &Args) -> Result<(), String> {
     let window = metrics::window_for(&court, args.days, None);
     let mut db = Duckdb::open_read_only(&args.store)?;
     let data = jira::load(&mut db, &court)?;
+    let threads = threads::load(&mut db)?;
+    let sizes = rules::load_pr_sizes(&mut db)?;
     let load_seconds = load_started.elapsed().as_secs_f64();
 
     let sub_started = Instant::now();
@@ -373,7 +438,7 @@ fn all_blocks(args: &Args) -> Result<(), String> {
     let sub_seconds = sub_started.elapsed().as_secs_f64();
 
     let mut total = 0.0;
-    let mut run = |name: &str, started: Instant, seconds: &mut f64| {
+    let run = |name: &str, started: Instant, seconds: &mut f64| {
         let elapsed = started.elapsed().as_secs_f64();
         *seconds += elapsed;
         eprintln!("{name:28} {elapsed:8.4}s");
@@ -420,6 +485,62 @@ fn all_blocks(args: &Args) -> Result<(), String> {
     let started = Instant::now();
     let conformance = sprint::conformance(&court, &sub, &data, window, &carry, &churn);
     run("jira_conformance", started, &mut block_seconds);
+    // The per-PR facts the rules blocks share: one scan per PR, paid once.
+    let started = Instant::now();
+    let _ = sub.facts_for(&court, calendar.as_ref());
+    run("facts (per PR)", started, &mut block_seconds);
+    let started = Instant::now();
+    let first_review = blocks::time_to_first_review(&court, calendar.as_ref(), window);
+    run("time_to_first_review", started, &mut block_seconds);
+    let started = Instant::now();
+    let rework = rules::rework_loops(&court, &sub, calendar.as_ref(), window);
+    run("rework_loops", started, &mut block_seconds);
+    let started = Instant::now();
+    let rebase = rules::rebase_waste(&court, window);
+    run("rebase_waste", started, &mut block_seconds);
+    let started = Instant::now();
+    let approval_conformance = rules::conformance(&court, &sub, calendar.as_ref(), window);
+    run("conformance", started, &mut block_seconds);
+    let started = Instant::now();
+    let tax = rules::comment_tax(&court, &threads, window);
+    run("comment_tax", started, &mut block_seconds);
+    let started = Instant::now();
+    let cost = rules::review_cost(&court, &sub, calendar.as_ref(), window);
+    run("review_cost", started, &mut block_seconds);
+    let started = Instant::now();
+    let cycle = rules::cycle_time(&court, &sub, calendar.as_ref(), window);
+    run("cycle_time", started, &mut block_seconds);
+    let started = Instant::now();
+    let survival_block = survival::time_to_merge(&court, &sub, calendar.as_ref());
+    run("survival", started, &mut block_seconds);
+    let started = Instant::now();
+    let size_block = rules::pr_size(
+        &court,
+        &sub,
+        calendar.as_ref(),
+        window,
+        &sizes,
+        (None, None),
+    );
+    run("pr_size", started, &mut block_seconds);
+    let started = Instant::now();
+    let yield_block_json = yield_block::first_pass_yield(
+        &court,
+        &sub,
+        &data,
+        calendar.as_ref(),
+        window,
+    );
+    run("yield", started, &mut block_seconds);
+    let started = Instant::now();
+    let worklog = worklog::worklog_cross_check(
+        &court,
+        &data,
+        &sub,
+        calendar.as_ref(),
+        window,
+    );
+    run("worklog_cross_check", started, &mut block_seconds);
     total += block_seconds;
 
     eprintln!("{:-<28} {:>8}", "", "--------");
@@ -435,7 +556,18 @@ fn all_blocks(args: &Args) -> Result<(), String> {
         .set("waiting_time_decomposition", decomposition)
         .set("sprint_delivery", delivery)
         .set("carry_over", carry)
-        .set("jira_conformance", conformance);
+        .set("jira_conformance", conformance)
+        .set("time_to_first_review", first_review)
+        .set("rework_loops", rework)
+        .set("rebase_waste", rebase)
+        .set("conformance", approval_conformance)
+        .set("comment_tax", tax)
+        .set("review_cost", cost)
+        .set("cycle_time", cycle)
+        .set("survival", survival_block)
+        .set("pr_size", size_block)
+        .set("yield", yield_block_json)
+        .set("worklog_cross_check", worklog);
     let emit_started = Instant::now();
     emit(&out)?;
     eprintln!(

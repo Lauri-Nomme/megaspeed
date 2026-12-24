@@ -13,7 +13,9 @@ use std::collections::HashSet;
 use std::cell::OnceCell;
 use std::time::Instant;
 
+use crate::calendar::Calendar;
 use crate::cycle::{self, Cycle};
+use crate::facts::{self, PrFacts};
 use crate::jira::JiraData;
 use crate::load;
 use crate::model::{Court, Interval, Pr, PrState};
@@ -66,15 +68,6 @@ pub enum EpisodeKind {
     Author,
 }
 
-/// Per-PR facts that would otherwise be an event scan inside every block.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PrFacts {
-    pub first_review_ts: Option<i64>,
-    pub merge_ts: Option<i64>,
-    pub rounds: i64,
-    pub commits: i64,
-}
-
 pub struct Substrate<'a> {
     /// PR object id -> its measured intervals, in start order.
     pub by_pr: HashMap<&'a str, Vec<&'a Interval>>,
@@ -89,9 +82,16 @@ pub struct Substrate<'a> {
     /// Ticket keys that are parent/epic links, not work items — store-scoped,
     /// so it is built when a store-scoped block asks for it.
     parents: OnceCell<HashSet<String>>,
+    /// Per-PR facts (first review, rounds, approvals, the two hour spans),
+    /// built once and read by every rules block that needs them.
+    facts: OnceCell<HashMap<String, PrFacts>>,
     /// Story key -> its cycle, when the substrate was built with the ticket
     /// layer. One derivation per story, read by every ticket block.
     pub cycles: HashMap<String, Cycle>,
+    /// time_to_merge, built once: cycle_time quotes its median (the Python's
+    /// `_CourtPass.survival`), so a request that reads both pays for one fit.
+    survival: OnceCell<crate::json::Json>,
+    pub window: (i64, i64),
     pub build_seconds: f64,
 }
 
@@ -146,7 +146,10 @@ impl<'a> Substrate<'a> {
             pending: OnceCell::new(),
             pr_meta,
             parents: OnceCell::new(),
+            facts: OnceCell::new(),
             cycles,
+            survival: OnceCell::new(),
+            window,
             build_seconds,
         }
     }
@@ -164,6 +167,27 @@ impl<'a> Substrate<'a> {
         self.parents.get_or_init(|| parent_keys(&court.prs))
     }
 
+    /// The Kaplan-Meier fit for this window, built on first use.
+    pub fn survival(
+        &self,
+        court: &Court,
+        calendar: Option<&Calendar>,
+    ) -> &crate::json::Json {
+        self.survival
+            .get_or_init(|| crate::survival::compute(court, self, calendar, self.window))
+    }
+
+    /// Per-PR facts for every PR on the court, built on first use: the first
+    /// human review, the rounds, the approvals and the two hour spans are one
+    /// event scan per PR instead of one per block.
+    pub fn facts_for(
+        &self,
+        court: &Court,
+        calendar: Option<&Calendar>,
+    ) -> &HashMap<String, PrFacts> {
+        self.facts.get_or_init(|| facts::build(court, calendar))
+    }
+
 
     /// The waiting breakdown a block may want: phase -> hours, over the court.
     pub fn phase_hours(&self) -> BTreeMap<String, f64> {
@@ -172,21 +196,6 @@ impl<'a> Substrate<'a> {
             *out.entry(interval.phase.clone()).or_insert(0.0) += interval.hours();
         }
         out
-    }
-}
-
-fn pr_facts(state: &PrState, court: &Court) -> PrFacts {
-    let first = load::first_review(state, &court.bots);
-    let (pushes, unapprovals) = load::review_round_events(state, &court.bots);
-    PrFacts {
-        first_review_ts: first.map(|event| event.ts),
-        merge_ts: if state.pr.state == "merged" {
-            state.pr.closed_ts
-        } else {
-            None
-        },
-        rounds: (pushes.len() + unapprovals.len()) as i64,
-        commits: state.commits.len() as i64,
     }
 }
 

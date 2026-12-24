@@ -11,16 +11,16 @@ release build with LTO, min of 5 unless a row says otherwise:
 | piece | python | rust | ratio |
 |---|---|---|---|
 | court reconstruction (the load) | 1.00 s | 0.48 s | 2.1x |
-| metrics: 7 of 27 keys ported | 0.340 s | 0.170 s | 2.0x |
-| *coverage of metrics_total (0.579 s)* | 59 % | | |
+| metrics: 18 of 27 keys ported | 0.516 s | 0.206 s | 2.5x |
+| *coverage of metrics_total (0.605 s)* | 85 % | | |
 | cold /api/insights, compute | 2.38 s | 1.85 s | 1.29x |
 | warm /api/insights, load port only | 0.97 s | 0.97 s | 1.0x |
-| warm /api/insights, 7 keys in rust | 0.97 s | 0.80 s | 1.21x |
+| warm /api/insights, 18 keys in rust | 0.97 s | 0.66 s | 1.47x |
 
 The load port alone does not move the warm request: the bundle is cached per
 store version, so the warm path never pays for it. What it buys is 0.53 s of the
-cold request (22 %); the blocks are what buy on the warm path, 0.17 s of every
-call at the current 59 % coverage. The same 0.5 s is available in Python by fixing
+cold request (22 %); the blocks are what buy on the warm path, 0.31 s of every
+call at the current 85 % coverage. The same 0.5 s is available in Python by fixing
 three phases (see "The load", below) — this port's value is that it is done and
 verified, not that the language was the only lever.
 
@@ -72,46 +72,84 @@ the aging rule), fresh process each:
 | aging rule | 0.02 | 0.02 |
 | total compute | 2.38 | 1.85 |
 
-Warm, the same request is 0.58 s of metrics (the story-cycle memo is warm) plus
-~0.35 s of JSON encode and HTTP, which the load does not touch.
+Warm, the same request is 0.60 s of metrics (the story-cycle memo is warm) plus
+~0.35 s of JSON encode and HTTP, which the load does not touch; with 18 of the
+27 keys in rust 0.31 s of that 0.60 s is gone.
 
 ## Coverage and the shared pass
 
 `--blocks` runs every ported block over one pass. Python times are the block
-functions called on the same store and window, min of 5; rust is the marginal
-cost of the fold, min of 3.
+functions called on the same store and window (`block_timings.py --runs 5`),
+rust is the marginal cost of the fold inside `--blocks`, min of 3. Both windows
+of the scaling pair, so the ratio can be read against the work's shape:
 
 | block | rows | python 28 | python 1882 | rust 28 | rust 1882 | ratio 28 / 1882 |
 |---|---|---|---|---|---|---|
-| reviewer_responsiveness | 13,575 | 0.0171 | 0.1018 | 0.0065 | 0.0412 | 2.6 / 2.5 |
-| flow_efficiency | 5,686 | 0.0064 | 0.0658 | 0.0018 | 0.0299 | 3.6 / 2.2 |
-| stale_prs | 56 | 0.0860 | 0.0833 | 0.0306 | 0.0320 | 2.8 / 2.6 |
-| waiting_time_decomposition | 2,401 | 0.0014 | 0.0581 | 0.0005 | 0.0139 | 2.8 / 4.2 |
-| sprint_outcomes (shared facts) | — | 0.0104 | 0.0120 | 0.0033 | 0.0034 | 3.2 / 3.5 |
-| sprint_delivery | 3,374 | 0.0098 | 0.0114 | 0.0097 | 0.0088 | 1.0 / 1.3 |
-| carry_over | 7,240 | 0.0004 | 0.0058 | 0.0001 | 0.0058 | 4.0 / 1.0 |
-| jira_conformance | 4,987 | 0.0002 | 0.0016 | 0.0001 | 0.0036 | 2.0 / 0.44 |
-| **sum** (7 keys + shared facts) | | **0.1317** | **0.3398** | **0.0528** | **0.1407** | **2.5 / 2.4** |
-| substrate (one pass, rust) | | | | 0.0044 | 0.0288 | |
-| **rust blocks + pass** | | | | **0.0572** | **0.1695** | **2.30 / 2.00** |
+| reviewer_responsiveness | 13,575 | 0.0143 | 0.0909 | 0.0059 | 0.0329 | 2.4 / 2.8 |
+| stale_prs | 56 | 0.0825 | 0.0810 | 0.0314 | 0.0321 | 2.6 / 2.5 |
+| waiting_time_decomposition | 2,401 | 0.0016 | 0.0561 | 0.0005 | 0.0144 | 3.2 / 3.9 |
+| flow_efficiency | 5,686 | 0.0056 | 0.0522 | 0.0017 | 0.0282 | 3.3 / 1.9 |
+| jira_conformance † | 4,987 | 0.0329 | 0.0392 | 0.0001 | 0.0036 | 329 / 10.9 |
+| carry_over † | 7,240 | 0.0314 | 0.0341 | 0.0001 | 0.0058 | 314 / 5.9 |
+| rework_loops | 7,456 | 0.0019 | 0.0290 | 0.0005 | 0.0062 | 3.8 / 4.7 |
+| worklog_cross_check | 3,938 | 0.0006 | 0.0252 | 0.0003 | 0.0132 | 2.0 / 1.9 |
+| pr_size | 5,686 | 0.0015 | 0.0249 | 0.0004 | 0.0062 | 3.8 / 4.0 |
+| comment_tax | 15,685 | 0.0047 | 0.0205 | 0.0042 | 0.0190 | 1.1 / 1.1 |
+| sprint_delivery † | 3,374 | 0.0211 | 0.0194 | 0.0095 | 0.0096 | 2.2 / 2.0 |
+| conformance | 1,103 | 0.0009 | 0.0161 | 0.0001 | 0.0011 | 9.0 / 14.6 |
+| review_cost † | 0 | 0.0010 | 0.0151 | 0.0000 | 0.0002 | — / 75 |
+| cycle_time ‡ | 5,686 | 0.0010 | 0.0145 | 0.0010 | 0.0150 | 1.0 / 1.0 |
+| time_to_first_review | 5,691 | 0.0009 | 0.0136 | 0.0005 | 0.0071 | 1.8 / 1.9 |
+| yield | 982 | 0.0008 | 0.0125 | 0.0001 | 0.0050 | 8.0 / 2.5 |
+| survival ‡ | 5,727 | 0.0008 | 0.0097 | 0.0001 | 0.0017 | 8.0 / 5.7 |
+| rebase_waste | 2,204 | 0.0005 | 0.0087 | 0.0003 | 0.0050 | 1.7 / 1.7 |
+| **sum** (18 keys) | | **0.2040** | **0.5627** | **0.0567** | **0.2063** | **3.6 / 2.7** |
+| shared facts: sprint outcomes | | | | 0.0034 | 0.0037 | |
+| shared facts: per-PR facts | | | | 0.0050 | 0.0051 | |
+| **blocks (shared substrate)** | | | | **0.0660** | **0.2194** | **3.1 / 2.6** |
+| substrate (one pass, rust) | | | | 0.0044 | 0.0299 | |
+| **rust blocks + pass** | | | | **0.0705** | **0.2497** | |
 
-    metrics_total (python)      0.5793   27 keys
-    ported blocks (python sum)  0.3398   7 keys 0.3278 + shared sprint facts 0.0120
-                                         coverage 58.7 %
-    ported blocks (rust sum)    0.1695   ratio 2.0x  (min of 6 runs: 0.1695-0.1865)
-    shared pass                 0.0288   read by 6 blocks
-    projected warm total        0.4090   = 0.5793 - (0.3398 - 0.1695)
+† These blocks read state the Python's `jira_metrics_total` builds once and
+hands down (the sprint facts, the delivery rows, the carry metrics). Called on
+its own the Python rebuilds them, so its standalone number is the *upper* bound
+and the ratio flatters rust. `review_cost` is the extreme case: 15 ms of the
+Python's 15.1 ms is the `_CourtPass` and facts it has to build, against 0.2 ms
+here because the facts already exist.
 
-The ratios are flat between the two windows, which is the shape of the work: a
-fold over the window's intervals on both sides, no quadratic left to exploit.
-The two exceptions say why: `sprint_delivery` (1.0-1.3x) is store-scoped and
-mostly dict building on both sides, and `jira_conformance` is 2.2x *slower* in
-rust at the wide window — 4,987 response dicts, where its 0.0036 s is 2 ms of
-absolute cost. Neither is worth another pass.
+‡ `cycle_time` quotes the survival fit, so it builds it; `survival` then reads
+the same `OnceCell` for 1.7 ms. In Python the same memo is `pass_.survival()`.
+`cycle_time` is the one block that is **not** faster (1.0x): both sides build the
+5,686-row survival block inside it, and the row building is the cost.
 
-The substrate (by_pr grouping, review/author episodes, per-PR facts,
-pending_at_close, parent keys) is built once per request and read by six blocks;
-its store-scoped half is lazy, so a days=28 request pays 0.0044 s, not 0.0288.
+    metrics_total (python, shared pass)  0.6053   27 keys
+    ported keys, in-request cost         0.5164   18 keys
+                                         coverage 85.3 %
+
+The coverage is measured on the shared-pass basis (`-CourtPass` handed to every
+block, the way one request pays for it), not by summing the standalone table:
+at days=28 the standalone sum (0.2040) exceeds the whole request (0.1509)
+because the Python's jira blocks each rebuild the sprint facts when called
+alone. At days=1882 the in-request per-key costs are: reviewer_responsiveness
+0.089, stale_prs 0.082, waiting_time_decomposition 0.058, flow_efficiency 0.051,
+jira_conformance 0.041, carry_over 0.035, worklog_cross_check 0.026,
+rework_loops 0.023, sprint_delivery 0.022, comment_tax 0.021,
+time_to_first_review 0.016, yield 0.015, cycle_time 0.014, rebase_waste 0.009,
+conformance 0.008, pr_size 0.007, review_cost 0.001, survival 0.000.
+
+## Not ported, and why
+
+Nine of the 27 `metrics` keys are still Python, and `--blocks`/`--json` name
+them on stderr rather than shipping a shorter body that looks complete:
+`stability` (0.006), `stacked_cascade` (0.006), `refinement_cost` (0.002),
+`point_churn` (0.002), `vacation_blocking` (0.0002), `sentinel_queue`,
+`sentinel_tail`, `aging` (the calibrated thresholds), and the `jira` summary
+dict. Together they are 0.016 s of the 0.605 s request; the rest of the
+difference is `done_keys` and the orchestration both sides pay once. `metrics`
+itself is not assembled in `payload.rs` because the blocks above it (the
+suggestion engine, `at_stake`, the legend) are not ported; the blocks are
+reachable through `--block` and `--blocks` only, and `--json` refuses to emit a
+body that omits them.
 
 ## Equality target: the parsed value, not the bytes
 
@@ -124,20 +162,36 @@ implements exactly that and is the check; it walks lists positionally, so an
 order change is a failure, not a tie.
 
 `block_dump.py` prints one Python block's return value; `--block <name>` prints
-the rust one. All eight, re-diffed after the load refactor (the substrate cost
-is rust-only: it replaces work the Python pays inside those same blocks, so it
-is not added to the coverage numerator):
+the rust one. All eighteen, re-diffed at both windows after the last change to
+`drill_order` (the key is computed once per row now; the order is unchanged, and
+the diffs are the check):
 
-| block | rows | differences |
+| block | rows | differences (28 / 1882) |
 |---|---|---|
-| reviewer_responsiveness | 13,575 | 0 |
-| flow_efficiency | 5,686 | 0 |
-| stale_prs | 56 | 0 |
-| waiting_time_decomposition | 2,401 | 0 |
-| delivery_list (not in metrics; /api/delivery) | 163 | 0 |
-| sprint_delivery | 3,374 | 0 |
-| carry_over | 7,240 | 0 |
-| jira_conformance | 4,987 | 0 |
+| reviewer_responsiveness | 13,575 | 0 / 0 |
+| flow_efficiency | 5,686 | 0 / 0 |
+| stale_prs | 56 | 0 / 0 |
+| waiting_time_decomposition | 2,401 | 0 / 0 |
+| delivery_list (not in metrics; /api/delivery) | 163 | 0 / 0 |
+| sprint_delivery | 3,374 | 0 / 0 |
+| carry_over | 7,240 | 0 / 0 |
+| jira_conformance | 4,987 | 0 / 0 |
+| time_to_first_review | 5,691 | 0 / 0 |
+| rework_loops | 7,456 | 0 / 0 |
+| rebase_waste | 2,204 | 0 / 0 |
+| conformance | 1,103 | 0 / 0 |
+| comment_tax | 15,685 | 0 / 0 |
+| review_cost | 0 | 0 / 0 |
+| cycle_time | 5,686 | 0 / 0 |
+| survival | 5,727 | 0 / 0 |
+| pr_size | 5,686 | 0 / 0 |
+| yield | 982 | 0 / 0 |
+| worklog_cross_check | 3,938 | 0 / 0 |
+
+The row counts are the days=1882 window; the days=28 counts differ (e.g.
+`comment_tax` 1,808, `rework_loops` 543, `yield` 25 — a 28-day window has fewer
+than the 10 deliveries a rate needs there, and both sides say so with
+`rate: null`).
 
 `stale_prs` reads the rows `delivery_list` built — the same builder, not a
 second walk — so the rule and the delivery page cannot quote a different fact.
@@ -166,6 +220,17 @@ Three changes are algorithmic, not constant-factor, and each was measured:
   cycles; the substrate filters to the cohort. The parent-key set and the
   pending-at-close map walk the whole store, so they are built on first use
   (`OnceCell`) instead of every request.
+* **a drill key computed once per row.** `drill_order` used to rebuild the
+  identity string (and read four maps) on every one of the n log n comparisons;
+  5,686 rows cost 19 ms, more than the block that produced them. The key is now
+  decorated once per row (O(n log n) key builds -> O(n)): `cycle_time` 0.019 ->
+  0.015 s, `comment_tax` 0.024 -> 0.019 s, `reviewer_responsiveness` 0.041 ->
+  0.033 s. The key is total, so the order is bit-for-bit the same and all
+  eighteen diffs stayed 0.
+* **per-PR facts and the survival fit are built once per request.** The Python's
+  `_PrFacts` and `pass_.survival()` are per-request memos; `src/facts.rs` and
+  the substrate's `OnceCell` are the same memos, so `cycle_time` and `survival`
+  pay one Kaplan–Meier fit and eight blocks share one event scan per PR.
 
 The rest is language and container (typed rows instead of dicts, a `BTreeMap`
 where the Python scans a list): real, and the reason the walk is 3.4x.
@@ -178,19 +243,19 @@ on this branch (a 1.2 MB document across pyo3 and across a pipe: 0.02 s and
 
 | shape | per request | note |
 |---|---|---|
-| pyo3, court resident in the extension | 0.19 s | 0.17 compute + 0.02 marshal; the court never crosses as a Python object — it is an opaque handle the extension owns, and only the block results cross |
+| pyo3, court resident in the extension | 0.29 s | 0.27 compute + 0.02 marshal; the court never crosses as a Python object — it is an opaque handle the extension owns, and only the block results cross |
 | pyo3, court rebuilt per call | 0.65 s | the 0.48 s load per request kills it |
-| sidecar, fresh process per call | 0.68 s | rebuild + start + JSON out; worse than Python's own 0.58 s warm metrics |
-| sidecar, long-lived (court resident) | 0.20 s | same as pyo3 with 0.01 more for the pipe |
+| sidecar, fresh process per call | 0.68 s | rebuild + start + JSON out; worse than Python's own 0.27 s of remaining metrics |
+| sidecar, long-lived (court resident) | 0.30 s | same as pyo3 with 0.01 more for the pipe |
 | batch mode, N windows one process | 0.27 / 0.19 / 0.15 s at 4 / 10 / 50 | amortises the load; for a dashboard that wants several windows at once, not for one page |
 
 The crossover: the bridge costs 0.02 s (pyo3) or 0.03 s (JSON) per request,
-which is 3.4 % / 5.2 % of a warm metrics (0.58 s) and 1.8 % / 2.7 % of a cold
+which is 7.4 % / 11 % of a warm metrics (0.27 s) and 1.9 % / 2.9 % of a cold
 one (1.12 s). A port covering less than that share of the request cannot pay for
 its own bridge — so pyo3 only makes sense once the covered share is above ~5 %
-of the warm cost, which 59 % clears by an order of magnitude.
+of the warm cost, which 85 % clears by an order of magnitude.
 
-I would pick **pyo3 with the court resident** (0.19 s). If the service must not
+I would pick **pyo3 with the court resident** (0.29 s). If the service must not
 link Rust, the long-lived sidecar is 0.01 s worse and keeps the boundary honest.
 The per-call sidecar is not worth building: it is slower than the Python it
 replaces.

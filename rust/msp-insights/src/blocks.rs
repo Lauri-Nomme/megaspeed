@@ -74,53 +74,50 @@ fn row_str(row: &[(String, Json)], key: &str) -> Option<String> {
 /// row's stable identity, then the person. The key must be total: a per-person
 /// row that ties on the object id was ordered by insertion until the fix, and
 /// that would make the same request answer in a different order.
-pub fn drill_order(mut rows: Vec<Vec<(String, Json)>>) -> Vec<Vec<(String, Json)>> {
-    rows.sort_by(|left, right| {
-        let impact = |row: &Vec<(String, Json)>| -> f64 {
-            for key in ["hours", "wait_hours", "slip_hours"] {
-                if let Some(value) = row_float(row, key) {
-                    if value != 0.0 {
-                        return value;
+pub fn drill_order(rows: Vec<Vec<(String, Json)>>) -> Vec<Vec<(String, Json)>> {
+    // The key is computed once per row (a comparison used to rebuild the
+    // identity string on every one of the n log n comparisons): 5,686 rows go
+    // from 0.019 s to a few hundred microseconds on cycle_time.
+    let mut keyed: Vec<((f64, bool, String, String), Vec<(String, Json)>)> = rows
+        .into_iter()
+        .map(|row| {
+            let impact: f64 = {
+                let mut found = 0.0;
+                for key in ["hours", "wait_hours", "slip_hours"] {
+                    if let Some(value) = row_float(&row, key) {
+                        if value != 0.0 {
+                            found = value;
+                            break;
+                        }
                     }
                 }
-            }
-            0.0
-        };
-        let affected = |row: &Vec<(String, Json)>| -> bool {
-            matches!(row_get(row, "affected"), Some(Json::Bool(true)))
-        };
-        let identity = |row: &Vec<(String, Json)>| -> String {
-            for key in ["id", "key", "object_id"] {
-                if let Some(value) = row_str(row, key) {
-                    return value;
+                found
+            };
+            let affected = matches!(row_get(&row, "affected"), Some(Json::Bool(true)));
+            let identity = {
+                let mut found = String::new();
+                for key in ["id", "key", "object_id"] {
+                    if let Some(value) = row_str(&row, key) {
+                        found = value;
+                        break;
+                    }
                 }
-            }
-            String::new()
-        };
-        let person = |row: &Vec<(String, Json)>| -> String {
-            row_str(row, "person").unwrap_or_default()
-        };
-        let left_key = (
-            -impact(left),
-            !affected(left),
-            identity(left),
-            person(left),
-        );
-        let right_key = (
-            -impact(right),
-            !affected(right),
-            identity(right),
-            person(right),
-        );
-        left_key
+                found
+            };
+            let person = row_str(&row, "person").unwrap_or_default();
+            ((-impact, !affected, identity, person), row)
+        })
+        .collect();
+    keyed.sort_by(|left, right| {
+        left.0
             .0
-            .partial_cmp(&right_key.0)
+            .partial_cmp(&right.0 .0)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then(left_key.1.cmp(&right_key.1))
-            .then(left_key.2.cmp(&right_key.2))
-            .then(left_key.3.cmp(&right_key.3))
+            .then(left.0 .1.cmp(&right.0 .1))
+            .then(left.0 .2.cmp(&right.0 .2))
+            .then(left.0 .3.cmp(&right.0 .3))
     });
-    rows
+    keyed.into_iter().map(|(_key, row)| row).collect()
 }
 
 pub fn rows_json(rows: Vec<Vec<(String, Json)>>) -> Json {
