@@ -11,6 +11,7 @@ use crate::cycle::{bounds_for, label, raw_hours, segment_keys, Cycle};
 use crate::jira::{self, first_status, JiraData};
 use crate::json::*;
 use crate::metrics::{self, pyr};
+use crate::rowpipe;
 use crate::model::Court;
 use crate::substrate::Substrate;
 
@@ -33,13 +34,56 @@ struct Segment {
     no_pr_open_hours: f64,
 }
 
-pub fn waiting_time_decomposition(
-    court: &Court,
+/// One story's decomposition row source.
+struct WtdSource<'a> {
+    key: &'a str,
+    cycle_hours: f64,
+    segments: Json,
+    no_pr_open: Option<Json>,
+    largest_hours: Option<f64>,
+    affected: bool,
+}
+
+struct Wtd<'a> {
+    segments: HashMap<&'static str, Segment>,
+    keys: Vec<&'static str>,
+    missing_boundaries: BTreeMap<&'static str, i64>,
+    stories: i64,
+    cycle_total: f64,
+    clamped: i64,
+    decomposed: i64,
+    rounds_total: i64,
+    reopened_stories: i64,
+    out_of_order: Vec<String>,
+    per_story_largest: Vec<f64>,
+    sources: Vec<WtdSource<'a>>,
+}
+
+/// The segment hours the block reports, rounded the same way its table is.
+fn segment_hours(segments: &HashMap<&'static str, Segment>, key: &str) -> f64 {
+    pyr(segments.get(key).map(|entry| entry.hours).unwrap_or(0.0), 2)
+}
+
+fn largest_segment(
+    segments: &HashMap<&'static str, Segment>,
+    keys: &[&'static str],
+) -> &'static str {
+    let mut largest = keys[0];
+    for key in keys {
+        if (segment_hours(segments, key), *key) >= (segment_hours(segments, largest), largest) {
+            largest = key;
+        }
+    }
+    largest
+}
+
+fn fold_wtd<'a>(
+    court: &'a Court,
     sub: &Substrate,
     calendar: Option<&Calendar>,
-    data: &JiraData,
+    data: &'a JiraData,
     window: (i64, i64),
-) -> Json {
+) -> Wtd<'a> {
     let stories = jira::cohort(data, window);
     let verification = uses_verification(data);
     let keys = segment_keys(verification);
@@ -61,14 +105,13 @@ pub fn waiting_time_decomposition(
         })
         .collect();
     let mut missing_boundaries: BTreeMap<&'static str, i64> = BTreeMap::new();
-    let mut rows: Vec<Json> = Vec::new();
+    let mut sources: Vec<WtdSource<'a>> = Vec::new();
     let mut cycle_total = 0.0;
     let mut clamped = 0i64;
     let mut decomposed = 0i64;
     let mut rounds_total = 0i64;
     let mut reopened_stories = 0i64;
     let mut out_of_order: Vec<String> = Vec::new();
-    let mut per_story_largest: Vec<f64> = Vec::new();
 
     for story in &stories {
         let cycle: &Cycle = match sub.cycles.get(&story.key) {
@@ -157,33 +200,75 @@ pub fn waiting_time_decomposition(
         if measured > 0 {
             decomposed += 1;
         }
-        let mut row = jobject();
-        row.set("key", Json::from(story.key.clone()))
-            .set("cycle_hours", Json::from(cycle_hours))
-            .set(
-                "segments",
-                jobject_of(
-                    segments_row
-                        .into_iter()
-                        .map(|(key, value)| (key.to_string(), value))
-                        .collect(),
-                ),
-            );
-        if !no_pr_row.is_empty() {
-            row.set(
-                "no_pr_open",
-                jobject_of(
+        sources.push(WtdSource {
+            key: &story.key,
+            cycle_hours,
+            segments: jobject_of(
+                segments_row
+                    .into_iter()
+                    .map(|(key, value)| (key.to_string(), value))
+                    .collect(),
+            ),
+            no_pr_open: if no_pr_row.is_empty() {
+                None
+            } else {
+                Some(jobject_of(
                     no_pr_row
                         .into_iter()
                         .map(|(key, value)| (key.to_string(), value))
                         .collect(),
-                ),
-            );
-        }
-        rows.push(row);
+                ))
+            },
+            largest_hours: None,
+            affected: false,
+        });
         rounds_total += cycle.rounds;
     }
 
+    // `largest` needs the completed segment table; the row's `largest_hours`
+    // and `affected` are derived exactly as the block's tail does.
+    let largest = largest_segment(&segments, &keys);
+    let mut per_story_largest: Vec<f64> = Vec::new();
+    for source in &mut sources {
+        let largest_hours = source
+            .segments
+            .get(largest)
+            .and_then(|value| value.as_f64());
+        source.largest_hours = largest_hours;
+        source.affected = matches!(largest_hours, Some(hours) if hours != 0.0);
+        if let Some(hours) = largest_hours {
+            if hours != 0.0 {
+                per_story_largest.push(hours);
+            }
+        }
+    }
+    Wtd {
+        segments,
+        keys,
+        missing_boundaries,
+        stories: stories.len() as i64,
+        cycle_total,
+        clamped,
+        decomposed,
+        rounds_total,
+        reopened_stories,
+        out_of_order,
+        per_story_largest,
+        sources,
+    }
+}
+
+fn wtd_block(court: &Court, data: &JiraData, fold: &Wtd<'_>) -> Json {
+    let segments = &fold.segments;
+    let keys = fold.keys.clone();
+    let missing_boundaries = &fold.missing_boundaries;
+    let cycle_total = fold.cycle_total;
+    let clamped = fold.clamped;
+    let decomposed = fold.decomposed;
+    let rounds_total = fold.rounds_total;
+    let reopened_stories = fold.reopened_stories;
+    let out_of_order = &fold.out_of_order;
+    let per_story_largest = &fold.per_story_largest;
     let total_hours = pyr(
         metrics::py_sum(keys.iter().map(|key| {
             segments.get(key).map(|entry| entry.hours).unwrap_or(0.0)
@@ -264,41 +349,13 @@ pub fn waiting_time_decomposition(
     let tie_points = runner_share.map(|share| pyr((largest_share - share) * 100.0, 2));
     let tied = tie_points.map(|points| points <= SEGMENT_TIE_POINTS).unwrap_or(false);
 
-    for row in rows.iter_mut() {
-        let largest_hours = row
-            .get("segments")
-            .and_then(|segments| segments.get(largest))
-            .and_then(|value| value.as_f64());
-        row.set(
-            "largest_hours",
-            match largest_hours {
-                Some(hours) => Json::from(hours),
-                None => Json::Null,
-            },
-        );
-        let affected = matches!(largest_hours, Some(hours) if hours != 0.0);
-        row.set("affected", Json::from(affected));
-        if let Some(hours) = largest_hours {
+    let mut examples: Vec<(String, f64)> = Vec::new();
+    for source in &fold.sources {
+        if let Some(hours) = source.largest_hours {
             if hours != 0.0 {
-                per_story_largest.push(hours);
+                examples.push((source.key.to_string(), hours));
             }
         }
-    }
-
-    let mut examples: Vec<(String, f64)> = Vec::new();
-    for row in &rows {
-        let key = match row.get("key") {
-            Some(Json::String(key)) => key.clone(),
-            _ => continue,
-        };
-        let hours = match row
-            .get("largest_hours")
-            .and_then(|value| value.as_f64())
-        {
-            Some(hours) if hours != 0.0 => hours,
-            _ => continue,
-        };
-        examples.push((key, hours));
     }
     examples.sort_by(|left, right| {
         right
@@ -316,7 +373,7 @@ pub fn waiting_time_decomposition(
     let available = segments.values().any(|entry| entry.n > 0);
     let mut out = jobject();
     out.set("available", Json::from(available))
-        .set("stories", Json::from(stories.len() as i64))
+        .set("stories", Json::from(fold.stories))
         .set("stories_decomposed", Json::from(decomposed))
         .set(
             "segments",
@@ -436,7 +493,6 @@ pub fn waiting_time_decomposition(
         )
         .set("clamped", Json::from(clamped))
         .set("hours_mode", jstr(court.hours_mode()))
-        .set("rows", Json::Array(rows))
         .set(
             "heuristic",
             jstr(
@@ -465,4 +521,100 @@ hours of the story assignee's calendar",
             crate::jira::note(data, "no story in this window had two measurable boundaries, so no segment could be priced", available),
         );
     out
+}
+
+fn wtd_rows(fold: &Wtd<'_>) -> Json {
+    let mut rows: Vec<Json> = Vec::new();
+    for source in &fold.sources {
+        let mut row = jobject();
+        row.set("key", jstr(source.key))
+            .set("cycle_hours", Json::from(source.cycle_hours))
+            .set("segments", source.segments.clone());
+        if let Some(no_pr_open) = &source.no_pr_open {
+            row.set("no_pr_open", no_pr_open.clone());
+        }
+        row.set(
+            "largest_hours",
+            match source.largest_hours {
+                Some(hours) => Json::from(hours),
+                None => Json::Null,
+            },
+        )
+        .set("affected", Json::from(source.affected));
+        rows.push(row);
+    }
+    Json::Array(rows)
+}
+
+pub fn waiting_time_decomposition(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    data: &JiraData,
+    window: (i64, i64),
+) -> Json {
+    let fold = fold_wtd(court, sub, calendar, data, window);
+    let mut out = wtd_block(court, data, &fold);
+    out.set("rows", wtd_rows(&fold));
+    out
+}
+
+/// The push producer: one fields-only story item per decomposed story, in the
+/// block's insertion order.
+pub fn waiting_time_decomposition_streamed(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    data: &JiraData,
+    window: (i64, i64),
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let fold = fold_wtd(court, sub, calendar, data, window);
+    let out = wtd_block(court, data, &fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(1);
+    for (seq, source) in fold.sources.iter().enumerate() {
+        let fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = vec![
+            (rowpipe::FieldId::Key, rowpipe::Scalar::Str(source.key)),
+            (
+                rowpipe::FieldId::CycleHours,
+                rowpipe::Scalar::F64(source.cycle_hours),
+            ),
+            (
+                rowpipe::FieldId::Segments,
+                rowpipe::Scalar::Value(&source.segments),
+            ),
+        ];
+        let mut fields = fields;
+        if let Some(no_pr_open) = &source.no_pr_open {
+            fields.push((
+                rowpipe::FieldId::NoPrOpen,
+                rowpipe::Scalar::Value(no_pr_open),
+            ));
+        }
+        fields.push((
+            rowpipe::FieldId::LargestHours,
+            match source.largest_hours {
+                Some(hours) => rowpipe::Scalar::F64(hours),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::Affected,
+            rowpipe::Scalar::Bool(source.affected),
+        ));
+        wire.clear();
+        wire.push(rowpipe::SortTerm::I64(seq as i64));
+        rowpipe::feed_fields(
+            &mut rows,
+            source.key,
+            source.largest_hours.unwrap_or(0.0),
+            source.affected,
+            rowpipe::Scope::Team,
+            &wire,
+            &fields,
+            seq as u64,
+        );
+    }
+    (out, rows)
 }

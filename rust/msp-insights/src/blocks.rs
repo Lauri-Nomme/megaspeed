@@ -643,6 +643,7 @@ pub fn reviewer_responsiveness_streamed(
             scope: rowpipe::Scope::Person(&entry.person),
             order: rowpipe::Order::Drill,
             rank: 0.0,
+            wire: &[],
             body: rowpipe::ItemBody::Review(rowpipe::ReviewBody {
                 pr,
                 waits: entry.waits,

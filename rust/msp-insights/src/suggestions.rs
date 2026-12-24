@@ -5,7 +5,7 @@
 //! so the evidence is the same number the block computed and a rule cannot
 //! quote a second derivation.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::delivery::human_hours;
 use crate::insights::{at, flag, int, list, num, num_or, suggestion};
@@ -108,6 +108,7 @@ pub fn templates(
     round_hours: f64,
     bots: &HashSet<String>,
     window: Option<(i64, i64)>,
+    example_keys: &BTreeMap<String, Vec<String>>,
 ) -> Vec<Json> {
     let mut out: Vec<Json> = Vec::new();
 
@@ -1417,12 +1418,15 @@ pub fn templates(
             ),
             _ => String::new(),
         };
-        let examples = list(at(co, "rows"))
-            .iter()
-            .take(5)
-            .map(|row| fstr(at(row, "key")))
-            .collect::<Vec<String>>()
-            .join(", ");
+        let examples = match example_keys.get("carry_over") {
+            Some(keys) => keys.join(", "),
+            None => list(at(co, "rows"))
+                .iter()
+                .take(5)
+                .map(|row| fstr(at(row, "key")))
+                .collect::<Vec<String>>()
+                .join(", "),
+        };
         let mut evidence = object();
         evidence
             .set("carried_over", Json::from(carried))
@@ -1493,12 +1497,15 @@ pub fn templates(
         } else {
             "warning"
         };
-        let examples = list(at(pc, "rows"))
-            .iter()
-            .take(5)
-            .map(|row| fstr(at(row, "key")))
-            .collect::<Vec<String>>()
-            .join(", ");
+        let examples = match example_keys.get("point_churn") {
+            Some(keys) => keys.join(", "),
+            None => list(at(pc, "rows"))
+                .iter()
+                .take(5)
+                .map(|row| fstr(at(row, "key")))
+                .collect::<Vec<String>>()
+                .join(", "),
+        };
         let stories_pointed = fin(at(pc, "stories_pointed"));
         let mut evidence = object();
         evidence

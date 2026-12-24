@@ -13,6 +13,7 @@ use crate::calendar::Calendar;
 use crate::cycle::raw_hours;
 use crate::jira::{first_status, JiraData, Story, SprintRow};
 use crate::json::*;
+use crate::rowpipe;
 use crate::metrics::{self, pyr};
 use crate::model::Court;
 
@@ -386,12 +387,30 @@ fn share(part: f64, whole: f64) -> f64 {
 }
 
 /// analysis.jira.sprint_delivery.
-pub fn sprint_delivery(
+/// One (story, sprint) delivery row source.
+struct DeliverySource<'a> {
+    story: &'a Story,
+    sid: i64,
+    sprint_no: Option<i64>,
+    status: &'static str,
+    points: Option<i64>,
+    slip: Option<f64>,
+    done_at: Option<String>,
+    unmerged: bool,
+    unmerged_prs: Vec<String>,
+}
+
+struct Delivery<'a> {
+    spans: Vec<SprintRow_>,
+    sources: Vec<DeliverySource<'a>>,
+}
+
+fn fold_sprint_delivery<'a>(
     court: &Court,
     calendar: Option<&Calendar>,
-    data: &JiraData,
+    data: &'a JiraData,
     facts: &SprintFacts,
-) -> Json {
+) -> Delivery<'a> {
     // Inverted once, in store order: a sprint asks for its own members.
     let mut members_of: BTreeMap<i64, Vec<&Story>> = BTreeMap::new();
     for story in &data.stories {
@@ -414,9 +433,8 @@ pub fn sprint_delivery(
         .collect();
     done_index.sort_by_key(|(done, _story)| *done);
     let done_stamps: Vec<i64> = done_index.iter().map(|(done, _)| *done).collect();
-
     let mut spans: Vec<SprintRow_> = Vec::new();
-    let mut rows: Vec<Json> = Vec::new();
+    let mut sources: Vec<DeliverySource<'a>> = Vec::new();
     for (sid, boundary) in &facts.boundaries {
         let sprint = match facts.index.get(sid) {
             Some(sprint) => *sprint,
@@ -467,33 +485,17 @@ pub fn sprint_delivery(
             if outcome == "by_end" && !outcome_entry.delivered {
                 *counts.get_mut("unmerged").unwrap() += 1;
                 *points.get_mut("unmerged").unwrap() += story_points;
-                let mut row = jobject();
-                row.set("kind", jstr("story"))
-                    .set("object_id", jstr(&story.object_id))
-                    .set("key", jstr(&story.key))
-                    .set("tickets", Json::Array(vec![jstr(&story.key)]))
-                    .set("sprint_id", Json::from(*sid))
-                    .set("sprint_no", jopt_int(sprint_no))
-                    .set("status", jstr("unmerged"))
-                    .set("points", jopt_int(story.points))
-                    .set("slip_hours", Json::Null)
-                    .set(
-                        "done_at",
-                        jstr(metrics::iso(outcome_entry.done_at.unwrap_or(0))),
-                    )
-                    .set(
-                        "unmerged_prs",
-                        Json::Array(
-                            outcome_entry
-                                .unmerged_prs
-                                .iter()
-                                .cloned()
-                                .map(Json::from)
-                                .collect(),
-                        ),
-                    )
-                    .set("affected", Json::from(true));
-                rows.push(row);
+                sources.push(DeliverySource {
+                    story,
+                    sid: *sid,
+                    sprint_no,
+                    status: "unmerged",
+                    points: story.points,
+                    slip: None,
+                    done_at: Some(metrics::iso(outcome_entry.done_at.unwrap_or(0))),
+                    unmerged: true,
+                    unmerged_prs: outcome_entry.unmerged_prs.clone(),
+                });
                 continue;
             }
             *counts.get_mut(outcome).unwrap() += 1;
@@ -519,36 +521,29 @@ pub fn sprint_delivery(
                         late_hours += slip;
                     }
                 }
-                let mut row = jobject();
-                row.set("kind", jstr("story"))
-                    .set("object_id", jstr(&story.object_id))
-                    .set("key", jstr(&story.key))
-                    .set("tickets", Json::Array(vec![jstr(&story.key)]))
-                    .set("sprint_id", Json::from(*sid))
-                    .set("sprint_no", jopt_int(sprint_no))
-                    .set("status", jstr("late"))
-                    .set("points", jopt_int(story.points))
-                    .set("slip_hours", Json::from(pyr(slip, 2)))
-                    .set(
-                        "done_at",
-                        jopt_str(done.map(metrics::iso)),
-                    )
-                    .set("affected", Json::from(true));
-                rows.push(row);
+                sources.push(DeliverySource {
+                    story,
+                    sid: *sid,
+                    sprint_no,
+                    status: "late",
+                    points: story.points,
+                    slip: Some(pyr(slip, 2)),
+                    done_at: done.map(metrics::iso),
+                    unmerged: false,
+                    unmerged_prs: Vec::new(),
+                });
             } else if outcome == "never" {
-                let mut row = jobject();
-                row.set("kind", jstr("story"))
-                    .set("object_id", jstr(&story.object_id))
-                    .set("key", jstr(&story.key))
-                    .set("tickets", Json::Array(vec![jstr(&story.key)]))
-                    .set("sprint_id", Json::from(*sid))
-                    .set("sprint_no", jopt_int(sprint_no))
-                    .set("status", jstr("never"))
-                    .set("points", jopt_int(story.points))
-                    .set("slip_hours", Json::Null)
-                    .set("done_at", Json::Null)
-                    .set("affected", Json::from(true));
-                rows.push(row);
+                sources.push(DeliverySource {
+                    story,
+                    sid: *sid,
+                    sprint_no,
+                    status: "never",
+                    points: story.points,
+                    slip: None,
+                    done_at: None,
+                    unmerged: false,
+                    unmerged_prs: Vec::new(),
+                });
             }
         }
         let committed: i64 = counts.values().sum();
@@ -617,25 +612,11 @@ pub fn sprint_delivery(
         });
     }
     flag_sprint_lengths(&mut spans);
-    rows.sort_by(|left, right| {
-        let slip = |row: &Json| {
-            row.get("slip_hours")
-                .and_then(|value| value.as_f64())
-                .unwrap_or(0.0)
-        };
-        let key = |row: &Json, name: &str| -> String {
-            match row.get(name) {
-                Some(Json::String(text)) => text.clone(),
-                _ => String::new(),
-            }
-        };
-        let sid = |row: &Json| row.get("sprint_id").and_then(|value| value.as_i64()).unwrap_or(0);
-        slip(right)
-            .partial_cmp(&slip(left))
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(key(left, "key").cmp(&key(right, "key")))
-            .then(sid(left).cmp(&sid(right)))
-    });
+    Delivery { spans, sources }
+}
+
+fn delivery_block(fold: &Delivery<'_>) -> Json {
+    let spans = &fold.spans;
     let measured: Vec<&SprintRow_> = spans.iter().filter(|row| row.measured).collect();
     let worst = measured
         .iter()
@@ -647,14 +628,8 @@ pub fn sprint_delivery(
                 .then(left.sprint_id.cmp(&right.sprint_id))
         })
         .copied();
-    let late_rows = rows
-        .iter()
-        .filter(|row| matches!(row.get("status"), Some(Json::String(text)) if text == "late"))
-        .count() as i64;
-    let never_rows = rows
-        .iter()
-        .filter(|row| matches!(row.get("status"), Some(Json::String(text)) if text == "never"))
-        .count() as i64;
+    let late_rows = fold.sources.iter().filter(|row| row.status == "late").count() as i64;
+    let never_rows = fold.sources.iter().filter(|row| row.status == "never").count() as i64;
 
     let mut out = jobject();
     out.set("available", Json::from(!spans.is_empty()))
@@ -692,13 +667,10 @@ pub fn sprint_delivery(
             "late_hours",
             Json::from(pyr(
                 metrics::py_sum(
-                    rows.iter().filter_map(|row| {
-                        if matches!(row.get("status"), Some(Json::String(text)) if text == "late") {
-                            row.get("slip_hours").and_then(|value| value.as_f64())
-                        } else {
-                            None
-                        }
-                    }),
+                    fold.sources
+                        .iter()
+                        .filter(|row| row.status == "late")
+                        .filter_map(|row| row.slip),
                 ),
                 2,
             )),
@@ -714,7 +686,6 @@ pub fn sprint_delivery(
             "sprints",
             Json::Array(spans.iter().map(sprint_row_json).collect()),
         )
-        .set("rows", Json::Array(rows))
         .set(
             "note",
             if spans.is_empty() {
@@ -726,7 +697,151 @@ pub fn sprint_delivery(
     out
 }
 
+fn delivery_rows(fold: &Delivery<'_>) -> Json {
+    let mut sources: Vec<&DeliverySource<'_>> = fold.sources.iter().collect();
+    sources.sort_by(|left, right| {
+        let slip = |source: &DeliverySource<'_>| source.slip.unwrap_or(0.0);
+        slip(right)
+            .partial_cmp(&slip(left))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(left.story.key.cmp(&right.story.key))
+            .then(left.sid.cmp(&right.sid))
+    });
+    let mut rows: Vec<Json> = Vec::new();
+    for source in sources {
+        let story = source.story;
+        let mut row = jobject();
+        row.set("kind", jstr("story"))
+            .set("object_id", jstr(&story.object_id))
+            .set("key", jstr(&story.key))
+            .set("tickets", Json::Array(vec![jstr(&story.key)]))
+            .set("sprint_id", Json::from(source.sid))
+            .set("sprint_no", jopt_int(source.sprint_no))
+            .set("status", jstr(source.status))
+            .set("points", jopt_int(source.points))
+            .set("slip_hours", jopt_float(source.slip))
+            .set(
+                "done_at",
+                match &source.done_at {
+                    Some(done) => jstr(done),
+                    None => Json::Null,
+                },
+            );
+        if source.unmerged {
+            row.set(
+                "unmerged_prs",
+                Json::Array(source.unmerged_prs.iter().cloned().map(Json::from).collect()),
+            );
+        }
+        row.set("affected", Json::from(true));
+        rows.push(row);
+    }
+    Json::Array(rows)
+}
 
+pub fn sprint_delivery(
+    court: &Court,
+    calendar: Option<&Calendar>,
+    data: &JiraData,
+    facts: &SprintFacts,
+) -> Json {
+    let fold = fold_sprint_delivery(court, calendar, data, facts);
+    let mut out = delivery_block(&fold);
+    out.set("rows", delivery_rows(&fold));
+    out
+}
+
+/// The push producer: one fields-only (story, sprint) item per row, with the
+/// sprint scope a `sprint-on-time` rule drills into.
+pub fn sprint_delivery_streamed(
+    court: &Court,
+    calendar: Option<&Calendar>,
+    data: &JiraData,
+    facts: &SprintFacts,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let fold = fold_sprint_delivery(court, calendar, data, facts);
+    let out = delivery_block(&fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(11);
+    let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(3);
+    for (seq, source) in fold.sources.iter().enumerate() {
+        let story = source.story;
+        let sid_text = source.sid.to_string();
+        fields.clear();
+        fields.push((rowpipe::FieldId::Kind, rowpipe::Scalar::Str("story")));
+        fields.push((
+            rowpipe::FieldId::ObjectId,
+            rowpipe::Scalar::Str(&story.object_id),
+        ));
+        fields.push((rowpipe::FieldId::Key, rowpipe::Scalar::Str(&story.key)));
+        fields.push((
+            rowpipe::FieldId::Tickets,
+            rowpipe::Scalar::StrArray(std::slice::from_ref(&story.key)),
+        ));
+        fields.push((
+            rowpipe::FieldId::SprintId,
+            rowpipe::Scalar::I64(source.sid),
+        ));
+        fields.push((
+            rowpipe::FieldId::SprintNo,
+            match source.sprint_no {
+                Some(number) => rowpipe::Scalar::I64(number),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::Status,
+            rowpipe::Scalar::Str(source.status),
+        ));
+        fields.push((
+            rowpipe::FieldId::Points,
+            match source.points {
+                Some(points) => rowpipe::Scalar::I64(points),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::SlipHours,
+            match source.slip {
+                Some(slip) => rowpipe::Scalar::F64(slip),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::DoneAt,
+            match &source.done_at {
+                Some(done) => rowpipe::Scalar::Str(done),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        if source.unmerged {
+            fields.push((
+                rowpipe::FieldId::UnmergedPrs,
+                rowpipe::Scalar::StrArray(&source.unmerged_prs),
+            ));
+        }
+        fields.push((
+            rowpipe::FieldId::Affected,
+            rowpipe::Scalar::Bool(true),
+        ));
+        wire.clear();
+        wire.push(rowpipe::SortTerm::F64(-source.slip.unwrap_or(0.0)));
+        wire.push(rowpipe::SortTerm::Str(&story.key));
+        wire.push(rowpipe::SortTerm::I64(source.sid));
+        rowpipe::feed_fields(
+            &mut rows,
+            &story.key,
+            source.slip.unwrap_or(0.0),
+            true,
+            rowpipe::Scope::Sprint(&sid_text),
+            &wire,
+            &fields,
+            seq as u64,
+        );
+    }
+    (out, rows)
+}
 
 // ------------------------------------------------------------------------- //
 // carry_over (analysis/jira.py:1687)
@@ -765,17 +880,40 @@ fn sprints_closed_in(
     count
 }
 
-/// analysis.jira.carry_over.
-pub fn carry_over(
+/// One carried-over story's row source. Conformance reads the same list, so
+/// carry-over is one producer with two consumers.
+pub(crate) struct CarrySource<'a> {
+    pub(crate) story: &'a Story,
+    pub(crate) sprints: Vec<i64>,
+    pub(crate) sprint_nos: Json,
+    pub(crate) missed: Vec<i64>,
+    pub(crate) status: &'static str,
+    pub(crate) done_at: Option<String>,
+    pub(crate) added_events: i64,
+    pub(crate) first_added: Option<String>,
+    pub(crate) started: Option<String>,
+    pub(crate) wait: f64,
+    pub(crate) points: Option<i64>,
+}
+
+pub(crate) struct Carry<'a> {
+    pub(crate) stories: i64,
+    pub(crate) with_sprints: i64,
+    readded: i64,
+    readded_same: i64,
+    committed: std::collections::BTreeSet<i64>,
+    pub(crate) sources: Vec<CarrySource<'a>>,
+}
+
+pub(crate) fn fold_carry_over<'a>(
     court: &Court,
     calendar: Option<&Calendar>,
-    data: &JiraData,
+    data: &'a JiraData,
     facts: &SprintFacts,
     window: (i64, i64),
-    delivery: Option<&Json>,
-) -> Json {
+) -> Carry<'a> {
     let stories = crate::jira::cohort(data, window);
-    let mut rows: Vec<Json> = Vec::new();
+    let mut sources: Vec<CarrySource<'a>> = Vec::new();
     let mut readded = 0i64;
     let mut with_sprints = 0i64;
     let mut committed: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
@@ -818,100 +956,20 @@ pub fn carry_over(
                 )
             })
             .collect();
-        let mut row = jobject();
-        row.set("kind", jstr("story"))
-            .set("object_id", jstr(&story.object_id))
-            .set("key", jstr(&story.key))
-            .set("tickets", Json::Array(vec![jstr(&story.key)]))
-            .set(
-                "sprints",
-                Json::Array(membership.sprints.iter().map(|sid| Json::from(*sid)).collect()),
-            )
-            .set("sprint_nos", Json::Array(sprint_nos))
-            .set(
-                "missed_sprints",
-                Json::Array(missed.iter().map(|sid| Json::from(*sid)).collect()),
-            )
-            .set(
-                "status",
-                jstr(if done.is_some() { "late" } else { "never" }),
-            )
-            .set("done_at", jopt_str(done.map(metrics::iso)))
-            .set("added_events", Json::from(added.len() as i64))
-            .set(
-                "first_added",
-                jopt_str(first_added.map(metrics::iso)),
-            )
-            .set("started", jopt_str(started.map(metrics::iso)))
-            .set("wait_hours", Json::from(wait))
-            .set("slip_hours", Json::from(wait))
-            .set("points", jopt_int(story.points))
-            .set("affected", Json::from(true));
-        rows.push(row);
+        sources.push(CarrySource {
+            story,
+            sprints: membership.sprints.clone(),
+            sprint_nos: Json::Array(sprint_nos),
+            missed: missed.clone(),
+            status: if done.is_some() { "late" } else { "never" },
+            done_at: done.map(metrics::iso),
+            added_events: added.len() as i64,
+            first_added: first_added.map(metrics::iso),
+            started: started.map(metrics::iso),
+            wait,
+            points: story.points,
+        });
     }
-    rows.sort_by(|left, right| {
-        let wait = |row: &Json| {
-            row.get("wait_hours")
-                .and_then(|value| value.as_f64())
-                .unwrap_or(0.0)
-        };
-        let key = |row: &Json| match row.get("key") {
-            Some(Json::String(text)) => text.clone(),
-            _ => String::new(),
-        };
-        wait(right)
-            .partial_cmp(&wait(left))
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(key(left).cmp(&key(right)))
-    });
-    let carried = rows.len() as i64;
-    let late = rows
-        .iter()
-        .filter(|row| matches!(row.get("status"), Some(Json::String(text)) if text == "late"))
-        .count() as i64;
-    let never = carried - late;
-    let wait_values: Vec<f64> = rows
-        .iter()
-        .filter_map(|row| row.get("wait_hours").and_then(|value| value.as_f64()))
-        .collect();
-    let late_values: Vec<f64> = rows
-        .iter()
-        .filter(|row| matches!(row.get("status"), Some(Json::String(text)) if text == "late"))
-        .filter_map(|row| row.get("wait_hours").and_then(|value| value.as_f64()))
-        .collect();
-    let mut missed_set: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
-    for row in &rows {
-        if let Some(Json::Array(items)) = row.get("missed_sprints") {
-            for item in items {
-                if let Some(sid) = item.as_i64() {
-                    missed_set.insert(sid);
-                }
-            }
-        }
-    }
-    let (store_carried, store_sprints): (Option<i64>, Option<i64>) = match delivery {
-        Some(delivery) => match delivery.get("sprints") {
-            Some(Json::Array(sprints)) if !sprints.is_empty() => {
-                let carried: i64 = sprints
-                    .iter()
-                    .map(|row| {
-                        let late = row
-                            .get("done_late")
-                            .and_then(|value| value.as_i64())
-                            .unwrap_or(0);
-                        let never = row
-                            .get("never_done")
-                            .and_then(|value| value.as_i64())
-                            .unwrap_or(0);
-                        late + never
-                    })
-                    .sum();
-                (Some(carried), Some(sprints.len() as i64))
-            }
-            _ => (None, None),
-        },
-        None => (None, None),
-    };
     let readded_same = stories
         .iter()
         .filter(|story| {
@@ -924,10 +982,88 @@ pub fn carry_over(
             adds > sprints
         })
         .count() as i64;
+    Carry {
+        stories: stories.len() as i64,
+        with_sprints,
+        readded,
+        readded_same,
+        committed,
+        sources,
+    }
+}
+
+fn sorted_carry_sources<'f, 'a>(fold: &'f Carry<'a>) -> Vec<&'f CarrySource<'a>> {
+    let mut sources: Vec<&CarrySource<'a>> = fold.sources.iter().collect();
+    sources.sort_by(|left, right| {
+        right
+            .wait
+            .partial_cmp(&left.wait)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(left.story.key.cmp(&right.story.key))
+    });
+    sources
+}
+
+/// The first five carried-over story keys in the block's own order, for the
+/// rule layer's examples (the streamed block no longer ships the row list).
+pub(crate) fn carry_example_keys(fold: &Carry<'_>) -> Vec<String> {
+    sorted_carry_sources(fold)
+        .iter()
+        .take(5)
+        .map(|source| source.story.key.clone())
+        .collect()
+}
+
+fn carry_block(
+    fold: &Carry<'_>,
+    facts: &SprintFacts,
+    window: (i64, i64),
+    delivery: Option<&Json>,
+) -> Json {
+    let carried = fold.sources.len() as i64;
+    let late = fold.sources.iter().filter(|row| row.status == "late").count() as i64;
+    let never = carried - late;
+    let wait_values: Vec<f64> = fold.sources.iter().map(|row| row.wait).collect();
+    let late_values: Vec<f64> = fold
+        .sources
+        .iter()
+        .filter(|row| row.status == "late")
+        .map(|row| row.wait)
+        .collect();
+    let mut missed_set: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+    for row in &fold.sources {
+        for sid in &row.missed {
+            missed_set.insert(*sid);
+        }
+    }
+    let store_carried = delivery.and_then(|delivery| match delivery.get("sprints") {
+        Some(Json::Array(sprints)) if !sprints.is_empty() => {
+            let carried: i64 = sprints
+                .iter()
+                .map(|row| {
+                    let late = row
+                        .get("done_late")
+                        .and_then(|value| value.as_i64())
+                        .unwrap_or(0);
+                    let never = row
+                        .get("never_done")
+                        .and_then(|value| value.as_i64())
+                        .unwrap_or(0);
+                    late + never
+                })
+                .sum();
+            Some(carried)
+        }
+        _ => None,
+    });
+    let store_sprints = delivery.and_then(|delivery| match delivery.get("sprints") {
+        Some(Json::Array(sprints)) if !sprints.is_empty() => Some(sprints.len() as i64),
+        _ => None,
+    });
     let mut out = jobject();
-    out.set("available", Json::from(with_sprints > 0))
-        .set("stories", Json::from(stories.len() as i64))
-        .set("stories_in_a_sprint", Json::from(with_sprints))
+    out.set("available", Json::from(fold.with_sprints > 0))
+        .set("stories", Json::from(fold.stories))
+        .set("stories_in_a_sprint", Json::from(fold.with_sprints))
         .set(
             "window",
             {
@@ -943,10 +1079,10 @@ pub fn carry_over(
             },
         )
         .set("carried_over", Json::from(carried))
-        .set("share", Json::from(share_of(carried as f64, with_sprints as f64)))
+        .set("share", Json::from(share_of(carried as f64, fold.with_sprints as f64)))
         .set(
             "share_of_stories",
-            Json::from(share_of(carried as f64, stories.len() as f64)),
+            Json::from(share_of(carried as f64, fold.stories as f64)),
         )
         .set("late", Json::from(late))
         .set("never", Json::from(never))
@@ -962,13 +1098,12 @@ pub fn carry_over(
         .set("sprints_involved", Json::from(missed_set.len() as i64))
         .set(
             "window_sprints",
-            Json::from(sprints_closed_in(window, facts, &committed)),
+            Json::from(sprints_closed_in(window, facts, &fold.committed)),
         )
         .set("store_carried_over", jopt_int(store_carried))
         .set("store_sprints", jopt_int(store_sprints))
-        .set("explicit_readds", Json::from(readded))
-        .set("readded_same_sprint", Json::from(readded_same))
-        .set("rows", Json::Array(rows))
+        .set("explicit_readds", Json::from(fold.readded))
+        .set("readded_same_sprint", Json::from(fold.readded_same))
         .set("target_share", Json::from(CARRY_OVER_SHARE_TARGET))
         .set(
             "heuristic",
@@ -976,7 +1111,7 @@ pub fn carry_over(
         )
         .set(
             "note",
-            if with_sprints > 0 {
+            if fold.with_sprints > 0 {
                 Json::Null
             } else {
                 jstr("no 'sprint_added' event in this window, so there is no sprint membership to check for carry-over")
@@ -985,27 +1120,228 @@ pub fn carry_over(
     out
 }
 
+fn carry_rows(fold: &Carry<'_>) -> Json {
+    let mut rows: Vec<Json> = Vec::new();
+    for source in sorted_carry_sources(fold) {
+        let story = source.story;
+        let mut row = jobject();
+        row.set("kind", jstr("story"))
+            .set("object_id", jstr(&story.object_id))
+            .set("key", jstr(&story.key))
+            .set("tickets", Json::Array(vec![jstr(&story.key)]))
+            .set(
+                "sprints",
+                Json::Array(source.sprints.iter().map(|sid| Json::from(*sid)).collect()),
+            )
+            .set("sprint_nos", source.sprint_nos.clone())
+            .set(
+                "missed_sprints",
+                Json::Array(source.missed.iter().map(|sid| Json::from(*sid)).collect()),
+            )
+            .set("status", jstr(source.status))
+            .set(
+                "done_at",
+                match &source.done_at {
+                    Some(done) => jstr(done),
+                    None => Json::Null,
+                },
+            )
+            .set("added_events", Json::from(source.added_events))
+            .set(
+                "first_added",
+                match &source.first_added {
+                    Some(text) => jstr(text),
+                    None => Json::Null,
+                },
+            )
+            .set(
+                "started",
+                match &source.started {
+                    Some(text) => jstr(text),
+                    None => Json::Null,
+                },
+            )
+            .set("wait_hours", Json::from(source.wait))
+            .set("slip_hours", Json::from(source.wait))
+            .set("points", jopt_int(source.points))
+            .set("affected", Json::from(true));
+        rows.push(row);
+    }
+    Json::Array(rows)
+}
 
+/// analysis.jira.carry_over: the value pass (`--block` oracle).
+pub fn carry_over(
+    court: &Court,
+    calendar: Option<&Calendar>,
+    data: &JiraData,
+    facts: &SprintFacts,
+    window: (i64, i64),
+    delivery: Option<&Json>,
+) -> Json {
+    let fold = fold_carry_over(court, calendar, data, facts, window);
+    let mut out = carry_block(&fold, facts, window, delivery);
+    out.set("rows", carry_rows(&fold));
+    out
+}
+
+/// The push producer: one fields-only story item per carried-over story.
+pub fn carry_over_streamed(
+    fold: &Carry<'_>,
+    facts: &SprintFacts,
+    window: (i64, i64),
+    delivery: Option<&Json>,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let out = carry_block(fold, facts, window, delivery);
+    let mut rows = rowpipe::RowSet::new(cap);
+    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(15);
+    let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(2);
+    for (seq, source) in fold.sources.iter().enumerate() {
+        let story = source.story;
+        fields.clear();
+        fields.push((rowpipe::FieldId::Kind, rowpipe::Scalar::Str("story")));
+        fields.push((
+            rowpipe::FieldId::ObjectId,
+            rowpipe::Scalar::Str(&story.object_id),
+        ));
+        fields.push((rowpipe::FieldId::Key, rowpipe::Scalar::Str(&story.key)));
+        fields.push((
+            rowpipe::FieldId::Tickets,
+            rowpipe::Scalar::StrArray(std::slice::from_ref(&story.key)),
+        ));
+        fields.push((
+            rowpipe::FieldId::Sprints,
+            rowpipe::Scalar::I64Array(&source.sprints),
+        ));
+        fields.push((
+            rowpipe::FieldId::SprintNos,
+            rowpipe::Scalar::Value(&source.sprint_nos),
+        ));
+        fields.push((
+            rowpipe::FieldId::MissedSprints,
+            rowpipe::Scalar::I64Array(&source.missed),
+        ));
+        fields.push((
+            rowpipe::FieldId::Status,
+            rowpipe::Scalar::Str(source.status),
+        ));
+        fields.push((
+            rowpipe::FieldId::DoneAt,
+            match &source.done_at {
+                Some(text) => rowpipe::Scalar::Str(text),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::AddedEvents,
+            rowpipe::Scalar::I64(source.added_events),
+        ));
+        fields.push((
+            rowpipe::FieldId::FirstAdded,
+            match &source.first_added {
+                Some(text) => rowpipe::Scalar::Str(text),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::Started,
+            match &source.started {
+                Some(text) => rowpipe::Scalar::Str(text),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::WaitHours,
+            rowpipe::Scalar::F64(source.wait),
+        ));
+        fields.push((
+            rowpipe::FieldId::SlipHours,
+            rowpipe::Scalar::F64(source.wait),
+        ));
+        fields.push((
+            rowpipe::FieldId::Points,
+            match source.points {
+                Some(points) => rowpipe::Scalar::I64(points),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::Affected,
+            rowpipe::Scalar::Bool(true),
+        ));
+        wire.clear();
+        wire.push(rowpipe::SortTerm::F64(-source.wait));
+        wire.push(rowpipe::SortTerm::Str(&story.key));
+        rowpipe::feed_fields(
+            &mut rows,
+            &story.key,
+            source.wait,
+            true,
+            rowpipe::Scope::Team,
+            &wire,
+            &fields,
+            seq as u64,
+        );
+    }
+    (out, rows)
+}
 
 // ------------------------------------------------------------------------- //
 // conformance (analysis/jira.py:4119)
 // ------------------------------------------------------------------------- //
 
 /// analysis.jira.conformance: the ticket-layer order check.
-pub fn conformance(
-    court: &Court,
+/// One conformance drill row, in the reference's merge order: story rows, then
+/// the churn rows, then the carry-over rows.
+enum ConformRow<'a> {
+    Story {
+        story: &'a Story,
+        started: Option<String>,
+        in_review: Option<String>,
+        refined: Option<String>,
+        violations: &'static [&'static str],
+    },
+    Churn {
+        key: String,
+        object_id: String,
+        points: Option<i64>,
+        started: String,
+        refined: String,
+    },
+    Carry {
+        key: String,
+        object_id: String,
+        points: Option<i64>,
+        sprints: Vec<i64>,
+    },
+}
+
+struct Conform<'a> {
+    stories: i64,
+    started_total: i64,
+    started_before: Vec<String>,
+    started_unrefined: Vec<String>,
+    pr_before_start: Vec<String>,
+    in_review_without_pr: Vec<String>,
+    rows: Vec<ConformRow<'a>>,
+}
+
+fn fold_conformance<'a>(
+    court: &'a Court,
     sub: &crate::substrate::Substrate,
-    data: &JiraData,
+    data: &'a JiraData,
     window: (i64, i64),
-    carry: &Json,
-    churn: &Json,
-) -> Json {
+    carry: &crate::sprint::Carry<'a>,
+    churn: &crate::jira::Churn<'a>,
+) -> Conform<'a> {
+    let _ = court;
     let stories = crate::jira::cohort(data, window);
     let mut started_before: Vec<String> = Vec::new();
     let mut started_unrefined: Vec<String> = Vec::new();
     let mut pr_before_start: Vec<String> = Vec::new();
     let mut in_review_without_pr: Vec<String> = Vec::new();
-    let mut rows: Vec<Json> = Vec::new();
+    let mut rows: Vec<ConformRow<'a>> = Vec::new();
     for story in &stories {
         let cycle = match sub.cycles.get(&story.key) {
             Some(cycle) => cycle,
@@ -1015,30 +1351,25 @@ pub fn conformance(
         let in_review = cycle.get("in_review");
         if in_review.is_some() && story.prs.is_empty() {
             in_review_without_pr.push(story.key.clone());
-            let mut row = jobject();
-            row.set("kind", jstr("story"))
-                .set("object_id", jstr(&story.object_id))
-                .set("key", jstr(&story.key))
-                .set("tickets", Json::Array(vec![jstr(&story.key)]))
-                .set("state", jopt_str(story.state.clone()))
-                .set("points", jopt_int(story.points))
-                .set("started", jopt_str(started.map(metrics::iso)))
-                .set("in_review", jstr(metrics::iso(in_review.unwrap_or(0))))
-                .set("violations", Json::Array(vec![jstr("in_review_without_pr")]))
-                .set("affected", Json::from(true));
-            rows.push(row);
+            rows.push(ConformRow::Story {
+                story,
+                started: started.map(metrics::iso),
+                in_review: Some(metrics::iso(in_review.unwrap_or(0))),
+                refined: None,
+                violations: &["in_review_without_pr"],
+            });
         }
         let started = match started {
             Some(started) => started,
             None => continue,
         };
         let refined = cycle.get("refined");
-        let mut violations: Vec<Json> = Vec::new();
+        let mut violation: Option<&'static str> = None;
         match refined {
             None => started_unrefined.push(story.key.clone()),
             Some(refined) if started < refined => {
                 started_before.push(story.key.clone());
-                violations.push(jstr("started_before_refined"));
+                violation = Some("started_before_refined");
             }
             Some(_) => {}
         }
@@ -1047,107 +1378,93 @@ pub fn conformance(
                 pr_before_start.push(story.key.clone());
             }
         }
-        if !violations.is_empty() {
-            let mut row = jobject();
-            row.set("kind", jstr("story"))
-                .set("object_id", jstr(&story.object_id))
-                .set("key", jstr(&story.key))
-                .set("tickets", Json::Array(vec![jstr(&story.key)]))
-                .set("state", jopt_str(story.state.clone()))
-                .set("points", jopt_int(story.points))
-                .set("started", jstr(metrics::iso(started)))
-                .set("refined", jopt_str(refined.map(metrics::iso)))
-                .set("violations", Json::Array(violations))
-                .set("affected", Json::from(true));
-            rows.push(row);
+        if violation.is_some() {
+            rows.push(ConformRow::Story {
+                story,
+                started: Some(metrics::iso(started)),
+                in_review: None,
+                refined: refined.map(metrics::iso),
+                violations: &["started_before_refined"],
+            });
         }
     }
-    // The churn and carry-over rows already name their story; merge them in so
-    // one drill-down answers "which tickets" for every conformance rule.
-    if let Some(Json::Array(churn_rows)) = churn.get("rows") {
-        for row in churn_rows {
-            let key = match row.get("key") {
-                Some(Json::String(text)) => text.clone(),
-                _ => continue,
-            };
-            let mut out = jobject();
-            out.set("kind", jstr("story"))
-                .set("key", jstr(&key))
-                .set("tickets", Json::Array(vec![jstr(&key)]))
-                .set("object_id", jstr(format!("STORY:{key}")))
-                .set("points", row.get("points").cloned().unwrap_or(Json::Null))
-                .set("started", row.get("started").cloned().unwrap_or(Json::Null))
-                .set(
-                    "refined",
-                    row.get("last_pointed").cloned().unwrap_or(Json::Null),
-                )
-                .set(
-                    "violations",
-                    Json::Array(vec![jstr("re_pointed_after_start")]),
-                )
-                .set("affected", Json::from(true));
-            rows.push(out);
-        }
+    // One producer, two consumers: the churn and carry-over rows already name
+    // their story, so conformance merges them from the same sources.
+    for source in &churn.sources {
+        rows.push(ConformRow::Churn {
+            key: source.story.key.clone(),
+            object_id: format!("STORY:{}", source.story.key),
+            points: source.points,
+            started: source.started.clone(),
+            refined: source.last.clone(),
+        });
     }
-    if let Some(Json::Array(carry_rows)) = carry.get("rows") {
-        for row in carry_rows {
-            let key = match row.get("key") {
-                Some(Json::String(text)) => text.clone(),
-                _ => continue,
-            };
-            let mut out = jobject();
-            out.set("kind", jstr("story"))
-                .set("key", jstr(&key))
-                .set("tickets", Json::Array(vec![jstr(&key)]))
-                .set("object_id", jstr(format!("STORY:{key}")))
-                .set("points", row.get("points").cloned().unwrap_or(Json::Null))
-                .set("sprints", row.get("sprints").cloned().unwrap_or(Json::Null))
-                .set("violations", Json::Array(vec![jstr("carried_over")]))
-                .set("affected", Json::from(true));
-            rows.push(out);
-        }
+    for source in sorted_carry_sources(carry) {
+        rows.push(ConformRow::Carry {
+            key: source.story.key.clone(),
+            object_id: format!("STORY:{}", source.story.key),
+            points: source.points,
+            sprints: source.sprints.clone(),
+        });
     }
     let started_total = stories
         .iter()
         .filter(|story| first_status(story, "in_progress").is_some())
         .count() as i64;
-    let churned = churn
-        .get("churned")
-        .and_then(|value| value.as_i64())
-        .unwrap_or(0);
-    let carried = carry
-        .get("carried_over")
-        .and_then(|value| value.as_i64())
-        .unwrap_or(0);
-    let violations = started_before.len() as i64
+    Conform {
+        stories: stories.len() as i64,
+        started_total,
+        started_before,
+        started_unrefined,
+        pr_before_start,
+        in_review_without_pr,
+        rows,
+    }
+}
+
+fn conform_block(fold: &Conform<'_>) -> Json {
+    let churned = fold
+        .rows
+        .iter()
+        .filter(|row| matches!(row, ConformRow::Churn { .. }))
+        .count() as i64;
+    let carried = fold
+        .rows
+        .iter()
+        .filter(|row| matches!(row, ConformRow::Carry { .. }))
+        .count() as i64;
+    let violations = fold.started_before.len() as i64
         + churned
         + carried
-        + in_review_without_pr.len() as i64;
-    let mut examples = started_before.clone();
+        + fold.in_review_without_pr.len() as i64;
+    let mut examples = fold.started_before.clone();
     examples.sort();
-    let mut unrefined = started_unrefined.clone();
+    let mut unrefined = fold.started_unrefined.clone();
     unrefined.sort();
-    let mut review_examples = in_review_without_pr.clone();
+    let mut review_examples = fold.in_review_without_pr.clone();
     review_examples.sort();
     let mut out = jobject();
-    out.set("available", Json::from(!stories.is_empty()))
-        .set("stories", Json::from(stories.len() as i64))
-        .set("stories_started", Json::from(started_total))
-        .set("started_before_refined", Json::from(started_before.len() as i64))
+    out.set("available", Json::from(fold.stories > 0))
+        .set("stories", Json::from(fold.stories))
+        .set("stories_started", Json::from(fold.started_total))
+        .set("started_before_refined", Json::from(fold.started_before.len() as i64))
         .set(
             "started_before_refined_share",
-            Json::from(share_of(started_before.len() as f64, started_total as f64)),
+            Json::from(share_of(
+                fold.started_before.len() as f64,
+                fold.started_total as f64,
+            )),
         )
-        .set("started_unrefined", Json::from(started_unrefined.len() as i64))
+        .set("started_unrefined", Json::from(fold.started_unrefined.len() as i64))
         .set("points_changed_after_start", Json::from(churned))
         .set("carried_over", Json::from(carried))
         .set(
             "pr_opened_before_start",
-            Json::from(pr_before_start.len() as i64),
+            Json::from(fold.pr_before_start.len() as i64),
         )
         .set(
             "in_review_without_pr",
-            Json::from(in_review_without_pr.len() as i64),
+            Json::from(fold.in_review_without_pr.len() as i64),
         )
         .set("violations", Json::from(violations))
         .set(
@@ -1162,20 +1479,280 @@ pub fn conformance(
             "in_review_examples",
             Json::Array(review_examples.iter().take(5).cloned().map(Json::from).collect()),
         )
-        .set("rows", Json::Array(rows))
         .set(
             "heuristic",
             jstr("refined = first 'pointed' (fallback: first status → ready); started = first status_changed to in_progress; a story with no pointed event is reported as started_unrefined, not as a violation, because the store cannot tell refinement from a missing estimate; in_review_without_pr = a status → in_review with no PR naming the key (the workflow map must name a review status for this boundary to exist)"),
         )
         .set(
             "note",
-            if stories.is_empty() {
+            if fold.stories == 0 {
                 jstr("no story in this window")
             } else {
                 Json::Null
             },
         );
-    let _ = court;
     out
 }
 
+fn conform_rows(fold: &Conform<'_>) -> Json {
+    let mut rows: Vec<Json> = Vec::new();
+    for row in &fold.rows {
+        let mut out = jobject();
+        match row {
+            ConformRow::Story {
+                story,
+                started,
+                in_review,
+                refined,
+                violations,
+            } => {
+                out.set("kind", jstr("story"))
+                    .set("object_id", jstr(&story.object_id))
+                    .set("key", jstr(&story.key))
+                    .set("tickets", Json::Array(vec![jstr(&story.key)]))
+                    .set("state", jopt_str(story.state.clone()))
+                    .set("points", jopt_int(story.points))
+                    .set(
+                        "started",
+                        match started {
+                            Some(text) => jstr(text),
+                            None => Json::Null,
+                        },
+                    );
+                if let Some(text) = in_review {
+                    out.set("in_review", jstr(text));
+                }
+                if let Some(text) = refined {
+                    out.set("refined", jstr(text));
+                }
+                out.set(
+                    "violations",
+                    Json::Array(violations.iter().map(|text| jstr(*text)).collect()),
+                )
+                .set("affected", Json::from(true));
+            }
+            ConformRow::Churn {
+                key,
+                object_id,
+                points,
+                started,
+                refined,
+            } => {
+                out.set("kind", jstr("story"))
+                    .set("key", jstr(key))
+                    .set("tickets", Json::Array(vec![jstr(key)]))
+                    .set("object_id", jstr(object_id))
+                    .set("points", jopt_int(*points))
+                    .set("started", jstr(started))
+                    .set("refined", jstr(refined))
+                    .set(
+                        "violations",
+                        Json::Array(vec![jstr("re_pointed_after_start")]),
+                    )
+                    .set("affected", Json::from(true));
+            }
+            ConformRow::Carry {
+                key,
+                object_id,
+                points,
+                sprints,
+            } => {
+                out.set("kind", jstr("story"))
+                    .set("key", jstr(key))
+                    .set("tickets", Json::Array(vec![jstr(key)]))
+                    .set("object_id", jstr(object_id))
+                    .set("points", jopt_int(*points))
+                    .set(
+                        "sprints",
+                        Json::Array(sprints.iter().map(|sid| Json::from(*sid)).collect()),
+                    )
+                    .set("violations", Json::Array(vec![jstr("carried_over")]))
+                    .set("affected", Json::from(true));
+            }
+        }
+        rows.push(out);
+    }
+    Json::Array(rows)
+}
+
+/// analysis.jira.conformance: the ticket-layer order check.
+pub fn conformance(
+    court: &Court,
+    sub: &crate::substrate::Substrate,
+    data: &JiraData,
+    window: (i64, i64),
+    carry: &Carry<'_>,
+    churn: &crate::jira::Churn<'_>,
+) -> Json {
+    let fold = fold_conformance(court, sub, data, window, carry, churn);
+    let mut out = conform_block(&fold);
+    out.set("rows", conform_rows(&fold));
+    out
+}
+
+/// The push producer: one fields-only story item per violation, in the
+/// reference's merge order (story rows, churn rows, carry rows).
+pub fn conformance_streamed(
+    court: &Court,
+    sub: &crate::substrate::Substrate,
+    data: &JiraData,
+    window: (i64, i64),
+    carry: &Carry<'_>,
+    churn: &crate::jira::Churn<'_>,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let fold = fold_conformance(court, sub, data, window, carry, churn);
+    let out = conform_block(&fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(10);
+    let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(1);
+    for (seq, row) in fold.rows.iter().enumerate() {
+        fields.clear();
+        let id: String;
+        match row {
+            ConformRow::Story {
+                story,
+                started,
+                in_review,
+                refined,
+                violations,
+            } => {
+                id = story.key.clone();
+                fields.push((rowpipe::FieldId::Kind, rowpipe::Scalar::Str("story")));
+                fields.push((
+                    rowpipe::FieldId::ObjectId,
+                    rowpipe::Scalar::Str(&story.object_id),
+                ));
+                fields.push((rowpipe::FieldId::Key, rowpipe::Scalar::Str(&story.key)));
+                fields.push((
+                    rowpipe::FieldId::Tickets,
+                    rowpipe::Scalar::StrArray(std::slice::from_ref(&story.key)),
+                ));
+                fields.push((
+                    rowpipe::FieldId::State,
+                    match story.state.as_deref() {
+                        Some(state) => rowpipe::Scalar::Str(state),
+                        None => rowpipe::Scalar::Null,
+                    },
+                ));
+                fields.push((
+                    rowpipe::FieldId::Points,
+                    match story.points {
+                        Some(points) => rowpipe::Scalar::I64(points),
+                        None => rowpipe::Scalar::Null,
+                    },
+                ));
+                fields.push((
+                    rowpipe::FieldId::Started,
+                    match started {
+                        Some(text) => rowpipe::Scalar::Str(text),
+                        None => rowpipe::Scalar::Null,
+                    },
+                ));
+                if let Some(text) = in_review {
+                    fields.push((rowpipe::FieldId::InReview, rowpipe::Scalar::Str(text)));
+                }
+                if let Some(text) = refined {
+                    fields.push((rowpipe::FieldId::Refined, rowpipe::Scalar::Str(text)));
+                }
+                fields.push((
+                    rowpipe::FieldId::Violations,
+                    rowpipe::Scalar::StrRefs(violations),
+                ));
+                fields.push((rowpipe::FieldId::Affected, rowpipe::Scalar::Bool(true)));
+            }
+            ConformRow::Churn {
+                key,
+                object_id,
+                points,
+                started,
+                refined,
+            } => {
+                id = key.clone();
+                fields.push((rowpipe::FieldId::Kind, rowpipe::Scalar::Str("story")));
+                fields.push((
+                    rowpipe::FieldId::Key,
+                    rowpipe::Scalar::Str(key),
+                ));
+                fields.push((
+                    rowpipe::FieldId::Tickets,
+                    rowpipe::Scalar::StrArray(std::slice::from_ref(key)),
+                ));
+                fields.push((
+                    rowpipe::FieldId::ObjectId,
+                    rowpipe::Scalar::Str(object_id),
+                ));
+                fields.push((
+                    rowpipe::FieldId::Points,
+                    match points {
+                        Some(points) => rowpipe::Scalar::I64(*points),
+                        None => rowpipe::Scalar::Null,
+                    },
+                ));
+                fields.push((
+                    rowpipe::FieldId::Started,
+                    rowpipe::Scalar::Str(started),
+                ));
+                fields.push((
+                    rowpipe::FieldId::Refined,
+                    rowpipe::Scalar::Str(refined),
+                ));
+                fields.push((
+                    rowpipe::FieldId::Violations,
+                    rowpipe::Scalar::StrRefs(&["re_pointed_after_start"]),
+                ));
+                fields.push((rowpipe::FieldId::Affected, rowpipe::Scalar::Bool(true)));
+            }
+            ConformRow::Carry {
+                key,
+                object_id,
+                points,
+                sprints,
+            } => {
+                id = key.clone();
+                fields.push((rowpipe::FieldId::Kind, rowpipe::Scalar::Str("story")));
+                fields.push((
+                    rowpipe::FieldId::Key,
+                    rowpipe::Scalar::Str(key),
+                ));
+                fields.push((
+                    rowpipe::FieldId::Tickets,
+                    rowpipe::Scalar::StrArray(std::slice::from_ref(key)),
+                ));
+                fields.push((
+                    rowpipe::FieldId::ObjectId,
+                    rowpipe::Scalar::Str(object_id),
+                ));
+                fields.push((
+                    rowpipe::FieldId::Points,
+                    match points {
+                        Some(points) => rowpipe::Scalar::I64(*points),
+                        None => rowpipe::Scalar::Null,
+                    },
+                ));
+                fields.push((
+                    rowpipe::FieldId::Sprints,
+                    rowpipe::Scalar::I64Array(sprints),
+                ));
+                fields.push((
+                    rowpipe::FieldId::Violations,
+                    rowpipe::Scalar::StrRefs(&["carried_over"]),
+                ));
+                fields.push((rowpipe::FieldId::Affected, rowpipe::Scalar::Bool(true)));
+            }
+        }
+        wire.clear();
+        wire.push(rowpipe::SortTerm::I64(seq as i64));
+        rowpipe::feed_fields(
+            &mut rows,
+            &id,
+            0.0,
+            true,
+            rowpipe::Scope::Team,
+            &wire,
+            &fields,
+            seq as u64,
+        );
+    }
+    (out, rows)
+}

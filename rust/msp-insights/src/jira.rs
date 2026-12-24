@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::calendar::Calendar;
 use crate::duck::{Col, Duckdb};
 use crate::json::*;
+use crate::rowpipe;
 use crate::metrics::{self, pyr};
 use crate::model::{Court, PrState};
 
@@ -322,11 +323,27 @@ pub fn note(data: &JiraData, empty: &str, available: bool) -> Json {
 }
 
 /// analysis.jira.point_churn: estimates that moved after work started.
-pub fn point_churn(data: &JiraData, window: (i64, i64)) -> Json {
+pub(crate) struct ChurnSource<'a> {
+    pub(crate) story: &'a Story,
+    pub(crate) events: i64,
+    pub(crate) started: String,
+    pub(crate) last: String,
+    pub(crate) points: Option<i64>,
+    object_points: Option<i64>,
+}
+
+pub(crate) struct Churn<'a> {
+    stories: i64,
+    pointed_stories: i64,
+    churned_events: i64,
+    pub(crate) sources: Vec<ChurnSource<'a>>,
+}
+
+pub(crate) fn fold_point_churn<'a>(data: &'a JiraData, window: (i64, i64)) -> Churn<'a> {
     let stories = cohort(data, window);
-    let mut rows: Vec<Json> = Vec::new();
     let mut pointed_stories = 0i64;
     let mut churned_events = 0i64;
+    let mut sources: Vec<ChurnSource<'a>> = Vec::new();
     for story in &stories {
         let pointed = story.of("pointed");
         if !pointed.is_empty() {
@@ -336,8 +353,6 @@ pub fn point_churn(data: &JiraData, window: (i64, i64)) -> Json {
             Some(started) => started,
             None => continue,
         };
-        // One pass instead of collecting the churned events: the row needs the
-        // count and the last one, and the collect allocated a Vec per story.
         let mut after_count = 0i64;
         let mut last: Option<&StoryEvent> = None;
         for event in &pointed {
@@ -349,45 +364,41 @@ pub fn point_churn(data: &JiraData, window: (i64, i64)) -> Json {
         if after_count == 0 {
             continue;
         }
-        let after_count = after_count as usize;
-        churned_events += after_count as i64;
+        churned_events += after_count;
         let last = match last {
             Some(last) => last,
             None => continue,
         };
-        let points = last
-            .attr_i64("points")
-            .or(story.points)
-            .map(Json::from)
-            .unwrap_or(Json::Null);
-        let mut row = jobject();
-        row.set("kind", jstr("story"))
-            .set("object_id", Json::from(story.object_id.clone()))
-            .set("key", Json::from(story.key.clone()))
-            .set(
-                "tickets",
-                Json::Array(vec![Json::from(story.key.clone())]),
-            )
-            .set("events", Json::from(after_count as i64))
-            .set("started", Json::from(metrics::iso(started)))
-            .set("last_pointed", Json::from(metrics::iso(last.ts)))
-            .set("points", points)
-            .set("object_points", jopt_int(story.points))
-            .set("affected", Json::from(true));
-        rows.push(row);
+        let points = last.attr_i64("points").or(story.points);
+        sources.push(ChurnSource {
+            story,
+            events: after_count,
+            started: metrics::iso(started),
+            last: metrics::iso(last.ts),
+            points,
+            object_points: story.points,
+        });
     }
-    let churned = rows.len() as i64;
+    Churn {
+        stories: stories.len() as i64,
+        pointed_stories,
+        churned_events,
+        sources,
+    }
+}
+
+fn churn_block(data: &JiraData, fold: &Churn<'_>) -> Json {
+    let churned = fold.sources.len() as i64;
     let mut out = jobject();
-    out.set("available", Json::from(pointed_stories > 0))
-        .set("stories", Json::from(stories.len() as i64))
-        .set("stories_pointed", Json::from(pointed_stories))
+    out.set("available", Json::from(fold.pointed_stories > 0))
+        .set("stories", Json::from(fold.stories))
+        .set("stories_pointed", Json::from(fold.pointed_stories))
         .set("churned", Json::from(churned))
-        .set("churned_events", Json::from(churned_events))
+        .set("churned_events", Json::from(fold.churned_events))
         .set(
             "share",
-            Json::from(share(churned as f64, pointed_stories as f64)),
+            Json::from(share(churned as f64, fold.pointed_stories as f64)),
         )
-        .set("rows", Json::Array(rows))
         .set("target_share", Json::from(POINT_CHURN_SHARE_TARGET))
         .set(
             "heuristic",
@@ -402,10 +413,110 @@ pub fn point_churn(data: &JiraData, window: (i64, i64)) -> Json {
                 data,
                 "no 'pointed' event in this window, so the store cannot tell whether \
                  an estimate moved",
-                pointed_stories > 0,
+                fold.pointed_stories > 0,
             ),
         );
     out
+}
+
+fn churn_rows(fold: &Churn<'_>) -> Json {
+    let mut rows: Vec<Json> = Vec::new();
+    for source in &fold.sources {
+        let story = source.story;
+        let mut row = jobject();
+        row.set("kind", jstr("story"))
+            .set("object_id", Json::from(story.object_id.clone()))
+            .set("key", Json::from(story.key.clone()))
+            .set(
+                "tickets",
+                Json::Array(vec![Json::from(story.key.clone())]),
+            )
+            .set("events", Json::from(source.events))
+            .set("started", Json::from(source.started.clone()))
+            .set("last_pointed", Json::from(source.last.clone()))
+            .set("points", jopt_int(source.points))
+            .set("object_points", jopt_int(source.object_points))
+            .set("affected", Json::from(true));
+        rows.push(row);
+    }
+    Json::Array(rows)
+}
+
+pub fn point_churn(data: &JiraData, window: (i64, i64)) -> Json {
+    let fold = fold_point_churn(data, window);
+    let mut out = churn_block(data, &fold);
+    out.set("rows", churn_rows(&fold));
+    out
+}
+
+/// The push producer: one fields-only story item per churned story, in the
+/// block's insertion order.
+pub fn point_churn_streamed(
+    data: &JiraData,
+    fold: &Churn<'_>,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let out = churn_block(data, fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(10);
+    let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(1);
+    for (seq, source) in fold.sources.iter().enumerate() {
+        let story = source.story;
+        fields.clear();
+        fields.push((rowpipe::FieldId::Kind, rowpipe::Scalar::Str("story")));
+        fields.push((
+            rowpipe::FieldId::ObjectId,
+            rowpipe::Scalar::Str(&story.object_id),
+        ));
+        fields.push((rowpipe::FieldId::Key, rowpipe::Scalar::Str(&story.key)));
+        fields.push((
+            rowpipe::FieldId::Tickets,
+            rowpipe::Scalar::StrArray(std::slice::from_ref(&story.key)),
+        ));
+        fields.push((
+            rowpipe::FieldId::Events,
+            rowpipe::Scalar::I64(source.events),
+        ));
+        fields.push((
+            rowpipe::FieldId::Started,
+            rowpipe::Scalar::Str(&source.started),
+        ));
+        fields.push((
+            rowpipe::FieldId::LastPointed,
+            rowpipe::Scalar::Str(&source.last),
+        ));
+        fields.push((
+            rowpipe::FieldId::Points,
+            match source.points {
+                Some(points) => rowpipe::Scalar::I64(points),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::ObjectPoints,
+            match source.object_points {
+                Some(points) => rowpipe::Scalar::I64(points),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::Affected,
+            rowpipe::Scalar::Bool(true),
+        ));
+        wire.clear();
+        wire.push(rowpipe::SortTerm::I64(seq as i64));
+        rowpipe::feed_fields(
+            &mut rows,
+            &story.key,
+            source.events as f64,
+            true,
+            rowpipe::Scope::Team,
+            &wire,
+            &fields,
+            seq as u64,
+        );
+    }
+    (out, rows)
 }
 
 /// The PR state a story joins on, for the blocks that price a PR's waits.

@@ -87,7 +87,13 @@ struct MetricsInput<'a> {
 }
 
 /// analysis.rules.metrics: every prd/17 metric, in one deterministic pass.
-fn metrics(input: &MetricsInput) -> (Json, BTreeMap<String, rowpipe::RowSet>) {
+fn metrics(
+    input: &MetricsInput,
+) -> (
+    Json,
+    BTreeMap<String, rowpipe::RowSet>,
+    BTreeMap<String, Vec<String>>,
+) {
     let MetricsInput {
         court,
         sub,
@@ -121,40 +127,6 @@ fn metrics(input: &MetricsInput) -> (Json, BTreeMap<String, rowpipe::RowSet>) {
         ))
     };
     let done = jira::done_keys(data);
-    let build_started = std::time::Instant::now();
-    let delivery_rows = sprint::sprint_delivery(court, calendar, data, sprint_facts);
-    if std::env::var_os("MSP_BUILD_TIMING").is_some() {
-        eprintln!(
-            "{:28} {:8.4}s",
-            "sprint_delivery",
-            build_started.elapsed().as_secs_f64()
-        );
-    }
-    let build_started = std::time::Instant::now();
-    let carry = sprint::carry_over(
-        court,
-        calendar,
-        data,
-        sprint_facts,
-        window,
-        Some(&delivery_rows),
-    );
-    if std::env::var_os("MSP_BUILD_TIMING").is_some() {
-        eprintln!(
-            "{:28} {:8.4}s",
-            "carry_over",
-            build_started.elapsed().as_secs_f64()
-        );
-    }
-    let build_started = std::time::Instant::now();
-    let churn = jira::point_churn(data, window);
-    if std::env::var_os("MSP_BUILD_TIMING").is_some() {
-        eprintln!(
-            "{:28} {:8.4}s",
-            "point_churn",
-            build_started.elapsed().as_secs_f64()
-        );
-    }
 
     macro_rules! timed {
         ($name:expr, $body:expr) => {{
@@ -233,6 +205,73 @@ fn metrics(input: &MetricsInput) -> (Json, BTreeMap<String, rowpipe::RowSet>) {
     );
     row_sets.insert(String::from("conformance"), conformance_rows);
 
+    // The story/Jira family: fields-only items (plus one PR-shaped metric).
+    let (waiting_time_decomposition, waiting_time_decomposition_rows) = timed!(
+        "waiting_time_decomposition",
+        wtd::waiting_time_decomposition_streamed(court, sub, calendar, data, window, DRILL_CAP)
+    );
+    row_sets.insert(
+        String::from("waiting_time_decomposition"),
+        waiting_time_decomposition_rows,
+    );
+    let (worklog_cross_check, worklog_cross_check_rows) = timed!(
+        "worklog_cross_check",
+        worklog::worklog_cross_check_streamed(court, data, sub, calendar, window, DRILL_CAP)
+    );
+    row_sets.insert(String::from("worklog_cross_check"), worklog_cross_check_rows);
+    let (sprint_delivery, sprint_delivery_rows) = timed!(
+        "sprint_delivery",
+        sprint::sprint_delivery_streamed(court, calendar, data, sprint_facts, DRILL_CAP)
+    );
+    row_sets.insert(String::from("sprint_delivery"), sprint_delivery_rows);
+    let carry = sprint::fold_carry_over(court, calendar, data, sprint_facts, window);
+    let (carry_over, carry_over_rows) = timed!(
+        "carry_over",
+        sprint::carry_over_streamed(
+            &carry,
+            sprint_facts,
+            window,
+            Some(&sprint_delivery),
+            DRILL_CAP
+        )
+    );
+    row_sets.insert(String::from("carry_over"), carry_over_rows);
+    let churn = jira::fold_point_churn(data, window);
+    let (point_churn, point_churn_rows) = timed!(
+        "point_churn",
+        jira::point_churn_streamed(data, &churn, DRILL_CAP)
+    );
+    row_sets.insert(String::from("point_churn"), point_churn_rows);
+    let (sentinel_queue, sentinel_queue_rows) = timed!(
+        "sentinel_queue",
+        sentinels::sentinel_queue_streamed(court, sub, calendar, window, DRILL_CAP)
+    );
+    row_sets.insert(String::from("sentinel_queue"), sentinel_queue_rows);
+    let (jira_conformance, jira_conformance_rows) = timed!(
+        "jira_conformance",
+        sprint::conformance_streamed(court, sub, data, window, &carry, &churn, DRILL_CAP)
+    );
+    row_sets.insert(String::from("jira_conformance"), jira_conformance_rows);
+    let (stacked_cascade, stacked_cascade_rows) = timed!(
+        "stacked_cascade",
+        stack::metrics_streamed(court, calendar, window, DRILL_CAP)
+    );
+    row_sets.insert(String::from("stacked_cascade"), stacked_cascade_rows);
+
+    // The rule layer reads the first few row keys for its evidence examples;
+    // the streamed block has no row list, so the folds hand them over.
+    let mut example_keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    example_keys.insert(String::from("carry_over"), sprint::carry_example_keys(&carry));
+    example_keys.insert(
+        String::from("point_churn"),
+        churn
+            .sources
+            .iter()
+            .take(5)
+            .map(|source| source.story.key.clone())
+            .collect(),
+    );
+
     let mut out = jobject();
     out.set("reviewer_responsiveness", responsiveness)
         .set("comment_tax", comment_tax)
@@ -244,13 +283,7 @@ fn metrics(input: &MetricsInput) -> (Json, BTreeMap<String, rowpipe::RowSet>) {
         .set("pr_size", pr_size)
         .set("rebase_waste", rebase_waste)
         .set("conformance", conformance)
-    .set(
-        "sentinel_queue",
-        timed!(
-            "sentinel_queue",
-            sentinels::sentinel_queue(court, sub, calendar, window)
-        ),
-    )
+    .set("sentinel_queue", sentinel_queue)
     .set(
         "sentinel_tail",
         timed!(
@@ -279,10 +312,7 @@ fn metrics(input: &MetricsInput) -> (Json, BTreeMap<String, rowpipe::RowSet>) {
             sentinels::vacation_blocking(court, calendar, window)
         ),
     )
-    .set(
-        "stacked_cascade",
-        timed!("stacked_cascade", stack::metrics(court, calendar, window)),
-    )
+    .set("stacked_cascade", stacked_cascade)
     .set(
         "review_cost",
         timed!("review_cost", rules::review_cost(court, sub, calendar, window)),
@@ -299,30 +329,12 @@ fn metrics(input: &MetricsInput) -> (Json, BTreeMap<String, rowpipe::RowSet>) {
         timed!("stability", jira::stability(court, data, sub, window)),
     )
     .set("jira", jira::summary(data))
-    .set(
-        "waiting_time_decomposition",
-        timed!(
-            "waiting_time_decomposition",
-            wtd::waiting_time_decomposition(court, sub, calendar, data, window)
-        ),
-    )
-    .set("carry_over", carry.clone())
-    .set("sprint_delivery", delivery_rows)
-    .set("point_churn", churn.clone())
-    .set(
-        "worklog_cross_check",
-        timed!(
-            "worklog_cross_check",
-            worklog::worklog_cross_check(court, data, sub, calendar, window)
-        ),
-    )
-    .set(
-        "jira_conformance",
-        timed!(
-            "jira_conformance",
-            sprint::conformance(court, sub, data, window, &carry, &churn)
-        ),
-    )
+    .set("waiting_time_decomposition", waiting_time_decomposition)
+    .set("carry_over", carry_over)
+    .set("sprint_delivery", sprint_delivery)
+    .set("point_churn", point_churn)
+    .set("worklog_cross_check", worklog_cross_check)
+    .set("jira_conformance", jira_conformance)
     .set(
         "refinement_cost",
         timed!(
@@ -330,7 +342,7 @@ fn metrics(input: &MetricsInput) -> (Json, BTreeMap<String, rowpipe::RowSet>) {
             jira::refinement_cost(data, window, calendar)
         ),
     );
-    (out, row_sets)
+    (out, row_sets, example_keys)
 }
 
 /// analysis.rules._confidence: a sample-size ramp in [0.05, 1].
@@ -1058,7 +1070,7 @@ pub fn run(
         window,
         sprint_facts,
     };
-    let (computed, rows) = metrics(&input);
+    let (computed, rows, example_keys) = metrics(&input);
     let round_hours = num_or(at(at(&computed, "review_cost"), "hours_per_round"), 24.0);
     let debug = std::env::var_os("MSP_BUILD_TIMING").is_some();
     let mark = |name: &str, started: &mut std::time::Instant| {
@@ -1074,6 +1086,7 @@ pub fn run(
         round_hours,
         bots,
         Some(window),
+        &example_keys,
     );
     rank(&mut suggestions, false);
     mark("templates + rank", &mut phase);
