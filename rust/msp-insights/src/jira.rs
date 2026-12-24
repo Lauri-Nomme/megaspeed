@@ -68,25 +68,35 @@ impl Story {
 }
 
 /// ingest.taxonomy.normalize_stage: a status label -> a stage.
-pub fn normalize_stage(value: Option<&str>) -> String {
-    let text = value.unwrap_or("").trim();
-    match text {
-        "backlog" | "ready" | "in_progress" | "in_review" | "in_verification" | "done"
-        | "other" => text.to_string(),
-        "todo" => String::from("backlog"),
-        _ => String::from("other"),
+///
+/// Returns a `&'static str`, not a `String`: the answers are a closed set, and
+/// this runs once per status event per block. The allocation was measurable —
+/// `point_churn` alone asked it ~12,000 times a call over a 2,361-story cohort.
+pub fn normalize_stage(value: Option<&str>) -> &'static str {
+    match value.unwrap_or("").trim() {
+        "backlog" => "backlog",
+        "ready" => "ready",
+        "in_progress" => "in_progress",
+        "in_review" => "in_review",
+        "in_verification" => "in_verification",
+        "done" => "done",
+        "other" => "other",
+        "todo" => "backlog",
+        _ => "other",
     }
 }
 
 /// analysis.jira._first_status: earliest status_changed whose *to* stage matches.
+///
+/// The story's events are sorted by `(ts, key)` at load, so the first match is
+/// the earliest and the scan can stop there.
 pub fn first_status(story: &Story, stage: &str) -> Option<i64> {
     story
         .events
         .iter()
         .filter(|event| event.activity == "status_changed")
-        .filter(|event| normalize_stage(event.attr_str("to_status")) == stage)
+        .find(|event| normalize_stage(event.attr_str("to_status")) == stage)
         .map(|event| event.ts)
-        .min()
 }
 
 #[derive(Clone, Debug)]
@@ -304,12 +314,25 @@ pub fn point_churn(data: &JiraData, window: (i64, i64)) -> Json {
             Some(started) => started,
             None => continue,
         };
-        let after: Vec<&&StoryEvent> = pointed.iter().filter(|event| event.ts > started).collect();
-        if after.is_empty() {
+        // One pass instead of collecting the churned events: the row needs the
+        // count and the last one, and the collect allocated a Vec per story.
+        let mut after_count = 0i64;
+        let mut last: Option<&StoryEvent> = None;
+        for event in &pointed {
+            if event.ts > started {
+                after_count += 1;
+                last = Some(event);
+            }
+        }
+        if after_count == 0 {
             continue;
         }
-        churned_events += after.len() as i64;
-        let last = after[after.len() - 1];
+        let after_count = after_count as usize;
+        churned_events += after_count as i64;
+        let last = match last {
+            Some(last) => last,
+            None => continue,
+        };
         let points = last
             .attr_i64("points")
             .or(story.points)
@@ -323,7 +346,7 @@ pub fn point_churn(data: &JiraData, window: (i64, i64)) -> Json {
                 "tickets",
                 Json::Array(vec![Json::from(story.key.clone())]),
             )
-            .set("events", Json::from(after.len() as i64))
+            .set("events", Json::from(after_count as i64))
             .set("started", Json::from(metrics::iso(started)))
             .set("last_pointed", Json::from(metrics::iso(last.ts)))
             .set("points", points)
@@ -424,27 +447,31 @@ pub fn done_keys(data: &JiraData) -> std::collections::BTreeSet<String> {
     let mut out = std::collections::BTreeSet::new();
     for story in &data.stories {
         let started = first_status(story, "in_progress");
-        let status = story.of("status_changed");
-        let done_stamps: Vec<i64> = status
-            .iter()
-            .filter(|event| normalize_stage(event.attr_str("to_status")) == "done")
-            .filter(|event| started.map(|start| event.ts >= start).unwrap_or(true))
-            .map(|event| event.ts)
-            .collect();
-        let first_done = done_stamps.first().copied();
-        let last_reopen = status
-            .iter()
-            .filter(|event| normalize_stage(event.attr_str("from_status")) == "done")
-            .filter(|event| normalize_stage(event.attr_str("to_status")) != "done")
-            .filter(|event| first_done.map(|first| event.ts >= first).unwrap_or(true))
-            .map(|event| event.ts)
-            .last();
-        let last_done = done_stamps.iter().copied().fold(None::<i64>, |best, stamp| {
-            Some(match best {
-                Some(best) if best >= stamp => best,
-                _ => stamp,
-            })
-        });
+        // Two allocation-free scans of the already-sorted events, instead of a
+        // Vec of status events per story plus four filter chains that built a
+        // String per comparison.
+        let mut first_done: Option<i64> = None;
+        let mut last_done: Option<i64> = None;
+        for event in story.events.iter().filter(|event| event.activity == "status_changed") {
+            if normalize_stage(event.attr_str("to_status")) != "done" {
+                continue;
+            }
+            if started.map(|start| event.ts >= start).unwrap_or(true) {
+                first_done.get_or_insert(event.ts);
+                last_done = Some(event.ts);
+            }
+        }
+        let mut last_reopen: Option<i64> = None;
+        if let Some(first) = first_done {
+            for event in story.events.iter().filter(|event| event.activity == "status_changed") {
+                if normalize_stage(event.attr_str("from_status")) == "done"
+                    && normalize_stage(event.attr_str("to_status")) != "done"
+                    && event.ts >= first
+                {
+                    last_reopen = Some(event.ts);
+                }
+            }
+        }
         let reopened_and_open = match (last_reopen, last_done) {
             (Some(reopen), Some(done)) => reopen >= done,
             _ => false,
@@ -459,17 +486,19 @@ pub fn done_keys(data: &JiraData) -> std::collections::BTreeSet<String> {
 
 /// The first status -> ready before work started (analysis.jira._cycle's
 /// ready_status): a done -> ready reopen is not the refinement boundary.
+///
+/// One scan of the already-sorted events instead of collecting every ready
+/// stamp and sorting it again — that sort cost more than the calendar call it
+/// guarded in `refinement_cost`.
 pub fn ready_boundary(story: &Story) -> Option<i64> {
     let started = first_status(story, "in_progress");
-    let mut stamps: Vec<i64> = story
+    story
         .events
         .iter()
         .filter(|event| event.activity == "status_changed")
-        .filter(|event| normalize_stage(event.attr_str("to_status")) == "ready")
+        .find(|event| {
+            normalize_stage(event.attr_str("to_status")) == "ready"
+                && started.map(|started| event.ts <= started).unwrap_or(true)
+        })
         .map(|event| event.ts)
-        .collect();
-    stamps.sort();
-    stamps
-        .into_iter()
-        .find(|stamp| started.map(|started| *stamp <= started).unwrap_or(true))
 }

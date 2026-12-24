@@ -49,7 +49,7 @@ fn signals_of(step: &str) -> Vec<Json> {
 }
 
 /// The story's `(from_stage, to_stage)` transitions, as a set.
-fn status_pairs(story: &Story) -> BTreeSet<(String, String)> {
+fn status_pairs(story: &Story) -> BTreeSet<(&'static str, &'static str)> {
     story
         .events
         .iter()
@@ -63,8 +63,8 @@ fn status_pairs(story: &Story) -> BTreeSet<(String, String)> {
         .collect()
 }
 
-fn pair(stage_from: &str, stage_to: &str) -> (String, String) {
-    (String::from(stage_from), String::from(stage_to))
+fn pair(stage_from: &'static str, stage_to: &'static str) -> (&'static str, &'static str) {
+    (stage_from, stage_to)
 }
 
 fn has_merged(story: &Story, court: &Court) -> bool {
@@ -127,19 +127,19 @@ fn step_available(step: &str, cohort: &[&Story], court: &Court) -> bool {
         "refine" => cohort.iter().any(|story| {
             status_pairs(story)
                 .iter()
-                .any(|(_from, to)| to == "ready")
+                .any(|(_from, to)| *to == "ready")
                 || !story.of("pointed").is_empty()
         }),
         "develop" => cohort.iter().any(|story| {
             let pairs = status_pairs(story);
             pairs.contains(&pair("in_review", "in_progress"))
-                || pairs.iter().any(|(_from, to)| to == "in_review")
+                || pairs.iter().any(|(_from, to)| *to == "in_review")
         }),
         "review" => cohort.iter().any(|story| has_merged(story, court)),
         "verify" => cohort.iter().any(|story| {
             let pairs = status_pairs(story);
             pairs.contains(&pair("done", "ready"))
-                || pairs.iter().any(|(_from, to)| to == "done")
+                || pairs.iter().any(|(_from, to)| *to == "done")
         }),
         _ => false,
     }
