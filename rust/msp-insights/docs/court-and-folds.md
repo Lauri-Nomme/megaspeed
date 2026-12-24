@@ -156,7 +156,29 @@ sort by different keys; a fused loop must not change any of them); and the
 **per source shape**, not as one giant fold, and keep each metric's sink
 independent: producer per source, consumer per metric.
 
-## 5. Recommended order
+## 5. Done: what the court costs now
+
+The five steps were taken, each gated on the byte-identical court dump, all 60
+block diffs and the four body configurations:
+
+| step | lever | peak | load |
+|---|---|---:|---:|
+| — | before | 349 MB | 0.419 s |
+| 1 | one owner for the intervals (`0993568`) | 293 MB | 0.380 s |
+| 2 | event attributes projected (`976db55`) | 255 MB | 0.380 s |
+| 3 | interned interval strings, one identity per PR (`dbb838e`) | 225 MB | 0.378 s |
+| 4 | events parsed straight into their PR (`868f7b9`) | 225 MB | 0.378 s |
+| 5 | objects, threads and people streamed (`35cfcb0`) | 220 MB | 0.326 s |
+
+The request peak is now ~220 MB against Python's 400 MB, and the warm body is
+0.152 s against 0.574 s. What remains is a single copy of 79,626 events (each
+still owning `key`/`activity`/`actor`/`repo` strings and a `people` vector) and
+the intervals' person lists. The one material lever left is dropping the
+loader-only event fields (`repo`, `pr_id` are read nowhere outside `load.rs`) and
+interning the repeated event strings — a small closed table, like the interval
+interner, worth perhaps 20-30 MB.
+
+## 6. Recommended order
 
 1. finish the row-pipeline rollout (PR family done; story family and the
    `delivery_list → stale_prs` pair remain);
@@ -179,7 +201,7 @@ The load-time peak (`--load` 201 MB) is a **transient**, not the court: every
 parsed event is held before grouping, then the court is built. Streaming the
 parse into the per-PR vectors is the next step, not another interval packing.
 
-## 6. Gates
+## 7. Gates
 
 Everything above keeps the same contract, so every step is gated the same way:
 
@@ -189,7 +211,7 @@ Everything above keeps the same contract, so every step is gated the same way:
 * peak RSS before/after, and body time before/after (a memory change that costs
   the port's time advantage is not a win).
 
-## 7. What is *not* on this list, and why
+## 8. What is *not* on this list, and why
 
 * **Streaming the court away** (rebuild per request instead of caching): trades
   0.44 s per request for ~313 MB; the warm path is the product, so no.
