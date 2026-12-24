@@ -132,11 +132,21 @@ while the list was alive (35 MB); the thread maps outlived their one reader.
 Streaming, moving and dropping took the load peak **406 -> 321 MB** with the
 court dump unchanged.
 
-What is still open, and is a model change rather than a tweak: intern the
-per-interval strings (`Rc<str>` or a string table with indices), store PR
-identity once and let intervals name it by index, and emit the body through a
-streaming writer instead of holding a `serde_json::Value` tree (that tree is
-the other large allocation at the end of the request).
+The body is now **streamed**, and that did not move the peak — which is the
+useful measurement. `json::Out<W>` writes each top-level key as it is finished
+and drops it, `metrics` entry by entry, `suggestions` row by row; the whole-body
+`serde_json::to_vec` is gone. Emit went 0.004 s -> 0.006 s inside the stream and
+the peak stayed at 445 MB, because the peak is *inside* `metrics()`:
+**38,270 uncapped drill-down rows** (12.8 MB encoded, 1.23 MB after the cap) cost
+~135 MB as `serde_json::Value` objects — ~235 bytes per field — and that happens
+before a single body byte is written, in both versions. The court is 239 MB,
+store inputs take it to 322 MB, `metrics()` to 457 MB.
+
+So the remaining memory work is not the writer, it is the row representation:
+rows would have to stay in a compact typed form through `cap_drill_down` and be
+converted only for the ~10 % the cap keeps. That is a pipeline change (the cap
+needs the suggestion list, which needs the metric *aggregates*, not their rows),
+and the measured target is a peak near 320 MB — below Python's 400 MB.
 
 ## Coverage and the shared pass
 
