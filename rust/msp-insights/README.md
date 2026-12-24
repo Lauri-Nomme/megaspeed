@@ -150,6 +150,9 @@ and the measured target is a peak near 320 MB — below Python's 400 MB.
 
 The design for it — a push pipeline of typed items into registered sinks, with
 the cap as the emit step — is in [`docs/row-pipeline.md`](docs/row-pipeline.md).
+The substrate those rows come from, why it is a shared working set rather than a
+stream, and what the flatten and the 27 folds cost are in
+[`docs/court-and-folds.md`](docs/court-and-folds.md).
 
 ## Coverage and the shared pass
 

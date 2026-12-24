@@ -1,0 +1,170 @@
+# The court, the flatten, and the folds
+
+Three questions about the substrate the metrics read: what the court is, whether
+the flatten should happen during the build, and whether the 27 metric folds can
+be one fold. The answers are measured where a measurement exists and marked as
+estimates where one does not.
+
+## 1. What the court is
+
+The ball court is the **reconstructed PR review timeline**. For each PR the
+loader walks its events in time order as a state machine — who holds the ball
+(author, review, rework, CI, sentinel), which reviewers are pending or approved,
+whether the author still owes something — and closes one **interval** every time
+the state changes.
+
+On this store (v0.57.1, days=1882):
+
+| | |
+|---|---:|
+| PRs | 2,758 |
+| events read (replies excluded) | 79,626 |
+| intervals | 34,721 |
+| court, resident in the Rust binary | ~313 MB |
+| court, Python (`_analysis_bundle` peak minus interpreter) | ~200 MB |
+
+It holds, per PR: the PR row, its events (raw attributes), its commits, its
+intervals. Globally: the flat interval list, the snapshot, the sentinel and bot
+sets. It is cached per store version on both sides (Python's `_analysis_bundle`,
+Rust's `payload::Inputs`), because a warm request must not pay 0.44 s to rebuild
+it.
+
+## 2. Why the court is not a push pipeline
+
+```
+store tables → group events per PR, sort → per-PR state-machine walk →
+price in business hours → flatten + sort → Court → 27 metric folds
+```
+
+Three properties make it a **shared working set** rather than a stream:
+
+1. **The walk is sequential inside a PR.** Interval *n+1* is a function of the
+   state after interval *n*; there is no fan-out inside a PR.
+2. **The consumers need global aggregates.** Medians and nearest-rank
+   percentiles across all PRs, a fully sorted interval list, a parent-key census
+   over the whole store. No consumer can say "enough" before the end.
+3. **The consumers need random access and re-reads.** `by_pr`, episodes, facts,
+   cycles and survival all go back over the same PR timelines, in different
+   orders, several times.
+
+A push design is possible only as **one producer per PR** feeding per-PR
+consumers, with the global aggregates handled separately — that is a real
+redesign, and it would trade memory for recomputation on every request. The row
+pipeline fits the *derived* data (rows are produced once and consumed by a
+prefix selector); the court is the opposite shape.
+
+What it does mean is that the court's memory is **representation, not flow**:
+retained events and retained intervals. The two contained levers:
+
+* **project event attributes at load.** 79,626 events keep a
+  `serde_json::Value` each. The raw attributes are 5.6 MB and carry 33 distinct
+  keys; the port reads about ten (`to_status`, `push_class`, `from_status`,
+  `change`, `cause`, `approvals_lost`, `points`, `sentinel`, …). A `Value` map
+  costs roughly 10–15× the bytes it parses, so this is ~60–85 MB (estimate;
+  exact after a projection, measured against the same gates).
+* **one owner for intervals.** See §3: the flat list is a full copy of every
+  interval.
+
+## 3. Q1 — can the flatten happen during the build? Would it help?
+
+What the flatten is:
+
+```rust
+for state in prs.iter_mut() { price(&mut state.intervals, calendar); }   // per PR
+let mut intervals = Vec::new();
+for state in &prs { intervals.extend(state.intervals.iter().cloned()); } // the copy
+intervals.sort_by(|l, r| (l.start, &l.object_id).cmp(&(r.start, &r.object_id)));
+```
+
+**Flattening earlier does not avoid the sort.** The sort is over intervals from
+every PR, so it cannot start before the last PR is walked — whether the
+intervals were pushed as each PR finished or collected at the end, the sort is
+still a barrier and still 34,721 elements.
+
+**It does not remove the copy either, as long as both views are owned.** The
+per-PR lists are needed (seven call sites iterate `state.intervals`), and the
+flat list is needed by the blocks that walk all intervals. Two owners of the
+same data means one clone, and that clone is ~50 MB and ~0.04 s
+(`flatten + sort` in the phase trace).
+
+What *would* help, and is worth doing with the same change:
+
+* **make the flat list the only owner** and let each PR keep **indices** into
+  it (`Vec<u32>`): 34,721 indices are 139 KB instead of a second copy of ~50 MB
+  of intervals. The sort then reorders the flat list, so the per-PR index lists
+  must be rebuilt after it (one pass) or replaced by a sorted *view*
+  (`Vec<u32>` of positions) that blocks iterate instead.
+* the per-PR interval lists are read in start order, which the flat list's sort
+  already provides; a per-PR index list can be produced in the same pass that
+  groups `by_pr` in the substrate.
+
+**Verdict:** flatten-as-you-build is not a win by itself; **one owner + indices**
+is ~50 MB and removes a 0.04 s copy. It is a model change across ~7 call sites,
+gated by the court dump and every block diff.
+
+## 4. Q2 — are the metrics one fold or 27? Could they be one?
+
+Today: **27 separate folds over a shared substrate.** What is already shared is
+the expensive part — the events are grouped once (`by_pr`), the review and author
+episodes are built once, per-PR facts once, stories' cycles once, and the
+survival fit once. What is *not* shared is each block's own walk of those
+structures and the rows it builds: the 27 folds are 0.225 s of the body at
+days=1882, and each PR-row metric (eight of them) walks the same cohort of 2,758
+PRs on its own.
+
+**Could it be one fold?** For metrics that iterate the same collection with
+independent state, yes — this is loop fusion, and the shapes group naturally:
+
+| source shape | metrics |
+|---|---|
+| PR (cohort) | time_to_first_review, cycle_time, flow_efficiency, survival, rework_loops, pr_size, rebase_waste, conformance |
+| interval | flow_efficiency's share, sentinel_tail, delivery elapsed |
+| story (Jira) | wtd, sprint_delivery, carry_over, jira_conformance, point_churn, worklog |
+| thread | comment_tax |
+
+The eight PR-row metrics are the obvious first fusion: one walk of the cohort
+feeding eight sinks (the row pipeline already has the sinks; only the producer
+is per-metric today).
+
+**What it buys, honestly:** fewer traversals, but the traversals are cheap
+relative to row building and JSON — expect allocation and code savings more than
+time. The measured substrate is 0.029 s; the folds are 0.225 s and most of that
+is per-row work that a fused loop still does, once per metric.
+
+**What it costs:** metric state becomes coupled in one loop; ordering
+requirements multiply (sentinel tail walks intervals in reverse; the PR metrics
+sort by different keys; a fused loop must not change any of them); and the
+"one producer per metric" shape is what makes the current gates tractable. Do it
+**per source shape**, not as one giant fold, and keep each metric's sink
+independent: producer per source, consumer per metric.
+
+## 5. Recommended order
+
+1. finish the row-pipeline rollout (PR family done; story family and the
+   `delivery_list → stale_prs` pair remain);
+2. **one owner + per-PR indices** — removes the interval copy (~50 MB, 0.04 s);
+3. **project event attributes** — the largest retained term (~60–85 MB,
+   estimate);
+4. **fuse the PR-row folds** — one cohort walk, eight sinks (time/allocation,
+   small);
+5. **interval compaction** — PR index instead of copied identity strings, and
+   interned short strings (`phase`, `ball`, `by`, `kind`, `activity`).
+
+## 6. Gates
+
+Everything above keeps the same contract, so every step is gated the same way:
+
+* `--court-dump` byte-identical (34,721 intervals) for load changes;
+* every block diff 0 at days=28 and 1882;
+* the body diff 0 at four configurations (28/1882 × team/person);
+* peak RSS before/after, and body time before/after (a memory change that costs
+  the port's time advantage is not a win).
+
+## 7. What is *not* on this list, and why
+
+* **Streaming the court away** (rebuild per request instead of caching): trades
+  0.44 s per request for ~313 MB; the warm path is the product, so no.
+* **A single global fold over everything**: coupling without a measured win, and
+  the ordering requirements differ per metric.
+* **Approximate statistics** (sketches for medians/p90): changes answers; the
+  Python is exact and so is the port.
