@@ -36,6 +36,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -54,9 +55,9 @@ FULL = "full"
 HALF = "half"
 HOLIDAY_KINDS = (FULL, HALF)
 
-#: Upper bound on the per-calendar ``business_hours`` memo. The real payloads
-#: ask ~1.6k unique questions at 4k stories; the cap only exists so a client
-#: that sweeps arbitrary windows cannot grow one dict without limit.
+#: Upper bound on one day table's running totals, memoised per instant. The real
+#: payloads ask about tens of thousands of instants; the cap only exists so a
+#: client that sweeps arbitrary windows cannot grow one dict without limit.
 HOURS_CACHE_SIZE = 200_000
 
 # "09:00–17:00", "09:00-17:00", "9-17", "12:00 — 20:00" (the PRD writes an en dash)
@@ -156,6 +157,111 @@ def _fmt_window(window: tuple[int, int] | None) -> str:
     return f"{window[0] // 60:02d}:{window[0] % 60:02d}-{window[1] // 60:02d}:{window[1] % 60:02d}"
 
 
+# --------------------------------------------------------------------------- #
+# integer day arithmetic
+# --------------------------------------------------------------------------- #
+#: Microseconds in a second: the day tables count every instant in whole µs.
+_MICRO = 1_000_000
+#: Microseconds in an hour: a running total is in µs and a call divides once.
+_HOUR_US = 3_600_000_000
+#: Microseconds in a day: the unit a local reading is cut into days with.
+_DAY_US = 86_400_000_000
+#: ``date(1970, 1, 1).toordinal()`` — the epoch the day tables count from.
+_EPOCH_ORDINAL = 719_163
+#: How many days one table's running total may span. The real payloads cover a
+#: few years; the cap only stops a client that sweeps arbitrary centuries from
+#: growing a table without limit (such a call walks its days instead).
+PREFIX_MAX_DAYS = 4_000
+#: ``dict.get`` cannot tell an offset that does not move from a day that has not
+#: been looked at yet — ``None`` is an answer here.
+_NO_DAY = object()
+
+
+class _TooWide(Exception):
+    """The running total would outgrow :data:`PREFIX_MAX_DAYS`; walk instead."""
+
+
+def _wall_us(stamp: datetime) -> int:
+    """``stamp``'s wall-clock reading, in integer microseconds since the epoch.
+
+    Wall clock, not elapsed time: two aware datetimes in one zone subtract to
+    their *wall-clock* difference, and a wall reading is the number that
+    reproduces it. Naive on purpose — ``1 Jan 1970 00:00`` is zero in every zone.
+    """
+    return (
+        (stamp.toordinal() - _EPOCH_ORDINAL) * 86_400
+        + stamp.hour * 3_600 + stamp.minute * 60 + stamp.second
+    ) * _MICRO + stamp.microsecond
+
+
+def _offset_us(stamp: datetime) -> int:
+    """``stamp``'s UTC offset in integer microseconds (0 when it carries none).
+
+    Absolute µs = wall µs − offset µs, which is how an aware datetime becomes
+    the instant a ``max``/``min`` between two of them compares.
+    """
+    offset = stamp.utcoffset()
+    if offset is None:
+        return 0
+    return _delta_us(offset)
+
+
+def _delta_us(offset: timedelta) -> int:
+    """A UTC offset as integer microseconds."""
+    return (offset.days * 86_400 + offset.seconds) * _MICRO + offset.microseconds
+
+
+def _clipped_end(slot, end_abs: int, end_wall: int) -> int:
+    """Microseconds of one day's window up to ``end``: a running total's last share.
+
+    That is ``min(window_end, end) - window_start``, or nothing when ``end`` does
+    not reach the window. The comparison is between instants, the length between
+    wall clocks, and on a tie the window's own end wins — which is what ``min``
+    does with the aware datetimes this used to be given.
+    """
+    window_abs0, window_abs1, window_wall0, window_wall1 = slot[0], slot[1], slot[2], slot[3]
+    if window_abs1 <= end_abs:
+        high_abs, high_wall = window_abs1, window_wall1
+    else:
+        high_abs, high_wall = end_abs, end_wall
+    if high_abs <= window_abs0:
+        return 0
+    return high_wall - window_wall0
+
+
+@dataclass
+class _DayTable:
+    """One (window, vacations) pair's days, as integers.
+
+    ``rows[i]`` is the working window of day ``base + i`` as
+    ``(abs0, abs1, wall0, wall1)`` — its ends as *absolute* and *wall-clock*
+    microseconds since the epoch — or ``None`` when nobody works that day.
+    Aware datetimes compare as instants and subtract as wall clocks, so those
+    four integers answer the same questions without building a datetime per day
+    — the day walk was 1.2 s of an /api/insights payload.
+
+    ``cum[i]`` is the microseconds worked on the days *before* ``base + i``, so
+    the days before a timestamp cost one subtraction instead of a walk. Both
+    lists are indexed by the day's distance from ``base``: a stamp's day is two
+    list reads, with no dict and no per-day arithmetic in between. Every entry
+    is a whole number of microseconds, which keeps a difference of two exact;
+    the seconds are the caller's one division at the end.
+
+    ``total`` memoises that running total per timestamp (see ``_seconds_before``);
+    it is dropped whenever ``base`` moves, since its entries are relative to it.
+
+    A table belongs to one ``(window, days_off)`` pair, so it carries the pair it
+    was built for and a caller needs nothing else to price a day.
+    """
+
+    rows: list = field(default_factory=list)
+    cum: list = field(default_factory=list)
+    total: dict = field(default_factory=dict)
+    base: int = 0
+    window: tuple[int, int] | None = None
+    days_off: tuple = ()
+
+
 @dataclass(frozen=True)
 class _Holiday:
     kind: str
@@ -179,14 +285,36 @@ class Calendar:
     sources: tuple[str, ...] = ()
     _tz: ZoneInfo = field(default=None, repr=False, compare=False)  # type: ignore[assignment]
     _cache: dict = field(default_factory=dict, repr=False, compare=False)
-    # ``business_hours`` is asked the same question dozens of times per payload
-    # (93,400 calls for 1,615 unique arguments at 5,240 PRs), and it is a pure
-    # function of (person, t1, t2, ignore_vacations), so one dict memo per
-    # calendar removes the repeat. The calendar itself is cached per calendar
-    # file version by the server (``_calendar_for``), so an edit to a calendar
-    # config drops the memo with it — a store reload does not, and need not:
-    # the answer depends on the config, never on the store.
-    _hours_cache: dict = field(default_factory=dict, repr=False, compare=False)
+    # A day's window is a pure function of (window, vacations, day) — see
+    # ``_window_on`` — and the day walk rebuilt it 576k times per payload. One
+    # ``_DayTable`` per (window, vacations) pair holds those days as integers, so
+    # every person on the default window shares one table. The calendar itself is
+    # cached per calendar file version by the server (``_calendar_for``), so an
+    # edit to a calendar config drops every table with it — a store reload does
+    # not, and need not: the answer depends on the config, never on the store.
+    _day_tables: dict = field(default_factory=dict, repr=False, compare=False)
+    # One probe per UTC day: the offset in force through it, or ``None`` when it
+    # moves (two days a year). A local reading is an instant plus that offset, so a
+    # day that agrees at its start, middle and end prices a stamp without touching
+    # ZoneInfo at all — see ``_probe_day``.
+    _day_offsets: dict = field(default_factory=dict, repr=False, compare=False)
+    # ...and the table a person resolves to, so a call does not have to look their
+    # window and vacations up again (they cannot change while this calendar lives).
+    # Two maps, because ``ignore_vacations`` prices a person who has a vacation as
+    # if they never booked it: a different (window, vacations) pair, a different
+    # table, and a call that should not have to branch twice to find the one it
+    # wants.
+    _person_tables: dict = field(default_factory=dict, repr=False, compare=False)
+    _person_tables_ignoring_vacations: dict = field(
+        default_factory=dict, repr=False, compare=False
+    )
+    # One payload can be answered by several request threads at once (the route's
+    # sync handlers run in a thread pool), and a day table is built lazily: a
+    # half-built running total, or a base moved under another thread's feet, would
+    # change a number. So one computation holds this lock from the memo miss on.
+    _lock: threading.Lock = field(
+        default_factory=threading.Lock, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         if self._tz is None:
@@ -287,38 +415,269 @@ class Calendar:
         they not been away — what the vacation-blocking signal needs, since a
         vacation's own business hours are zero by definition.
 
-        The answer is memoised per calendar (see ``_hours_cache``): the metrics
-        ask for the same (person, t1, t2) many times over, and the day walk is
-        the expensive part. The result is a pure function of the arguments and
-        the config, so the memo cannot go stale while this calendar is the one
-        the server cached for the tenant's calendar version.
+        A call is two lookups in the person's running totals (see
+        ``_seconds_before``), and ``_price`` computes whatever is missing from
+        them: the day walk that used to run here was 576,741 iterations per
+        payload. There is no memo of the *pair* on top: what repeats inside a
+        payload is the instant, not the pair — the /api/insights load asks 91,778
+        spans about 37,430 instants and only three of its pairs are asked twice —
+        so a per-pair dict would add a key of two datetimes and its hash to every
+        call and answer almost none of them. Memoising the instants is what makes
+        a repeated call two dictionary reads.
         """
         if t1 is None or t2 is None or t2 <= t1:
             return 0.0
-        key = (person, t1, t2, ignore_vacations)
-        hit = self._hours_cache.get(key)
-        if hit is not None:
-            return hit
-        start = self._local(t1)
-        end = self._local(t2)
-        seconds = 0.0
-        day = start.date()
-        last = end.date()
-        while day <= last:
-            window = self._window_for_day(person, day, ignore_vacations)
-            if window is not None:
-                low = max(window[0], start)
-                high = min(window[1], end)
-                if high > low:
-                    seconds += (high - low).total_seconds()
-            day += timedelta(days=1)
-        value = seconds / 3600.0
-        # Bounded like the server's other caches: a pathological client cannot
-        # grow the memo without limit, and a clear only costs one recompute.
-        if len(self._hours_cache) >= HOURS_CACHE_SIZE:
-            self._hours_cache.clear()
-        self._hours_cache[key] = value
+        table = (self._person_tables_ignoring_vacations if ignore_vacations
+                 else self._person_tables).get(person)
+        if table is None:
+            table = self._table_for(person, ignore_vacations)
+        total = table.total         # cleared in place, never replaced
+        before = total.get(t1)
+        if before is None:
+            return self._price(table, t1, t2)
+        after = total.get(t2)
+        if after is None:
+            return self._price(table, t1, t2)
+        return (after - before) / _HOUR_US
+
+    def _price(self, table: _DayTable, t1: datetime, t2: datetime) -> float:
+        """``(F(t2) - F(t1))`` in hours, computing and memoising what is missing.
+
+        This is the 38 % of the /api/insights spans whose two instants are not both
+        known yet, and it keeps the whole of their arithmetic: the day table is
+        built lazily beneath it, so one computation holds the lock from here on.
+        """
+        if t1.microsecond or t2.microsecond:
+            # A fraction of a second would round once per day, and only the walk's
+            # order reproduces the sum. Rare: store timestamps carry whole
+            # seconds.
+            return self._walk(table, self._local(t1), self._local(t2)) / 3600.0
+        total = table.total         # cleared in place, never replaced
+        try:
+            # One computation at a time: the running totals are built lazily
+            # beneath this, and a half-built one read by another thread would
+            # change a number.
+            with self._lock:
+                # Earlier bound first — it can move the table's base, and both
+                # totals must be relative to one.
+                before = total.get(t1)
+                if before is None:
+                    before = self._seconds_before(table, t1)
+                after = total.get(t2)
+                if after is None:
+                    after = self._seconds_before(table, t2)
+        except _TooWide:
+            return self._walk(table, self._local(t1), self._local(t2)) / 3600.0
+        return (after - before) / _HOUR_US
+
+    def _seconds_before(self, table: _DayTable, stamp: datetime) -> int:
+        """Microseconds worked before ``stamp``, from the table's base.
+
+        The running total a query needs, memoised per timestamp: a payload asks
+        about a given instant (a PR's creation, a story's transition) far more
+        often than about a given pair, so this is the cache that pays. Its
+        difference is the answer — ``F(t2) - F(t1)`` — because
+
+            working[t1, t2) = (whole days before t2 + t2's day up to t2)
+                            - (whole days before t1 + t1's day up to t1)
+
+        and every term is a whole number of microseconds (the caller has ruled out
+        a fractional second), so no rounding depends on the order the days were
+        added in.
+
+        The conversion is integer arithmetic on the stamp's own fields: a naive
+        bound *is* an instant here, so its UTC day and its time of day are four
+        field reads, and the local reading is those plus the offset
+        ``_probe_day`` holds for the day — no datetime built, and ``_local``
+        only runs on a day whose offset moves.
+        """
+        if stamp.tzinfo is None:
+            utc_day = stamp.toordinal() - _EPOCH_ORDINAL
+            time_of_day = (((stamp.hour * 60 + stamp.minute) * 60 + stamp.second)
+                           * _MICRO + stamp.microsecond)
+            absolute = utc_day * _DAY_US + time_of_day
+        else:
+            absolute = _wall_us(stamp) - _offset_us(stamp)
+            utc_day = absolute // _DAY_US
+            time_of_day = absolute - utc_day * _DAY_US
+        offset = self._day_offsets.get(utc_day, _NO_DAY)
+        if offset is _NO_DAY:
+            offset = self._probe_day(utc_day)
+        if offset is None:
+            # A day whose offset moves: its local reading is not one addition.
+            local = self._local(stamp)
+            wall = _wall_us(local)
+            ordinal = local.toordinal()
+        else:
+            time_of_day += offset
+            if time_of_day < 0:
+                local_day = utc_day - 1
+                time_of_day += _DAY_US
+            elif time_of_day >= _DAY_US:
+                local_day = utc_day + 1
+                time_of_day -= _DAY_US
+            else:
+                local_day = utc_day
+            wall = local_day * _DAY_US + time_of_day
+            ordinal = local_day + _EPOCH_ORDINAL
+        index = ordinal - table.base
+        rows = table.rows
+        if index < 0 or index >= len(rows):
+            self._grow(table, ordinal)
+            index = ordinal - table.base
+            rows = table.rows
+        value = table.cum[index]
+        row = rows[index]
+        if row is not None:
+            window0 = row[2]
+            if row[4] is not None and row[4] == offset:
+                # The bound and the window are read in one offset, so the wall
+                # clocks subtract directly and a tie goes to the window's own end,
+                # which is what ``_clipped_end`` decides with four integers.
+                if wall > window0:
+                    value += (row[3] if row[3] < wall else wall) - window0
+            else:
+                value += _clipped_end(row, absolute, wall)
+        if len(table.total) >= HOURS_CACHE_SIZE:
+            table.total.clear()
+        table.total[stamp] = value
         return value
+
+    def _probe_day(self, day: int) -> int | None:
+        """The UTC offset in force through UTC day ``day``, or ``None`` if it moves.
+
+        A local wall reading is an instant plus the offset in force at that
+        instant, so a day whose offset never moves turns a bound into two integer
+        additions — no ZoneInfo lookup, no datetime, and the ``_wall_us`` of the
+        local reading comes for free. "Never moves" is measured, not assumed: the
+        day must agree with itself at its first microsecond, its middle and its
+        last. A zone that changed offset twice inside one UTC day and returned to
+        the first value would slip through, which nothing in the tz database does;
+        a day that disagrees is stored as ``None`` and priced exactly as before.
+        """
+        start = day * _DAY_US
+        first = self._offset_at(start)
+        if (self._offset_at(start + _DAY_US // 2) == first
+                and self._offset_at(start + _DAY_US - 1) == first):
+            offset: int | None = first
+        else:
+            offset = None
+        if len(self._day_offsets) >= HOURS_CACHE_SIZE:
+            self._day_offsets.clear()
+        self._day_offsets[day] = offset
+        return offset
+
+    def _offset_at(self, micros: int) -> int:
+        """The offset in force at an instant (µs since the epoch), in µs."""
+        # Whole seconds are enough to place a probe, and ``fromtimestamp`` gives
+        # the local reading of one instant in a single call.
+        return _offset_us(datetime.fromtimestamp(micros // _MICRO, self._tz))
+
+    def _walk(self, table: _DayTable, start: datetime, end: datetime) -> float:
+        """The day-by-day sum, for bounds with a fraction of a second in them.
+
+        Reads the days directly rather than through the running total: a walk is
+        the reference the tables are checked against, so it must not depend on a
+        base, a limit, or a memo it would have to invalidate — it touches nothing.
+        """
+        start_wall = _wall_us(start)
+        end_wall = _wall_us(end)
+        start_abs = start_wall - _offset_us(start)
+        end_abs = end_wall - _offset_us(end)
+        seconds = 0.0
+        ordinal = start.toordinal()
+        last = end.toordinal()
+        while ordinal <= last:
+            row = self._day_row(table, ordinal)
+            if row is not None:
+                window_abs0, window_abs1, window_wall0, window_wall1 = row[:4]
+                if window_abs0 >= start_abs:
+                    low_abs, low_wall = window_abs0, window_wall0
+                else:
+                    low_abs, low_wall = start_abs, start_wall
+                if window_abs1 <= end_abs:
+                    high_abs, high_wall = window_abs1, window_wall1
+                else:
+                    high_abs, high_wall = end_abs, end_wall
+                if high_abs > low_abs:
+                    seconds += (high_wall - low_wall) / _MICRO
+            ordinal += 1
+        return seconds
+
+    def _table_for(self, person: str | None, ignore_vacations: bool) -> _DayTable:
+        """The day table of this person's (window, vacations) pair, on first use.
+
+        Deliberately not under the lock: two threads that resolve one person at
+        the same moment can each build a table, and the loser's is dropped. Both
+        answer the same numbers — a day's window is a pure function of (window,
+        vacations, day) — so the race costs a rebuild, never a wrong answer. What
+        must not interleave is the *inside* of a table, which ``_price`` holds the
+        lock for.
+        """
+        window = self.window_for(person)
+        days_off = () if ignore_vacations else tuple(self.vacations.get(person) or ())
+        pair = (window, days_off)
+        table = self._day_tables.get(pair)
+        if table is None:
+            table = self._day_tables[pair] = _DayTable(window=window, days_off=days_off)
+        if ignore_vacations:
+            self._person_tables_ignoring_vacations[person] = table
+        else:
+            self._person_tables[person] = table
+        return table
+
+
+    def _grow(self, table: _DayTable, ordinal: int) -> None:
+        """Build ``table`` up to ``ordinal``.
+
+        The days are built from the first call's year outward, one row and one
+        running total per day, so a table only ever holds days somebody asked
+        about. A query that precedes the base rebases it (the totals memoised
+        against the old base go with it).
+        """
+        index = ordinal - table.base
+        if index < 0 or not table.cum:
+            # Start at a year boundary: a client walking backwards a day at a
+            # time then does not shift the base — and rebuild — on every call.
+            # A moved base invalidates the totals memoised against the old one.
+            table.base = date(date.fromordinal(ordinal).year, 1, 1).toordinal()
+            table.rows = []
+            table.cum = [0]
+            table.total.clear()
+            index = ordinal - table.base
+        if index > PREFIX_MAX_DAYS:
+            raise _TooWide
+        rows = table.rows
+        cum = table.cum
+        while len(rows) <= index:
+            row = self._day_row(table, table.base + len(rows))
+            rows.append(row)
+            cum.append(cum[-1] + (0 if row is None else row[3] - row[2]))
+
+    def _day_row(self, table: _DayTable,
+                 ordinal: int) -> tuple[int, int, int, int, int | None] | None:
+        """One day's window as ``(abs0, abs1, wall0, wall1, offset)``, or ``None``.
+
+        Built from integers: the window's wall readings are the day's first
+        microsecond plus its minutes, so only the two offsets need the timezone.
+        """
+        day = date.fromordinal(ordinal)
+        span = self._window_of(table.window, day, table.days_off)
+        if span is None:
+            return None
+        day_us = (ordinal - _EPOCH_ORDINAL) * _DAY_US
+        begin_wall = day_us + span[0] * 60 * _MICRO
+        finish_wall = day_us + span[1] * 60 * _MICRO
+        begin_offset = self._wall_offset(day, span[0])
+        finish_offset = self._wall_offset(day, span[1])
+        # The offset the window was built in, when both ends share one: a bound
+        # priced in that same offset compares wall clocks directly (see
+        # ``_seconds_before``). A window that straddles a transition has no such
+        # reading and says so.
+        offset = begin_offset if begin_offset == finish_offset else None
+        return (begin_wall - begin_offset, finish_wall - finish_offset,
+                begin_wall, finish_wall, offset)
+
 
     def describe(self) -> str:
         """One sentence for the API ``assumption`` field."""
@@ -381,9 +740,13 @@ class Calendar:
 
     # -- internals ---------------------------------------------------------- #
     def _local(self, stamp: datetime) -> datetime:
+        tz = self._tz
         if stamp.tzinfo is None:
-            stamp = stamp.replace(tzinfo=timezone.utc)
-        return stamp.astimezone(self._tz)
+            # ``fromutc`` is what ``astimezone`` does with the bound attached to UTC,
+            # without reading an offset back off the stamp first: a naive bound is
+            # UTC here, so its wall reading is already the instant.
+            return tz.fromutc(stamp.replace(tzinfo=tz))
+        return stamp.astimezone(tz)
 
     def _window_for_day(
         self, person: str | None, day: date, ignore_vacations: bool = False
@@ -392,27 +755,65 @@ class Calendar:
         key = (person, day, ignore_vacations)
         if key in self._cache:
             return self._cache[key]
-        result: tuple[datetime, datetime] | None = None
-        window = self.window_for(person)
-        holiday = self.holiday_for(day)
-        if (
-            window is not None
-            and day.isoweekday() in self.weekdays
-            and (ignore_vacations or not self.on_vacation(person, day))
-            and (holiday is None or holiday.kind != FULL)
-        ):
-            start, end = window
-            if holiday is not None and holiday.kind == HALF:
-                end = start + (end - start) // 2  # a half-day is the morning
-            result = (self._at(day, start), self._at(day, end))
+        result = self._window_on(
+            self.window_for(person), day,
+            () if ignore_vacations else self.vacations.get(person, ()),
+        )
         self._cache[key] = result
         return result
+
+    def _window_on(
+        self, window: tuple[int, int] | None, day: date, days_off
+    ) -> tuple[datetime, datetime] | None:
+        """``window`` on ``day`` as aware local datetimes, holidays and days off applied."""
+        span = self._window_of(window, day, days_off)
+        if span is None:
+            return None
+        return (self._at(day, span[0]), self._at(day, span[1]))
+
+    def _window_of(
+        self, window: tuple[int, int] | None, day: date, days_off
+    ) -> tuple[int, int] | None:
+        """``window`` on ``day`` as minutes of the day, or ``None`` off work.
+
+        The one place the weekday, holiday and vacation rules live: a person's
+        window is ``window_for(person)`` and their time off is
+        ``vacations[person]``, which is all ``_window_for_day`` adds. Minutes
+        rather than datetimes, so the day table can build its integers without
+        constructing two aware datetimes per day.
+        """
+        if window is None or day.isoweekday() not in self.weekdays:
+            return None
+        holiday = self.holiday_for(day)
+        if holiday is not None and holiday.kind == FULL:
+            return None
+        if days_off and any(start <= day <= end for start, end in days_off):
+            return None
+        start, end = window
+        if holiday is not None and holiday.kind == HALF:
+            end = start + (end - start) // 2  # a half-day is the morning
+        return start, end
 
     def _at(self, day: date, minutes: int) -> datetime:
         extra, remainder = divmod(minutes, 24 * 60)
         return datetime.combine(
             day + timedelta(days=extra), time(remainder // 60, remainder % 60), tzinfo=self._tz
         )
+
+    def _wall_offset(self, day: date, minutes: int) -> int:
+        """The offset ``_at(day, minutes)`` carries, in microseconds.
+
+        ``minutes`` may run past midnight (a window that ends at 24:00), so the
+        date moves with it. The fields are read as local time with ``fold`` 0,
+        which is the reading ``_at`` builds and the one the day table has
+        always used.
+        """
+        extra, remainder = divmod(minutes, 24 * 60)
+        if extra:
+            day += timedelta(days=extra)
+        return _delta_us(self._tz.utcoffset(
+            datetime(day.year, day.month, day.day, remainder // 60, remainder % 60)
+        ))
 
 
 def business_hours(

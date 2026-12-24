@@ -33,6 +33,12 @@ Every metric prd/17 lists is computed from the store, in one pass:
 ``jira_conformance``     prd/21: started before refined, re-pointed after start
 ======================  ==========================================================
 
+The blocks read **one shared window pass** (``_CourtPass``): the interval
+grouping, the episode runs and the per-PR facts are built once per request and
+every metric folds over them, so a new block costs a fold instead of a second
+walk of the court (prd/73). A block called on its own builds its own pass, so
+one metric still pays for one metric.
+
 Every suggestion is ``{id, metric, title, evidence, suggestion, severity,
 impact_hours}`` plus the ranking metadata (``rank``, ``confidence``,
 ``impact_score``, ``sample``, ``scope``). Each metric that measures items also
@@ -73,6 +79,7 @@ analysis views never depend on ingest refactors.
 
 from __future__ import annotations
 
+import heapq
 import json
 import math
 from collections import defaultdict
@@ -240,28 +247,76 @@ def _span_hours(court: ballcourt.BallCourt, person: str | None,
     return _hours(court.business_hours(person, t1, t2) * 3600.0)
 
 
+#: What one request's shared work did, for the tests that pin the hoist
+#: (prd/73): one walk of the court instead of one per block, one episode
+#: run-walk for both ball kinds, and each cohort sorted once however many
+#: statistics are read off it. ``reset_pass_counters`` zeroes them.
+_PASS_COUNTERS = {"court_passes": 0, "episode_walks": 0, "cohort_sorts": 0}
+
+
+def reset_pass_counters() -> dict[str, int]:
+    """Zero the shared-pass counters, so a test can count one request's work."""
+    for name in _PASS_COUNTERS:
+        _PASS_COUNTERS[name] = 0
+    return _PASS_COUNTERS
+
+
+def pass_counters() -> dict[str, int]:
+    """The shared work done since ``reset_pass_counters``."""
+    return dict(_PASS_COUNTERS)
+
+
+class _Series:
+    """A cohort's values, sorted once for every statistic read off it.
+
+    ``_median``, ``_percentile`` and ``_p90`` used to sort their own copy, so a
+    metric quoting a median, a p85 and a p90 sorted the same list three times
+    (``cohort_sorts`` counts the sorts). One series answers all of them.
+    """
+
+    __slots__ = ("ordered",)
+
+    def __init__(self, values=()):
+        self.ordered = sorted(values)
+        _PASS_COUNTERS["cohort_sorts"] += 1
+
+    def __len__(self) -> int:
+        return len(self.ordered)
+
+    def median(self, digits: int = 2) -> float | None:
+        ordered = self.ordered
+        if not ordered:
+            return None
+        middle = len(ordered) // 2
+        if len(ordered) % 2:
+            return round(ordered[middle], digits)
+        return round((ordered[middle - 1] + ordered[middle]) / 2.0, digits)
+
+    def percentile(self, q: float, digits: int = 2) -> float | None:
+        """Nearest-rank percentile: the value at or above ``q`` of the sample."""
+        ordered = self.ordered
+        if not ordered:
+            return None
+        index = max(0, min(len(ordered) - 1, math.ceil(q * len(ordered)) - 1))
+        return round(ordered[index], digits)
+
+    def p90(self, digits: int = 2) -> float | None:
+        """Nearest-rank p90: the value at or above 90% of the sample."""
+        return self.percentile(0.9, digits)
+
+
 def _median(values: list[float], digits: int = 2) -> float | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    middle = len(ordered) // 2
-    if len(ordered) % 2:
-        return round(ordered[middle], digits)
-    return round((ordered[middle - 1] + ordered[middle]) / 2.0, digits)
+    return _Series(values).median(digits)
 
 
 def _percentile(values: list[float], q: float, digits: int = 2) -> float | None:
     """Nearest-rank percentile: the value at or above ``q`` of the sample."""
-    if not values:
-        return None
-    ordered = sorted(values)
-    index = max(0, min(len(ordered) - 1, math.ceil(q * len(ordered)) - 1))
-    return round(ordered[index], digits)
+    return _Series(values).percentile(q, digits)
 
 
 def _p90(values: list[float]) -> float | None:
     """Nearest-rank p90: the value at or above 90% of the sample."""
-    return _percentile(values, 0.9)
+    return _Series(values).p90()
 
 
 def _pearson(xs: list[float], ys: list[float]) -> float | None:
@@ -430,8 +485,397 @@ def _drill_order(rows: list[dict]) -> list[dict]:
         -float(row.get("hours") or row.get("wait_hours") or row.get("slip_hours") or 0.0),
         not row.get("affected", False),
         str(row.get("id") or row.get("key") or row.get("object_id") or ""),
+        # The last resort must be total. A per-(person, PR) row ties on the
+        # object id with another reviewer of the same PR and the same hours,
+        # and without this the order fell through to the dict's insertion
+        # order -- which is hash order, so the same request answered in a
+        # different order under a different PYTHONHASHSEED.
+        str(row.get("person") or ""),
     ))
     return rows
+
+
+# --------------------------------------------------------------------------- #
+# one pass per request: the window every block reads
+# --------------------------------------------------------------------------- #
+_UNSET = object()
+
+
+class _PrFacts:
+    """The per-PR facts several blocks read, each computed at most once.
+
+    Five blocks used to scan the same PR's events for the same things: the
+    first human review (``ballcourt.first_review``), the review rounds
+    (``ballcourt.review_round_events``, which scans for the first review
+    again), the approval list, and the two spans a PR's hours are priced on.
+    One facts object per PR answers all of them for the request.
+
+    Laziness is what keeps a single-metric caller paying for one metric: a
+    block that reads only ``rounds`` never builds the approval list.
+    """
+
+    __slots__ = (
+        "court", "state", "pr", "_first", "_round_events", "_approvals",
+        "_excluded", "_closed_hours", "_age_hours", "_first_hours",
+    )
+
+    def __init__(self, court: ballcourt.BallCourt, state) -> None:
+        self.court = court
+        self.state = state
+        self.pr = state.pr
+        self._first = _UNSET
+        self._round_events = None
+        self._approvals = None
+        self._excluded = None
+        self._closed_hours = _UNSET
+        self._age_hours = _UNSET
+        self._first_hours = _UNSET
+
+    @property
+    def object_id(self) -> str:
+        return self.pr["object_id"]
+
+    @property
+    def first(self) -> dict | None:
+        """The earliest human review remark (prd/81), or ``None``."""
+        if self._first is _UNSET:
+            self._first = ballcourt.first_review(self.state)
+        return self._first
+
+    @property
+    def first_review_hours(self) -> float | None:
+        """Open → first review, on the reviewer's calendar."""
+        if self._first_hours is _UNSET:
+            first = self.first
+            self._first_hours = (
+                _span_hours(
+                    self.court, first["actor"], self.pr["created_ts"], first["_ts"],
+                )
+                if first is not None else None
+            )
+        return self._first_hours
+
+    @property
+    def _rounds(self) -> tuple[list[dict], list[dict]]:
+        if self._round_events is None:
+            self._round_events = ballcourt.review_round_events(self.state)
+        return self._round_events
+
+    @property
+    def pushes(self) -> list[dict]:
+        return self._rounds[0]
+
+    @property
+    def unapprovals(self) -> list[dict]:
+        return self._rounds[1]
+
+    @property
+    def rounds(self) -> int:
+        pushes, unapprovals = self._rounds
+        return len(pushes) + len(unapprovals)
+
+    @property
+    def approvals(self) -> list[dict]:
+        """Every ``pr_approved`` event on the PR (conformance's whole sample)."""
+        if self._approvals is None:
+            self._approvals = [
+                event for event in self.state.events
+                if event["activity"] == "pr_approved"
+            ]
+        return self._approvals
+
+    @property
+    def excluded_rounds(self) -> dict[str, int]:
+        """What ``#pr_pushed + #pr_unapproved`` would have over-counted."""
+        if self._excluded is None:
+            first = self.first
+            cutoff = first["_ts"] if first is not None else None
+            pre_first_review = 0
+            pure_rebase = 0
+            push_unapprovals = 0
+            for event in self.state.events:
+                activity = event["activity"]
+                if activity not in ("pr_pushed", "pr_unapproved"):
+                    continue
+                if cutoff is None or event["_ts"] < cutoff:
+                    pre_first_review += 1
+                    continue
+                attributes = event.get("attributes") or {}
+                if activity == "pr_pushed":
+                    if (
+                        attributes.get("push_class") == "pure_rebase"
+                        and not attributes.get("approvals_lost")
+                    ):
+                        pure_rebase += 1
+                elif attributes.get("cause") == "push":
+                    push_unapprovals += 1
+            self._excluded = {
+                "pre_first_review": pre_first_review,
+                "pure_rebase": pure_rebase,
+                "push_unapprovals": push_unapprovals,
+            }
+        return self._excluded
+
+    @property
+    def closed_hours(self) -> float | None:
+        """Created → closed, when the PR is closed (cycle time, survival)."""
+        if self._closed_hours is _UNSET:
+            closed = self.pr["closed_ts"]
+            self._closed_hours = (
+                _span_hours(self.court, None, self.pr["created_ts"], closed)
+                if closed is not None else None
+            )
+        return self._closed_hours
+
+    @property
+    def age_hours(self) -> float | None:
+        """Created → the snapshot, when the PR is still open (its censored age)."""
+        if self._age_hours is _UNSET:
+            closed = self.pr["closed_ts"]
+            self._age_hours = (
+                None if closed is not None
+                else _span_hours(
+                    self.court, None, self.pr["created_ts"], self.court.snapshot,
+                )
+            )
+        return self._age_hours
+
+
+class _CourtPass:
+    """One window of one court, walked once, read by every block.
+
+    ``metrics`` builds one and hands it to each block. Every walk it caches —
+    the intervals grouped per PR (all of them, and the window's in start order),
+    the episode runs, and the per-PR facts five blocks used to rescan for — is a
+    walk each block used to pay for on its own, over the same 34,721 intervals
+    (prd/73). A block called on its own still builds its own pass, so no public
+    signature changes and a single metric pays for itself alone.
+    """
+
+    __slots__ = (
+        "court", "window", "start", "end", "_by_pr", "_by_pr_window",
+        "_pr_meta", "_pr_by_label", "_cohort", "_cohort_ids", "_facts",
+        "_episodes", "_pending", "_survival", "_merged_pairs",
+    )
+
+    def __init__(self, court: ballcourt.BallCourt, window) -> None:
+        self.court = court
+        self.window = window
+        self.start, self.end = window
+        self._by_pr = None
+        self._by_pr_window = None
+        self._pr_meta = None
+        self._pr_by_label = None
+        self._cohort = None
+        self._cohort_ids = None
+        self._facts: dict[int, _PrFacts] = {}
+        self._episodes = None
+        self._pending = None
+        self._survival = None
+        self._merged_pairs = None
+        _PASS_COUNTERS["court_passes"] += 1
+
+    # -- the cohort ------------------------------------------------------- #
+    def cohort(self) -> list:
+        """PRs opened in the window — the denominator every metric reports."""
+        if self._cohort is None:
+            self._cohort = cohort(self.court, self.window)
+        return self._cohort
+
+    def cohort_ids(self) -> set[str]:
+        if self._cohort_ids is None:
+            self._cohort_ids = {
+                state.pr["object_id"] for state in self.cohort()
+            }
+        return self._cohort_ids
+
+    # -- the PR index ------------------------------------------------------ #
+    def pr_meta(self) -> dict[str, dict]:
+        """``object_id -> the PR row``, for the row builders."""
+        if self._pr_meta is None:
+            self._pr_meta = {
+                state.pr["object_id"]: state.pr for state in self.court.prs
+            }
+        return self._pr_meta
+
+    def pr_by_label(self) -> dict[str, dict]:
+        """``PR:repo#number -> the PR row``, the label a THREAD carries."""
+        if self._pr_by_label is None:
+            self._pr_by_label = {
+                f"PR:{state.pr['repo']}#{state.pr['pr_id']}": state.pr
+                for state in self.court.prs
+            }
+        return self._pr_by_label
+
+    def facts(self, state) -> _PrFacts:
+        """The PR's shared facts, built on first use."""
+        key = id(state)
+        entry = self._facts.get(key)
+        if entry is None:
+            entry = self._facts[key] = _PrFacts(self.court, state)
+        return entry
+
+    # -- the intervals ----------------------------------------------------- #
+    def by_pr(self) -> dict[str, list]:
+        """``object_id -> the PR's measured intervals``, in the court's order.
+
+        Not window-scoped: a PR's elapsed hours are all of its intervals, so a
+        reader that prices a cycle reads the whole timeline and the window only
+        decides *which* PRs are in the cohort.
+        """
+        if self._by_pr is None:
+            by_pr: dict[str, list] = {}
+            for interval in self.court.intervals:
+                entry = by_pr.get(interval.object_id)
+                if entry is None:
+                    by_pr[interval.object_id] = entry = []
+                entry.append(interval)
+            self._by_pr = by_pr
+        return self._by_pr
+
+    def by_pr_window(self) -> dict[str, list]:
+        """``object_id -> the intervals that overlap the window``, in start order."""
+        if self._by_pr_window is None:
+            start, end = self.start, self.end
+            by_pr: dict[str, list] = {}
+            for interval in self.court.intervals:
+                if interval.measured and interval.start < end and interval.end > start:
+                    entry = by_pr.get(interval.object_id)
+                    if entry is None:
+                        by_pr[interval.object_id] = entry = []
+                    entry.append(interval)
+            for entry in by_pr.values():
+                entry.sort(key=lambda interval: interval.start)
+            self._by_pr_window = by_pr
+        return self._by_pr_window
+
+    # -- the episode runs -------------------------------------------------- #
+    def episodes(self) -> tuple[list[dict], list[dict]]:
+        """``(review, author)`` episode runs, both kinds in one interval walk.
+
+        ``rules._episodes`` walked the window's intervals twice — once for the
+        review ball and once for the author's — and ``reviewer_responsiveness`
+        is its only caller that needs both, so the two kinds are built together
+        (prd/40, S12): one sample per consecutive run of intervals in which the
+        same person held the same ball on the same PR.
+        """
+        if self._episodes is None:
+            self._episodes = self._build_episodes()
+        return self._episodes
+
+    def _build_episodes(self) -> tuple[list[dict], list[dict]]:
+        _PASS_COUNTERS["episode_walks"] += 1
+        bots = self.court.bots
+        review_out: list[dict] = []
+        author_out: list[dict] = []
+        for object_id, intervals in self.by_pr_window().items():
+            open_review: dict[str, dict] = {}
+            open_author: dict[str, dict] = {}
+            # The holders a run was opened with. An interval that holds the ball
+            # for the same people only extends their runs, which is the common
+            # case: a run changes holders when someone answers, not whenever an
+            # event splits an interval (S12).
+            review_key: tuple[str, ...] = ()
+            for interval in intervals:
+                author = interval.author
+                hours = interval.hours
+                holder_hours = interval.holder_hours
+                current = tuple(
+                    person for person in interval.person_holders
+                    if person != author
+                )
+                if current:
+                    if current == review_key:
+                        for person in current:
+                            entry = open_review[person]
+                            wait = holder_hours[person] if person in holder_hours else hours
+                            entry["hours"] += wait
+                            entry["intervals"] += 1
+                            if wait > entry["longest_hours"]:
+                                entry["longest_hours"] = wait
+                            entry["last_ts"] = interval.end
+                    else:
+                        for person in list(open_review):
+                            if person not in current:
+                                review_out.append(open_review.pop(person))
+                        for person in current:
+                            entry = open_review.get(person)
+                            if entry is None:
+                                entry = open_review[person] = {
+                                    "person": person,
+                                    "object_id": object_id,
+                                    "hours": 0.0,
+                                    "intervals": 0,
+                                    "longest_hours": 0.0,
+                                    "first_ts": interval.start,
+                                    "last_ts": interval.end,
+                                }
+                            wait = holder_hours[person] if person in holder_hours else hours
+                            entry["hours"] += wait
+                            entry["intervals"] += 1
+                            if wait > entry["longest_hours"]:
+                                entry["longest_hours"] = wait
+                            entry["last_ts"] = interval.end
+                        review_key = current
+                elif open_review:
+                    review_out.extend(open_review.values())
+                    open_review = {}
+                    review_key = ()
+                if interval.author_open and author not in bots:
+                    entry = open_author.get(author)
+                    if entry is None:
+                        for person in list(open_author):
+                            if person != author:
+                                author_out.append(open_author.pop(person))
+                        entry = open_author[author] = {
+                            "person": author,
+                            "object_id": object_id,
+                            "hours": 0.0,
+                            "intervals": 0,
+                            "longest_hours": 0.0,
+                            "first_ts": interval.start,
+                            "last_ts": interval.end,
+                        }
+                    wait = holder_hours[author] if author in holder_hours else hours
+                    entry["hours"] += wait
+                    entry["intervals"] += 1
+                    if wait > entry["longest_hours"]:
+                        entry["longest_hours"] = wait
+                    entry["last_ts"] = interval.end
+                elif open_author:
+                    author_out.extend(open_author.values())
+                    open_author = {}
+            review_out.extend(open_review.values())
+            author_out.extend(open_author.values())
+        return review_out, author_out
+
+    # -- the store-scoped facts the blocks share --------------------------- #
+    def pending_at_close(self) -> dict[str, frozenset[str]]:
+        """Reviewers still pending at merge (S7); one walk of the court's tails."""
+        if self._pending is None:
+            self._pending = ballcourt.pending_at_close(self.court)
+        return self._pending
+
+    def survival(self) -> dict:
+        """``time_to_merge``, built once: ``cycle_time`` quotes its median."""
+        if self._survival is None:
+            self._survival = time_to_merge(self.court, self.window, shared=self)
+        return self._survival
+
+    def merged_round_pairs(self) -> list[tuple[float, float]]:
+        """``(rounds, cycle hours)`` for merged PRs with a measured cycle."""
+        if self._merged_pairs is None:
+            pairs: list[tuple[float, float]] = []
+            for state in self.cohort():
+                facts = self.facts(state)
+                hours = facts.closed_hours
+                if hours is None or facts.pr["state"] != "merged":
+                    continue
+                if facts.pr["closed_ts"] <= facts.pr["created_ts"]:
+                    continue
+                pairs.append((float(facts.rounds), hours))
+            self._merged_pairs = pairs
+        return self._merged_pairs
 
 
 #: prd/70 F-11: the number a drill-down row carries, per metric, in the order
@@ -491,10 +935,22 @@ def _render_order(rows: list[dict], metric: str) -> list[dict]:
     own impact second, stable within ties. The cap uses the same key so the rows
     that survive the cap are exactly the rows the page would have shown.
     """
-    return sorted(
-        rows,
-        key=lambda row: (not row.get("affected", False), -_drill_impact(row, metric)),
-    )
+    return sorted(rows, key=lambda row: _render_key(row, metric))
+
+
+def _render_key(row: dict, metric: str):
+    """One drill-down row under the page's own order (see :func:`_render_order`)."""
+    return (not row.get("affected", False), -_drill_impact(row, metric))
+
+
+def _render_prefix(rows: list[dict], metric: str, cap: int) -> list[dict]:
+    """The first ``cap`` rows in the page's order, without sorting the rest.
+
+    ``heapq.nsmallest` is ``sorted(rows, key=...)[:cap]`` by contract, so the
+    survivors are the rows the page would have drawn; a drill-down with 13,575
+    rows pays one key per row instead of a full sort per metric.
+    """
+    return heapq.nsmallest(cap, rows, key=lambda row: _render_key(row, metric))
 
 
 def cap_drill_down(computed: dict, suggestions: list[dict],
@@ -551,7 +1007,7 @@ def cap_drill_down(computed: dict, suggestions: list[dict],
                     seen.add(id(row))
                     kept.append(row)
 
-            for row in _render_order(rows, metric)[:cap]:
+            for row in _render_prefix(rows, metric, cap):
                 keep(row)
             scope_totals: dict[str, dict] = {}
             for kind, value in sorted(scopes.get(metric) or ()):
@@ -567,7 +1023,7 @@ def cap_drill_down(computed: dict, suggestions: list[dict],
                     "total": len(matches),
                     "affected": sum(1 for row in matches if row.get("affected")),
                 }
-                for row in _render_order(matches, metric)[:cap]:
+                for row in _render_prefix(matches, metric, cap):
                     keep(row)
             # keep the metric's own wire order (tests and clients pin it); the
             # page re-sorts with the same key, so the visible prefix is identical
@@ -607,24 +1063,6 @@ def _first_review_candidate(state) -> dict | None:
     )
 
 
-def _merged_round_pairs(court: ballcourt.BallCourt, window) -> list[tuple[float, float]]:
-    """(rounds, cycle hours) for merged PRs in the window with a cycle."""
-    pairs: list[tuple[float, float]] = []
-    for state in cohort(court, window):
-        pr = state.pr
-        if pr["closed_ts"] is None or pr["state"] != "merged":
-            continue
-        pushes, unapprovals = _rounds(state)
-        rounds = len(pushes) + len(unapprovals)
-        if pr["closed_ts"] <= pr["created_ts"]:
-            continue
-        pairs.append((
-            float(rounds),
-            _span_hours(court, None, pr["created_ts"], pr["closed_ts"]),
-        ))
-    return pairs
-
-
 def _slope(pairs: list[tuple[float, float]]) -> float | None:
     if len(pairs) < 3:
         return None
@@ -647,7 +1085,8 @@ ROUND_SLOPE_BASIS = (
 )
 
 
-def review_cost(court: ballcourt.BallCourt, window) -> dict:
+def review_cost(court: ballcourt.BallCourt, window,
+                shared: "_CourtPass | None" = None) -> dict:
     """One price for a review round, on one basis (prd/55 §3).
 
     The Rules page used to quote two numbers for the same concept: the target
@@ -657,7 +1096,8 @@ def review_cost(court: ballcourt.BallCourt, window) -> dict:
     target line quotes too; the median-per-round figure remains the fallback
     when there are too few merged PRs for a slope.
     """
-    pairs = _merged_round_pairs(court, window)
+    pass_ = shared or _CourtPass(court, window)
+    pairs = pass_.merged_round_pairs()
     slope = _slope(pairs)
     if slope is not None and slope > 0:
         return {
@@ -666,17 +1106,14 @@ def review_cost(court: ballcourt.BallCourt, window) -> dict:
             "n": len(pairs),
         }
     per_round: list[float] = []
-    for state in cohort(court, window):
-        pr = state.pr
-        if pr["closed_ts"] is None:
+    for state in pass_.cohort():
+        facts = pass_.facts(state)
+        if facts.pr["closed_ts"] is None:
             continue
-        pushes, unapprovals = _rounds(state)
-        rounds = len(pushes) + len(unapprovals)
+        rounds = facts.rounds
         if rounds <= 0:
             continue
-        per_round.append(
-            _span_hours(court, None, pr["created_ts"], pr["closed_ts"]) / rounds
-        )
+        per_round.append(facts.closed_hours / rounds)
     if per_round:
         return {
             "hours_per_round": max(1.0, _median(per_round) or DEFAULT_ROUND_HOURS),
@@ -815,7 +1252,8 @@ def load_pr_sizes(con) -> dict[str, dict]:
 # --------------------------------------------------------------------------- #
 # metrics (prd/17 §Metrics) — each one is independently testable
 # --------------------------------------------------------------------------- #
-def time_to_first_review(court: ballcourt.BallCourt, window) -> dict:
+def time_to_first_review(court: ballcourt.BallCourt, window,
+                          shared: "_CourtPass | None" = None) -> dict:
     """``first human review remark − pr_opened`` per PR (prd/81).
 
     A **first review** is the earliest event that is all of: by a human (the
@@ -841,15 +1279,17 @@ def time_to_first_review(court: ballcourt.BallCourt, window) -> dict:
     ``by_reviewer`` is human-only by construction; ``rows`` stays the per-PR
     drill-down.
     """
+    pass_ = shared or _CourtPass(court, window)
     samples: list[float] = []
     by_reviewer: dict[str, list[float]] = defaultdict(list)
     missing = 0
     bots_skipped = 0
     unlabeled_skipped = 0
     rows: list[dict] = []
-    for state in cohort(court, window):
+    for state in pass_.cohort():
         pr = state.pr
-        first = _first_review(state)
+        facts = pass_.facts(state)
+        first = facts.first
         candidate = _first_review_candidate(state)
         # The candidate is the event the old metric would have taken. When it
         # is not the first review, say which exclusion removed it — a bot, or a
@@ -870,7 +1310,7 @@ def time_to_first_review(court: ballcourt.BallCourt, window) -> dict:
                 missing_review=True, affected=False,
             ))
             continue
-        hours = _span_hours(court, first["actor"], pr["created_ts"], first["_ts"])
+        hours = facts.first_review_hours
         samples.append(hours)
         if first["actor"] not in court.bots:
             by_reviewer[first["actor"]].append(hours)
@@ -879,13 +1319,14 @@ def time_to_first_review(court: ballcourt.BallCourt, window) -> dict:
             over_target=hours > TARGET_FIRST_REVIEW_HOURS,
             missing_review=False, affected=hours > TARGET_FIRST_REVIEW_HOURS,
         ))
+    series = _Series(samples)
     return {
         "n": len(samples),
         "missing": missing,
         "bots_skipped": bots_skipped,
         "unlabeled_skipped": unlabeled_skipped,
-        "median_hours": _median(samples),
-        "p90_hours": _p90(samples),
+        "median_hours": series.median(),
+        "p90_hours": series.p90(),
         "target_hours": TARGET_FIRST_REVIEW_HOURS,
         "over_target": sum(1 for h in samples if h > TARGET_FIRST_REVIEW_HOURS),
         # prd/81: the one-sentence definition the page can print, so the
@@ -902,7 +1343,8 @@ def time_to_first_review(court: ballcourt.BallCourt, window) -> dict:
     }
 
 
-def cycle_time(court: ballcourt.BallCourt, window) -> dict:
+def cycle_time(court: ballcourt.BallCourt, window,
+               shared: "_CourtPass | None" = None) -> dict:
     """``pr_merged.ts − pr_opened.ts`` for PRs merged in the cohort.
 
     The median/p90 are **conditional on merging**: an open PR has no end yet, so
@@ -918,15 +1360,17 @@ def cycle_time(court: ballcourt.BallCourt, window) -> dict:
     ``n`` stays the merged sample the median is computed over; ``cohort`` is the
     denominator. Nothing here pretends the median is a full-population number.
     """
+    pass_ = shared or _CourtPass(court, window)
     samples: list[float] = []
     open_ages: list[float] = []
     declined = 0
     rows: list[dict] = []
-    states = cohort(court, window)
+    states = pass_.cohort()
     for state in states:
         pr = state.pr
+        facts = pass_.facts(state)
         if pr["closed_ts"] is None:
-            hours = _span_hours(court, None, pr["created_ts"], court.snapshot)
+            hours = facts.age_hours
             open_ages.append(hours)
             rows.append(_pr_row(
                 pr, hours=hours, censored=True, declined=False, merged=False,
@@ -934,7 +1378,7 @@ def cycle_time(court: ballcourt.BallCourt, window) -> dict:
                 affected=hours > TARGET_CYCLE_HOURS,
             ))
             continue
-        hours = _span_hours(court, None, pr["created_ts"], pr["closed_ts"])
+        hours = facts.closed_hours
         if pr["state"] != "merged":
             declined += 1
             rows.append(_pr_row(
@@ -948,11 +1392,12 @@ def cycle_time(court: ballcourt.BallCourt, window) -> dict:
             over_target=hours > TARGET_CYCLE_HOURS,
             affected=hours > TARGET_CYCLE_HOURS,
         ))
+    series = _Series(samples)
     return {
         "n": len(samples),
-        "median_hours": _median(samples),
-        "p85_hours": _percentile(samples, 0.85),
-        "p90_hours": _p90(samples),
+        "median_hours": series.median(),
+        "p85_hours": series.percentile(0.85),
+        "p90_hours": series.p90(),
         "target_hours": TARGET_CYCLE_HOURS,
         "over_target": sum(1 for h in samples if h > TARGET_CYCLE_HOURS),
         "cohort": len(states),
@@ -969,8 +1414,9 @@ def cycle_time(court: ballcourt.BallCourt, window) -> dict:
             ),
         },
         # product review #5: the proper estimate travels next to the merged-only
-        # one, so a reader cannot quote the flattering number alone.
-        "survival_median_hours": time_to_merge(court, window)["median_hours"],
+        # one, so a reader cannot quote the flattering number alone. One
+        # survival fit per request, read by this metric and by ``metrics``.
+        "survival_median_hours": pass_.survival()["median_hours"],
         "survival_estimator": "Kaplan–Meier",
     }
 
@@ -980,7 +1426,8 @@ def _within(stamp: datetime, spans: list[tuple[datetime, datetime]]) -> bool:
     return any(start <= stamp <= end for start, end in spans)
 
 
-def flow_efficiency(court: ballcourt.BallCourt, window) -> dict:
+def flow_efficiency(court: ballcourt.BallCourt, window,
+                    shared: "_CourtPass | None" = None) -> dict:
     """Flow efficiency (prd/05): active ÷ elapsed, per PR and for the process.
 
     The waiting-time decomposition asks one blunt question — of a PR's lifetime,
@@ -1009,10 +1456,9 @@ def flow_efficiency(court: ballcourt.BallCourt, window) -> dict:
     attached, so numerator and denominator share one clock and active can never
     exceed elapsed by construction.
     """
-    states = cohort(court, window)
-    by_pr: dict[str, list] = defaultdict(list)
-    for interval in court.intervals:
-        by_pr[interval.object_id].append(interval)
+    pass_ = shared or _CourtPass(court, window)
+    states = pass_.cohort()
+    by_pr = pass_.by_pr()
 
     rows: list[dict] = []
     efficiencies: list[float] = []
@@ -1031,23 +1477,27 @@ def flow_efficiency(court: ballcourt.BallCourt, window) -> dict:
     for state in states:
         pr = state.pr
         intervals = by_pr.get(pr["object_id"], [])
-        elapsed = sum(i.hours for i in intervals)
+        active = 0.0
+        rework = 0.0
+        # ``sum()`` is compensated for floats (CPython 3.12's Neumaier), so the
+        # hours are summed as a list and the walk below reads the same values:
+        # ``elapsed`` must stay byte-identical to the pre-hoist metric.
+        hours_list = [interval.hours for interval in intervals]
+        elapsed = sum(hours_list)
+        spans: list[tuple[datetime, datetime]] = []
+        for interval, hours in zip(intervals, hours_list):
+            if interval.phase in ACTIVE_PHASES:
+                active += hours
+                active_intervals += 1
+                spans.append((interval.start, interval.end))
+                if interval.phase == "rebasing":
+                    rework += hours
+            else:
+                waiting_by_phase[interval.phase] += hours
         if not intervals:                      # no events at all: the age is all we know
             elapsed = _span_hours(
                 court, None, pr["created_ts"], pr["closed_ts"] or court.snapshot
             )
-        active = 0.0
-        rework = 0.0
-        spans: list[tuple[datetime, datetime]] = []
-        for interval in intervals:
-            if interval.phase in ACTIVE_PHASES:
-                active += interval.hours
-                active_intervals += 1
-                spans.append((interval.start, interval.end))
-                if interval.phase == "rebasing":
-                    rework += interval.hours
-            else:
-                waiting_by_phase[interval.phase] += interval.hours
         touches = [
             event for event in state.events
             if event["activity"] in TOUCH_ACTIVITIES and event["_ts"] >= pr["created_ts"]
@@ -1119,15 +1569,17 @@ def flow_efficiency(court: ballcourt.BallCourt, window) -> dict:
         if row["efficiency"] is not None:
             by_state[row["state"]].append(row["efficiency"])
     waiting_total = sum(waiting_by_phase.values())
+    # one series per cohort, however many statistics the block quotes
+    efficiencies_series = _Series(efficiencies)
     return {
         "available": active_intervals > 0,
         "n": len(efficiencies),
-        "median_efficiency": _median(efficiencies, 4),
+        "median_efficiency": efficiencies_series.median(4),
         "mean_efficiency": (
             round(sum(efficiencies) / len(efficiencies), 4) if efficiencies else None
         ),
-        "p10_efficiency": _percentile(efficiencies, 0.1, 4),
-        "p90_efficiency": _percentile(efficiencies, 0.9, 4),
+        "p10_efficiency": efficiencies_series.percentile(0.1, 4),
+        "p90_efficiency": efficiencies_series.percentile(0.9, 4),
         "aggregate_efficiency": aggregate,
         "measured_median_efficiency": _median(measured, 4),
         "elapsed_hours": round(elapsed_total, 1),
@@ -1183,7 +1635,8 @@ def flow_efficiency(court: ballcourt.BallCourt, window) -> dict:
     }
 
 
-def time_to_merge(court: ballcourt.BallCourt, window) -> dict:
+def time_to_merge(court: ballcourt.BallCourt, window,
+                   shared: "_CourtPass | None" = None) -> dict:
     """Kaplan–Meier time-to-merge (prd/05, goal 7) over the opened cohort.
 
     ``cycle_time`` can only average the PRs that merged; this metric keeps the
@@ -1203,7 +1656,8 @@ def time_to_merge(court: ballcourt.BallCourt, window) -> dict:
     ``hours_mode`` is the court's: business hours with a calendar, wall-clock
     without one, and the same ``_span_hours`` helper every other metric uses.
     """
-    states = cohort(court, window)
+    pass_ = shared or _CourtPass(court, window)
+    states = pass_.cohort()
     observations: list[Observation] = []
     merged: list[float] = []
     open_ages: list[float] = []
@@ -1212,8 +1666,9 @@ def time_to_merge(court: ballcourt.BallCourt, window) -> dict:
     rows: list[dict] = []
     for state in states:
         pr = state.pr
+        facts = pass_.facts(state)
         if pr["closed_ts"] is None:
-            hours = _span_hours(court, None, pr["created_ts"], court.snapshot)
+            hours = facts.age_hours
             open_ages.append(hours)
             open_excess += max(0.0, hours - TARGET_CYCLE_HOURS)
             observations.append(Observation(hours, False, pr["object_id"]))
@@ -1223,7 +1678,7 @@ def time_to_merge(court: ballcourt.BallCourt, window) -> dict:
                 affected=hours > TARGET_CYCLE_HOURS,
             ))
             continue
-        hours = _span_hours(court, None, pr["created_ts"], pr["closed_ts"])
+        hours = facts.closed_hours
         if pr["state"] == "merged":
             merged.append(hours)
             observations.append(Observation(hours, True, pr["object_id"]))
@@ -1241,7 +1696,8 @@ def time_to_merge(court: ballcourt.BallCourt, window) -> dict:
             ))
 
     fit = kaplan_meier(observations)
-    merged_median = _median(merged)
+    merged_series = _Series(merged)
+    merged_median = merged_series.median()
     understatement = (
         round(fit["median_hours"] - merged_median, 2)
         if fit["median_hours"] is not None and merged_median is not None
@@ -1262,7 +1718,7 @@ def time_to_merge(court: ballcourt.BallCourt, window) -> dict:
         "quantiles": fit["quantiles"],
         "curve": fit["curve"],
         "merged_only_median_hours": merged_median,
-        "merged_only_p90_hours": _p90(merged),
+        "merged_only_p90_hours": merged_series.p90(),
         "understatement_hours": understatement,
         "understatement_share": understatement_share,
         "target_hours": TARGET_CYCLE_HOURS,
@@ -1286,7 +1742,8 @@ def time_to_merge(court: ballcourt.BallCourt, window) -> dict:
     }
 
 
-def _episodes(court: ballcourt.BallCourt, window, kind: str = "review") -> list[dict]:
+def _episodes(court: ballcourt.BallCourt, window, kind: str = "review",
+              shared: "_CourtPass | None" = None) -> list[dict]:
     """Per-``(person, PR)`` wait *episodes*, not per interval (prd/40, S12).
 
     One sample per consecutive run of intervals in which the person is a
@@ -1299,48 +1756,14 @@ def _episodes(court: ballcourt.BallCourt, window, kind: str = "review") -> list[
     author); ``kind="author"`` uses the author's own open debt. The hours are
     priced on the holder's calendar. Bots are not people (concepts.md §2): the
     holder sets already exclude them, and a bot *author* is skipped here too.
+
+    Both kinds come from one walk of the window's intervals
+    (:meth:`_CourtPass.episodes`), so a request that needs the review ball and
+    the author's debt pays for the grouping, the holder sets and the hours once.
     """
-    start, end = window
-    by_pr: dict[str, list] = defaultdict(list)
-    for interval in court.intervals:
-        if _overlap(interval, start, end):
-            by_pr[interval.object_id].append(interval)
-    out: list[dict] = []
-    for object_id, intervals in by_pr.items():
-        intervals.sort(key=lambda i: i.start)
-        open_episodes: dict[str, dict] = {}
-        for interval in intervals:
-            if kind == "author":
-                people = (
-                    [interval.author]
-                    if interval.author_open and interval.author not in court.bots
-                    else []
-                )
-            else:
-                people = [p for p in interval.person_holders if p != interval.author]
-            current = set(people)
-            for person in list(open_episodes):
-                if person not in current:
-                    out.append(open_episodes.pop(person))
-            for person in current:
-                entry = open_episodes.get(person)
-                if entry is None:
-                    entry = open_episodes[person] = {
-                        "person": person,
-                        "object_id": object_id,
-                        "hours": 0.0,
-                        "intervals": 0,
-                        "longest_hours": 0.0,
-                        "first_ts": interval.start,
-                        "last_ts": interval.end,
-                    }
-                hours = interval.hours_for(person)
-                entry["hours"] += hours
-                entry["intervals"] += 1
-                entry["longest_hours"] = max(entry["longest_hours"], hours)
-                entry["last_ts"] = interval.end
-        out.extend(open_episodes.values())
-    return out
+    pass_ = shared or _CourtPass(court, window)
+    review, author = pass_.episodes()
+    return author if kind == "author" else review
 
 
 def _empty_wait() -> dict:
@@ -1348,7 +1771,8 @@ def _empty_wait() -> dict:
             "waits": 0, "required_waits": 0, "longest_hours": 0.0}
 
 
-def reviewer_responsiveness(court: ballcourt.BallCourt, window) -> dict:
+def reviewer_responsiveness(court: ballcourt.BallCourt, window,
+                            shared: "_CourtPass | None" = None) -> dict:
     """Per person: hours the ball sat in *their* review queue vs on their PRs.
 
     Review-ball hours are attributed to **every reviewer the ball was
@@ -1361,41 +1785,52 @@ def reviewer_responsiveness(court: ballcourt.BallCourt, window) -> dict:
     (S7): their episodes are tagged ``unrequired`` and left out of the median
     and the flag, but still listed.
     """
-    start, end = window
-    unrequired = ballcourt.pending_at_close(court)
+    pass_ = shared or _CourtPass(court, window)
+    unrequired = pass_.pending_at_close()
     review: dict[str, list[float]] = defaultdict(list)
     author: dict[str, list[float]] = defaultdict(list)
     unrequired_by_person: dict[str, dict] = defaultdict(_empty_wait)
-    pr_meta = {state.pr["object_id"]: state.pr for state in court.prs}
+    pr_meta = pass_.pr_meta()
     # prd/26 P5: the waits behind a reviewer rule, aggregated per (person, PR)
     # — the PR is the item an investigator opens, not each interval.
     waits: dict[tuple[str, str], dict] = {}
-    for episode in _episodes(court, window, "review"):
+    review_episodes, author_episodes = pass_.episodes()
+    for episode in review_episodes:
         person = episode["person"]
         object_id = episode["object_id"]
-        entry = waits.get((person, object_id))
+        key = (person, object_id)
+        entry = waits.get(key)
         if entry is None:
-            entry = waits[(person, object_id)] = {
+            entry = waits[key] = {
                 "person": person,
                 "object_id": object_id,
-                **_empty_wait(),
+                "hours": 0.0,
+                "required_hours": 0.0,
+                "unrequired_hours": 0.0,
+                "waits": 0,
+                "required_waits": 0,
+                "longest_hours": 0.0,
                 "first_ts": episode["first_ts"],
                 "last_ts": episode["last_ts"],
             }
-        entry["hours"] += episode["hours"]
+        hours = episode["hours"]
+        entry["hours"] += hours
         entry["waits"] += 1
-        entry["first_ts"] = min(entry["first_ts"], episode["first_ts"])
-        entry["last_ts"] = max(entry["last_ts"], episode["last_ts"])
+        if episode["first_ts"] < entry["first_ts"]:
+            entry["first_ts"] = episode["first_ts"]
+        if episode["last_ts"] > entry["last_ts"]:
+            entry["last_ts"] = episode["last_ts"]
         if person in unrequired.get(object_id, ()):
-            entry["unrequired_hours"] += episode["hours"]
-            unrequired_by_person[person]["hours"] += episode["hours"]
+            entry["unrequired_hours"] += hours
+            unrequired_by_person[person]["hours"] += hours
             unrequired_by_person[person]["waits"] += 1
         else:
-            entry["required_hours"] += episode["hours"]
+            entry["required_hours"] += hours
             entry["required_waits"] += 1
-            entry["longest_hours"] = max(entry["longest_hours"], episode["hours"])
-            review[person].append(episode["hours"])
-    for episode in _episodes(court, window, "author"):
+            if hours > entry["longest_hours"]:
+                entry["longest_hours"] = hours
+            review[person].append(hours)
+    for episode in author_episodes:
         author[episode["person"]].append(episode["hours"])
 
     rows: list[dict] = []
@@ -1470,7 +1905,8 @@ def reviewer_responsiveness(court: ballcourt.BallCourt, window) -> dict:
 
 
 
-def rework_loops(court: ballcourt.BallCourt, window) -> dict:
+def rework_loops(court: ballcourt.BallCourt, window,
+                 shared: "_CourtPass | None" = None) -> dict:
     """Review rounds per PR, by push class (``concepts.md`` §6, prd/40).
 
     prd/43 §1: the metric also measures whether rounds *explain* the cycle —
@@ -1478,6 +1914,7 @@ def rework_loops(court: ballcourt.BallCourt, window) -> dict:
     with a measured cycle. That is the evidence the review-round-cap rule
     ranks on (the QA measured r ≈ 0.6, the strongest of the size levers).
     """
+    pass_ = shared or _CourtPass(court, window)
     rounds: list[int] = []
     by_class: dict[str, dict] = defaultdict(lambda: {"pushes": 0, "prs": set()})
     rows: list[dict] = []
@@ -1489,32 +1926,23 @@ def rework_loops(court: ballcourt.BallCourt, window) -> dict:
     pairs: list[tuple[int, float]] = []
     cycle_by_rounds: dict[int, list[float]] = defaultdict(list)
     merged_rounds: list[int] = []
-    for state in cohort(court, window):
-        pushes, unapprovals = _rounds(state)
-        count = len(pushes) + len(unapprovals)
+    for state in pass_.cohort():
+        facts = pass_.facts(state)
+        pushes = facts.pushes
+        count = facts.rounds
         rounds.append(count)
-        pr = state.pr
+        pr = facts.pr
         if pr["state"] == "merged" and pr["closed_ts"] is not None:
             merged_rounds.append(count)
-            cycle = _span_hours(court, None, pr["created_ts"], pr["closed_ts"])
+            cycle = facts.closed_hours
             pairs.append((count, cycle))
             cycle_by_rounds[count].append(cycle)
         # what the old #pr_pushed + #pr_unapproved would have counted, so the
         # correction is visible instead of looking like missing data
-        first = ballcourt.first_review(state)
-        for event in state.events:
-            activity = event["activity"]
-            if activity not in ("pr_pushed", "pr_unapproved"):
-                continue
-            if first is None or event["_ts"] < first["_ts"]:
-                excluded_pre_first_review += 1
-                continue
-            attrs = event.get("attributes") or {}
-            if activity == "pr_pushed":
-                if attrs.get("push_class") == "pure_rebase" and not attrs.get("approvals_lost"):
-                    excluded_pure_rebase += 1
-            elif attrs.get("cause") == "push":
-                excluded_push_unapprovals += 1
+        excluded = facts.excluded_rounds
+        excluded_pre_first_review += excluded["pre_first_review"]
+        excluded_pure_rebase += excluded["pure_rebase"]
+        excluded_push_unapprovals += excluded["push_unapprovals"]
         classes = set()
         for event in pushes:
             push_class = _push_class(event)
@@ -1524,7 +1952,7 @@ def rework_loops(court: ballcourt.BallCourt, window) -> dict:
             by_class[push_class]["prs"].add(state.pr["object_id"])
         rows.append(_pr_row(
             state.pr, rounds=count, pushes=len(pushes),
-            unapprovals=len(unapprovals), push_classes=sorted(classes),
+            unapprovals=len(facts.unapprovals), push_classes=sorted(classes),
             over_max_rounds=count > MAX_REVIEW_ROUNDS,
             # prd/64 F-06a: the rule asks for a cap at
             # REVIEW_ROUND_CAP_TARGET (2), so "affected" is that same target —
@@ -1596,13 +2024,15 @@ def rework_loops(court: ballcourt.BallCourt, window) -> dict:
     }
 
 
-def rebase_waste(court: ballcourt.BallCourt, window) -> dict:
+def rebase_waste(court: ballcourt.BallCourt, window,
+                 shared: "_CourtPass | None" = None) -> dict:
     """Approvals lost (``pr_unapproved``) attributed to the causing push class."""
+    pass_ = shared or _CourtPass(court, window)
     lost: dict[str, int] = defaultdict(int)
     prs: set[str] = set()
     unapprovals = 0
     rows: list[dict] = []
-    for state in cohort(court, window):
+    for state in pass_.cohort():
         last_push_class: str | None = None
         lost_here: dict[str, int] = defaultdict(int)
         for event in state.events:
@@ -1627,7 +2057,7 @@ def rebase_waste(court: ballcourt.BallCourt, window) -> dict:
             ))
     return {
         "n": unapprovals,
-        "prs": len(cohort(court, window)),
+        "prs": len(pass_.cohort()),
         "prs_affected": len(prs),
         "lost_on_pure_rebase": lost.get("pure_rebase", 0),
         "lost_on_rebase_conflict": lost.get("rebase_conflict", 0),
@@ -1730,7 +2160,8 @@ def thread_label_disclosure(versions: dict[str, int]) -> dict:
     }
 
 
-def comment_tax(court: ballcourt.BallCourt, threads: list[dict], window) -> dict:
+def comment_tax(court: ballcourt.BallCourt, threads: list[dict], window,
+                shared: "_CourtPass | None" = None) -> dict:
     """Threads grouped by ``comment_type`` × ``thread_outcome``.
 
     A ``rejected`` or ``walked_back`` thread is a full review round spent for
@@ -1745,11 +2176,10 @@ def comment_tax(court: ballcourt.BallCourt, threads: list[dict], window) -> dict
     flattered — and the payload says what ``unresolved`` means so it is not read
     as "nobody looked at it".
     """
+    pass_ = shared or _CourtPass(court, window)
     start, end = window
-    cohort_ids = {state.pr["object_id"] for state in cohort(court, window)}
-    pr_meta = {
-        f"PR:{state.pr['repo']}#{state.pr['pr_id']}": state.pr for state in court.prs
-    }
+    cohort_ids = pass_.cohort_ids()
+    pr_meta = pass_.pr_by_label()
     matrix: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     by_type: dict[str, dict] = defaultdict(lambda: {"threads": 0, "wasted": 0})
     outcomes: dict[str, int] = defaultdict(int)
@@ -1846,16 +2276,18 @@ def comment_tax(court: ballcourt.BallCourt, threads: list[dict], window) -> dict
     }
 
 
-def conformance(court: ballcourt.BallCourt, window) -> dict:
+def conformance(court: ballcourt.BallCourt, window,
+                shared: "_CourtPass | None" = None) -> dict:
     """Merged with no approval; PRs over N review rounds."""
+    pass_ = shared or _CourtPass(court, window)
     merged = 0
     without_approval: list[str] = []
     over_rounds: list[tuple[str, int]] = []
     rows: list[dict] = []
-    for state in cohort(court, window):
-        approvals = [e for e in state.events if e["activity"] == "pr_approved"]
-        pushes, unapprovals = _rounds(state)
-        rounds = len(pushes) + len(unapprovals)
+    for state in pass_.cohort():
+        facts = pass_.facts(state)
+        approvals = facts.approvals
+        rounds = facts.rounds
         unapproved = state.pr["state"] == "merged" and not approvals
         if state.pr["state"] == "merged":
             merged += 1
@@ -1872,7 +2304,7 @@ def conformance(court: ballcourt.BallCourt, window) -> dict:
                 affected=True,
             ))
     return {
-        "n": len(cohort(court, window)),
+        "n": len(pass_.cohort()),
         "merged": merged,
         "merged_without_approval": len(without_approval),
         "prs_over_max_rounds": len(over_rounds),
@@ -1885,7 +2317,8 @@ def conformance(court: ballcourt.BallCourt, window) -> dict:
 
 def pr_size(court: ballcourt.BallCourt, window,
             sizes: dict[str, dict] | None = None,
-            caps: dict | None = None) -> dict:
+            caps: dict | None = None,
+            shared: "_CourtPass | None" = None) -> dict:
     """Commits per PR (COMMIT objects) and diff size when captured, vs latency.
 
     Diff size is optional: ``sizes`` comes from :func:`load_pr_sizes`, which
@@ -1904,14 +2337,14 @@ def pr_size(court: ballcourt.BallCourt, window,
     chosen = size_caps(caps)
     commit_cap = chosen["commits"]
     line_cap = chosen["lines"]
+    pass_ = shared or _CourtPass(court, window)
     rows: list[dict] = []
-    for state in cohort(court, window):
-        pr = state.pr
+    for state in pass_.cohort():
+        facts = pass_.facts(state)
+        pr = facts.pr
         info = sizes.get(pr["object_id"]) or {}
         diff_size = info.get("diff_size")
         commits = len(state.commits)
-        first = _first_review(state)
-        pushes, unapprovals = _rounds(state)
         large = bool(
             commits > commit_cap
             or (diff_size is not None and diff_size > line_cap)
@@ -1921,11 +2354,8 @@ def pr_size(court: ballcourt.BallCourt, window,
             commits=commits,
             diff_size=diff_size,
             large=large,
-            first_review_hours=(
-                _span_hours(court, first["actor"], pr["created_ts"], first["_ts"])
-                if first is not None else None
-            ),
-            rounds=len(pushes) + len(unapprovals),
+            first_review_hours=facts.first_review_hours,
+            rounds=facts.rounds,
             # the drill-down is about the over-cap PRs, but the whole list is
             # shown so the "large vs small" comparison can be checked
             affected=large,
@@ -2328,7 +2758,8 @@ def vacation_blocking(court: ballcourt.BallCourt, window) -> dict:
 
 def stale_prs(court: ballcourt.BallCourt, window,
               done_tickets: set[str] | None = None,
-              threshold: dict | None = None) -> dict:
+              threshold: dict | None = None,
+              shared: "_CourtPass | None" = None) -> dict:
     """The stale/zombie-PR signal, priced (prd/34 §5, prd/37 §6).
 
     Reuses ``ballcourt.delivery_list`` so the rule and the delivery list quote
@@ -2341,6 +2772,7 @@ def stale_prs(court: ballcourt.BallCourt, window,
     was never delivered, so its whole current wait is recoverable; the first
     prices only the age past the limit.
     """
+    pass_ = shared or _CourtPass(court, window)
     threshold = threshold or {}
     limit_hours = float(
         threshold.get("threshold_hours")
@@ -2382,7 +2814,9 @@ def stale_prs(court: ballcourt.BallCourt, window,
     over_age = sum(1 for row in stale if row["age_business_days"] > limit_days)
     ticket_done_open = sum(1 for row in stale if row["ticket_done"])
     oldest = max((row["age_hours"] for row in stale), default=None)
-    created = {state.pr["object_id"]: state.pr["created_ts"] for state in court.prs}
+    created = {
+        object_id: pr["created_ts"] for object_id, pr in pass_.pr_meta().items()
+    }
     stale_created = [
         created[row["object_id"]] for row in stale
         if created.get(row["object_id"]) is not None
@@ -2418,7 +2852,8 @@ SENTINEL_TAIL_HOURS = 24.0
 
 
 def sentinel_tail(court: ballcourt.BallCourt, window,
-                  threshold: dict | None = None) -> dict:
+                  threshold: dict | None = None,
+                  shared: "_CourtPass | None" = None) -> dict:
     """Open items waiting **only** on the sentinel, past a stated threshold.
 
     ``sentinel_queue`` prices every wait the mandatory approver caused;
@@ -2449,17 +2884,17 @@ def sentinel_tail(court: ballcourt.BallCourt, window,
             "longest_hours": None,
             "rows": [],
         }
-    pr_meta = {state.pr["object_id"]: state.pr for state in court.prs}
-    by_pr: dict[str, list] = defaultdict(list)
-    for interval in court.intervals:
-        by_pr[interval.object_id].append(interval)
+    pass_ = shared or _CourtPass(court, window)
+    pr_meta = pass_.pr_meta()
+    by_pr = pass_.by_pr()
     rows: list[dict] = []
     since_values: list[datetime] = []
     for object_id, intervals in by_pr.items():
         pr = pr_meta.get(object_id)
         if pr is None or pr["closed_ts"] is not None:
             continue
-        intervals.sort(key=lambda interval: interval.start)
+        # the shared lists are the court's own order; a sort would mutate them
+        intervals = sorted(intervals, key=lambda interval: interval.start)
         tail: list = []
         for interval in reversed(intervals):
             holders = [person for person in interval.person_holders]
@@ -2521,7 +2956,8 @@ def metrics(court: ballcourt.BallCourt, threads: list[dict], window,
             jira: jira_analysis.JiraData | None = None,
             caps: dict | None = None,
             implied: dict | None = None,
-            aging: dict | None = None) -> dict:
+            aging: dict | None = None,
+            shared: "_CourtPass | None" = None) -> dict:
     """Every prd/17 metric, in one deterministic pass.
 
     The Jira half (prd/21) is merged in under its own keys; with no Jira data in
@@ -2532,37 +2968,47 @@ def metrics(court: ballcourt.BallCourt, threads: list[dict], window,
     ``implied`` is prd/62's per-step yield the policy lab's fitted model implies
     (supplied by the server); it only marks a step for a warning dot, never
     replaces a measured rate.
+
+    One :class:`_CourtPass` is built for the window and handed to every block,
+    so the interval walk, the episode runs and the per-PR facts are computed
+    once per request instead of once per block (prd/73).
     """
+    pass_ = shared or _CourtPass(court, window)
     done_tickets = jira_analysis.done_keys(jira) if jira is not None else set()
     # prd/59: the two stale constants are now supplied by the aging helper, so
     # the rule, the delivery list and the aging tab quote one threshold.
     aging_thresholds = aging or aging_analysis.rule_thresholds(court, jira, window)
     return {
-        "time_to_first_review": time_to_first_review(court, window),
-        "cycle_time": cycle_time(court, window),
-        "flow_efficiency": flow_efficiency(court, window),
-        "survival": time_to_merge(court, window),
-        "reviewer_responsiveness": reviewer_responsiveness(court, window),
-        "rework_loops": rework_loops(court, window),
-        "rebase_waste": rebase_waste(court, window),
-        "comment_tax": comment_tax(court, threads, window),
-        "conformance": conformance(court, window),
+        "time_to_first_review": time_to_first_review(court, window, shared=pass_),
+        "cycle_time": cycle_time(court, window, shared=pass_),
+        "flow_efficiency": flow_efficiency(court, window, shared=pass_),
+        # ``cycle_time`` quotes this fit's median, so it is built once here and
+        # read by that metric rather than refitted for its survival line.
+        "survival": pass_.survival(),
+        "reviewer_responsiveness": reviewer_responsiveness(
+            court, window, shared=pass_,
+        ),
+        "rework_loops": rework_loops(court, window, shared=pass_),
+        "rebase_waste": rebase_waste(court, window, shared=pass_),
+        "comment_tax": comment_tax(court, threads, window, shared=pass_),
+        "conformance": conformance(court, window, shared=pass_),
         "sentinel_queue": sentinel_queue(court, window),
         # prd/37 §6: the two rules the data wanted on top of the signals
         "sentinel_tail": sentinel_tail(
             court, window, threshold=aging_thresholds.get("sentinel_tail"),
+            shared=pass_,
         ),
         "stale_prs": stale_prs(
             court, window, done_tickets,
-            threshold=aging_thresholds.get("stale_prs"),
+            threshold=aging_thresholds.get("stale_prs"), shared=pass_,
         ),
         # prd/59: the threshold block itself (source strings, n, mode), so the
         # page can print where every calibrated number came from.
         "aging": aging_thresholds,
-        "pr_size": pr_size(court, window, sizes, caps=caps),
+        "pr_size": pr_size(court, window, sizes, caps=caps, shared=pass_),
         "vacation_blocking": vacation_blocking(court, window),
         "stacked_cascade": stack_analysis.metrics(court, window),
-        "review_cost": review_cost(court, window),
+        "review_cost": review_cost(court, window, shared=pass_),
         # prd/62: the cost side of every lever — per-step %C&A and its product
         # (the delivered cohort) plus the labelled stability rates next to it.
         "yield": jira_analysis.first_pass_yield(

@@ -542,11 +542,35 @@ class ClassificationConcurrencyTests(unittest.TestCase):
                 for index in range(count)]
 
     def test_the_in_flight_requests_are_bounded_by_the_worker_count(self):
+        # Measure where the bound lives: the pool runs ``_classify_one``, so
+        # counting there is exact. Counting inside the stub handler is not --
+        # it decrements only after ``wfile.write``, which can still be running
+        # after the client has read the body and started its next item, so at
+        # load the stub reports a fourth concurrent handler for a pool that
+        # never admitted one (seen twice, once at load 35).
+        import threading
+        import time
+
         url, state = self._server()
         classifier = classify.OllamaClassifier(url, "stub", timeout=10, workers=3)
+        real = classifier._classify_one
+        lock = threading.Lock()
+        box = {"open": 0, "max": 0}
+
+        def counted(text, kind, context=None):
+            with lock:
+                box["open"] += 1
+                box["max"] = max(box["max"], box["open"])
+            try:
+                time.sleep(0.02)
+                return real(text, kind, context)
+            finally:
+                with lock:
+                    box["open"] -= 1
+
+        classifier._classify_one = counted
         classifier.classify_many(self._items(12))
-        self.assertGreater(state["max"], 1, "the batch was serial")
-        self.assertLessEqual(state["max"], 3, state)
+        self.assertEqual(box["max"], 3, box)
         self.assertEqual(state["requests"], 12)
 
     def test_a_single_worker_restores_the_serial_client(self):

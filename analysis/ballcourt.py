@@ -152,6 +152,13 @@ REVIEWER_ACTIONS = {"pr_approved", "pr_unapproved", "pr_needs_work", "reviewer_c
 RESPONSE_ACTIONS = {"pr_approved", "pr_needs_work", "pr_unapproved", "comment_added"}
 # activities that mean "the author did something"
 AUTHOR_ACTIONS = {"pr_pushed", "rebased"}
+#: The evidence label of a review-side interval is its activity with the
+#: underscores opened up: a fixed string per member, built once instead of
+#: formatted once per interval (prd/73).
+_REVIEW_EVIDENCE = {
+    activity: activity.replace("_", " ")
+    for activity in REVIEWER_ACTIONS | {"comment_added"}
+}
 TERMINAL = {"pr_merged", "pr_declined"}
 
 # A ticket key on this share of the corpus (and at least this many PRs) is a
@@ -573,12 +580,17 @@ def _derive(
     a push has answered, so the sentinel's turn has come and both owe a verdict.
     ``pending_all`` is that ungated set — who owes, as opposed to who is charged.
     """
-    pending_all = {r for r in reviewers if status.get(r, STATUS_NONE) == STATUS_NONE}
-    pending = set(pending_all)
+    pending_all = frozenset(
+        person for person in reviewers
+        if status.get(person, STATUS_NONE) == STATUS_NONE
+    )
+    # The gated set is the ungated one, or the peers of a sentinel: both are
+    # already fresh instances, so neither needs a copy to be a snapshot.
+    pending = pending_all
     if sentinel_after_peers and sentinels:
-        peers = pending - sentinels
-        if peers - set(answered):
-            pending &= peers
+        peers = pending_all - sentinels
+        if peers - answered:
+            pending = peers
     author_open = bool(debt)
     ready = (not author_open) and not pending and bool(reviewers)
     if author_open:
@@ -588,8 +600,8 @@ def _derive(
     else:
         ball = READY
     return {
-        "pending": frozenset(pending),
-        "pending_all": frozenset(pending_all),
+        "pending": pending,
+        "pending_all": pending_all,
         "author_open": author_open,
         "ready": ready,
         "ball": ball,
@@ -610,6 +622,13 @@ def _state_after(
     responded at least once, for the sentinel gate) and the ``ci`` flag.
     Everything else — pending, author_open, ready, ball — is derived by
     :func:`_derive`; no transition flips a ball, it only changes a status.
+
+    The state is advanced **in place**: :func:`_timeline` keeps one live state
+    per PR and snapshots only what an interval carries (tuples and booleans), so
+    copying the roster, the status vector, the debt and the answered set on
+    every event bought nothing — 45k events on the live store, four fresh
+    collections each (prd/73). The caller starts from ``{}`` and drops the dict
+    at the next terminal event, exactly as it did with the copies.
     """
     activity = event["activity"]
     actor = event["actor"]
@@ -617,10 +636,18 @@ def _state_after(
     author = pr["actor"]
     since = event["_ts"]
 
-    reviewers = set(state.get("reviewers") or ())
-    status = dict(state.get("status") or {})
-    debt = set(state.get("debt") or ())
-    answered = set(state.get("answered") or ())
+    reviewers = state.get("reviewers")
+    if reviewers is None:
+        reviewers = state["reviewers"] = set()
+    status = state.get("status")
+    if status is None:
+        status = state["status"] = {}
+    debt = state.get("debt")
+    if debt is None:
+        debt = state["debt"] = set()
+    answered = state.get("answered")
+    if answered is None:
+        answered = state["answered"] = set()
     ci = bool(state.get("ci"))
 
     def enlist(person: str) -> None:
@@ -735,40 +762,36 @@ def _state_after(
         derived = _derive(
             reviewers, status, debt, sentinels, sentinel_after_peers, answered
         )
-        previous = {
-            "by": state.get("by", actor),
-            "kind": state.get("kind", activity),
-            "since": state.get("since", since),
-        }
-        return {
-            **state,
-            "reviewers": frozenset(reviewers),
-            "status": status,
-            "debt": frozenset(debt),
-            "answered": frozenset(answered),
-            "ci": ci,
-            **derived,
-            **previous,
-            "activity": activity,
-        }
+        state["pending"] = derived["pending"]
+        state["pending_all"] = derived["pending_all"]
+        state["author_open"] = derived["author_open"]
+        state["ready"] = derived["ready"]
+        state["ball"] = derived["ball"]
+        state["ci"] = ci
+        state.setdefault("by", actor)
+        state.setdefault("kind", activity)
+        state.setdefault("since", since)
+        state["activity"] = activity
+        return state
 
+    # One store per field, not a dict.update with six keywords: this runs once
+    # per event over the whole log (prd/73).
     derived = _derive(
         reviewers, status, debt, sentinels, sentinel_after_peers, answered
     )
-    return {
-        "reviewers": frozenset(reviewers),
-        "status": status,
-        "debt": frozenset(debt),
-        "answered": frozenset(answered),
-        "ci": ci,
-        **derived,
-        "by": actor,
-        "kind": kind,
-        "since": since,
-        # prd/43 §5: the raw activity, so every surface names the last event the
-        # same way (``kind`` is the derived label the phase logic reads).
-        "activity": activity,
-    }
+    state["pending"] = derived["pending"]
+    state["pending_all"] = derived["pending_all"]
+    state["author_open"] = derived["author_open"]
+    state["ready"] = derived["ready"]
+    state["ball"] = derived["ball"]
+    state["ci"] = ci
+    state["by"] = actor
+    state["kind"] = kind
+    state["since"] = since
+    # prd/43 §5: the raw activity, so every surface names the last event the
+    # same way (``kind`` is the derived label the phase logic reads).
+    state["activity"] = activity
+    return state
 
 
 def _phase_for(state: dict, pr_author: str, next_event: dict, commits_in: int) -> tuple[str, str]:
@@ -798,7 +821,7 @@ def _phase_for(state: dict, pr_author: str, next_event: dict, commits_in: int) -
             return "active", f"{commits_in} commit{'s' if commits_in != 1 else ''}"
         return "waiting", "no commits"
     if activity in REVIEWER_ACTIONS or activity == "comment_added":
-        return "review", f"{activity.replace('_', ' ')}"
+        return "review", _REVIEW_EVIDENCE[activity]
     if commits_in:
         return "active", f"{commits_in} commit{'s' if commits_in != 1 else ''}"
     return "review", "no reviewer action"
@@ -853,20 +876,23 @@ def _holders(pr: dict, state: dict, next_event: dict | None,
     ):
         return ()
     author = pr["actor"]
-    people = {
-        p for p in (state.get("pending") or ())
-        if p and p != author and p not in bots
-    }
+    # A list and one sort, not a set and a sort: the pending set holds no
+    # duplicates and the author is filtered out, so the two agree (prd/73).
+    people = [
+        person for person in (state.get("pending") or ())
+        if person and person != author and person not in bots
+    ]
     if state.get("author_open") and author not in bots:
-        people.add(author)
+        people.append(author)
     if not state.get("reviewers") and next_event is not None:
         actor = next_event["actor"]
         activity = next_event["activity"]
         if actor != author and actor not in bots and (
             activity in REVIEWER_ACTIONS or activity == "comment_added"
         ):
-            people.add(actor)
-    return tuple(sorted(people))
+            people.append(actor)
+    people.sort()
+    return tuple(people)
 
 
 def _timeline(
@@ -880,89 +906,131 @@ def _timeline(
     pr = state.pr
     commits = state.commits
     author = pr["actor"]
+    object_id = pr["object_id"]
+    repo = pr["repo"]
+    number = pr["pr_id"]
+    tickets = tuple(pr.get("ticket_keys") or [])
     person_events = [e for e in state.events if e["_ts"] >= pr["created_ts"]]
     if not person_events:
         return
+    intervals = state.intervals
+    emit = intervals.append
     # prd/41 B1: a PR the automation closed is abandoned, not a human wait. The
     # close often arrives as a bot comment plus the decline at the same instant,
     # so the stretch that *ends* at that close is the tail — and it must carry
-    # the flag, not only the interval an explicit ``pr_declined`` ended.
-    bot_declines = [
-        event["_ts"] for event in person_events
-        if event["activity"] == "pr_declined" and event["actor"] in bots
-    ]
-    declined_ts = min(bot_declines) if bot_declines else None
+    # the flag, not only the interval an explicit pr_declined ended.
+    declined_ts = None
+    for event in person_events:
+        if event["activity"] == "pr_declined" and event["actor"] in bots:
+            stamp = event["_ts"]
+            if declined_ts is None or stamp < declined_ts:
+                declined_ts = stamp
 
-    def facts(state_dict: dict) -> dict:
-        """The per-interval participant fields every branch shares."""
-        return {
-            "roster": tuple(sorted(state_dict.get("reviewers") or ())),
-            "pending_all": tuple(sorted(
-                person for person in (state_dict.get("pending_all") or ())
+    def facts(state_dict: dict) -> tuple:
+        """The participant fields every interval carries, in field order.
+
+        ``(roster, pending_all, approved, author_open, ready, ci)``. A tuple
+        rather than a dict: the call site unpacks it into positional slots, so
+        neither end builds one (prd/73).
+        """
+        return (
+            tuple(sorted(state_dict["reviewers"])),
+            tuple(sorted(
+                person for person in state_dict["pending_all"]
                 if person not in bots
             )),
-            "approved": tuple(sorted(
-                person for person, value in (state_dict.get("status") or {}).items()
+            tuple(sorted(
+                person for person, value in state_dict["status"].items()
                 if value == STATUS_APPROVED and person not in bots
             )),
-            "author_open": bool(state_dict.get("author_open")),
-            "ready": bool(state_dict.get("ready")),
-            "ci": bool(state_dict.get("ci")),
-        }
+            state_dict["author_open"],
+            state_dict["ready"],
+            state_dict["ci"],
+        )
+
+    def bound(start, end, phase, evidence, commits_in, ball_person, holders,
+              participants, ball, by, kind, activity, abandoned) -> Interval:
+        """One interval, written in ``Interval``'s own field order.
+
+        The dataclass takes 26 fields; naming them per interval cost a keyword
+        dict 34,721 times, a sixth of the walk (prd/73). The six participant
+        fields stay in the order ``facts`` returns them.
+        """
+        roster, pending_all, approved, author_open, ready, ci = participants
+        return Interval(
+            object_id, repo, number, tickets, author,
+            start, end, phase,
+            ball, ball_person, by, kind, evidence,
+            commits_in, open_pr, holders,
+            roster, pending_all, approved, author_open, ready, ci,
+            None, {}, abandoned, activity,
+        )
 
     current: dict | None = None
-    for index, event in enumerate(person_events):
+    #: A PR's intervals are contiguous and ordered, so one cursor over the
+    #: sorted commit list counts every interval's commits once -- the old
+    #: sum(1 for c in commits ...) re-scanned the whole list per interval.
+    commit_count = len(commits)
+    commit_at = 0
+    for event in person_events:
         if current is not None and event["_ts"] > current["since"]:
             start = current["since"]
             end = event["_ts"]
-            commits_in = sum(1 for c in commits if start < c <= end)
+            while commit_at < commit_count and commits[commit_at] <= start:
+                commit_at += 1
+            scan = commit_at
+            while scan < commit_count and commits[scan] <= end:
+                scan += 1
+            commits_in = scan - commit_at
+            commit_at = scan
             phase, evidence = _phase_for(current, author, event, commits_in)
-            state.intervals.append(
-                Interval(
-                    object_id=pr["object_id"], repo=pr["repo"], number=pr["pr_id"],
-                    tickets=tuple(pr.get("ticket_keys") or []), author=author,
-                    start=start, end=end, phase=phase,
-                    ball=current["ball"],
-                    ball_person=_person_for(pr, current, event, bots),
-                    ball_people=_holders(pr, current, event, bots),
-                    by=current["by"], kind=current["kind"], evidence=evidence,
-                    commits=commits_in, open=open_pr,
-                    activity=current.get("activity", ""),
-                    abandoned=bool(
-                        declined_ts is not None and event["_ts"] >= declined_ts
-                    ),
-                    **facts(current),
-                )
-            )
+            emit(bound(
+                start, end, phase, evidence, commits_in,
+                _person_for(pr, current, event, bots),
+                _holders(pr, current, event, bots),
+                facts(current),
+                current["ball"], current["by"], current["kind"],
+                current.get("activity", ""),
+                declined_ts is not None and end >= declined_ts,
+            ))
         current = _state_after(pr, current or {}, event, sentinels, sentinel_after_peers)
 
     # the tail: observational censoring, never a measured phase
-    tail_start = current["since"] if current else pr["created_ts"]
     if current is None:
         return
+    tail_start = current["since"]
     end = pr["closed_ts"] or snapshot
     if end > tail_start:
         if not open_pr:
             phase, evidence = "closed", "closed after the last event"
         else:
             phase, evidence = SNAPSHOT_PHASE, "no events since"
-        state.intervals.append(
-            Interval(
-                object_id=pr["object_id"], repo=pr["repo"], number=pr["pr_id"],
-                tickets=tuple(pr.get("ticket_keys") or []), author=author,
-                start=tail_start, end=end, phase=phase,
-                ball=current["ball"], ball_person=None,
-                ball_people=_holders(pr, current, None, bots),
-                by=current["by"],
-                kind=current["kind"], evidence=evidence, commits=0, open=open_pr,
-                activity=current.get("activity", ""),
-                # prd/41 B1: the tail to ``closed_ts`` of a bot-declined PR is
-                # the abandoned stretch too, so its hours never reach a person.
-                abandoned=bool(declined_ts is not None),
-                **facts(current),
-            )
-        )
+        emit(bound(
+            tail_start, end, phase, evidence, 0, None,
+            _holders(pr, current, None, bots),
+            facts(current),
+            current["ball"], current["by"], current["kind"],
+            current.get("activity", ""),
+            # prd/41 B1: the tail to closed_ts of a bot-declined PR is the
+            # abandoned stretch too, so its hours never reach a person.
+            declined_ts is not None,
+        ))
 
+
+
+def _event_ts(ts: datetime) -> str:
+    """The API timestamp string for one event, without the offset round-trip.
+
+    An event ``ts`` is a naive UTC timestamp read straight from the store, so
+    ``isoformat`` already emits the payload string and the tzinfo dance that
+    :func:`ingest.timeutil.iso` needs for an arbitrary datetime is skipped --
+    once per row, 79,626 rows on the live store (prd/73). An aware timestamp
+    (a store written by something other than the ingest) takes the general
+    path, so the two cannot disagree; the test file pins the equivalence.
+    """
+    if ts.tzinfo is not None:
+        return iso(ts)
+    return ts.isoformat(timespec="seconds") + "Z"
 
 
 def is_reply(event: dict) -> bool:
@@ -979,6 +1047,11 @@ def is_reply(event: dict) -> bool:
 #: ``json_extract_string`` is NULL when the key is absent, and ``NULL <> 'true'``
 #: is NULL (i.e. not true), which would drop every pre-prd/76 row.
 NOT_REPLY_SQL = "coalesce(json_extract_string(attributes, '$.reply'), 'false') <> 'true'"
+
+#: A backslash in a raw attributes string means an escape, and an escaped key
+#: (``"repl\u0079"``) parses to a name a substring test cannot see. Such a row
+#: takes the parse path, so the substring shortcut in ``load`` stays exact.
+_ESCAPE = chr(92)
 
 EVENT_SQL = (
     "SELECT event_key, ts, activity, actor, repo, pr_id, CAST(attributes AS VARCHAR) AS attrs"
@@ -1003,19 +1076,28 @@ THREAD_OUTCOME_SQL = (
     "SELECT object_id, CAST(attributes AS VARCHAR) FROM objects"
     " WHERE object_type = 'THREAD' ORDER BY object_id"
 )
-OBJECT_SQL = (
-    "SELECT object_type, object_id, repo, pr_id, ticket_keys, actor, state, created_at, closed_at"
-    " FROM objects ORDER BY object_type, object_id"
+# The loader reads two of the nine object types. Reading them apart matters:
+# ticket_keys is a list column, and converting it for every COMMIT/THREAD/STORY
+# row costs more than the whole PR read (prd/73). Only a PR carries the list;
+# a commit needs three scalars.
+PR_OBJECT_SQL = (
+    "SELECT object_id, repo, pr_id, ticket_keys, actor, state, created_at, closed_at"
+    " FROM objects WHERE object_type = 'PR' ORDER BY object_id"
+)
+COMMIT_OBJECT_SQL = (
+    "SELECT repo, pr_id, created_at FROM objects"
+    " WHERE object_type = 'COMMIT' AND coalesce(repo, '') <> ''"
+    "   AND pr_id IS NOT NULL AND created_at IS NOT NULL"
+    " ORDER BY object_id"
 )
 # prd/22: the PR's source/target refs as one-way digests (never branch names).
+# prd/63 V-A6 rides the same row: a Done-with-open-PR story must be able to name
+# the share of its *change* that is unmerged, so the PR's own line counts (the
+# only size fact in the store, never the diff itself) are read from the same
+# attributes in the same pass.
 REF_SQL = (
     "SELECT object_id, CAST(attributes AS VARCHAR) FROM objects WHERE object_type = 'PR'"
 )
-#: prd/63 V-A6: a Done-with-open-PR story must be able to name the share of its
-#: *change* that is unmerged. The PR's own line counts are the only size fact in
-#: the store (never the diff itself), so they ride on the PR object beside the
-#: refs.
-PR_LINES_SQL = REF_SQL
 PERSON_SQL = (
     "SELECT object_id, CAST(attributes AS VARCHAR) FROM objects WHERE object_type = 'PERSON'"
 )
@@ -1050,38 +1132,18 @@ def load_bots(con) -> set[str]:
     return bots
 
 
-def _pr_refs(con) -> dict[str, dict]:
-    """``object_id -> {source_ref, target_ref}`` for the PRs that carry them.
+def _pr_attributes(con) -> dict[str, dict]:
+    """``object_id -> {source_ref, target_ref, lines_added, lines_removed}``.
 
-    Absent on a store ingested before prd/22 persisted the refs; the stack
-    analysis reads that as "stack depth unknown" (``available: false``), never
-    as "no stacks". The values are digests: comparable, never displayed.
-    """
-    columns = {
-        row[0]
-        for row in con.execute(
-            "SELECT column_name FROM information_schema.columns"
-            " WHERE table_schema = 'main' AND table_name = 'objects'"
-        ).fetchall()
-    }
-    if "attributes" not in columns:
-        return {}
-    refs: dict[str, dict] = {}
-    for object_id, attrs in con.execute(REF_SQL).fetchall():
-        payload = json.loads(attrs) if attrs else {}
-        entry = {key: payload[key] for key in ("source_ref", "target_ref") if payload.get(key)}
-        if entry:
-            refs[object_id] = entry
-    return refs
+    prd/22 (the stack edges are ref-digest equality) and prd/63 V-A6 (the
+    unmerged share of a story's change) read the same VARCHAR column of the same
+    2,758 rows. One query and one parse serves both: reading them apart ran the
+    scan twice and parsed every PR's JSON twice (prd/73).
 
-
-def _pr_lines(con) -> dict[str, dict]:
-    """``object_id -> {lines_added, lines_removed}`` for the PRs that carry them.
-
-    The store keeps only the two counts from the PR's attributes (never the
-    diff), which is enough for the one question prd/63 V-A6 asks: how much of a
-    story's change is still unmerged. A store ingested before the counts were
-    persisted simply has none and the share is ``None``, never a guess.
+    Absent on a store ingested before the columns were persisted; the stack
+    analysis reads that as "stack depth unknown" (``available: false``), never as
+    "no stacks", and the unmerged share is ``None``, never a guess. The refs are
+    digests: comparable, never displayed.
     """
     columns = {
         row[0]
@@ -1093,16 +1155,20 @@ def _pr_lines(con) -> dict[str, dict]:
     if "attributes" not in columns:
         return {}
     out: dict[str, dict] = {}
-    for object_id, attrs in con.execute(PR_LINES_SQL).fetchall():
+    for object_id, attrs in con.execute(REF_SQL).fetchall():
         payload = json.loads(attrs) if attrs else {}
+        entry = {
+            key: payload[key]
+            for key in ("source_ref", "target_ref")
+            if payload.get(key)
+        }
         added = payload.get("lines_added")
         removed = payload.get("lines_removed")
-        if added is None and removed is None:
-            continue
-        out[object_id] = {
-            "lines_added": int(added or 0),
-            "lines_removed": int(removed or 0),
-        }
+        if added is not None or removed is not None:
+            entry["lines_added"] = int(added or 0)
+            entry["lines_removed"] = int(removed or 0)
+        if entry:
+            out[object_id] = entry
     return out
 
 
@@ -1222,89 +1288,107 @@ def load(
         sources = frozenset()
         source_facts = {}
 
-    events = []
+    pr_objects: dict[str, dict] = {}
+    #: ``(repo, pr_id) -> PR object_id``: the pair an event already carries, so
+    #: joining a row to its PR is one dict lookup instead of the 79,626
+    #: ``"PR:<repo>#<id>"`` strings the old pass built and hashed (prd/73).
+    by_ref: dict[tuple, str] = {}
+    commits_by_pr: dict[tuple[str, int], list[datetime]] = defaultdict(list)
+    for oid, repo, pr_id, keys, actor, state, created, closed in conn.execute(PR_OBJECT_SQL).fetchall():
+        pr_objects[oid] = {
+            "object_id": oid,
+            "repo": repo or "",
+            "pr_id": pr_id,
+            "ticket_keys": list(keys or []),
+            "actor": actor or "system",
+            "state": state or "open",
+            "created_ts": to_naive_utc(created) if created else snapshot,
+            "closed_ts": to_naive_utc(closed) if closed else None,
+        }
+        # Only an id that *is* the ref qualifies: a store whose PR ids were
+        # hand-made attaches no event to them, exactly as the string join did.
+        if "PR:%s#%s" % (repo, pr_id) == oid:
+            by_ref[(repo, pr_id)] = oid
+    for repo, pr_id, created in conn.execute(COMMIT_OBJECT_SQL).fetchall():
+        commits_by_pr[(repo, int(pr_id))].append(to_naive_utc(created))
+    # prd/22 (stack edges are ref-digest equality) and prd/63 V-A6 (the
+    # unmerged share of a story's change) both ride on the PR, parsed once.
+    for object_id, extra in _pr_attributes(conn).items():
+        if object_id in pr_objects:
+            pr_objects[object_id].update(extra)
+
+    # One pass over the log: a row is materialised only when a projection reads
+    # it, and is filed under its PR as it is built. 34,522 of the live store's
+    # 79,626 rows are a story's own log; the only log-wide facts they still owe
+    # are the reply exclusion (prd/76) and a ``sentinel`` declaration (prd/40),
+    # and both name their key in the raw text.
+    by_pr: dict[str, list[dict]] = {}
+    sentinels: set[str] = set()
+    #: ``BallCourt.events`` is the whole live log's size, so a row no PR claims
+    #: still counts even though it is never materialised.
+    total_events = 0
     for key, ts, activity, actor, repo, pr_id, attrs in conn.execute(EVENT_SQL).fetchall():
+        oid = by_ref.get((repo, pr_id))
+        if oid is None:
+            if attrs and (
+                '"reply"' in attrs or '"sentinel"' in attrs or _ESCAPE in attrs
+            ):
+                attributes = json.loads(attrs)
+                if attributes.get("reply"):
+                    continue
+                if attributes.get("sentinel") is True:
+                    sentinels.add(actor)
+                    sentinels.update(people_by_event.get(key, ()))
+            total_events += 1
+            continue
         attributes = json.loads(attrs) if attrs else {}
-        if is_reply({"attributes": attributes}):
+        if attributes.get("reply"):
             # Belt and braces (prd/76): the SQL predicate already dropped it.
             continue
-        events.append({
+        people = tuple(people_by_event.get(key, ()))
+        event = {
             "key": key,
-            "ts": iso(ts),
+            "ts": _event_ts(ts),
             "_ts": ts,
             "activity": activity,
             "actor": actor,
             "repo": repo,
             "pr_id": pr_id,
             "attributes": attributes,
-            "people": tuple(people_by_event.get(key, ())),
+            "people": people,
             "thread_outcome": outcome_by_event.get(key),
             # prd/81: review / ci_notice / admin / bot / bot_request / … from the
-            # event's THREAD; ``None`` when the store has no label for it.
+            # event's THREAD; `None` when the store has no label for it.
             "comment_kind": kind_by_event.get(key),
-        })
-    objects = []
-    for otype, oid, repo, pr_id, keys, actor, state, created, closed in conn.execute(OBJECT_SQL).fetchall():
-        objects.append({
-            "object_type": otype,
-            "object_id": oid,
-            "repo": repo,
-            "pr_id": pr_id,
-            "ticket_keys": list(keys or []),
-            "actor": actor,
-            "state": state,
-            "created_at": created,
-            "closed_at": closed,
-        })
-
-    pr_objects: dict[str, dict] = {}
-    commits_by_pr: dict[tuple[str, int], list[datetime]] = defaultdict(list)
-    for obj in objects:
-        if obj["object_type"] == "PR":
-            pr_objects[obj["object_id"]] = {
-                "object_id": obj["object_id"],
-                "repo": obj["repo"] or "",
-                "pr_id": obj["pr_id"],
-                "ticket_keys": obj["ticket_keys"],
-                "actor": obj["actor"] or "system",
-                "state": obj["state"] or "open",
-                "created_ts": to_naive_utc(obj["created_at"]) if obj["created_at"] else snapshot,
-                "closed_ts": to_naive_utc(obj["closed_at"]) if obj["closed_at"] else None,
-            }
-        elif obj["object_type"] == "COMMIT" and obj["repo"] and obj["pr_id"] is not None:
-            if obj["created_at"]:
-                commits_by_pr[(obj["repo"], int(obj["pr_id"]))].append(to_naive_utc(obj["created_at"]))
-    # prd/22: the stack edges are ref-digest equality, so they ride on the PR.
-    for object_id, refs in _pr_refs(conn).items():
-        if object_id in pr_objects:
-            pr_objects[object_id].update(refs)
-    # prd/63 V-A6: the PR's changed-line counts ride beside the refs, so the
-    # ticket view can state the unmerged share of a story's change.
-    for object_id, lines in _pr_lines(conn).items():
-        if object_id in pr_objects:
-            pr_objects[object_id].update(lines)
-
-    by_pr: dict[str, list[dict]] = defaultdict(list)
-    sentinels: set[str] = set()
-    for event in events:
-        if (event.get("attributes") or {}).get("sentinel") is True:
+        }
+        if attributes.get("sentinel") is True:
             # the role is declared on the sentinel's own action; on a roster
             # event it is the person the event is about, not the author who
             # asked them
-            sentinels.add(event["actor"])
-            sentinels.update(event.get("people") or ())
-        key = f"PR:{event['repo']}#{event['pr_id']}"
-        if key in pr_objects:
-            by_pr[key].append(event)
+            sentinels.add(actor)
+            sentinels.update(people)
+        group = by_pr.get(oid)
+        if group is None:
+            by_pr[oid] = [event]
+        else:
+            group.append(event)
+        total_events += 1
 
     states: list[PRState] = []
     bots = load_bots(conn)
+    #: One frozen set for every state: a fresh ``frozenset(bots)`` per PR copied
+    #: 217 hashes 2,758 times for one unchanged value (prd/73).
+    bot_set = frozenset(bots)
     for object_id, pr in pr_objects.items():
-        pr_events = sorted(by_pr.get(object_id, []), key=lambda e: (e["_ts"], e["key"]))
-        commits = sorted(commits_by_pr.get((pr["repo"], pr["pr_id"]), []))
+        # ``EVENT_SQL`` already orders by ``(ts, event_key)``, so a PR's
+        # subsequence arrives in timeline order: the per-PR sort that used to run
+        # here rebuilt 79,626 two-tuples to confirm it.
         state = PRState(
-            pr=pr, events=pr_events, commits=commits, intervals=[],
-            bots=frozenset(bots),
+            pr=pr,
+            events=by_pr.get(object_id) or [],
+            commits=sorted(commits_by_pr.get((pr["repo"], pr["pr_id"]), [])),
+            intervals=[],
+            bots=bot_set,
         )
         _timeline(
             state, snapshot, open_pr=pr["closed_ts"] is None,
@@ -1315,24 +1399,25 @@ def load(
 
     intervals = [i for s in states for i in s.intervals]
     intervals.sort(key=lambda i: (i.start, i.object_id))
-    for interval in intervals:
-        if calendar is not None:
-            # the role/queue figure stays the default-window duration (prd/40):
-            # a queue has no single calendar, and a person-level sum must use
-            # the holder's own.
-            interval.business_seconds = calendar.business_hours(
-                None, interval.start, interval.end
-            ) * 3600.0
-        interval.holder_hours = {
-            person: (
-                calendar.business_hours(person, interval.start, interval.end)
-                if calendar is not None else interval.hours
-            )
-            for person in interval.holders
-        }
+    if calendar is None:
+        for interval in intervals:
+            interval.holder_hours = {p: interval.hours for p in interval.holders}
+    else:
+        # the role/queue figure stays the default-window duration (prd/40): a
+        # queue has no single calendar, and a person-level sum must use the
+        # holder's own. One lookup and one holder tuple per interval serve both
+        # figures.
+        business_hours = calendar.business_hours
+        for interval in intervals:
+            start, end = interval.start, interval.end
+            interval.business_seconds = business_hours(None, start, end) * 3600.0
+            interval.holder_hours = {
+                person: business_hours(person, start, end)
+                for person in interval.holders
+            }
     return BallCourt(
         intervals=intervals, prs=states, snapshot=snapshot, sentinels=sentinels,
-        events=len(events), calendar=calendar, calendar_error=calendar_error,
+        events=total_events, calendar=calendar, calendar_error=calendar_error,
         sentinel_after_peers=sentinel_after_peers, bots=bots, sources=sources,
         source_facts=source_facts,
     )
