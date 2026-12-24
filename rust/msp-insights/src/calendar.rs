@@ -9,7 +9,7 @@
 use chrono::{Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc, Weekday};
 use chrono_tz::Tz;
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum HolidayKind {
@@ -96,16 +96,70 @@ impl DayIndex {
     }
 }
 
+fn kind_name(kind: HolidayKind) -> &'static str {
+    match kind {
+        HolidayKind::Full => "full",
+        HolidayKind::Half => "half",
+    }
+}
+
+/// A JSON string literal the way `json.dumps` writes one (non-ASCII escaped).
+fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            character if (character as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", character as u32))
+            }
+            character if (character as u32) < 0x7f => out.push(character),
+            character => {
+                let mut buffer = [0u16; 2];
+                for unit in character.encode_utf16(&mut buffer) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn json_option(value: Option<&str>) -> String {
+    match value {
+        Some(text) => json_string(text),
+        None => String::from("null"),
+    }
+}
+
+/// One configured vacation period (analysis.calendar.vacation_list's rows).
+#[derive(Clone, Debug)]
+pub struct Vacation {
+    pub person: String,
+    pub start: NaiveDate,
+    pub end: NaiveDate,
+    /// Calendar days in the inclusive range.
+    pub days: i64,
+    /// Working days the vacation covers (the time it costs).
+    pub business_days: i64,
+}
+
 #[derive(Clone)]
 pub struct Calendar {
     timezone: String,
     tz: Tz,
     weekdays: [bool; 8],
     window: Option<(i64, i64)>,
-    dated: HashSet<NaiveDate>,
-    half_dated: HashSet<NaiveDate>,
-    recurring: HashSet<(u32, u32)>,
-    half_recurring: HashSet<(u32, u32)>,
+    /// Holidays, with the kind and the name the calendar id fingerprints.
+    dated: BTreeMap<NaiveDate, (HolidayKind, Option<String>)>,
+    recurring: BTreeMap<(u32, u32), (HolidayKind, Option<String>)>,
+    /// person -> their vacation ranges, merged and sorted (analysis.calendar).
+    vacations: BTreeMap<String, Vec<(NaiveDate, NaiveDate)>>,
     /// The day table, built once: business seconds per local day plus their
     /// prefix, so a query is two lookups instead of a walk over every day
     /// between the two timestamps (the Python walks them, and a five-year span
@@ -188,6 +242,7 @@ fn parse_list(value: &str) -> Vec<String> {
 /// rather than silently ignored, the way the Python refuses a bad config.
 fn parse_calendar(text: &str, into: &mut Calendar, layer: &str) -> Result<(), String> {
     let mut section = String::new();
+    let mut vacation_person: Option<String> = None;
     for raw_line in text.lines() {
         let line = match raw_line.split_once('#') {
             Some((code, _comment)) => code,
@@ -223,8 +278,17 @@ fn parse_calendar(text: &str, into: &mut Calendar, layer: &str) -> Result<(), St
                         for item in parse_list(value) {
                             let year: i32 = item.parse().map_err(|_| format!("easter year {item:?}"))?;
                             let sunday = easter_sunday(year);
-                            into.dated.insert(sunday);
-                            into.dated.insert(sunday - Duration::days(2));
+                            into.dated.insert(
+                                sunday,
+                                (
+                                    HolidayKind::Full,
+                                    Some(format!("ülestõusmispühad {year}")),
+                                ),
+                            );
+                            into.dated.insert(
+                                sunday - Duration::days(2),
+                                (HolidayKind::Full, Some(format!("suur reede {year}"))),
+                            );
                         }
                     }
                     "holidays" | "vacations" | "working_hours" | "overrides" => {}
@@ -248,6 +312,7 @@ fn parse_calendar(text: &str, into: &mut Calendar, layer: &str) -> Result<(), St
                 let mut month_day: Option<(u32, u32)> = None;
                 let mut date: Option<NaiveDate> = None;
                 let mut kind = HolidayKind::Full;
+                let mut name: Option<String> = None;
                 for field in entry.split(',') {
                     let (key, value) = match field.split_once(':') {
                         Some(pair) => pair,
@@ -276,26 +341,52 @@ fn parse_calendar(text: &str, into: &mut Calendar, layer: &str) -> Result<(), St
                                 _ => HolidayKind::Full,
                             }
                         }
+                        "name" => {
+                            if !value.is_empty() {
+                                name = Some(value);
+                            }
+                        }
                         _ => {}
                     }
                 }
                 if let Some(day) = date {
-                    if kind == HolidayKind::Half {
-                        into.half_dated.insert(day);
-                    } else {
-                        into.dated.insert(day);
-                    }
+                    into.dated.insert(day, (kind, name));
                 } else if let Some((month, day)) = month_day {
-                    if kind == HolidayKind::Half {
-                        into.half_recurring.insert((month, day));
-                    } else {
-                        into.recurring.insert((month, day));
-                    }
+                    into.recurring.insert((month, day), (kind, name));
                 }
             }
             "vacations" => {
-                if line != "{}" && !line.is_empty() {
-                    return Err(format!("{layer}: vacations are not supported by this reader"));
+                // ``vacations: {}`` is the committed default (none).
+                if line == "{}" || line.is_empty() {
+                    continue;
+                }
+                let entry = line.trim_start_matches('-').trim();
+                if entry.starts_with('{') {
+                    let entry = entry.trim_start_matches('{').trim_end_matches('}');
+                    let mut start: Option<NaiveDate> = None;
+                    let mut end: Option<NaiveDate> = None;
+                    for field in entry.split(',') {
+                        let (key, value) = match field.split_once(':') {
+                            Some(pair) => pair,
+                            None => continue,
+                        };
+                        let value = unquote(value);
+                        let day = NaiveDate::parse_from_str(&value, "%Y-%m-%d")
+                            .map_err(|_| format!("{layer}: vacation date {value:?}"))?;
+                        match key.trim() {
+                            "start" => start = Some(day),
+                            "end" => end = Some(day),
+                            _ => {}
+                        }
+                    }
+                    let person = vacation_person
+                        .clone()
+                        .ok_or_else(|| format!("{layer}: a vacation range with no person"))?;
+                    let start = start.ok_or_else(|| format!("{layer}: a vacation with no start"))?;
+                    let end = end.unwrap_or(start);
+                    into.vacations.entry(person).or_default().push((start, end));
+                } else if let Some((key, _rest)) = line.split_once(':') {
+                    vacation_person = Some(unquote(key));
                 }
             }
             _ => {}
@@ -311,10 +402,9 @@ impl Calendar {
             tz: chrono_tz::UTC,
             weekdays: [false, true, true, true, true, true, false, false],
             window: Some((9 * 60, 17 * 60)),
-            dated: HashSet::new(),
-            half_dated: HashSet::new(),
-            recurring: HashSet::new(),
-            half_recurring: HashSet::new(),
+            dated: BTreeMap::new(),
+            recurring: BTreeMap::new(),
+            vacations: BTreeMap::new(),
             index: OnceCell::new(),
         };
         let text = std::fs::read_to_string(default_path)
@@ -326,7 +416,109 @@ impl Calendar {
                 parse_calendar(&text, &mut calendar, path)?;
             }
         }
+        // Two overlapping ranges for one person must not be subtracted twice:
+        // the Python asks "is this day inside any range", so the union is the
+        // same answer, and the union keeps the pricing a single subtraction.
+        for ranges in calendar.vacations.values_mut() {
+            ranges.sort();
+            let mut merged: Vec<(NaiveDate, NaiveDate)> = Vec::with_capacity(ranges.len());
+            for (start, end) in ranges.iter().copied() {
+                match merged.last_mut() {
+                    Some((_last_start, last_end)) if start <= *last_end + Duration::days(1) => {
+                        if end > *last_end {
+                            *last_end = end;
+                        }
+                    }
+                    _ => merged.push((start, end)),
+                }
+            }
+            *ranges = merged;
+        }
         Ok(calendar)
+    }
+
+    /// The default working window's length in hours, when the calendar has one.
+    pub fn default_window_hours(&self) -> Option<f64> {
+        self.window
+            .map(|(start, end)| (end - start) as f64 / 60.0)
+    }
+
+    /// analysis.calendar.calendar_id: a short fingerprint of the *semantic*
+    /// config (never a file path), so a holiday or vacation edit is visible as
+    /// a changed id and a move of the same file is not.
+    ///
+    /// The digest is CPython's `json.dumps(payload, sort_keys=True,
+    /// separators=(",", ":"))` — sorted keys, no spaces, and non-ASCII escaped —
+    /// so this builds that exact byte string and hashes it.
+    pub fn calendar_id(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut out = String::from("{\"dated_holidays\":[");
+        for (index, (day, (kind, name))) in self.dated.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "[{},{},{}]",
+                json_string(&day.format("%Y-%m-%d").to_string()),
+                json_string(kind_name(*kind)),
+                json_option(name.as_deref())
+            ));
+        }
+        out.push_str("],\"default_window\":");
+        match self.window {
+            Some((start, end)) => out.push_str(&format!("[{start},{end}]")),
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"overrides\":{},\"recurring_holidays\":[");
+        for (index, ((month, day), (kind, name))) in self.recurring.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "[{},{}]",
+                json_string(&format!("{month:02}-{day:02}")),
+                format!(
+                    "{},{}",
+                    json_string(kind_name(*kind)),
+                    json_option(name.as_deref())
+                )
+            ));
+        }
+        out.push_str(&format!("],\"timezone\":{}", json_string(&self.timezone)));
+        out.push_str(",\"vacations\":{");
+        for (index, (person, ranges)) in self.vacations.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!("{}:[", json_string(person)));
+            for (position, (start, end)) in ranges.iter().enumerate() {
+                if position > 0 {
+                    out.push(',');
+                }
+                out.push_str(&format!(
+                    "[{},{}]",
+                    json_string(&start.format("%Y-%m-%d").to_string()),
+                    json_string(&end.format("%Y-%m-%d").to_string())
+                ));
+            }
+            out.push(']');
+        }
+        let weekdays: Vec<i64> = (1..=7)
+            .filter(|day| self.weekdays[*day])
+            .map(|day| day as i64)
+            .collect();
+        out.push_str(&format!(
+            "}},\"weekdays\":[{}]}}",
+            weekdays
+                .iter()
+                .map(|day| day.to_string())
+                .collect::<Vec<String>>()
+                .join(",")
+        ));
+        let mut hasher = Sha256::new();
+        hasher.update(out.as_bytes());
+        let digest = format!("{:x}", hasher.finalize());
+        digest[..12].to_string()
     }
 
     pub fn timezone(&self) -> &str {
@@ -361,20 +553,12 @@ impl Calendar {
     }
 
     fn holiday_kind(&self, day: NaiveDate) -> Option<HolidayKind> {
-        if self.dated.contains(&day) {
-            return Some(HolidayKind::Full);
+        if let Some((kind, _name)) = self.dated.get(&day) {
+            return Some(*kind);
         }
-        if self.half_dated.contains(&day) {
-            return Some(HolidayKind::Half);
-        }
-        let key = (day.month(), day.day());
-        if self.recurring.contains(&key) {
-            return Some(HolidayKind::Full);
-        }
-        if self.half_recurring.contains(&key) {
-            return Some(HolidayKind::Half);
-        }
-        None
+        self.recurring
+            .get(&(day.month(), day.day()))
+            .map(|(kind, _name)| *kind)
     }
 
     fn window_for_day(&self, day: NaiveDate) -> Option<(NaiveDateTime, NaiveDateTime)> {
@@ -402,12 +586,8 @@ impl Calendar {
         Some((at(start), at(end)))
     }
 
-    /// The person's working hours inside [t1, t2), both naive-UTC microseconds.
-    ///
-    /// Two lookups in the day table instead of the Python's walk over every
-    /// day in the span: a block that prices a five-year cycle pays 1,900
-    /// iterations per call there and two array reads here.
-    pub fn business_hours(&self, _person: Option<&str>, t1: i64, t2: i64) -> f64 {
+    /// The hours the calendar itself gives inside [t1, t2), vacations aside.
+    fn hours_without_vacations(&self, t1: i64, t2: i64) -> f64 {
         if t2 <= t1 {
             return 0.0;
         }
@@ -421,6 +601,81 @@ impl Calendar {
             ),
             None => self.business_hours_walk(t1, t2),
         }
+    }
+
+    /// The person's working hours inside [t1, t2), both naive-UTC microseconds.
+    ///
+    /// Two lookups in the day table instead of the Python's walk over every
+    /// day in the span: a block that prices a five-year cycle pays 1,900
+    /// iterations per call there and two array reads here. A vacation is the
+    /// calendar's hours on those days removed — the day partition makes the
+    /// difference exact, and the ranges are merged at load so none is counted
+    /// twice.
+    pub fn business_hours(&self, person: Option<&str>, t1: i64, t2: i64) -> f64 {
+        let total = self.hours_without_vacations(t1, t2);
+        let ranges = match person.and_then(|person| self.vacations.get(person)) {
+            Some(ranges) if !ranges.is_empty() => ranges,
+            _ => return total,
+        };
+        let mut removed = 0.0;
+        for (start, end) in ranges {
+            let low = self.day_start(*start).max(t1);
+            let high = self.day_start(*end + Duration::days(1)).min(t2);
+            if high > low {
+                removed += self.hours_without_vacations(low, high);
+            }
+        }
+        total - removed
+    }
+
+    /// analysis.calendar.business_hours(..., ignore_vacations=True): the time a
+    /// person would have worked had they not booked the leave.
+    pub fn business_hours_ignoring_vacations(&self, t1: i64, t2: i64) -> f64 {
+        self.hours_without_vacations(t1, t2)
+    }
+
+    fn day_start(&self, day: NaiveDate) -> i64 {
+        self.to_utc(day.and_hms_opt(0, 0, 0).unwrap())
+    }
+
+    /// analysis.calendar.day_bounds: ``[start 00:00, end+1 00:00)`` local time,
+    /// as naive-UTC micros (the store's convention).
+    pub fn day_bounds(&self, start: NaiveDate, end: NaiveDate) -> (i64, i64) {
+        (
+            self.day_start(start),
+            self.day_start(end + Duration::days(1)),
+        )
+    }
+
+    /// Working days in the inclusive date range, the vacation itself ignored.
+    pub fn working_days(&self, start: NaiveDate, end: NaiveDate) -> i64 {
+        let mut total = 0i64;
+        let mut day = start;
+        while day <= end {
+            if self.window_for_day(day).is_some() {
+                total += 1;
+            }
+            day += Duration::days(1);
+        }
+        total
+    }
+
+    /// analysis.calendar.vacation_list: every period, sorted with its working days.
+    pub fn vacation_list(&self) -> Vec<Vacation> {
+        let mut rows: Vec<Vacation> = Vec::new();
+        for (person, ranges) in &self.vacations {
+            for (start, end) in ranges {
+                rows.push(Vacation {
+                    person: person.clone(),
+                    start: *start,
+                    end: *end,
+                    days: (*end - *start).num_days() + 1,
+                    business_days: self.working_days(*start, *end),
+                });
+            }
+        }
+        rows.sort_by(|left, right| (left.start, &left.person).cmp(&(right.start, &right.person)));
+        rows
     }
 
     /// analysis.calendar.business_hours as written: one iteration per day.

@@ -5,20 +5,26 @@
 //!   --court-dump  one line per interval, for diffing the reconstruction
 //!   --json        the response body, byte for byte
 
+mod aging;
 mod blocks;
 mod calendar;
 mod cycle;
 mod delivery;
 mod duck;
 mod facts;
+mod insights;
 mod jira;
 mod json;
+mod legend;
 mod load;
 mod metrics;
 mod model;
 mod payload;
 mod rules;
+mod sentinels;
 mod sprint;
+mod stack;
+mod suggestions;
 mod substrate;
 mod survival;
 mod threads;
@@ -55,11 +61,14 @@ struct Args {
     load_only: bool,
     court_dump: bool,
     check_calendar: bool,
+    calendar_id: bool,
     timing: bool,
     repeat: usize,
     block: Option<String>,
+    metrics_file: Option<String>,
     blocks: bool,
     debug_pr: Option<String>,
+    repo: Option<String>,
     now: Option<String>,
     service_root: String,
     data_dir: String,
@@ -77,11 +86,14 @@ fn parse_args() -> Result<Args, String> {
         load_only: false,
         court_dump: false,
         check_calendar: false,
+        calendar_id: false,
         timing: false,
         repeat: 1,
         block: None,
+        metrics_file: None,
         blocks: false,
         debug_pr: None,
+        repo: None,
         now: None,
         service_root: String::from("/vokk/home/lauri/dev/megaspeed"),
         data_dir: String::new(),
@@ -117,16 +129,21 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|_| "--repeat must be an integer".to_string())?
             }
             "--block" => args.block = Some(take("--block")?),
+            "--metrics-file" => args.metrics_file = Some(take("--metrics-file")?),
             "--blocks" => args.blocks = true,
             "--debug-pr" => {
                 let id = take("--debug-pr")?;
                 args.debug_pr = Some(id);
             }
+            // Accepted so the refusal is a stated one: a repo-scoped request
+            // needs _repo_scope, which this binary does not port.
+            "--repo" => args.repo = Some(take("--repo")?),
             "--json" => args.json = true,
             "--probe" => args.probe = true,
             "--load" => args.load_only = true,
             "--court-dump" => args.court_dump = true,
             "--check-calendar" => args.check_calendar = true,
+            "--calendar-id" => args.calendar_id = true,
             "--timing" => args.timing = true,
             other => return Err(format!("unknown flag {other}")),
         }
@@ -145,7 +162,9 @@ fn parse_args() -> Result<Args, String> {
         args.tenant = stem.to_string();
     }
     if args.data_dir.is_empty() {
-        args.data_dir = format!("{}/data", args.service_root);
+        // server.app.TENANTS_DIR is the store's own directory: the tenant's
+        // calendar layer and the advice cache live beside the stores.
+        args.data_dir = store_dir(&args.store);
     }
     Ok(args)
 }
@@ -271,9 +290,12 @@ fn court_dump(args: &Args) -> Result<(), String> {
 /// function's return value (the semantic comparison, not the payload).
 fn one_block(args: &Args, name: &str) -> Result<(), String> {
     let (court, calendar) = court(args)?;
-    let window = metrics::window_for(&court, args.days, None);
     let mut db = Duckdb::open_read_only(&args.store)?;
     let data = jira::load(&mut db, &court)?;
+    // analysis.aging.window_for: the window's floor includes the first story,
+    // so a Jira-only store still has one.
+    let first_story = data.stories.iter().filter_map(|story| story.start()).min();
+    let window = metrics::window_for(&court, args.days, first_story);
     let mut block = Json::Null;
     let mut seconds: Vec<f64> = Vec::new();
     for run in 0..args.repeat.max(1) {
@@ -393,6 +415,75 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
             "comment_tax" => {
                 let threads = threads::load(&mut db)?;
                 rules::comment_tax(&court, &threads, window)
+            }
+            "stability" => {
+                let sub = substrate::Substrate::build(&court, window, Some(&data));
+                jira::stability(&court, &data, &sub, window)
+            }
+            "sentinel_queue" => {
+                let sub = substrate::Substrate::build(&court, window, Some(&data));
+                sentinels::sentinel_queue(&court, &sub, calendar.as_ref(), window)
+            }
+            "sentinel_tail" => {
+                let sub = substrate::Substrate::build(&court, window, Some(&data));
+                sentinels::sentinel_tail(&court, &sub, calendar.as_ref(), window, None)
+            }
+            "vacation_blocking" => sentinels::vacation_blocking(&court, calendar.as_ref(), window),
+            "stacked_cascade" => stack::metrics(&court, calendar.as_ref(), window),
+            "aging" => {
+                let sub = substrate::Substrate::build(&court, window, Some(&data));
+                aging::rule_thresholds(&court, &sub, calendar.as_ref(), &data, window)
+            }
+            "legend" => legend::person_legend(&court, &data, window),
+            "templates" => {
+                let path = args
+                    .metrics_file
+                    .clone()
+                    .ok_or_else(|| String::from("--block templates needs --metrics-file"))?;
+                let metrics = payload::load_ordered(&path)?
+                    .ok_or_else(|| format!("no metrics at {path}"))?;
+                let round_hours = insights::num_or(
+                    insights::at(insights::at(&metrics, "review_cost"), "hours_per_round"),
+                    24.0,
+                );
+                Json::Array(suggestions::templates(
+                    &metrics,
+                    &args.level,
+                    round_hours,
+                    &court.bots,
+                    Some(window),
+                ))
+            }
+            "insights" => {
+                let threads = threads::load(&mut db)?;
+                let sizes = rules::load_pr_sizes(&mut db)?;
+                let sub = substrate::Substrate::build(&court, window, Some(&data));
+                let facts = sprint::SprintFacts::build(&data, &court);
+                let caps = rules::size_caps(None, None);
+                let pipeline = insights::run(
+                    &court,
+                    &sub,
+                    calendar.as_ref(),
+                    &data,
+                    &threads,
+                    &sizes,
+                    caps,
+                    window,
+                    &facts,
+                    &args.level,
+                    &court.bots,
+                    &Json::Null,
+                );
+                let mut out = jobject();
+                out.set("metrics", pipeline.metrics)
+                    .set("suggestions", Json::Array(pipeline.suggestions))
+                    .set("at_stake", pipeline.at_stake);
+                out
+            }
+            "jira" => jira::summary(&data),
+            "rework" => {
+                let sub = substrate::Substrate::build(&court, window, Some(&data));
+                jira::rework(&court, &data, &sub, calendar.as_ref())
             }
             other => return Err(format!("unknown or unported block {other}")),
         };
@@ -541,6 +632,39 @@ fn all_blocks(args: &Args) -> Result<(), String> {
         window,
     );
     run("worklog_cross_check", started, &mut block_seconds);
+    // The keys this port added last: the ticket aggregates, the sentinel
+    // clocks, the stack DAG and the aging thresholds. `aging` and `rework`
+    // share the substrate's store-wide cycle map, so the second one is cheap.
+    let started = Instant::now();
+    let thresholds = aging::rule_thresholds(&court, &sub, calendar.as_ref(), &data, window);
+    run("aging", started, &mut block_seconds);
+    let started = Instant::now();
+    let stability_block = jira::stability(&court, &data, &sub, window);
+    run("stability", started, &mut block_seconds);
+    let started = Instant::now();
+    let stack_block = stack::metrics(&court, calendar.as_ref(), window);
+    run("stacked_cascade", started, &mut block_seconds);
+    let started = Instant::now();
+    let queue = sentinels::sentinel_queue(&court, &sub, calendar.as_ref(), window);
+    run("sentinel_queue", started, &mut block_seconds);
+    let started = Instant::now();
+    let tail = sentinels::sentinel_tail(
+        &court,
+        &sub,
+        calendar.as_ref(),
+        window,
+        thresholds.get("sentinel_tail"),
+    );
+    run("sentinel_tail", started, &mut block_seconds);
+    let started = Instant::now();
+    let vacations = sentinels::vacation_blocking(&court, calendar.as_ref(), window);
+    run("vacation_blocking", started, &mut block_seconds);
+    let started = Instant::now();
+    let rework_block = jira::rework(&court, &data, &sub, calendar.as_ref());
+    run("rework", started, &mut block_seconds);
+    let started = Instant::now();
+    let legend_block = legend::person_legend(&court, &data, window);
+    run("legend", started, &mut block_seconds);
     total += block_seconds;
 
     eprintln!("{:-<28} {:>8}", "", "--------");
@@ -567,7 +691,16 @@ fn all_blocks(args: &Args) -> Result<(), String> {
         .set("survival", survival_block)
         .set("pr_size", size_block)
         .set("yield", yield_block_json)
-        .set("worklog_cross_check", worklog);
+        .set("worklog_cross_check", worklog)
+        .set("aging", thresholds)
+        .set("stability", stability_block)
+        .set("stacked_cascade", stack_block)
+        .set("sentinel_queue", queue)
+        .set("sentinel_tail", tail)
+        .set("vacation_blocking", vacations)
+        .set("rework", rework_block)
+        .set("legend", legend_block)
+        .set("jira", jira::summary(&data));
     let emit_started = Instant::now();
     emit(&out)?;
     eprintln!(
@@ -575,6 +708,17 @@ fn all_blocks(args: &Args) -> Result<(), String> {
         emit_started.elapsed().as_secs_f64()
     );
     Ok(())
+}
+
+fn calendar_id(args: &Args) -> Result<(), String> {
+    match calendar_for(args)? {
+        Some(calendar) => {
+            println!("{}", calendar.calendar_id());
+            println!("{}", calendar.describe());
+            Ok(())
+        }
+        None => Err(String::from("no calendar configured")),
+    }
 }
 
 fn check_calendar(args: &Args) -> Result<(), String> {
@@ -639,16 +783,19 @@ fn json_body(args: &Args) -> Result<(), String> {
         now,
         service_root: args.service_root.clone(),
         data_dir: args.data_dir.clone(),
-        repo: None,
+        repo: args.repo.clone(),
     };
     // A warm run is a second request in this process: the reconstructed court
     // stays in memory, the request-dependent blocks are rebuilt. That is the
     // same split the Python's per-store bundle cache gives it.
+    let inputs_started = Instant::now();
+    let inputs = payload::Inputs::load(&mut db, &court)?;
+    let inputs_seconds = inputs_started.elapsed().as_secs_f64();
     let mut payload_seconds = 0.0;
     let mut built = None;
     for run in 0..args.repeat.max(1) {
         let build_started = Instant::now();
-        let body = payload::build(&mut db, &court, calendar.as_ref(), &options, &args.store)?;
+        let body = payload::build(&court, calendar.as_ref(), &inputs, &options, &args.store)?;
         payload_seconds = build_started.elapsed().as_secs_f64();
         if run + 1 == args.repeat.max(1) {
             built = Some(body);
@@ -663,6 +810,7 @@ fn json_body(args: &Args) -> Result<(), String> {
     let emit_seconds = emit_started.elapsed().as_secs_f64();
     if args.timing {
         eprintln!("court load          {load_seconds:7.3}s");
+        eprintln!("store inputs        {inputs_seconds:7.3}s");
         eprintln!("payload blocks      {payload_seconds:7.3}s");
         eprintln!("emit                {emit_seconds:7.3}s");
         eprintln!("cold (process)      {:7.3}s", started.elapsed().as_secs_f64());
@@ -690,6 +838,8 @@ fn main() -> ExitCode {
         load_only(&args)
     } else if args.check_calendar {
         check_calendar(&args)
+    } else if args.calendar_id {
+        calendar_id(&args)
     } else if args.court_dump {
         court_dump(&args)
     } else if let Some(object_id) = args.debug_pr.clone() {

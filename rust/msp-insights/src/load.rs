@@ -368,6 +368,7 @@ pub fn load(
         snapshot,
         sentinels,
         bots,
+        sentinel_after_peers,
     })
 }
 

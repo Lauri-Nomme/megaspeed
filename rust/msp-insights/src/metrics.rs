@@ -18,6 +18,38 @@ pub fn pyr(value: f64, digits: usize) -> f64 {
     text.parse::<f64>().unwrap_or(value)
 }
 
+/// Python's ``format(value, "g")``: six significant digits, trailing zeros
+/// dropped, and the exponent form outside ``[1e-4, 1e6)``.
+///
+/// The rule titles and threshold sources print numbers this way ("p85 of 106
+/// merged PRs (22.7 h)"), so a title cannot say 22.70 where the Python says
+/// 22.7 — Rust's `{}` would, and `{:g}` does not exist.
+pub fn py_g(value: f64) -> String {
+    if value == 0.0 {
+        return String::from("0");
+    }
+    if !value.is_finite() {
+        return format!("{value}");
+    }
+    let exponent = value.abs().log10().floor() as i32;
+    if exponent < -4 || exponent >= 6 {
+        let text = format!("{value:.5e}");
+        let (mantissa, power) = text.split_once('e').unwrap_or((&text, "0"));
+        let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+        let power: i32 = power.parse().unwrap_or(0);
+        let sign = if power < 0 { '-' } else { '+' };
+        return format!("{mantissa}e{sign}{:02}", power.abs());
+    }
+    let decimals = (5 - exponent).max(0) as usize;
+    let text = format!("{value:.decimals$}");
+    let text = if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        text.as_str()
+    };
+    text.to_string()
+}
+
 pub fn hours_of(seconds: f64) -> f64 {
     pyr(seconds.max(0.0) / 3600.0, 2)
 }
@@ -205,6 +237,18 @@ mod tests {
         assert_eq!(py_sum(values.iter().copied()), 33.760000000000005);
         let naive: f64 = values.iter().sum();
         assert_eq!(naive, 15.999999999999998_f64 + 17.760000000000005);
+    }
+
+    /// Python's "g" formatting, which the titles and sources quote.
+    #[test]
+    fn py_g_matches_python() {
+        assert_eq!(py_g(24.0), "24");
+        assert_eq!(py_g(22.7), "22.7");
+        assert_eq!(py_g(0.013), "0.013");
+        assert_eq!(py_g(40.0), "40");
+        assert_eq!(py_g(1e6), "1e+06");
+        assert_eq!(py_g(0.0001), "0.0001");
+        assert_eq!(py_g(-12.5), "-12.5");
     }
 
     /// analysis.rules._percentile is nearest-rank, not interpolated.

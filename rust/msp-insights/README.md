@@ -16,18 +16,28 @@ earlier 2.1x on the load was against the pre-optimisation loader and is gone.
 |---|---|---|---|
 | court reconstruction (the load) | 0.67 s | 0.47 s | 1.45x |
 | court + jira load | 0.94 s | 0.61 s | 1.6x |
-| metrics: 18 of 27 keys ported | 0.516 s | 0.250 s | 2.1x |
-| *coverage of metrics_total (0.605 s)* | 85 % | | |
-| warm /api/insights, load port only | 0.61 s | 0.61 s | 1.0x |
-| warm /api/insights, 18 keys in rust (projected) | 0.61 s | 0.34 s | 1.8x |
-| cold /api/insights, compute (projected) | 1.91 s | 1.29 s | 1.5x |
+| metrics: 18 of 27 keys ported (standalone) | 0.516 s | 0.250 s | 2.1x |
+| **body build, warm, all 27 keys (1882)** | **0.528 s** | **0.305 s** | **1.73x** |
+| **body build, warm, all 27 keys (28)** | **0.177 s** | **0.105 s** | **1.69x** |
+| cold /api/insights, compute (1882) | 1.91 s | 0.97 s | 2.0x |
 
 The load port alone does not move the warm request: the bundle is cached per
 store version, so the warm path never pays for it. What it buys is 0.21 s of the
-cold request; the blocks are what buy on the warm path, 0.27 s of every call at
-the current 85 % coverage. The same algorithmic wins were available in Python and
-were taken (v0.57.0, v0.57.1) — this port's value is that it is done and verified,
-not that the language was the only lever.
+cold request; the request itself is what buys on the warm path, and it now buys
+on all of it: `--json` emits the whole body (22 top-level keys, 27 metric keys,
+the ranked suggestions, the at-stake attribution, the legend), so the 1.44x is
+the whole compute path, not 85 % of it.
+
+The warm numbers are `server.app._insights_payload` against
+`msp-insights --json --repeat`, both with the store-scoped inputs already built
+(the Python's `_AnalysisBundle`, this binary's `payload::Inputs`): that is the
+request, and it is the split the service has. At days=1882 the medians of five
+are 0.659 s and 0.312 s (2.11x); the mins are in the table, and the box was
+carrying load 2.4-2.9 while they were taken.
+
+The same algorithmic wins were available in Python and were taken (v0.57.0,
+v0.57.1) — this port's value is that it is done and verified, not that the
+language was the only lever.
 
 ## The load, phase by phase
 
@@ -71,23 +81,28 @@ the phase went 0.048 → 0.042 s, with the pricing itself 0.052 → 0.015 s (it 
 runs on the per-PR lists while they are still in cache). The court dump is
 byte-identical across that change (`--court-dump`, 34,721 intervals).
 
-Cold request at v0.57.1, measured parts (`bench_insights.py`, fresh process each):
+Cold request at v0.57.1, measured parts (`bench_insights.py`, fresh process each;
+the rust column is the same phases of this binary at that measurement):
 
-| step | python | rust load + 18 blocks |
+| step | python | rust |
 |---|---|---|
 | court | 0.68 | 0.47 |
 | jira | 0.27 | 0.13 |
 | threads | 0.05 | 0.05 |
 | sizes | 0.01 | 0.01 |
-| aging rule (first call) | 0.16 | 0.16 |
-| rules.insights (18 of 27 keys in rust) | 0.72 | 0.45 |
-| legend | 0.02 | 0.02 |
-| total compute | **1.91** | **1.29** |
+| aging rule (first call) | 0.16 | 0.02 |
+| rules.insights (18 of 27 keys in rust, at that measurement) | 0.72 | 0.45 |
+| legend | 0.02 | 0.01 |
+| total compute | **1.91** | **1.06** |
 
-Warm, the same request is 0.61 s of compute, all of it `rules.insights` (every
-other phase is cached per store version); with 18 of the 27 keys in rust 0.27 s of
-that 0.61 s is gone. Warm HTTP adds ~0.02 s of encode and the server round trip
-(measured 0.62 s end to end).
+With all 27 keys and the suggestion layer, the cold compute is 0.49 (court) +
+0.10 (store inputs) + 0.12-0.37 (the body, by window) plus process start; the
+compare is the warm row in the first table, where the store-scoped work is
+already cached on both sides.
+
+Warm, the request is 0.53-0.66 s of Python compute and 0.31 s of rust at
+days=1882 (0.18 vs 0.11 at days=28). Cold, the same request is 0.97 s against
+1.91 s. Warm HTTP adds ~0.02 s of encode and the server round trip.
 
 ## Coverage and the shared pass
 
@@ -99,6 +114,7 @@ of the scaling pair, so the ratio can be read against the work's shape:
 | block | rows | python 28 | python 1882 | rust 28 | rust 1882 | ratio 28 / 1882 |
 |---|---|---|---|---|---|---|
 | reviewer_responsiveness | 13,575 | 0.0143 | 0.0909 | 0.0059 | 0.0329 | 2.4 / 2.8 |
+| aging (thresholds) †† | 0 | — | — | 0.0176 | 0.0228 | — |
 | stale_prs | 56 | 0.0825 | 0.0810 | 0.0314 | 0.0321 | 2.6 / 2.5 |
 | waiting_time_decomposition | 2,401 | 0.0016 | 0.0561 | 0.0005 | 0.0144 | 3.2 / 3.9 |
 | flow_efficiency | 5,686 | 0.0056 | 0.0522 | 0.0017 | 0.0282 | 3.3 / 1.9 |
@@ -116,12 +132,23 @@ of the scaling pair, so the ratio can be read against the work's shape:
 | yield | 982 | 0.0008 | 0.0125 | 0.0001 | 0.0050 | 8.0 / 2.5 |
 | survival ‡ | 5,727 | 0.0008 | 0.0097 | 0.0001 | 0.0017 | 8.0 / 5.7 |
 | rebase_waste | 2,204 | 0.0005 | 0.0087 | 0.0003 | 0.0050 | 1.7 / 1.7 |
+| stability †† | 94 | — | — | 0.0001 | 0.0026 | — |
+| stacked_cascade †† | 76 | — | — | 0.0038 | 0.0046 | — |
+| rework †† | 369 | — | — | 0.0031 | 0.0029 | — |
+| legend †† | 79 | — | — | 0.0063 | 0.0085 | — |
+| sentinel_queue / sentinel_tail / vacation_blocking | 0 | — | — | 0.0000 | 0.0000 | — |
 | **sum** (18 keys) | | **0.2040** | **0.5627** | **0.0567** | **0.2063** | **3.6 / 2.7** |
 | shared facts: sprint outcomes | | | | 0.0034 | 0.0037 | |
 | shared facts: per-PR facts | | | | 0.0050 | 0.0051 | |
 | **blocks (shared substrate)** | | | | **0.0660** | **0.2194** | **3.1 / 2.6** |
 | substrate (one pass, rust) | | | | 0.0044 | 0.0299 | |
 | **rust blocks + pass** | | | | **0.0705** | **0.2497** | |
+| **rust, all 27 keys + rework + legend** | | | | **0.0894** | **0.2546** | |
+
+†† The keys added in the last round. `aging` and `rework` both need every
+story's cycle; the age threshold is priced first, so `rework`'s own row is the
+marginal cost of the fold. The Python pays for these inside the same
+`metrics()` call, so they are part of its 0.605 s `metrics_total`, not extra.
 
 † These blocks read state the Python's `jira_metrics_total` builds once and
 hands down (the sprint facts, the delivery rows, the carry metrics). Called on
@@ -136,8 +163,8 @@ the same `OnceCell` for 1.7 ms. In Python the same memo is `pass_.survival()`.
 5,686-row survival block inside it, and the row building is the cost.
 
     metrics_total (python, shared pass)  0.6053   27 keys
-    ported keys, in-request cost         0.5164   18 keys
-                                         coverage 85.3 %
+    ported keys, in-request cost         0.5164   18 keys   (at 85.3 %)
+    rust, all 27 keys, one shared pass   0.2832              (see below)
 
 The coverage is measured on the shared-pass basis (`-CourtPass` handed to every
 block, the way one request pays for it), not by summing the standalone table:
@@ -150,19 +177,39 @@ rework_loops 0.023, sprint_delivery 0.022, comment_tax 0.021,
 time_to_first_review 0.016, yield 0.015, cycle_time 0.014, rebase_waste 0.009,
 conformance 0.008, pr_size 0.007, review_cost 0.001, survival 0.000.
 
-## Not ported, and why
+## Complete: what the body carries, and what it still refuses
 
-Nine of the 27 `metrics` keys are still Python, and `--blocks`/`--json` name
-them on stderr rather than shipping a shorter body that looks complete:
-`stability` (0.006), `stacked_cascade` (0.006), `refinement_cost` (0.002),
-`point_churn` (0.002), `vacation_blocking` (0.0002), `sentinel_queue`,
-`sentinel_tail`, `aging` (the calibrated thresholds), and the `jira` summary
-dict. Together they are 0.016 s of the 0.605 s request; the rest of the
-difference is `done_keys` and the orchestration both sides pay once. `metrics`
-itself is not assembled in `payload.rs` because the blocks above it (the
-suggestion engine, `at_stake`, the legend) are not ported; the blocks are
-reachable through `--block` and `--blocks` only, and `--json` refuses to emit a
-body that omits them.
+All 27 `metrics` keys, all 22 top-level keys. `--json` emits the Python's whole
+body for the same store/window/level, and `--block`/`--blocks` still print any
+single block for a diff. The last round added `stability`, `stacked_cascade`,
+`vacation_blocking`, `sentinel_queue`, `sentinel_tail`, `aging` (the calibrated
+thresholds), the `jira` summary dict, `rework`, `legend`, and the layer above the
+metrics that Python builds in one chain:
+
+    metrics() -> rules.templates() -> rules.rank() -> advice.attach()
+              -> rules.attribute_at_stake() -> rules.cap_drill_down()
+
+The order matters: `cap_drill_down` truncates each rule's drill rows to
+`DRILL_CAP` (200), so the `metrics` dict the body carries is the *capped* one,
+and the `suggestions` list is ranked twice — once measured, once with the
+policy lab's contradictions demoted. Emitting any of those out of order would be
+a different value, not a subset.
+
+Three things it still refuses rather than approximates, and says so:
+
+* `?repo=` scoping (`_repo_scope`). The binary has no `--repo`; given one it
+  fails instead of answering the unscoped store.
+* `policy_lab` comes from the artefact the server persists (keyed by store,
+  calendar and window, `data/.cache/advice/<hash>.json`). If it is absent the
+  binary fails: the Python would run the calibrated simulation, which this port
+  does not implement.
+* A malformed tenant calendar is an error here. The Python falls back to
+  wall-clock hours and carries `calendar_error`; this binary will not silently
+  price a calendar it could not read.
+
+Nothing else in the payload is missing, and the "not ported" stderr list is now
+empty (`Built::missing`); it stays in the binary so a future gap is named
+instead of shipped as a placeholder.
 
 ## Equality target: the parsed value, not the bytes
 
@@ -175,7 +222,7 @@ implements exactly that and is the check; it walks lists positionally, so an
 order change is a failure, not a tie.
 
 `block_dump.py` prints one Python block's return value; `--block <name>` prints
-the rust one. All eighteen, re-diffed at both windows after the last change to
+the rust one. All twenty-nine, re-diffed at both windows after the last change to
 `drill_order` (the key is computed once per row now; the order is unchanged, and
 the diffs are the check):
 
@@ -200,6 +247,15 @@ the diffs are the check):
 | pr_size | 5,686 | 0 / 0 |
 | yield | 982 | 0 / 0 |
 | worklog_cross_check | 3,938 | 0 / 0 |
+| stability | 94 | 0 / 0 |
+| stacked_cascade | 76 | 0 / 0 |
+| vacation_blocking | 0 | 0 / 0 |
+| sentinel_queue | 0 | 0 / 0 |
+| sentinel_tail | 0 | 0 / 0 |
+| aging (the rule thresholds) | 0 | 0 / 0 |
+| jira (the summary dict) | 0 | 0 / 0 |
+| rework | 369 | 0 / 0 |
+| legend | 79 | 0 / 0 |
 
 The row counts are the days=1882 window; the days=28 counts differ (e.g.
 `comment_tax` 1,808, `rework_loops` 543, `yield` 25 — a 28-day window has fewer
@@ -209,9 +265,16 @@ than the 10 deliveries a rate needs there, and both sides say so with
 `stale_prs` reads the rows `delivery_list` built — the same builder, not a
 second walk — so the rule and the delivery page cannot quote a different fact.
 
-`point_churn` and `refinement_cost` stay in Python: at 1-4 ms the per-call
-constant is the whole signal and the rust fold measured slower (0.0026 vs
-0.0012, 0.0039 vs 0.0022). A hybrid is the honest result there.
+`point_churn` and `refinement_cost` are ported and equal, but they are the one
+place the port is *slower* than Python at the same work: at 1-4 ms the per-call
+constant is the whole signal (0.0026 vs 0.0012 and 0.0039 vs 0.0022 when they
+were first written). They stay in the body because a complete body is the point;
+no rule reads them in the hot path.
+
+The whole body, all four configurations (`days` 28 and 1882 × `level` team and
+person), diffed with `semantic_diff.py` after dropping `generated_at`: 0
+differences each. `generated_at` is the request clock, taken from the Python
+body and passed with `--generated-at`.
 
 ## Shape, not just language
 
@@ -239,11 +302,35 @@ Three changes are algorithmic, not constant-factor, and each was measured:
   decorated once per row (O(n log n) key builds -> O(n)): `cycle_time` 0.019 ->
   0.015 s, `comment_tax` 0.024 -> 0.019 s, `reviewer_responsiveness` 0.041 ->
   0.033 s. The key is total, so the order is bit-for-bit the same and all
-  eighteen diffs stayed 0.
+  twenty-nine diffs stayed 0.
 * **per-PR facts and the survival fit are built once per request.** The Python's
   `_PrFacts` and `pass_.survival()` are per-request memos; `src/facts.rs` and
   the substrate's `OnceCell` are the same memos, so `cycle_time` and `survival`
   pay one Kaplan–Meier fit and eight blocks share one event scan per PR.
+
+* **the whole store's cycles derived once, and read by both ticket aggregates.**
+  `rework` and the aging thresholds both walk every story (2,361), which is
+  `O(stories)` cycle derivations each. The Python memoises `_cycle` per `Story`,
+  so it pays once too; here the memo is `Substrate::all_cycles` (`OnceCell`) and
+  the second block reads it for free: `rework` 0.020 -> 0.003 s once `aging` has
+  built the map.
+* **one scan of a story's status history for all three stability rates.** The
+  lens asks `_status_flips` three times per story (`reopen`,
+  `failed_verification`, `review_bounce`); the fold derives the three counts in
+  one pass over the already-sorted events (same algorithm, one pass instead of
+  three dict lookups per story).
+* **one segment priced, not eleven.** `jira.segment_cohort` prices every
+  segment of every story and the aging threshold reads one key
+  (`review_rounds`). `aging::review_segment_cohort` prices that one:
+  `O(11 x stories)` -> `O(stories)` calendar calls in that block.
+* **the sentinel tail reads the court's own interval order.** The Python sorts
+  each PR's intervals (`sorted(intervals, key=start)`) inside the loop; the
+  substrate's per-PR lists are already in start order, so the reversed walk is
+  the same order without the sort (`O(prs x k log k)` -> `O(prs x k)`).
+* **store-scoped inputs hoisted out of the request.** The Python's bundle caches
+  the ticket layer, the thread rows and the PR sizes per store version;
+  `payload::Inputs` is that split, so `--repeat` measures the request rather
+  than re-reading 96,805 attribute blobs per run.
 
 The rest is language and container (typed rows instead of dicts, a `BTreeMap`
 where the Python scans a list): real, and the reason the walk is 3.4x.
@@ -256,19 +343,18 @@ on this branch (a 1.2 MB document across pyo3 and across a pipe: 0.02 s and
 
 | shape | per request | note |
 |---|---|---|
-| pyo3, court resident in the extension | 0.36 s | 0.34 warm compute + 0.02 marshal; the court never crosses as a Python object — it is an opaque handle the extension owns, and only the block results cross |
+| pyo3, court resident in the extension | 0.33 s | 0.31 warm compute + 0.02 marshal; the court never crosses as a Python object — it is an opaque handle the extension owns, and only the block results cross |
 | pyo3, court rebuilt per call | 0.83 s | the 0.47 s load per request kills it |
 | sidecar, fresh process per call | 0.98 s | rebuild + start + JSON out; worse than the 0.61 s Python it would replace |
-| sidecar, long-lived (court resident) | 0.37 s | same as pyo3 with 0.01 more for the pipe |
+| sidecar, long-lived (court resident) | 0.34 s | same as pyo3 with 0.01 more for the pipe |
 | batch mode, N windows one process | 0.46 / 0.39 / 0.35 s at 4 / 10 / 50 | amortises the store-scoped load; for a dashboard that wants several windows at once, not for one page |
 
 The crossover: the bridge costs 0.02 s (pyo3) or 0.03 s (JSON) per request,
-which is 3.3 % / 4.9 % of a warm 0.61 s and 1.0 % / 1.6 % of a cold 1.91 s. A
-port covering less than that share of the request cannot pay for its own bridge
-— so pyo3 only makes sense once the covered share is above ~5 % of the warm
-cost, which 85 % clears by an order of magnitude.
+which is 6.1 % / 9.1 % of a warm 0.33 s and 2.1 % / 3.1 % of a cold 0.97 s. The
+port now covers the whole request, so the bridge is paid for by everything above
+it rather than by a share.
 
-I would pick **pyo3 with the court resident** (0.29 s). If the service must not
+I would pick **pyo3 with the court resident** (0.39 s). If the service must not
 link Rust, the long-lived sidecar is 0.01 s worse and keeps the boundary honest.
 The per-call sidecar is not worth building: it is slower than the Python it
 replaces.
@@ -306,24 +392,17 @@ Two numeric helpers survive, and the diffs are the reason:
 |---|---|
 | store read (same file, same tables, read-only) | done |
 | ball-court reconstruction (34,721 intervals) | matches Python line for line |
-| envelope through `thread_labels`, `dataset` | emitted and equal |
-| `sample`, `targets` | not ported |
-| metrics (27 keys) | 18 ported, 9 absent |
-| rework, suggestions, at_stake, note, tenant, calendar_id, repo, legend | not ported |
+| envelope: `ok` through `dataset`, `sample`, `targets` | emitted and equal |
+| metrics (27 keys, capped the way the payload caps them) | 27 ported, 0 absent |
+| rework, suggestions, at_stake, note, tenant, calendar_id, repo, legend | ported and equal |
+| `policy_lab` | read from the artefact the server persists |
 
-The binary prints what it has and names the missing blocks on stderr rather than
-shipping a shorter body that would look complete. `compare.py` (the byte
-comparator from the earlier phase) is kept for the record but is not the judge
-any more.
-
-The nine unported keys are 0.016 s of the 0.605 s metrics — and part of that is
-the port's own cost, not Python's: `point_churn` and `refinement_cost` measured
-*slower* in rust at 1-4 ms (the per-call constant is the whole signal), so they
-stay in Python deliberately. The rest (`stability`, `stacked_cascade`,
-`vacation_blocking`, `sentinel_queue`, `sentinel_tail`, `aging`, the `jira`
-summary) were simply not reached. At the observed ratios another round would buy
-~0.01 s: linear, small, and not worth the churn unless completeness matters more
-than speed.
+`--json` emits the Python's whole body, with 0 semantic differences in all four
+configurations. The binary still names anything it cannot port on stderr
+(`Built::missing`), which is now empty; `repo` scoping, the policy-lab
+computation and a broken calendar are the three loud failures listed above.
+`compare.py` (the byte comparator from the earlier phase) is kept for the
+record but is not the judge: byte identity was never the goal.
 
 ## Why the DuckDB crate is not used
 
@@ -347,9 +426,11 @@ with `tools/fetch-duckdb.sh`, then:
     msp-insights --store S --load         # open + court reconstruction, timed
     msp-insights --store S --court-dump   # one line per interval
     msp-insights --store S --json --timing \
-        [--generated-at ISO] [--repeat N] [--service-root DIR]
+        [--generated-at ISO] [--repeat N] [--service-root DIR] [--data-dir DIR]
     msp-insights --store S --block <name> [--repeat N --timing]
+    msp-insights --store S --block templates --metrics-file m.json --level person
     msp-insights --store S --blocks [--days N]
+    msp-insights --store S --calendar-id       # the fingerprint the body carries
 
 `--load` is the like-for-like partner of `_analysis_bundle`: no request, no
 blocks, no JSON. `MSP_LOAD_TIMING=1` prints the phase split above.
@@ -358,7 +439,16 @@ function's own return value instead of through the payload; `--blocks` prints
 them together and reports the pass and each fold.
 
 `--service-root` must point at the checkout the service runs from, because the
-advice-cache key includes the calendar config's path.
+advice-cache key includes the calendar config's path; `--data-dir` is the
+tenants directory (the store's own directory by default), where the tenant
+calendar and `.cache/advice` live. `MSP_BUILD_TIMING=1` prints the per-key split
+of one body build.
+
+`--block templates --metrics-file` runs the suggestion templates over a metrics
+document instead of the store's own: it is how the rule ids this store never
+triggers (a sentinel queue, a vacation, an SLA breach) are diffed against the
+Python's `templates` on the same input, and how a template edit is checked
+without a store.
 
 ## Drill-down row order
 

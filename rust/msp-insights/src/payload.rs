@@ -1,22 +1,28 @@
 //! The /api/insights body, assembled in the Python's construction order.
 //!
-//! Every block is added by the same key, in the same position, with the same
-//! value the Python computes; where a block is not ported yet it is *absent*
-//! and the caller reports which ones, because a placeholder that happens to
-//! compare equal would make cmp meaningless.
+//! Every key is added by the same name, in the same position, with the same
+//! value the Python computes; a block that is not ported is *absent* and named
+//! by `Built::missing`, because a placeholder that happens to compare equal
+//! would make the comparison meaningless.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::blocks;
 use crate::calendar::Calendar;
-use crate::duck::{Col, Duckdb};
+use crate::duck::Duckdb;
+use crate::insights;
+use crate::jira;
 use crate::json::*;
 use crate::metrics;
 use crate::model::Court;
+use crate::rules;
+use crate::sprint;
+use crate::substrate::Substrate;
+use crate::threads;
 
 pub struct Options {
     pub tenant: String,
@@ -131,262 +137,24 @@ fn convert(value: &Value) -> Json {
     }
 }
 
-struct JiraCounts {
-    stories: i64,
-    epics: i64,
-    sprints: i64,
-    events: i64,
+/// The store-scoped inputs a request reads but never changes: the ticket layer,
+/// the thread rows and the PR sizes. The Python's `_AnalysisBundle` caches them
+/// per store version, so a warm request never pays for them; loading them once
+/// here is the same split (and the reason `--repeat` measures the request, not
+/// the store read).
+pub struct Inputs {
+    pub data: jira::JiraData,
+    pub threads: Vec<threads::Thread>,
+    pub sizes: std::collections::HashMap<String, rules::SizeInfo>,
 }
 
-fn jira_counts(db: &mut Duckdb) -> Result<JiraCounts, String> {
-    let mut counts = JiraCounts {
-        stories: 0,
-        epics: 0,
-        sprints: 0,
-        events: 0,
-    };
-    let mut query = db.query(
-        "select object_type, count(*) from objects \
-         where object_type in ('STORY','EPIC','SPRINT') group by 1",
-        &[Col::Text, Col::Int],
-    )?;
-    let mut story_ids: Vec<String> = Vec::new();
-    while let Some(row) = query.next() {
-        let kind = row[0].text();
-        let count = row[1].int();
-        match kind.as_str() {
-            "STORY" => counts.stories = count,
-            "EPIC" => counts.epics = count,
-            "SPRINT" => counts.sprints = count,
-            _ => {}
-        }
-    }
-    drop(query);
-    if counts.stories > 0 {
-        let mut stories = db.query(
-            "select object_id from objects where object_type = 'STORY'",
-            &[Col::Text],
-        )?;
-        while let Some(row) = stories.next() {
-            story_ids.push(row[0].text());
-        }
-        drop(stories);
-        // STORY_EVENT_SQL: one row per (event, story) link, replies excluded.
-        let mut events = db.query(
-            "select eo.object_id, count(*) from events e \
-             join event_objects eo on eo.event_key = e.event_key \
-             where eo.object_type = 'STORY' \
-             and coalesce(json_extract_string(e.attributes, '$.reply'), 'false') <> 'true' \
-             group by 1",
-            &[Col::Text, Col::Int],
-        )?;
-        while let Some(row) = events.next() {
-            counts.events += row[1].int();
-        }
-    }
-    Ok(counts)
-}
-
-/// One review thread, as far as the comment tax / label disclosure reads it.
-struct Thread {
-    pr_object: Option<String>,
-    created_at: Option<i64>,
-    comment_type: Option<String>,
-    classifier_version: Option<String>,
-}
-
-fn load_threads(db: &mut Duckdb) -> Result<Vec<Thread>, String> {
-    let mut query = db.query(
-        "select coalesce(repo, ''), pr_id, epoch_us(created_at), \
-         coalesce(cast(attributes as varchar), '') from objects \
-         where object_type = 'THREAD' order by object_id",
-        &[Col::Text, Col::Int, Col::Int, Col::Text],
-    )?;
-    let mut out: Vec<Thread> = Vec::new();
-    while let Some(row) = query.next() {
-        let repo = row[0].text();
-        let pr_id = row[1].opt_int();
-        let attributes: Value = serde_json::from_str(&row[3].text()).unwrap_or(Value::Null);
-        let field = |key: &str| -> Option<String> {
-            attributes.get(key).and_then(|item| item.as_str()).map(|text| text.to_string())
-        };
-        out.push(Thread {
-            pr_object: pr_id.map(|pr_id| format!("PR:{repo}#{pr_id}")),
-            created_at: row[2].opt_int(),
-            comment_type: field("comment_type"),
-            classifier_version: field("classifier_version"),
-        });
-    }
-    Ok(out)
-}
-
-fn classifier_kind(version: &str) -> &'static str {
-    if version.starts_with("mock") {
-        "mock"
-    } else {
-        "model"
-    }
-}
-
-/// analysis.rules.thread_label_disclosure.
-fn thread_label_disclosure(versions: &BTreeMap<String, i64>) -> Json {
-    let mut counts: Vec<(String, i64)> = versions
-        .iter()
-        .filter(|(_version, count)| **count != 0)
-        .map(|(version, count)| (version.clone(), *count))
-        .collect();
-    counts.sort_by(|left, right| (-left.1, left.0.clone()).cmp(&(-right.1, right.0.clone())));
-    let total: i64 = counts.iter().map(|(_version, count)| *count).sum();
-    let mut out = jobject();
-    if total == 0 {
-        out.set("available", Json::from(false))
-            .set("total", Json::from(0))
-            .set("version", Json::Null)
-            .set("share", Json::from(0.0))
-            .set("kind", jstr("none"))
-            .set("mock", Json::from(false))
-            .set("versions", jobject())
-            .set(
-                "note",
-                jstr("no classified threads in this window"),
-            );
-        return out;
-    }
-    let mock: Vec<&(String, i64)> = counts
-        .iter()
-        .filter(|(version, _count)| version != "unknown" && classifier_kind(version) == "mock")
-        .collect();
-    let model: Vec<&(String, i64)> = counts
-        .iter()
-        .filter(|(version, _count)| version != "unknown" && classifier_kind(version) == "model")
-        .collect();
-    let unknown: i64 = counts
-        .iter()
-        .filter(|(version, _count)| version == "unknown")
-        .map(|(_version, count)| *count)
-        .sum();
-    let mock_total: i64 = mock.iter().map(|(_version, count)| *count).sum();
-    let model_total: i64 = model.iter().map(|(_version, count)| *count).sum();
-    let (version, dominant) = counts[0].clone();
-    let single = if counts.len() == 1 && version != "unknown" {
-        Json::from(version.clone())
-    } else {
-        Json::Null
-    };
-    let (kind, note) = if mock.is_empty() && model.is_empty() {
-        (
-            "unknown",
-            format!(
-                "labels: classifier version not recorded — {} classified threads predate label versioning",
-                thousands(total)
-            ),
-        )
-    } else if !mock.is_empty() && model.is_empty() && unknown == 0 {
-        (
-            "mock",
-            format!(
-                "labels: deterministic mock ({version}) — all {} classified threads carry placeholder labels; a model relabel is pending",
-                thousands(total)
-            ),
-        )
-    } else if !model.is_empty() && mock.is_empty() && unknown == 0 {
-        (
-            "model",
-            format!(
-                "labels: model ({version}) — {} classified threads carry model labels",
-                thousands(total)
-            ),
-        )
-    } else {
-        let mut parts: Vec<String> = Vec::new();
-        if mock_total > 0 {
-            let names: Vec<String> = {
-                let mut names: Vec<String> =
-                    mock.iter().map(|(version, _count)| version.clone()).collect();
-                names.sort();
-                names
-            };
-            parts.push(format!(
-                "{}% are {} placeholders",
-                metrics::pyr(100.0 * mock_total as f64 / total as f64, 0),
-                names.join("/")
-            ));
-        }
-        if model_total > 0 {
-            let names: Vec<String> = {
-                let mut names: Vec<String> =
-                    model.iter().map(|(version, _count)| version.clone()).collect();
-                names.sort();
-                names
-            };
-            parts.push(format!(
-                "{}% are {} model labels",
-                metrics::pyr(100.0 * model_total as f64 / total as f64, 0),
-                names.join("/")
-            ));
-        }
-        if unknown > 0 {
-            parts.push(format!(
-                "{}% record no version",
-                metrics::pyr(100.0 * unknown as f64 / total as f64, 0)
-            ));
-        }
-        let mut note = format!(
-            "labels: mixed — {} classified threads: {}",
-            thousands(total),
-            parts.join(", ")
-        );
-        if mock_total > 0 {
-            note.push_str("; a model relabel is pending for the placeholders");
-        }
-        ("mixed", note)
-    };
-    let mut versions_out = jobject();
-    for (version, count) in &counts {
-        versions_out.set(version, Json::from(*count));
-    }
-    out.set("available", Json::from(true))
-        .set("total", Json::from(total))
-        .set("version", single)
-        .set(
-            "share",
-            Json::from(metrics::pyr(dominant as f64 / total as f64, 2)),
-        )
-        .set("kind", jstr(kind))
-        .set("mock", Json::from(mock_total > 0))
-        .set("versions", versions_out)
-        .set("note", Json::from(note));
-    out
-}
-
-/// The earliest STORY start: its object timestamp, else its first event
-/// (analysis.jira.Story.start).
-fn first_story_start(db: &mut Duckdb) -> Result<Option<i64>, String> {
-    let mut query = db.query(
-        "select min(coalesce(epoch_us(o.created_at), (              select min(epoch_us(e.ts)) from events e              join event_objects eo on eo.event_key = e.event_key              where eo.object_type = 'STORY' and eo.object_id = o.object_id)) )          from objects o where o.object_type = 'STORY'",
-        &[Col::Int],
-    )?;
-    let mut out = None;
-    for row in query.by_ref() {
-        out = row[0].opt_int();
-    }
-    Ok(out)
-}
-
-/// CPython's "{:,}".format for a non-negative integer.
-fn thousands(value: i64) -> String {
-    let digits = value.abs().to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, character) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(character);
-    }
-    if value < 0 {
-        format!("-{out}")
-    } else {
-        out
+impl Inputs {
+    pub fn load(db: &mut Duckdb, court: &Court) -> Result<Inputs, String> {
+        Ok(Inputs {
+            data: jira::load(db, court)?,
+            threads: threads::load(db)?,
+            sizes: rules::load_pr_sizes(db)?,
+        })
     }
 }
 
@@ -395,14 +163,154 @@ pub struct Built {
     pub missing: Vec<&'static str>,
 }
 
+/// analysis.rules.insights' `sample` block.
+fn sample_block(
+    court: &Court,
+    window: (i64, i64),
+    days: f64,
+    computed: &Json,
+) -> Json {
+    let cycle = insights::at(computed, "cycle_time");
+    let censored = insights::at(cycle, "censored");
+    let wtd = insights::at(computed, "waiting_time_decomposition");
+    let mut out = jobject();
+    out.set(
+        "prs",
+        Json::from(metrics::cohort(court, window).len() as i64),
+    )
+    .set("days", Json::from(days))
+    .set("merged", insights::at(cycle, "n").clone())
+    .set("open_censored", insights::at(censored, "open").clone())
+    .set(
+        "declined_censored",
+        insights::at(censored, "declined").clone(),
+    )
+    .set(
+        "reviewed",
+        insights::at(insights::at(computed, "time_to_first_review"), "n").clone(),
+    )
+    .set(
+        "threads",
+        insights::at(insights::at(computed, "comment_tax"), "classified").clone(),
+    )
+    .set(
+        "flow_efficiency",
+        insights::at(insights::at(computed, "flow_efficiency"), "n").clone(),
+    )
+    .set(
+        "survival",
+        insights::at(insights::at(computed, "survival"), "n").clone(),
+    )
+    .set(
+        "stacked_prs",
+        insights::at(
+            insights::at(computed, "stacked_cascade"),
+            "stacked_prs",
+        )
+        .clone(),
+    )
+    .set("stories", insights::at(wtd, "stories").clone())
+    .set(
+        "stories_decomposed",
+        insights::at(wtd, "stories_decomposed").clone(),
+    )
+    .set(
+        "jira_available",
+        insights::at(insights::at(computed, "jira"), "available").clone(),
+    );
+    out
+}
+
+/// analysis.rules.insights' `targets` block.
+fn targets_block(calendar: Option<&Calendar>, computed: &Json) -> Json {
+    let _ = calendar;
+    let caps = rules::size_caps(None, None);
+    let review_cost = insights::at(computed, "review_cost");
+    let mut out = jobject();
+    out.set(
+        "first_review_hours",
+        Json::from(blocks::TARGET_FIRST_REVIEW_HOURS),
+    )
+    .set("cycle_hours", Json::from(blocks::TARGET_CYCLE_HOURS))
+    .set("max_review_rounds", Json::from(rules::MAX_REVIEW_ROUNDS))
+    .set("size_commit_cap", Json::from(caps.0))
+    .set("size_line_cap", Json::from(caps.1))
+    .set("size_default_commit_cap", Json::from(rules::SIZE_COMMIT_CAP))
+    .set("size_default_line_cap", Json::from(rules::SIZE_LINE_CAP))
+    .set(
+        "flow_efficiency",
+        Json::from(blocks::TARGET_FLOW_EFFICIENCY),
+    )
+    .set(
+        "flow_efficiency_touch_hours",
+        Json::from(blocks::TOUCH_HOURS),
+    )
+    .set(
+        "hours_per_round",
+        insights::at(review_cost, "hours_per_round").clone(),
+    )
+    .set(
+        "hours_per_round_basis",
+        match review_cost.get("basis") {
+            Some(value) => value.clone(),
+            None => jstr(rules::ROUND_COST_BASIS),
+        },
+    )
+    .set("max_stack_depth", Json::from(crate::stack::MAX_STACK_DEPTH))
+    .set("jira_carry_over_share", Json::from(0.10))
+    .set("jira_point_churn_share", Json::from(0.10))
+    .set("jira_segment_share", Json::from(0.25))
+    .set("jira_segment_share_critical", Json::from(0.40))
+    .set("jira_worklog_delay_days", Json::from(1.0))
+    .set("jira_worklog_late_share", Json::from(0.25))
+    .set(
+        "jira_worklog_ratio",
+        Json::Array(vec![Json::from(0.5), Json::from(2.0)]),
+    );
+    out
+}
+
+/// analysis.rules.insights' `note`.
+fn note_text(calendar: Option<&Calendar>) -> String {
+    let hours_mode = if calendar.is_some() {
+        "business"
+    } else {
+        "wall-clock"
+    };
+    format!(
+        "impact_hours estimates the wait the rule would remove, in {hours_mode} \
+         hours, using the measured review-round cost in this window; ranking is \
+         impact × confidence (sample size). Person rules carry pseudonyms only. The \
+         ticket rules price ticket waits with the same calendar and report \
+         available: false when the store has no ticket layer. The stacked-PR rule \
+         derives the stack from ref digests -- never branch names -- and reports \
+         available: false when the store predates them. At-stake hours are additive: \
+         each cost pool is counted once, allocated from its most specific rule, so \
+         the per-rule estimates are not meant to be summed; the pool list shows the \
+         allocation."
+    )
+}
+
 pub fn build(
-    db: &mut Duckdb,
     court: &Court,
     calendar: Option<&Calendar>,
+    inputs: &Inputs,
     options: &Options,
     store: &str,
 ) -> Result<Built, String> {
-    let window = metrics::window_for(court, options.days, None);
+    if let Some(repo) = &options.repo {
+        return Err(format!(
+            "repo scope {repo:?} is not ported: /api/insights accepts ?repo= and this \
+             binary would answer the unscoped store"
+        ));
+    }
+    let data = &inputs.data;
+    let first_story = data
+        .stories
+        .iter()
+        .filter_map(|story| story.start())
+        .min();
+    let window = metrics::window_for(court, options.days, first_story);
     let days = metrics::pyr(metrics::days_between(window.0, window.1), 1);
 
     let mut body = jobject();
@@ -411,9 +319,10 @@ pub fn build(
         .set("as_of", Json::from(metrics::iso(court.snapshot)))
         .set(
             "hours_mode",
-            jstr(match calendar {
-                Some(_) => "business",
-                None => "wall-clock",
+            jstr(if calendar.is_some() {
+                "business"
+            } else {
+                "wall-clock"
             }),
         )
         .set(
@@ -428,43 +337,38 @@ pub fn build(
     // policy_lab: the lab's own report, read from the same artefact the server
     // persists keyed by (store, calendar, window) — prd/43 §1, prd/77.
     let path = advice_path(options, store, window);
-    match load_ordered(&path)? {
-        Some(report) => {
-            body.set("policy_lab", report);
-        }
+    let policy_lab = match load_ordered(&path)? {
+        Some(report) => report,
         None => {
             return Err(format!(
                 "no policy-lab artefact at {path}; the Python would compute it (a \
                  calibrated simulation), which this binary does not port"
             ))
         }
-    }
+    };
+    body.set("policy_lab", policy_lab.clone());
 
-    let counts = jira_counts(db)?;
-    let mut jira = jobject();
-    if counts.stories == 0 {
-        jira.set("available", Json::from(false))
-            .set("stories", Json::from(0))
-            .set("epics", Json::from(counts.epics))
-            .set("sprints", Json::from(counts.sprints))
-            .set("events", Json::from(0))
-            .set(
-                "note",
-                jstr("no STORY objects in this store: the ticket layer is absent"),
-            );
-    } else {
-        jira.set("available", Json::from(true))
-            .set("stories", Json::from(counts.stories))
-            .set("epics", Json::from(counts.epics))
-            .set("sprints", Json::from(counts.sprints))
-            .set("events", Json::from(counts.events))
-            .set(
-                "note",
-                jstr("STORY/SPRINT/EPIC objects and the story-key join to PRs"),
-            );
-    }
+    let sub = Substrate::build(court, window, Some(data));
+    let facts = sprint::SprintFacts::build(data, court);
+    let caps = rules::size_caps(None, None);
+    let pipeline = insights::run(
+        court,
+        &sub,
+        calendar,
+        data,
+        &inputs.threads,
+        &inputs.sizes,
+        caps,
+        window,
+        &facts,
+        &options.level,
+        &court.bots,
+        &policy_lab,
+    );
+    let computed = &pipeline.metrics;
 
-    body.set("jira", jira);
+    // prd/21: the ticket layer's availability travels next to the numbers.
+    body.set("jira", insights::at(computed, "jira").clone());
     let mut window_json = jobject();
     window_json
         .set("start", Json::from(metrics::iso(window.0)))
@@ -472,58 +376,44 @@ pub fn build(
         .set("days", Json::from(days));
     body.set("window", window_json);
 
-    // thread_labels: comment_tax's classifier disclosure. The metric block
-    // itself is not ported, so the versions are counted here with the same
-    // cohort rule the Python applies.
-    let threads = load_threads(db)?;
-    let cohort: std::collections::HashSet<String> = metrics::cohort(court, window)
-        .iter()
-        .map(|state| state.pr.object_id.clone())
-        .collect();
-    let mut versions: BTreeMap<String, i64> = BTreeMap::new();
-    for thread in &threads {
-        let in_cohort = thread
-            .pr_object
-            .as_ref()
-            .map(|object| cohort.contains(object))
-            .unwrap_or(false);
-        if !in_cohort {
-            match thread.created_at {
-                Some(created) if created >= window.0 && created <= window.1 => {}
-                _ => continue,
-            }
-        }
-        if thread.comment_type.is_none() {
-            continue;
-        }
-        let version = thread
-            .classifier_version
-            .clone()
-            .unwrap_or_else(|| String::from("unknown"));
-        *versions.entry(version).or_insert(0) += 1;
-    }
-    body.set("thread_labels", thread_label_disclosure(&versions));
+    // prd/70 F-10: which classifier produced the review-thread labels.
+    let classifier = insights::at(insights::at(computed, "comment_tax"), "classifier");
+    let labels = match classifier {
+        Json::Object(map) if !map.is_empty() => classifier.clone(),
+        _ => threads::thread_label_disclosure(&std::collections::BTreeMap::new()),
+    };
+    body.set("thread_labels", labels);
 
-    // dataset: the window is not the dataset (prd/55 §6). Its floor is the
-    // first observation, including a story when the store's ticket side is
-    // older than its PR side.
-    let first_story = first_story_start(db)?;
-    body.set("dataset", crate::blocks::dataset(court, window, first_story));
+    // prd/55 §6: the window is not the dataset. Its floor is the first
+    // observation, including a story when the ticket side is older.
+    let dataset = blocks::dataset(court, window, first_story);
+    body.set("dataset", dataset);
+    body.set("sample", sample_block(court, window, days, computed));
+    body.set("targets", targets_block(calendar, computed));
+    body.set("metrics", pipeline.metrics.clone());
+    body.set(
+        "rework",
+        jira::rework(court, data, &sub, calendar),
+    );
+    body.set(
+        "suggestions",
+        Json::Array(pipeline.suggestions.clone()),
+    );
+    body.set("at_stake", pipeline.at_stake);
+    body.set("note", Json::from(note_text(calendar)));
+    body.set("tenant", Json::from(options.tenant.clone()));
+    body.set(
+        "calendar_id",
+        jstr(match calendar {
+            Some(calendar) => calendar.calendar_id(),
+            None => String::from("none"),
+        }),
+    );
+    body.set("repo", jopt_str(options.repo.clone()));
+    body.set("legend", crate::legend::person_legend(court, data, window));
 
     Ok(Built {
         body,
-        missing: vec![
-            "sample",
-            "targets",
-            "metrics",
-            "rework",
-            "suggestions",
-            "at_stake",
-            "note",
-            "tenant",
-            "calendar_id",
-            "repo",
-            "legend",
-        ],
+        missing: Vec::new(),
     })
 }
