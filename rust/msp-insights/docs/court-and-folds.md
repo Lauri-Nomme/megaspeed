@@ -165,8 +165,19 @@ independent: producer per source, consumer per metric.
    estimate);
 4. **fuse the PR-row folds** — one cohort walk, eight sinks (time/allocation,
    small);
-5. **interval compaction** — PR index instead of copied identity strings, and
-   interned short strings (`phase`, `ball`, `by`, `kind`, `activity`).
+5. **interval compaction** — **done** (`dbb838e`): interned `&'static str` for
+   every closed-set field (`phase`, `ball`, `kind`, `activity`, `evidence`,
+   `by`, `author`, `ball_person`, `repo`), the PR's `object_id` as an interned
+   handle and its `tickets` as one shared slice, the four person lists as
+   `Vec<&'static str>` and `holder_hours` as a sorted vector. Peak 250 → 217 MB,
+   load 0.410 → 0.408 s, court dump identical, all 60 block diffs and the four
+   body configurations at 0. The remaining per-interval heap is the four person
+   lists and the holder vector (a few MB); a bitset or a PR index would buy
+   single-digit MB for an order-sensitive remap, which is not worth it.
+
+The load-time peak (`--load` 201 MB) is a **transient**, not the court: every
+parsed event is held before grouping, then the court is built. Streaming the
+parse into the per-PR vectors is the next step, not another interval packing.
 
 ## 6. Gates
 
