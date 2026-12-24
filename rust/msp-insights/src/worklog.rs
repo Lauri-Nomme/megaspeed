@@ -12,6 +12,7 @@ use crate::jira::{self, JiraData};
 use crate::json::*;
 use crate::metrics::{self, py_sum, pyr};
 use crate::model::Court;
+use crate::rowpipe;
 use crate::substrate::Substrate;
 
 pub const ACTIVE_PHASES: [&str; 2] = ["active", "rebasing"];
@@ -59,13 +60,39 @@ fn size_key(points: f64) -> String {
 }
 
 /// analysis.jira.worklog_cross_check.
-pub fn worklog_cross_check(
-    court: &Court,
-    data: &JiraData,
+/// One story's worklog row source.
+struct WorklogSource<'a> {
+    story: &'a crate::jira::Story,
+    worklogs: i64,
+    logged_hours: f64,
+    late: i64,
+    mean_delay: Option<f64>,
+    affected: bool,
+}
+
+struct Worklog<'a> {
+    buckets: BTreeMap<&'static str, i64>,
+    delays_days: Vec<f64>,
+    logged_hours: f64,
+    worklogs: i64,
+    stories_with_worklogs: i64,
+    active_hours: f64,
+    stories_with_prs: i64,
+    points_logged: Vec<(f64, f64)>,
+    points_active: Vec<(f64, f64)>,
+    timeline: Vec<(Option<i64>, f64, f64)>,
+    cycle_hours: f64,
+    stories: i64,
+    sources: Vec<WorklogSource<'a>>,
+}
+
+fn fold_worklog<'a>(
+    court: &'a Court,
+    data: &'a JiraData,
     sub: &Substrate,
     calendar: Option<&Calendar>,
     window: (i64, i64),
-) -> Json {
+) -> Worklog<'a> {
     let stories = jira::cohort(data, window);
     let mut buckets: BTreeMap<&'static str, i64> =
         LOG_DELAY_BUCKETS.iter().map(|name| (*name, 0)).collect();
@@ -75,7 +102,7 @@ pub fn worklog_cross_check(
     let mut stories_with_worklogs = 0i64;
     let mut active_hours = 0.0;
     let mut stories_with_prs = 0i64;
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
+    let mut sources: Vec<WorklogSource<'a>> = Vec::new();
     let mut points_logged: Vec<(f64, f64)> = Vec::new();
     let mut points_active: Vec<(f64, f64)> = Vec::new();
     let mut timeline: Vec<(Option<i64>, f64, f64)> = Vec::new();
@@ -108,33 +135,12 @@ pub fn worklog_cross_check(
             }
         }
         if !entries.is_empty() {
-            let mut row: Vec<(String, Json)> = Vec::new();
-            row.push((String::from("kind"), jstr("story")));
-            row.push((
-                String::from("object_id"),
-                Json::from(story.object_id.clone()),
-            ));
-            row.push((String::from("key"), Json::from(story.key.clone())));
-            row.push((
-                String::from("tickets"),
-                Json::Array(vec![Json::from(story.key.clone())]),
-            ));
-            row.push((String::from("state"), jopt_str(story.state.clone())));
-            row.push((
-                String::from("worklogs"),
-                Json::from(entries.len() as i64),
-            ));
-            row.push((
-                String::from("logged_hours"),
-                Json::from(pyr(story_hours, 2)),
-            ));
-            row.push((
-                String::from("late_worklogs"),
-                Json::from(story_late),
-            ));
-            row.push((
-                String::from("mean_delay_days"),
-                jopt_float(if story_delays.is_empty() {
+            sources.push(WorklogSource {
+                story,
+                worklogs: entries.len() as i64,
+                logged_hours: pyr(story_hours, 2),
+                late: story_late,
+                mean_delay: if story_delays.is_empty() {
                     None
                 } else {
                     Some(pyr(
@@ -142,13 +148,9 @@ pub fn worklog_cross_check(
                             / story_delays.len() as f64,
                         2,
                     ))
-                }),
-            ));
-            row.push((
-                String::from("affected"),
-                Json::from(story_late > 0),
-            ));
-            rows.push(row);
+                },
+                affected: story_late > 0,
+            });
         }
         if !story.prs.is_empty() {
             stories_with_prs += 1;
@@ -174,11 +176,6 @@ pub fn worklog_cross_check(
             }
         }
     }
-    let xs: Vec<f64> = points_logged.iter().map(|(points, _hours)| *points).collect();
-    let logged_ys: Vec<f64> = points_logged.iter().map(|(_points, hours)| *hours).collect();
-    let active_ys: Vec<f64> = points_active.iter().map(|(_points, hours)| *hours).collect();
-    let points_logged_r = facts::pearson(&xs, &logged_ys);
-    let points_active_r = facts::pearson(&xs, &active_ys);
 
     let mut cycle_hours = 0.0;
     for story in &stories {
@@ -194,6 +191,42 @@ pub fn worklog_cross_check(
             }
         }
     }
+
+    Worklog {
+        buckets,
+        delays_days,
+        logged_hours,
+        worklogs,
+        stories_with_worklogs,
+        active_hours,
+        stories_with_prs,
+        points_logged,
+        points_active,
+        timeline,
+        cycle_hours,
+        stories: stories.len() as i64,
+        sources,
+    }
+}
+
+fn worklog_block(data: &JiraData, fold: &Worklog<'_>) -> Json {
+    let buckets = &fold.buckets;
+    let delays_days = &fold.delays_days;
+    let logged_hours = fold.logged_hours;
+    let worklogs = fold.worklogs;
+    let stories_with_worklogs = fold.stories_with_worklogs;
+    let active_hours = fold.active_hours;
+    let stories_with_prs = fold.stories_with_prs;
+    let points_logged = &fold.points_logged;
+    let points_active = &fold.points_active;
+    let timeline = &fold.timeline;
+    let cycle_hours = fold.cycle_hours;
+    let stories = fold.stories;
+    let xs: Vec<f64> = points_logged.iter().map(|(points, _hours)| *points).collect();
+    let logged_ys: Vec<f64> = points_logged.iter().map(|(_points, hours)| *hours).collect();
+    let active_ys: Vec<f64> = points_active.iter().map(|(_points, hours)| *hours).collect();
+    let points_logged_r = facts::pearson(&xs, &logged_ys);
+    let points_active_r = facts::pearson(&xs, &active_ys);
 
     let late = buckets.get("late").copied().unwrap_or(0);
     let untrusted_share = jira::share(late as f64, worklogs as f64);
@@ -211,7 +244,7 @@ pub fn worklog_cross_check(
     // One bucket per story, keyed by the week it started; dense between the
     // first and the last week.
     let mut by_week: BTreeMap<i64, Vec<(f64, f64)>> = BTreeMap::new();
-    for (start, points, hours) in &timeline {
+    for (start, points, hours) in timeline {
         if let Some(start) = start {
             by_week.entry(week_floor(*start)).or_default().push((*points, *hours));
         }
@@ -289,36 +322,6 @@ pub fn worklog_cross_check(
         logged_by_points.set(&size_key(*points), jopt_float(metrics::median(&values)));
     }
 
-    rows.sort_by(|left, right| {
-        let affected = |row: &Vec<(String, Json)>| -> bool {
-            matches!(row_value(row, "affected"), Some(Json::Bool(true)))
-        };
-        let late = |row: &Vec<(String, Json)>| -> i64 {
-            row_value(row, "late_worklogs")
-                .and_then(|value| value.as_i64())
-                .unwrap_or(0)
-        };
-        let delay = |row: &Vec<(String, Json)>| -> f64 {
-            row_value(row, "mean_delay_days")
-                .and_then(|value| value.as_f64())
-                .unwrap_or(0.0)
-        };
-        let key = |row: &Vec<(String, Json)>| -> String {
-            match row_value(row, "key") {
-                Some(Json::String(text)) => text.clone(),
-                _ => String::new(),
-            }
-        };
-        (!affected(left), -late(left))
-            .cmp(&(!affected(right), -late(right)))
-            .then(
-                (-delay(left))
-                    .partial_cmp(&(-delay(right)))
-                    .unwrap_or(std::cmp::Ordering::Equal),
-            )
-            .then(key(left).cmp(&key(right)))
-    });
-
     let mut buckets_json = jobject();
     let mut shares_json = jobject();
     for name in LOG_DELAY_BUCKETS {
@@ -328,7 +331,7 @@ pub fn worklog_cross_check(
     }
     let mut out = jobject();
     out.set("available", Json::from(worklogs > 0))
-        .set("stories", Json::from(stories.len() as i64))
+        .set("stories", Json::from(stories))
         .set(
             "stories_with_worklogs",
             Json::from(stories_with_worklogs),
@@ -392,7 +395,6 @@ pub fn worklog_cross_check(
         .set("late_share_target", Json::from(WORKLOG_LATE_SHARE_TARGET))
         .set("ratio_low", Json::from(WORKLOG_RATIO_LOW))
         .set("ratio_high", Json::from(WORKLOG_RATIO_HIGH))
-        .set("rows", rows_json(rows))
         .set("heuristic", jstr(HEURISTIC))
         .set(
             "note",
@@ -405,16 +407,138 @@ pub fn worklog_cross_check(
     out
 }
 
-fn row_value<'a>(row: &'a [(String, Json)], key: &str) -> Option<&'a Json> {
-    row.iter()
-        .find(|(name, _value)| name == key)
-        .map(|(_name, value)| value)
+/// The block's own row order: affected first, then the late worklogs, the mean
+/// delay and the story key (the reference's sort).
+fn sorted_sources<'f, 'a>(fold: &'f Worklog<'a>) -> Vec<&'f WorklogSource<'a>> {
+    let mut sources: Vec<&WorklogSource<'a>> = fold.sources.iter().collect();
+    sources.sort_by(|left, right| {
+        (!left.affected)
+            .cmp(&(!right.affected))
+            .then(right.late.cmp(&left.late))
+            .then(
+                right
+                    .mean_delay
+                    .unwrap_or(0.0)
+                    .partial_cmp(&left.mean_delay.unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+            .then(left.story.key.cmp(&right.story.key))
+    });
+    sources
 }
 
-fn rows_json(rows: Vec<Vec<(String, Json)>>) -> Json {
-    Json::Array(rows.into_iter().map(jobject_of).collect())
+fn worklog_rows(fold: &Worklog<'_>) -> Json {
+    let mut rows: Vec<Json> = Vec::new();
+    for source in sorted_sources(fold) {
+        let story = source.story;
+        let mut row = jobject();
+        row.set("kind", jstr("story"))
+            .set("object_id", Json::from(story.object_id.clone()))
+            .set("key", Json::from(story.key.clone()))
+            .set(
+                "tickets",
+                Json::Array(vec![Json::from(story.key.clone())]),
+            )
+            .set("state", jopt_str(story.state.clone()))
+            .set("worklogs", Json::from(source.worklogs))
+            .set("logged_hours", Json::from(source.logged_hours))
+            .set("late_worklogs", Json::from(source.late))
+            .set("mean_delay_days", jopt_float(source.mean_delay))
+            .set("affected", Json::from(source.affected));
+        rows.push(row);
+    }
+    Json::Array(rows)
 }
 
+pub fn worklog_cross_check(
+    court: &Court,
+    data: &JiraData,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+) -> Json {
+    let fold = fold_worklog(court, data, sub, calendar, window);
+    let mut out = worklog_block(data, &fold);
+    out.set("rows", worklog_rows(&fold));
+    out
+}
+
+/// The push producer: one fields-only story item per story with worklogs, in
+/// the block's own (affected, late, delay, key) order.
+pub fn worklog_cross_check_streamed(
+    court: &Court,
+    data: &JiraData,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let fold = fold_worklog(court, data, sub, calendar, window);
+    let out = worklog_block(data, &fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(10);
+    let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(4);
+    for (seq, source) in fold.sources.iter().enumerate() {
+        let story = source.story;
+        fields.clear();
+        fields.push((rowpipe::FieldId::Kind, rowpipe::Scalar::Str("story")));
+        fields.push((
+            rowpipe::FieldId::ObjectId,
+            rowpipe::Scalar::Str(&story.object_id),
+        ));
+        fields.push((rowpipe::FieldId::Key, rowpipe::Scalar::Str(&story.key)));
+        fields.push((
+            rowpipe::FieldId::Tickets,
+            rowpipe::Scalar::StrArray(std::slice::from_ref(&story.key)),
+        ));
+        fields.push((
+            rowpipe::FieldId::State,
+            match story.state.as_deref() {
+                Some(state) => rowpipe::Scalar::Str(state),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::Worklogs,
+            rowpipe::Scalar::I64(source.worklogs),
+        ));
+        fields.push((
+            rowpipe::FieldId::LoggedHours,
+            rowpipe::Scalar::F64(source.logged_hours),
+        ));
+        fields.push((
+            rowpipe::FieldId::LateWorklogs,
+            rowpipe::Scalar::I64(source.late),
+        ));
+        fields.push((
+            rowpipe::FieldId::MeanDelayDays,
+            match source.mean_delay {
+                Some(days) => rowpipe::Scalar::F64(days),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::Affected,
+            rowpipe::Scalar::Bool(source.affected),
+        ));
+        wire.clear();
+        wire.push(rowpipe::SortTerm::Bool(!source.affected));
+        wire.push(rowpipe::SortTerm::I64(-source.late));
+        wire.push(rowpipe::SortTerm::F64(-source.mean_delay.unwrap_or(0.0)));
+        wire.push(rowpipe::SortTerm::Str(&story.key));
+        rowpipe::feed_fields(
+            &mut rows,
+            &story.key,
+            source.logged_hours,
+            source.affected,
+            rowpipe::Scope::Team,
+            &wire,
+            &fields,
+            seq as u64,
+        );
+    }
+    (out, rows)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

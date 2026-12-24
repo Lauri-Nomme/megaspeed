@@ -372,10 +372,14 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
             }
             "jira_conformance" => {
                 let facts = sprint::SprintFacts::build(&data, &court);
-                let delivery = sprint::sprint_delivery(&court, calendar.as_ref(), &data, &facts);
-                let carry =
-                    sprint::carry_over(&court, calendar.as_ref(), &data, &facts, window, Some(&delivery));
-                let churn = jira::point_churn(&data, window);
+                let carry = sprint::fold_carry_over(
+                    &court,
+                    calendar.as_ref(),
+                    &data,
+                    &facts,
+                    window,
+                );
+                let churn = jira::fold_point_churn(&data, window);
                 let sub = substrate::Substrate::build(&court, window, Some(&data));
                 sprint::conformance(&court, &sub, &data, window, &carry, &churn)
             }
@@ -485,6 +489,7 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
                     round_hours,
                     &court.bots,
                     Some(window),
+                    &std::collections::BTreeMap::new(),
                 ))
             }
             "insights" => {
@@ -605,10 +610,18 @@ fn all_blocks(args: &Args) -> Result<(), String> {
     );
     run("carry_over", started, &mut block_seconds);
     let started = Instant::now();
-    let churn = jira::point_churn(&data, window);
+    let _churn = jira::point_churn(&data, window);
     run("point_churn", started, &mut block_seconds);
+    let churn_fold = jira::fold_point_churn(&data, window);
     let started = Instant::now();
-    let conformance = sprint::conformance(&court, &sub, &data, window, &carry, &churn);
+    let carry_fold = sprint::fold_carry_over(
+        &court,
+        calendar.as_ref(),
+        &data,
+        &sprint_facts,
+        window,
+    );
+    let conformance = sprint::conformance(&court, &sub, &data, window, &carry_fold, &churn_fold);
     run("jira_conformance", started, &mut block_seconds);
     // The per-PR facts the rules blocks share: one scan per PR, paid once.
     let started = Instant::now();

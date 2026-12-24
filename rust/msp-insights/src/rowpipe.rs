@@ -6,11 +6,12 @@
 //! into sinks, the sinks retain only what a rendered prefix can need, and the
 //! emit step writes the survivors straight through `json::Out`.
 //!
-//! Steps 1 and 2 wire `reviewer_responsiveness` and `comment_tax`; this unit
-//! adds the PR-row family (`time_to_first_review`, `cycle_time`,
+//! Steps 1 and 2 wire `reviewer_responsiveness` and `comment_tax`; the next
+//! unit added the PR-row family (`time_to_first_review`, `cycle_time`,
 //! `flow_efficiency`, `survival`, `rework_loops`, `pr_size`, `rebase_waste`,
-//! `conformance`). Other metrics still use the value pass until their
-//! producers are migrated (docs/row-pipeline.md).
+//! `conformance`); this one adds the story/Jira family. Only the cross-metric
+//! `delivery_list`/`stale_prs` pair still uses the value pass
+//! (docs/row-pipeline.md).
 //!
 //! The invariants from the reference (`analysis/rules.py` v0.57.1) live here,
 //! in one place:
@@ -133,6 +134,71 @@ impl Scope<'_> {
 pub enum Order {
     Drill,
     Ranked,
+    /// The block sorts its rows by its own tuple; the item carries that tuple
+    /// (a sequence number for blocks that return insertion order).
+    Tuple,
+}
+
+/// One term of a block's own row order, ascending. Descending terms are the
+/// producer's negated numbers, exactly as the reference writes them.
+#[derive(Clone, Copy)]
+pub enum SortTerm<'a> {
+    F64(f64),
+    I64(i64),
+    Str(&'a str),
+    Bool(bool),
+}
+
+enum OwnedSortTerm {
+    F64(f64),
+    I64(i64),
+    Str(String),
+    Bool(bool),
+}
+
+impl OwnedSortTerm {
+    fn from(term: &SortTerm<'_>) -> OwnedSortTerm {
+        match term {
+            SortTerm::F64(value) => OwnedSortTerm::F64(*value),
+            SortTerm::I64(value) => OwnedSortTerm::I64(*value),
+            SortTerm::Str(value) => OwnedSortTerm::Str(value.to_string()),
+            SortTerm::Bool(value) => OwnedSortTerm::Bool(*value),
+        }
+    }
+
+    fn cmp_term(&self, other: &SortTerm<'_>) -> Ordering {
+        match (self, other) {
+            (OwnedSortTerm::F64(a), SortTerm::F64(b)) => {
+                a.partial_cmp(b).unwrap_or(Ordering::Equal)
+            }
+            (OwnedSortTerm::I64(a), SortTerm::I64(b)) => a.cmp(b),
+            (OwnedSortTerm::Str(a), SortTerm::Str(b)) => a.as_str().cmp(b),
+            (OwnedSortTerm::Bool(a), SortTerm::Bool(b)) => a.cmp(b),
+            _ => Ordering::Equal,
+        }
+    }
+
+    fn cmp_owned(&self, other: &OwnedSortTerm) -> Ordering {
+        match (self, other) {
+            (OwnedSortTerm::F64(a), OwnedSortTerm::F64(b)) => {
+                a.partial_cmp(b).unwrap_or(Ordering::Equal)
+            }
+            (OwnedSortTerm::I64(a), OwnedSortTerm::I64(b)) => a.cmp(b),
+            (OwnedSortTerm::Str(a), OwnedSortTerm::Str(b)) => a.as_str().cmp(b.as_str()),
+            (OwnedSortTerm::Bool(a), OwnedSortTerm::Bool(b)) => a.cmp(b),
+            _ => Ordering::Equal,
+        }
+    }
+}
+
+fn cmp_terms(left: &[OwnedSortTerm], right: &[OwnedSortTerm]) -> Ordering {
+    for (a, b) in left.iter().zip(right.iter()) {
+        let order = a.cmp_owned(b);
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+    left.len().cmp(&right.len())
 }
 
 /// One typed extra field of a row, borrowed from the producer.
@@ -144,7 +210,9 @@ pub enum Scalar<'a> {
     Bool(bool),
     Null,
     StrArray(&'a [String]),
-    /// A nested JSON value (rebase_waste's `lost` map).
+    StrRefs(&'a [&'a str]),
+    I64Array(&'a [i64]),
+    /// A nested JSON value (rebase_waste's `lost` map, wtd's segments).
     Value(&'a Json),
 }
 
@@ -186,6 +254,49 @@ pub enum FieldId {
     LostOnPureRebase,
     Approvals,
     MergedWithoutApproval,
+    // story/Jira family
+    Kind,
+    ObjectId,
+    Key,
+    Tickets,
+    State,
+    Sprints,
+    SprintNos,
+    MissedSprints,
+    Status,
+    DoneAt,
+    AddedEvents,
+    FirstAdded,
+    Started,
+    WaitHours,
+    SlipHours,
+    Points,
+    ObjectPoints,
+    Segments,
+    NoPrOpen,
+    LargestHours,
+    CycleHours,
+    Events,
+    LastPointed,
+    InReview,
+    Refined,
+    Violations,
+    Worklogs,
+    LoggedHours,
+    LateWorklogs,
+    MeanDelayDays,
+    SprintId,
+    SprintNo,
+    UnmergedPrs,
+    Affected,
+    Depth,
+    ReReviewHours,
+    Rebases,
+    Person,
+    Waits,
+    LongestHours,
+    FromTs,
+    ToTs,
 }
 
 impl FieldId {
@@ -223,6 +334,48 @@ impl FieldId {
             FieldId::LostOnPureRebase => "lost_on_pure_rebase",
             FieldId::Approvals => "approvals",
             FieldId::MergedWithoutApproval => "merged_without_approval",
+            FieldId::Kind => "kind",
+            FieldId::ObjectId => "object_id",
+            FieldId::Key => "key",
+            FieldId::Tickets => "tickets",
+            FieldId::State => "state",
+            FieldId::Sprints => "sprints",
+            FieldId::SprintNos => "sprint_nos",
+            FieldId::MissedSprints => "missed_sprints",
+            FieldId::Status => "status",
+            FieldId::DoneAt => "done_at",
+            FieldId::AddedEvents => "added_events",
+            FieldId::FirstAdded => "first_added",
+            FieldId::Started => "started",
+            FieldId::WaitHours => "wait_hours",
+            FieldId::SlipHours => "slip_hours",
+            FieldId::Points => "points",
+            FieldId::ObjectPoints => "object_points",
+            FieldId::Segments => "segments",
+            FieldId::NoPrOpen => "no_pr_open",
+            FieldId::LargestHours => "largest_hours",
+            FieldId::CycleHours => "cycle_hours",
+            FieldId::Events => "events",
+            FieldId::LastPointed => "last_pointed",
+            FieldId::InReview => "in_review",
+            FieldId::Refined => "refined",
+            FieldId::Violations => "violations",
+            FieldId::Worklogs => "worklogs",
+            FieldId::LoggedHours => "logged_hours",
+            FieldId::LateWorklogs => "late_worklogs",
+            FieldId::MeanDelayDays => "mean_delay_days",
+            FieldId::SprintId => "sprint_id",
+            FieldId::SprintNo => "sprint_no",
+            FieldId::UnmergedPrs => "unmerged_prs",
+            FieldId::Affected => "affected",
+            FieldId::Depth => "depth",
+            FieldId::ReReviewHours => "re_review_hours",
+            FieldId::Rebases => "rebases",
+            FieldId::Person => "person",
+            FieldId::Waits => "waits",
+            FieldId::LongestHours => "longest_hours",
+            FieldId::FromTs => "from_ts",
+            FieldId::ToTs => "to_ts",
         }
     }
 }
@@ -230,6 +383,13 @@ impl FieldId {
 /// The body of a PR-family row: `_pr_row`'s PR plus this metric's extras.
 pub struct PrBody<'a> {
     pub pr: &'a Pr,
+    pub fields: &'a [(FieldId, Scalar<'a>)],
+}
+
+/// A fields-only body: every emitted field is explicit. The story rows have no
+/// shared prefix (wtd has no `kind`/`object_id`, conformance's groups carry
+/// different fields), so the field list is the whole row.
+pub struct FieldsBody<'a> {
     pub fields: &'a [(FieldId, Scalar<'a>)],
 }
 
@@ -266,6 +426,7 @@ pub enum ItemBody<'a> {
     Review(ReviewBody<'a>),
     Comment(CommentBody<'a>),
     Pr(PrBody<'a>),
+    Fields(FieldsBody<'a>),
 }
 
 /// One drill-down item: the row's data plus the keys, computed once by the
@@ -277,6 +438,8 @@ pub struct Item<'a> {
     pub order: Order,
     /// The block's own order key when `order` is `Ranked`.
     pub rank: f64,
+    /// The block's own sort tuple when `order` is `Tuple`.
+    pub wire: &'a [SortTerm<'a>],
     pub body: ItemBody<'a>,
 }
 
@@ -291,6 +454,7 @@ pub struct KeptRow {
     seq: u64,
     order: Order,
     rank: f64,
+    wire: Vec<OwnedSortTerm>,
     body: KeptBody,
 }
 
@@ -298,6 +462,7 @@ enum KeptBody {
     Review(KeptReview),
     Comment(KeptComment),
     Pr(KeptPr),
+    Fields(Vec<(FieldId, OwnedScalar)>),
 }
 
 struct KeptPr {
@@ -317,6 +482,7 @@ enum OwnedScalar {
     Bool(bool),
     Null,
     StrArray(Vec<String>),
+    I64Array(Vec<i64>),
     Value(Json),
 }
 
@@ -329,6 +495,10 @@ impl OwnedScalar {
             Scalar::Bool(value) => OwnedScalar::Bool(*value),
             Scalar::Null => OwnedScalar::Null,
             Scalar::StrArray(items) => OwnedScalar::StrArray(items.to_vec()),
+            Scalar::StrRefs(items) => {
+                OwnedScalar::StrArray(items.iter().map(|item| item.to_string()).collect())
+            }
+            Scalar::I64Array(items) => OwnedScalar::I64Array(items.to_vec()),
             Scalar::Value(value) => OwnedScalar::Value((*value).clone()),
         }
     }
@@ -357,6 +527,13 @@ impl OwnedScalar {
                 }
                 out.end_array()?;
             }
+            OwnedScalar::I64Array(items) => {
+                out.begin_array()?;
+                for item in items {
+                    out.int(*item)?;
+                }
+                out.end_array()?;
+            }
             OwnedScalar::Value(value) => {
                 out.value(value)?;
             }
@@ -372,6 +549,9 @@ impl OwnedScalar {
             OwnedScalar::Bool(value) => Json::from(*value),
             OwnedScalar::Null => Json::Null,
             OwnedScalar::StrArray(items) => {
+                Json::Array(items.iter().cloned().map(Json::from).collect())
+            }
+            OwnedScalar::I64Array(items) => {
                 Json::Array(items.iter().cloned().map(Json::from).collect())
             }
             OwnedScalar::Value(value) => value.clone(),
@@ -439,6 +619,12 @@ impl KeptRow {
                 wasted: body.wasted,
                 created_at: body.created_at,
             }),
+            ItemBody::Fields(body) => KeptBody::Fields(
+                body.fields
+                    .iter()
+                    .map(|(field, scalar)| (*field, OwnedScalar::from(scalar)))
+                    .collect(),
+            ),
             ItemBody::Pr(body) => {
                 let pr = body.pr;
                 KeptBody::Pr(KeptPr {
@@ -468,6 +654,7 @@ impl KeptRow {
             seq: item.drill.seq,
             order: item.order,
             rank: item.rank,
+            wire: item.wire.iter().map(OwnedSortTerm::from).collect(),
             body,
         }
     }
@@ -487,13 +674,8 @@ impl KeptRow {
             KeptBody::Review(row) => &row.object_id,
             KeptBody::Comment(row) => &row.object_id,
             KeptBody::Pr(row) => &row.object_id,
+            KeptBody::Fields(_) => "",
         }
-    }
-
-    /// The dedupe identity across the team and scope heaps. A comment thread
-    /// has no person, so its object id alone is unique.
-    fn identity(&self) -> (&str, &str) {
-        (self.object_id(), &self.person)
     }
 
     /// The block's own row order, used for the emit sort and for selection
@@ -505,6 +687,7 @@ impl KeptRow {
                 .partial_cmp(&other.rank)
                 .unwrap_or(Ordering::Equal)
                 .then(self.object_id().cmp(other.object_id())),
+            (Order::Tuple, Order::Tuple) => cmp_terms(&self.wire, &other.wire),
             _ => self.drill().cmp(&other.drill()),
         }
     }
@@ -518,6 +701,19 @@ impl KeptRow {
                 .partial_cmp(&item.rank)
                 .unwrap_or(Ordering::Equal)
                 .then(self.object_id().cmp(item_object_id(item))),
+            (Order::Tuple, Order::Tuple) => {
+                let mut order = Ordering::Equal;
+                for (a, b) in self.wire.iter().zip(item.wire.iter()) {
+                    order = a.cmp_term(b);
+                    if order != Ordering::Equal {
+                        break;
+                    }
+                }
+                if order == Ordering::Equal {
+                    order = self.wire.len().cmp(&item.wire.len());
+                }
+                order
+            }
             _ => self.drill().cmp(&item.drill),
         };
         self.render.cmp(&item.render).then(order)
@@ -598,6 +794,14 @@ impl KeptRow {
                 out.key("affected")?.bool(self.affected)?;
                 out.end_object()?;
             }
+            KeptBody::Fields(fields) => {
+                out.begin_object()?;
+                for (field, value) in fields {
+                    out.key(field.key())?;
+                    value.write(out)?;
+                }
+                out.end_object()?;
+            }
         }
         Ok(())
     }
@@ -672,6 +876,11 @@ impl KeptRow {
                 }
                 out.set("affected", Json::from(self.affected));
             }
+            KeptBody::Fields(fields) => {
+                for (field, value) in fields {
+                    out.set(field.key(), value.to_json());
+                }
+            }
         }
         out
     }
@@ -712,6 +921,7 @@ fn item_object_id<'a>(item: &'a Item<'_>) -> &'a str {
         ItemBody::Review(body) => &body.pr.object_id,
         ItemBody::Comment(body) => body.object_id,
         ItemBody::Pr(body) => &body.pr.object_id,
+        ItemBody::Fields(_) => "",
     }
 }
 
@@ -732,6 +942,27 @@ pub fn feed_pr(
     fields: &[(FieldId, Scalar<'_>)],
     seq: u64,
 ) -> Flow {
+    feed_pr_ordered(
+        rows, pr, id, wire_hours, impact, affected, order, rank, &[], fields, seq,
+    )
+}
+
+/// `feed_pr` with the block's own sort tuple, for a PR-shaped metric whose
+/// block sorts its rows itself (`stacked_cascade`).
+#[allow(clippy::too_many_arguments)]
+pub fn feed_pr_ordered(
+    rows: &mut RowSet,
+    pr: &Pr,
+    id: &str,
+    wire_hours: f64,
+    impact: f64,
+    affected: bool,
+    order: Order,
+    rank: f64,
+    wire: &[SortTerm<'_>],
+    fields: &[(FieldId, Scalar<'_>)],
+    seq: u64,
+) -> Flow {
     let item = Item {
         render: RenderKey { affected, impact },
         drill: DrillKey {
@@ -744,7 +975,39 @@ pub fn feed_pr(
         scope: Scope::Team,
         order,
         rank,
+        wire,
         body: ItemBody::Pr(PrBody { pr, fields }),
+    };
+    rows.feed(&item)
+}
+
+/// Feed one fields-only (story) row. `wire` is the block's own row order when
+/// the metric returns a custom or insertion order.
+#[allow(clippy::too_many_arguments)]
+pub fn feed_fields(
+    rows: &mut RowSet,
+    id: &str,
+    impact: f64,
+    affected: bool,
+    scope: Scope<'_>,
+    wire: &[SortTerm<'_>],
+    fields: &[(FieldId, Scalar<'_>)],
+    seq: u64,
+) -> Flow {
+    let item = Item {
+        render: RenderKey { affected, impact },
+        drill: DrillKey {
+            hours: 0.0,
+            affected,
+            id,
+            person: "",
+            seq,
+        },
+        scope,
+        order: Order::Tuple,
+        rank: 0.0,
+        wire,
+        body: ItemBody::Fields(FieldsBody { fields }),
     };
     rows.feed(&item)
 }
@@ -921,17 +1184,14 @@ impl RowSet {
     /// order. `names` are the `rows_scopes` keys a suggestion actually drills
     /// into; an unnamed scope's heap never reaches the wire.
     fn kept(&self, names: Option<&BTreeSet<String>>) -> Vec<&KeptRow> {
-        fn keep<'a>(
-            kept: &mut Vec<&'a KeptRow>,
-            seen: &mut BTreeSet<(String, String)>,
-            row: &'a KeptRow,
-        ) {
-            let (object_id, person) = row.identity();
-            if seen.insert((object_id.to_string(), person.to_string())) {
+        // One sequence number per fed item, so the same row retained by the
+        // team heap and by its scope heap is deduped exactly once.
+        fn keep<'a>(kept: &mut Vec<&'a KeptRow>, seen: &mut BTreeSet<u64>, row: &'a KeptRow) {
+            if seen.insert(row.seq) {
                 kept.push(row);
             }
         }
-        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut seen: BTreeSet<u64> = BTreeSet::new();
         let mut kept: Vec<&KeptRow> = Vec::new();
         for row in self.team.rows() {
             keep(&mut kept, &mut seen, row);
@@ -1086,6 +1346,7 @@ mod tests {
             scope: Scope::Person(person),
             order: Order::Drill,
             rank: 0.0,
+            wire: &[],
             body: ItemBody::Review(ReviewBody {
                 pr,
                 waits: 1,
@@ -1123,6 +1384,7 @@ mod tests {
             scope: Scope::Team,
             order: Order::Drill,
             rank: 0.0,
+            wire: &[],
             body: ItemBody::Comment(CommentBody {
                 object_id,
                 repo: "demo/widget",
@@ -1235,6 +1497,7 @@ mod tests {
             scope: Scope::Person("p1"),
             order: Order::Drill,
             rank: 0.0,
+            wire: &[],
             body: ItemBody::Review(ReviewBody {
                 pr: &prs[0],
                 waits: 1,
@@ -1419,5 +1682,93 @@ mod tests {
         assert_eq!(value["prs_total"], Json::from(3));
         assert_eq!(value["prs_affected"], Json::from(0));
         assert!(value.get("rows").is_none());
+    }
+
+    /// A sprint-scoped row outside the team's prefix still ships, and its
+    /// scope's counts reach `rows_scopes`.
+    #[test]
+    fn sprint_scope_rows_outside_the_team_prefix_ship() {
+        let mut rows = RowSet::new(1);
+        let mut fields: Vec<(FieldId, Scalar<'_>)> = Vec::new();
+        let mut wire: Vec<SortTerm<'_>> = Vec::new();
+        let plan = [(0u64, "a", 10.0, 0i64), (1, "b", 9.0, 0), (2, "c", 1.0, 7)];
+        for (seq, key, impact, sid) in plan {
+            let sid_text = sid.to_string();
+            fields.clear();
+            fields.push((FieldId::Key, Scalar::Str(key)));
+            wire.clear();
+            wire.push(SortTerm::I64(seq as i64));
+            feed_fields(
+                &mut rows,
+                key,
+                impact,
+                false,
+                Scope::Sprint(&sid_text),
+                &wire,
+                &fields,
+                seq,
+            );
+        }
+        let mut names = BTreeSet::new();
+        names.insert(String::from("sprint:7"));
+        let value = rows.to_json(Some(&names));
+        let keys: Vec<&str> = value["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            vec!["a", "c"],
+            "the team prefix plus sprint 7's row, in the block's order"
+        );
+        assert_eq!(value["rows_total"], Json::from(3));
+        assert_eq!(
+            value["rows_scopes"]["sprint:7"],
+            crate::json::jobject_of(vec![
+                (String::from("total"), Json::from(1)),
+                (String::from("affected"), Json::from(0)),
+            ])
+        );
+    }
+
+    /// The same for a person scope on the fields-only body.
+    #[test]
+    fn person_scope_rows_outside_the_team_prefix_ship() {
+        let mut rows = RowSet::new(1);
+        let mut fields: Vec<(FieldId, Scalar<'_>)> = Vec::new();
+        let mut wire: Vec<SortTerm<'_>> = Vec::new();
+        let plan = [(0u64, "a", "p1", 10.0), (1, "b", "p2", 9.0)];
+        for (seq, key, person, impact) in plan {
+            fields.clear();
+            fields.push((FieldId::Key, Scalar::Str(key)));
+            wire.clear();
+            wire.push(SortTerm::I64(seq as i64));
+            feed_fields(
+                &mut rows,
+                key,
+                impact,
+                false,
+                Scope::Person(person),
+                &wire,
+                &fields,
+                seq,
+            );
+        }
+        let mut names = BTreeSet::new();
+        names.insert(String::from("person:p2"));
+        let value = rows.to_json(Some(&names));
+        let keys: Vec<&str> = value["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys, vec!["a", "b"]);
+        assert_eq!(
+            value["rows_scopes"]["person:p2"]["total"],
+            Json::from(1)
+        );
     }
 }

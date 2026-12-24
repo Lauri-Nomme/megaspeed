@@ -302,7 +302,23 @@ struct Pair<'a> {
 }
 
 /// analysis.stack.metrics: the `stacked_cascade` block.
-pub fn metrics(court: &Court, calendar: Option<&Calendar>, window: (i64, i64)) -> Json {
+/// One stacked PR's drill row source.
+struct StackSource<'a> {
+    pr: &'a Pr,
+    depth: i64,
+    re_review: f64,
+    rebases: i64,
+    hours: f64,
+    /// The unrounded hours the block sorts by (the emitted field is rounded).
+    order_hours: f64,
+    affected: bool,
+}
+
+fn compute<'a>(
+    court: &'a Court,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+) -> (Json, Vec<StackSource<'a>>) {
     let (start, end) = window;
     let graph = build(court);
     let descendants = graph.descendants();
@@ -616,51 +632,23 @@ pub fn metrics(court: &Court, calendar: Option<&Calendar>, window: (i64, i64)) -
             .then((-depth(left)).cmp(&-depth(right)))
             .then(left.cmp(right))
     });
-    let mut rows: Vec<Json> = Vec::new();
+    let mut sources: Vec<StackSource<'a>> = Vec::new();
     for object_id in &rows_order {
         let pr = match graph.pr(object_id) {
             Some(pr) => pr,
             None => continue,
         };
-        let repo_short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
-        let mut row = jobject();
-        row.set("kind", jstr("pr"))
-            .set("object_id", Json::from(pr.object_id.clone()))
-            .set("repo", Json::from(pr.repo.clone()))
-            .set("number", Json::from(pr.pr_id))
-            .set("id", Json::from(format!("{repo_short}#{}", pr.pr_id)))
-            .set(
-                "tickets",
-                Json::Array(pr.ticket_keys.iter().cloned().map(Json::from).collect()),
-            )
-            .set(
-                "state",
-                Json::from(match pr.closed_ts {
-                    Some(_) => pr.state.clone(),
-                    None => String::from("open"),
-                }),
-            )
-            .set(
-                "depth",
-                Json::from(graph.depth.get(*object_id).copied().unwrap_or(0)),
-            )
-            .set(
-                "re_review_hours",
-                Json::from(pyr(hours_by_pr.get(*object_id).copied().unwrap_or(0.0), 2)),
-            )
-            .set(
-                "rebases",
-                Json::from(rebases_by_pr.get(*object_id).copied().unwrap_or(0)),
-            )
-            .set(
-                "hours",
-                Json::from(pyr(hours_by_pr.get(*object_id).copied().unwrap_or(0.0), 2)),
-            )
-            .set(
-                "affected",
-                Json::from(hours_by_pr.contains_key(*object_id)),
-            );
-        rows.push(row);
+        let order_hours = hours_by_pr.get(*object_id).copied().unwrap_or(0.0);
+        let hours = pyr(order_hours, 2);
+        sources.push(StackSource {
+            pr,
+            depth: graph.depth.get(*object_id).copied().unwrap_or(0),
+            re_review: hours,
+            rebases: rebases_by_pr.get(*object_id).copied().unwrap_or(0),
+            hours,
+            order_hours,
+            affected: hours_by_pr.contains_key(*object_id),
+        });
     }
     let mut stacks_detail: Vec<Json> = Vec::new();
     for position in &stack_positions {
@@ -721,11 +709,101 @@ pub fn metrics(court: &Court, calendar: Option<&Calendar>, window: (i64, i64)) -
         .set("unfinished_rounds", Json::from(unfinished))
         .set("unattributed_triggers", Json::from(late.len() as i64))
         .set("critical_path", critical)
-        .set("rows", Json::Array(rows))
         .set("stacks_detail", Json::Array(stacks_detail))
         .set("note", Json::from(note));
     // `pairs` is the assert that the fold priced what it counted; kept alive
     // for a debug build's sanity check rather than a second walk.
     debug_assert_eq!(pairs.len() as i64, rebases);
+    (out, sources)
+}
+
+fn stack_rows(sources: &[StackSource<'_>]) -> Json {
+    let mut rows: Vec<Json> = Vec::new();
+    for source in sources {
+        let pr = source.pr;
+        let repo_short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
+        let mut row = jobject();
+        row.set("kind", jstr("pr"))
+            .set("object_id", Json::from(pr.object_id.clone()))
+            .set("repo", Json::from(pr.repo.clone()))
+            .set("number", Json::from(pr.pr_id))
+            .set("id", Json::from(format!("{repo_short}#{}", pr.pr_id)))
+            .set(
+                "tickets",
+                Json::Array(pr.ticket_keys.iter().cloned().map(Json::from).collect()),
+            )
+            .set(
+                "state",
+                Json::from(match pr.closed_ts {
+                    Some(_) => pr.state.clone(),
+                    None => String::from("open"),
+                }),
+            )
+            .set("depth", Json::from(source.depth))
+            .set("re_review_hours", Json::from(source.re_review))
+            .set("rebases", Json::from(source.rebases))
+            .set("hours", Json::from(source.hours))
+            .set("affected", Json::from(source.affected));
+        rows.push(row);
+    }
+    Json::Array(rows)
+}
+
+pub fn metrics(court: &Court, calendar: Option<&Calendar>, window: (i64, i64)) -> Json {
+    let (mut out, sources) = compute(court, calendar, window);
+    out.set("rows", stack_rows(&sources));
     out
+}
+
+/// The push producer: one PR item per stacked PR, in the block's own
+/// (hours, depth, object id) order.
+pub fn metrics_streamed(
+    court: &Court,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+    cap: usize,
+) -> (Json, crate::rowpipe::RowSet) {
+    let (out, sources) = compute(court, calendar, window);
+    let mut rows = crate::rowpipe::RowSet::new(cap);
+    let mut fields: Vec<(crate::rowpipe::FieldId, crate::rowpipe::Scalar<'_>)> =
+        Vec::with_capacity(4);
+    let mut wire: Vec<crate::rowpipe::SortTerm<'_>> = Vec::with_capacity(3);
+    for (seq, source) in sources.iter().enumerate() {
+        let id = crate::rowpipe::pr_label(source.pr);
+        fields.clear();
+        fields.push((
+            crate::rowpipe::FieldId::Depth,
+            crate::rowpipe::Scalar::I64(source.depth),
+        ));
+        fields.push((
+            crate::rowpipe::FieldId::ReReviewHours,
+            crate::rowpipe::Scalar::F64(source.re_review),
+        ));
+        fields.push((
+            crate::rowpipe::FieldId::Rebases,
+            crate::rowpipe::Scalar::I64(source.rebases),
+        ));
+        fields.push((
+            crate::rowpipe::FieldId::Hours,
+            crate::rowpipe::Scalar::F64(source.hours),
+        ));
+        wire.clear();
+        wire.push(crate::rowpipe::SortTerm::F64(-source.order_hours));
+        wire.push(crate::rowpipe::SortTerm::I64(-source.depth));
+        wire.push(crate::rowpipe::SortTerm::Str(&source.pr.object_id));
+        crate::rowpipe::feed_pr_ordered(
+            &mut rows,
+            source.pr,
+            &id,
+            source.hours,
+            source.re_review,
+            source.affected,
+            crate::rowpipe::Order::Tuple,
+            0.0,
+            &wire,
+            &fields,
+            seq as u64,
+        );
+    }
+    (out, rows)
 }

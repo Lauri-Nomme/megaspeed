@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::calendar::Calendar;
 use crate::json::*;
+use crate::rowpipe;
 use crate::metrics::{self, py_sum, pyr};
 use crate::model::{Court, Interval, PrState};
 use crate::substrate::Substrate;
@@ -317,26 +318,27 @@ fn sentinel_wait_json(court: &Court, calendar: Option<&Calendar>, wait: &Sentine
     out
 }
 
-/// analysis.rules.sentinel_queue: the mandatory-approval wait, one clock.
-pub fn sentinel_queue(
-    court: &Court,
+/// One sentinel request as a PR row source.
+struct SentinelSource<'a> {
+    state: &'a PrState,
+    person: String,
+    hours: f64,
+    start: Option<String>,
+    end: Option<String>,
+}
+
+struct SentinelQueue<'a> {
+    wait: SentinelWait,
+    canonical: Json,
+    sources: Vec<SentinelSource<'a>>,
+}
+
+fn fold_sentinel_queue<'a>(
+    court: &'a Court,
     sub: &Substrate,
     calendar: Option<&Calendar>,
     window: (i64, i64),
-) -> Json {
-    if court.sentinels.is_empty() {
-        let mut out = jobject();
-        out.set("available", Json::from(false))
-            .set("sentinels", Json::Array(Vec::new()))
-            .set("n", Json::from(0))
-            .set("median_hours", Json::Null)
-            .set("p90_hours", Json::Null)
-            .set("target_hours", Json::from(TARGET_FIRST_REVIEW_HOURS))
-            .set("by_person", jobject())
-            .set("rows", Json::Array(Vec::new()))
-            .set("definition", jstr(SENTINEL_WAIT_DEFINITION));
-        return out;
-    }
+) -> SentinelQueue<'a> {
     let wait = sentinel_wait(court, sub, calendar, window);
     let canonical = sentinel_wait_json(court, calendar, &wait);
     let pr_meta: HashMap<&str, &PrState> = court
@@ -349,7 +351,7 @@ pub fn sentinel_queue(
         .and_then(|value| value.as_array())
         .cloned()
         .unwrap_or_default();
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
+    let mut sources: Vec<SentinelSource<'a>> = Vec::new();
     for request in &requests {
         let object_id = request
             .get("object_id")
@@ -360,27 +362,41 @@ pub fn sentinel_queue(
             None => continue,
         };
         let hours = request.get("hours").and_then(|value| value.as_f64()).unwrap_or(0.0);
-        let mut row = crate::blocks::pr_row(&state.pr);
-        row.push((String::from("person"), request.get("person").cloned().unwrap_or(Json::Null)));
-        row.push((String::from("hours"), Json::from(hours)));
-        row.push((String::from("waits"), Json::from(1)));
-        row.push((String::from("longest_hours"), Json::from(hours)));
-        row.push((
-            String::from("from_ts"),
-            request.get("start").cloned().unwrap_or(Json::Null),
-        ));
-        row.push((
-            String::from("to_ts"),
-            request.get("end").cloned().unwrap_or(Json::Null),
-        ));
-        row.push((
-            String::from("affected"),
-            Json::from(hours > TARGET_FIRST_REVIEW_HOURS),
-        ));
-        rows.push(row);
+        sources.push(SentinelSource {
+            state,
+            person: request
+                .get("person")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string(),
+            hours,
+            start: request
+                .get("start")
+                .and_then(|value| value.as_str())
+                .map(|text| text.to_string()),
+            end: request
+                .get("end")
+                .and_then(|value| value.as_str())
+                .map(|text| text.to_string()),
+        });
     }
+    SentinelQueue {
+        wait,
+        canonical,
+        sources,
+    }
+}
+
+fn sentinel_queue_block(court: &Court, fold: &SentinelQueue<'_>) -> Json {
+    let canonical = &fold.canonical;
+    let wait = &fold.wait;
     let mut by_person: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-    for request in &requests {
+    for request in canonical
+        .get("requests")
+        .and_then(|value| value.as_array())
+        .into_iter()
+        .flatten()
+    {
         let person = request
             .get("person")
             .and_then(|value| value.as_str())
@@ -424,7 +440,6 @@ pub fn sentinel_queue(
         )
         .set("unrequired_n", Json::from(wait.never_closed))
         .set("by_person", by_person_out)
-        .set("rows", crate::blocks::rows_json(crate::blocks::drill_order(rows)))
         .set("definition", jstr(SENTINEL_WAIT_DEFINITION))
         .set(
             "never",
@@ -439,6 +454,131 @@ pub fn sentinel_queue(
         )
         .set("never_excluded", never_excluded);
     out
+}
+
+/// The early return for a court with no sentinel: the block's own shape.
+fn sentinel_queue_empty() -> Json {
+    let mut out = jobject();
+    out.set("available", Json::from(false))
+        .set("sentinels", Json::Array(Vec::new()))
+        .set("n", Json::from(0))
+        .set("median_hours", Json::Null)
+        .set("p90_hours", Json::Null)
+        .set("target_hours", Json::from(TARGET_FIRST_REVIEW_HOURS))
+        .set("by_person", jobject())
+        .set("rows", Json::Array(Vec::new()))
+        .set("definition", jstr(SENTINEL_WAIT_DEFINITION));
+    out
+}
+
+fn sentinel_queue_rows(fold: &SentinelQueue<'_>) -> Json {
+    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
+    for source in &fold.sources {
+        let mut row = crate::blocks::pr_row(&source.state.pr);
+        row.push((String::from("person"), Json::from(source.person.clone())));
+        row.push((String::from("hours"), Json::from(source.hours)));
+        row.push((String::from("waits"), Json::from(1)));
+        row.push((String::from("longest_hours"), Json::from(source.hours)));
+        row.push((
+            String::from("from_ts"),
+            match &source.start {
+                Some(text) => Json::from(text.clone()),
+                None => Json::Null,
+            },
+        ));
+        row.push((
+            String::from("to_ts"),
+            match &source.end {
+                Some(text) => Json::from(text.clone()),
+                None => Json::Null,
+            },
+        ));
+        row.push((
+            String::from("affected"),
+            Json::from(source.hours > TARGET_FIRST_REVIEW_HOURS),
+        ));
+        rows.push(row);
+    }
+    crate::blocks::rows_json(crate::blocks::drill_order(rows))
+}
+
+pub fn sentinel_queue(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+) -> Json {
+    if court.sentinels.is_empty() {
+        return sentinel_queue_empty();
+    }
+    let fold = fold_sentinel_queue(court, sub, calendar, window);
+    let mut out = sentinel_queue_block(court, &fold);
+    out.set("rows", sentinel_queue_rows(&fold));
+    out
+}
+
+/// The push producer: one PR item per sentinel request, in the reference's
+/// drill order. The rule's scope is `role`, which `cap_drill_down` ignores, so
+/// this metric has no scope heap.
+pub fn sentinel_queue_streamed(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    if court.sentinels.is_empty() {
+        return (sentinel_queue_empty(), rowpipe::RowSet::new(cap));
+    }
+    let fold = fold_sentinel_queue(court, sub, calendar, window);
+    let out = sentinel_queue_block(court, &fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(6);
+    for (seq, source) in fold.sources.iter().enumerate() {
+        let id = rowpipe::pr_label(&source.state.pr);
+        let affected = source.hours > TARGET_FIRST_REVIEW_HOURS;
+        fields.clear();
+        fields.push((
+            rowpipe::FieldId::Person,
+            rowpipe::Scalar::Str(&source.person),
+        ));
+        fields.push((
+            rowpipe::FieldId::Hours,
+            rowpipe::Scalar::F64(source.hours),
+        ));
+        fields.push((rowpipe::FieldId::Waits, rowpipe::Scalar::I64(1)));
+        fields.push((
+            rowpipe::FieldId::LongestHours,
+            rowpipe::Scalar::F64(source.hours),
+        ));
+        fields.push((
+            rowpipe::FieldId::FromTs,
+            match &source.start {
+                Some(text) => rowpipe::Scalar::Str(text),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        fields.push((
+            rowpipe::FieldId::ToTs,
+            match &source.end {
+                Some(text) => rowpipe::Scalar::Str(text),
+                None => rowpipe::Scalar::Null,
+            },
+        ));
+        rowpipe::feed_pr(
+            &mut rows,
+            &source.state.pr,
+            &id,
+            source.hours,
+            source.hours,
+            affected,
+            rowpipe::Order::Drill,
+            0.0,
+            &fields,
+            seq as u64,
+        );
+    }
+    (out, rows)
 }
 
 /// analysis.rules.sentinel_tail: open items waiting **only** on the sentinel.

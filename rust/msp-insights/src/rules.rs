@@ -1647,6 +1647,7 @@ pub fn comment_tax_streamed(
             scope: rowpipe::Scope::Team,
             order: rowpipe::Order::Drill,
             rank: 0.0,
+            wire: &[],
             body: rowpipe::ItemBody::Comment(rowpipe::CommentBody {
                 object_id: &thread.object_id,
                 repo: &thread.repo,
