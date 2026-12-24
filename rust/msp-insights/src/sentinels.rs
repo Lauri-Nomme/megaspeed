@@ -560,8 +560,26 @@ pub fn sentinel_tail(
         )
         .set("n", Json::from(rows.len() as i64))
         .set("tail_items", Json::from(tail_items))
-        .set("hours", Json::from(pyr(hours, 2)))
-        .set("excess_hours", Json::from(pyr(excess, 2)))
+        // Python writes round(sum(...), 2), and sum() over an empty generator
+        // is the int 0: a store whose tail is measured-empty emits `0`, not
+        // `0.0`. Only the empty case: an affected row's hours exceeds a
+        // positive threshold, so the non-empty sums are always floats.
+        .set(
+            "hours",
+            if tail_items == 0 {
+                Json::from(0i64)
+            } else {
+                Json::from(pyr(hours, 2))
+            },
+        )
+        .set(
+            "excess_hours",
+            if tail_items == 0 {
+                Json::from(0i64)
+            } else {
+                Json::from(pyr(excess, 2))
+            },
+        )
         .set("median_hours", jopt_float(metrics::median(&waits)))
         .set("p90_hours", jopt_float(metrics::p90(&waits)))
         .set("longest_hours", jopt_float(max_rounded(&waits)))

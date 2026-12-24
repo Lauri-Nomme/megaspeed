@@ -171,7 +171,8 @@ of the scaling pair, so the ratio can be read against the work's shape:
 | rework (top level) | 369 | — | 0.0520 | — | 0.0034 | — / 15 |
 | legend (top level) | 79 | — | 0.0233 | — | 0.0096 | — / 2.4 |
 | vacation_blocking | 0 | — | 0.0002 | — | 0.0001 | — / 2.0 |
-| sentinel_queue / sentinel_tail | 0 | — | 0.0000 | — | 0.0000 | — |
+| sentinel_queue | 1,504 | — | 0.0000 | — | 0.0000 | — |
+| sentinel_tail | 0 | — | 0.0000 | — | 0.0000 | — |
 | **sum** (18 keys, both windows) | | **0.2040** | **0.5627** | **0.0567** | **0.2063** | **3.6 / 2.7** |
 | **all 27 keys at 1882** | | | **0.6206** | | **0.2254** | **2.8x** |
 | shared facts: sprint outcomes | | | | 0.0034 | 0.0037 | |
@@ -247,6 +248,15 @@ Nothing else in the payload is missing, and the "not ported" stderr list is now
 empty (`Built::missing`); it stays in the binary so a future gap is named
 instead of shipped as a placeholder.
 
+The sentinel path is **populated** in these diffs, not just exercised empty: the
+store's own user was marked as the sentinel (the `sentinel` attribute on their
+2,787 `pr_approved` events, the same flag ingest writes from
+`review.sentinel_slugs`). That turned `sentinel_queue` from 0 to 1,504 waits
+(74 at `days=28`), and the four whole-body configurations stayed at 0
+differences. It also found a real type bug the empty path could not: Python's
+`round(sum(...), 2)` over an empty tail is the **int** `0`, so a measured-empty
+`sentinel_tail` emits `0` where the port emitted `0.0`.
+
 ## Equality target: the parsed value, not the bytes
 
 A block is equal when its return value matches the Python function's on the same
@@ -286,8 +296,8 @@ the diffs are the check):
 | stability | 94 | 0 / 0 |
 | stacked_cascade | 76 | 0 / 0 |
 | vacation_blocking | 0 | 0 / 0 |
-| sentinel_queue | 0 | 0 / 0 |
-| sentinel_tail | 0 | 0 / 0 |
+| sentinel_queue | 1,504 | 0 / 0 |
+| sentinel_tail | 0 (measured, threshold 44.75 h) | 0 / 0 |
 | aging (the rule thresholds) | 0 | 0 / 0 |
 | jira (the summary dict) | 0 | 0 / 0 |
 | rework | 369 | 0 / 0 |
