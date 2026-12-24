@@ -225,8 +225,9 @@ diffs (0 at days=28 and 1882), and kept ids **and order** equal to the reference
 | 2 | `comment_tax` (+ `seq` tiebreak) | 413 MB | 0.290 s | 7,366 |
 | 3 | the eight PR-row metrics | 365 MB | 0.238 s | 16,541 |
 | 4 | the story/Jira family | 349 MB | 0.217 s | 7,698 |
+| 5 | `delivery_list` → `stale_prs` (one walk, two consumers) | 349 MB | 0.207 s | 0 (20 rows) |
 
-After step 4 the only row list still materialised is `stale_prs`'s 20 rows, and
+After step 5 no row list is materialised at all, and
 the peak is the court itself (~300 MB of the 349). The rows are no longer where
 the memory is; the substrate is — see `docs/court-and-folds.md`.
 
