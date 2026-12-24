@@ -5,30 +5,42 @@ the Python service reads, measured against it block by block and phase by phase.
 
 ## What this buys, in numbers
 
-Quiet box (28 cores, load 5.5), same store, same request (days=1882, level=team),
-release build with LTO, min of 5 unless a row says otherwise:
+Quiet box (28 cores, load 3-5), same store, same request (days=1882, level=team),
+release build with LTO, min of 5 unless a row says otherwise. The Python column is
+**v0.57.1**, not the tree this port started from: the Python side took the same
+algorithmic wins the port found (the loader, the calendar, one court pass), so the
+ratios below are against the shipped code, not against what it used to be. The
+earlier 2.1x on the load was against the pre-optimisation loader and is gone.
 
 | piece | python | rust | ratio |
 |---|---|---|---|
-| court reconstruction (the load) | 1.00 s | 0.48 s | 2.1x |
-| metrics: 18 of 27 keys ported | 0.516 s | 0.206 s | 2.5x |
+| court reconstruction (the load) | 0.67 s | 0.47 s | 1.45x |
+| court + jira load | 0.94 s | 0.61 s | 1.6x |
+| metrics: 18 of 27 keys ported | 0.516 s | 0.250 s | 2.1x |
 | *coverage of metrics_total (0.605 s)* | 85 % | | |
-| cold /api/insights, compute | 2.38 s | 1.85 s | 1.29x |
-| warm /api/insights, load port only | 0.97 s | 0.97 s | 1.0x |
-| warm /api/insights, 18 keys in rust | 0.97 s | 0.66 s | 1.47x |
+| warm /api/insights, load port only | 0.61 s | 0.61 s | 1.0x |
+| warm /api/insights, 18 keys in rust (projected) | 0.61 s | 0.34 s | 1.8x |
+| cold /api/insights, compute (projected) | 1.91 s | 1.29 s | 1.5x |
 
 The load port alone does not move the warm request: the bundle is cached per
-store version, so the warm path never pays for it. What it buys is 0.53 s of the
-cold request (22 %); the blocks are what buy on the warm path, 0.31 s of every
-call at the current 85 % coverage. The same 0.5 s is available in Python by fixing
-three phases (see "The load", below) — this port's value is that it is done and
-verified, not that the language was the only lever.
+store version, so the warm path never pays for it. What it buys is 0.21 s of the
+cold request; the blocks are what buy on the warm path, 0.27 s of every call at
+the current 85 % coverage. The same algorithmic wins were available in Python and
+were taken (v0.57.0, v0.57.1) — this port's value is that it is done and verified,
+not that the language was the only lever.
 
 ## The load, phase by phase
 
-Cold, fresh process, interleaved python/rust, min of 5:
-python `_analysis_bundle` 1.0004 s (median 1.0146) against rust open 0.020 +
-load 0.4721 s (median 0.4837) — 2.10x on the load itself.
+Cold, fresh process, interleaved python/rust, min of 5, measured on v0.57.1:
+python `_analysis_bundle` 0.67-0.71 s against rust open 0.020 + load 0.469-0.497 s
+(median 0.474) — **1.45x** on the load itself. The Python loader was 1.00 s when
+this port started; its own optimisation (parse once, one walk per PR, integer
+calendar) took it to 0.67 s, which is most of the ratio the port used to own.
+
+The phase table below is the measurement that produced the original 2.10x, with
+the Python column as it was *before* that optimisation. It is kept because it
+still attributes the remaining gap (the interval walk and the calendar); the
+current Python total is 0.67 s and the current rust total is 0.47 s.
 
 Shared phases, python by wrapping what `load()` calls (no file edits), rust by
 `MSP_LOAD_TIMING=1 --load`:
@@ -59,22 +71,23 @@ the phase went 0.048 → 0.042 s, with the pricing itself 0.052 → 0.015 s (it 
 runs on the per-PR lists while they are still in cache). The court dump is
 byte-identical across that change (`--court-dump`, 34,721 intervals).
 
-Cold request, modelled from measured parts (`_analysis_bundle`, `jira`,
-`threads`, the first `metrics` call before the story-cycle cache is warm, and
-the aging rule), fresh process each:
+Cold request at v0.57.1, measured parts (`bench_insights.py`, fresh process each):
 
-| step | python today | rust load, rest python |
+| step | python | rust load + 18 blocks |
 |---|---|---|
-| court | 1.00 | 0.48 |
-| jira | 0.18 | 0.18 |
+| court | 0.68 | 0.47 |
+| jira | 0.27 | 0.13 |
 | threads | 0.05 | 0.05 |
-| metrics, first call (cycles cold) | 1.12 | 1.12 |
-| aging rule | 0.02 | 0.02 |
-| total compute | 2.38 | 1.85 |
+| sizes | 0.01 | 0.01 |
+| aging rule (first call) | 0.16 | 0.16 |
+| rules.insights (18 of 27 keys in rust) | 0.72 | 0.45 |
+| legend | 0.02 | 0.02 |
+| total compute | **1.91** | **1.29** |
 
-Warm, the same request is 0.60 s of metrics (the story-cycle memo is warm) plus
-~0.35 s of JSON encode and HTTP, which the load does not touch; with 18 of the
-27 keys in rust 0.31 s of that 0.60 s is gone.
+Warm, the same request is 0.61 s of compute, all of it `rules.insights` (every
+other phase is cached per store version); with 18 of the 27 keys in rust 0.27 s of
+that 0.61 s is gone. Warm HTTP adds ~0.02 s of encode and the server round trip
+(measured 0.62 s end to end).
 
 ## Coverage and the shared pass
 
@@ -243,17 +256,17 @@ on this branch (a 1.2 MB document across pyo3 and across a pipe: 0.02 s and
 
 | shape | per request | note |
 |---|---|---|
-| pyo3, court resident in the extension | 0.29 s | 0.27 compute + 0.02 marshal; the court never crosses as a Python object — it is an opaque handle the extension owns, and only the block results cross |
-| pyo3, court rebuilt per call | 0.65 s | the 0.48 s load per request kills it |
-| sidecar, fresh process per call | 0.68 s | rebuild + start + JSON out; worse than Python's own 0.27 s of remaining metrics |
-| sidecar, long-lived (court resident) | 0.30 s | same as pyo3 with 0.01 more for the pipe |
-| batch mode, N windows one process | 0.27 / 0.19 / 0.15 s at 4 / 10 / 50 | amortises the load; for a dashboard that wants several windows at once, not for one page |
+| pyo3, court resident in the extension | 0.36 s | 0.34 warm compute + 0.02 marshal; the court never crosses as a Python object — it is an opaque handle the extension owns, and only the block results cross |
+| pyo3, court rebuilt per call | 0.83 s | the 0.47 s load per request kills it |
+| sidecar, fresh process per call | 0.98 s | rebuild + start + JSON out; worse than the 0.61 s Python it would replace |
+| sidecar, long-lived (court resident) | 0.37 s | same as pyo3 with 0.01 more for the pipe |
+| batch mode, N windows one process | 0.46 / 0.39 / 0.35 s at 4 / 10 / 50 | amortises the store-scoped load; for a dashboard that wants several windows at once, not for one page |
 
 The crossover: the bridge costs 0.02 s (pyo3) or 0.03 s (JSON) per request,
-which is 7.4 % / 11 % of a warm metrics (0.27 s) and 1.9 % / 2.9 % of a cold
-one (1.12 s). A port covering less than that share of the request cannot pay for
-its own bridge — so pyo3 only makes sense once the covered share is above ~5 %
-of the warm cost, which 85 % clears by an order of magnitude.
+which is 3.3 % / 4.9 % of a warm 0.61 s and 1.0 % / 1.6 % of a cold 1.91 s. A
+port covering less than that share of the request cannot pay for its own bridge
+— so pyo3 only makes sense once the covered share is above ~5 % of the warm
+cost, which 85 % clears by an order of magnitude.
 
 I would pick **pyo3 with the court resident** (0.29 s). If the service must not
 link Rust, the long-lived sidecar is 0.01 s worse and keeps the boundary honest.
@@ -295,7 +308,7 @@ Two numeric helpers survive, and the diffs are the reason:
 | ball-court reconstruction (34,721 intervals) | matches Python line for line |
 | envelope through `thread_labels`, `dataset` | emitted and equal |
 | `sample`, `targets` | not ported |
-| metrics (27 keys) | 7 ported, the rest absent |
+| metrics (27 keys) | 18 ported, 9 absent |
 | rework, suggestions, at_stake, note, tenant, calendar_id, repo, legend | not ported |
 
 The binary prints what it has and names the missing blocks on stderr rather than
@@ -303,11 +316,14 @@ shipping a shorter body that would look complete. `compare.py` (the byte
 comparator from the earlier phase) is kept for the record but is not the judge
 any more.
 
-The remaining unported keys are ~0.24 s of the 0.579 s metrics — a long tail
-whose largest member is 0.030 s (`worklog_cross_check`), then `rework_loops`
-0.029, `pr_size` 0.025, `comment_tax` 0.024. At the observed 2-3x per block a
-further round buys ~0.02 s (3 %): linear, small, and not worth the churn unless
-completeness matters more than speed.
+The nine unported keys are 0.016 s of the 0.605 s metrics — and part of that is
+the port's own cost, not Python's: `point_churn` and `refinement_cost` measured
+*slower* in rust at 1-4 ms (the per-call constant is the whole signal), so they
+stay in Python deliberately. The rest (`stability`, `stacked_cascade`,
+`vacation_blocking`, `sentinel_queue`, `sentinel_tail`, `aging`, the `jira`
+summary) were simply not reached. At the observed ratios another round would buy
+~0.01 s: linear, small, and not worth the churn unless completeness matters more
+than speed.
 
 ## Why the DuckDB crate is not used
 
