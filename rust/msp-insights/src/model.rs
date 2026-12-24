@@ -219,11 +219,6 @@ pub struct Pr {
 #[derive(Clone, Debug, Default)]
 pub struct Interval {
     pub object_id: &'static str,
-    pub repo: &'static str,
-    pub number: i64,
-    /// The PR's ticket keys, shared by every interval of the PR (leaked once
-    /// per PR at load rather than cloned per interval).
-    pub tickets: &'static [String],
     pub author: &'static str,
     pub start: i64,
     pub end: i64,
@@ -357,7 +352,6 @@ pub struct PrState {
     /// `court.intervals[start .. start + len]`; the court owns them.
     pub interval_start: u32,
     pub interval_len: u32,
-    pub bots: HashSet<String>,
 }
 
 impl PrState {

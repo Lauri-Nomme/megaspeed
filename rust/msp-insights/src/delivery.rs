@@ -285,6 +285,10 @@ impl Charge {
 fn open_charges(court: &Court) -> HashMap<(String, String), Charge> {
     let mut out: HashMap<(String, String), Charge> = HashMap::new();
     for state in &court.prs {
+        // Charges are only read for the open rows the list contains.
+        if state.pr.closed_ts.is_some() {
+            continue;
+        }
         let ordered = sorted_intervals(&court.intervals_of(state).iter().collect::<Vec<_>>());
         if ordered.is_empty() {
             continue;
@@ -462,23 +466,6 @@ fn walk_delivery(
         }
     }
 
-    let mut commit_totals: HashMap<&str, i64> = HashMap::new();
-    let mut phase_hours: HashMap<&str, BTreeMap<String, f64>> = HashMap::new();
-    for state in &court.prs {
-        commit_totals.insert(state.pr.object_id.as_str(), state.commits.len() as i64);
-        let mut spans: BTreeMap<String, f64> = BTreeMap::new();
-        for interval in court.intervals_of(state) {
-            if interval.hours() > 0.0 {
-                *spans.entry(interval.phase.to_string()).or_insert(0.0) += pyr(interval.hours(), 2);
-            }
-        }
-        let rounded: BTreeMap<String, f64> = spans
-            .into_iter()
-            .map(|(phase, hours)| (phase, pyr(hours, 2)))
-            .collect();
-        phase_hours.insert(state.pr.object_id.as_str(), rounded);
-    }
-
     // Dependents are other open PRs on the same story ticket.
     let mut open_tickets: HashMap<&str, BTreeSet<&str>> = HashMap::new();
     for state in &court.prs {
@@ -506,6 +493,18 @@ fn walk_delivery(
             continue;
         }
         let object_id = pr.object_id.as_str();
+        let commit_total = state.commits.len() as i64;
+        let mut spans: BTreeMap<String, f64> = BTreeMap::new();
+        for interval in court.intervals_of(state) {
+            if interval.hours() > 0.0 {
+                *spans.entry(interval.phase.to_string()).or_insert(0.0) +=
+                    pyr(interval.hours(), 2);
+            }
+        }
+        let phase_hours_row: BTreeMap<String, f64> = spans
+            .into_iter()
+            .map(|(phase, hours)| (phase, pyr(hours, 2)))
+            .collect();
         let empty: Vec<&Interval> = Vec::new();
         let intervals: &Vec<&Interval> = sub.by_pr.get(object_id).unwrap_or(&empty);
         let tail = last_by_end(intervals, false);
@@ -818,20 +817,15 @@ fn walk_delivery(
             )
             .set(
                 "commits",
-                Json::from(commit_totals.get(object_id).copied().unwrap_or(0)),
+                Json::from(commit_total),
             )
             .set(
                 "phase_hours",
                 jobject_of(
-                    phase_hours
-                        .get(object_id)
-                        .map(|spans| {
-                            spans
-                                .iter()
-                                .map(|(phase, hours)| (phase.clone(), Json::from(*hours)))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
+                    phase_hours_row
+                        .iter()
+                        .map(|(phase, hours)| (phase.clone(), Json::from(*hours)))
+                        .collect(),
                 ),
             )
             .set(

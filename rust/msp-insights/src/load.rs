@@ -340,22 +340,18 @@ pub fn load(
         commits.sort();
         let start = intervals.len();
         let object_id_static = interner.intern(object_id);
-        let tickets: &'static [String] =
-            Box::leak(pr.ticket_keys.clone().into_boxed_slice());
         let mut state = PrState {
             pr: pr.clone(),
             events: pr_events,
             commits,
             interval_start: start as u32,
             interval_len: 0,
-            bots: bots.clone(),
         };
         timeline(
             &mut state,
             &mut intervals,
             &mut interner,
             object_id_static,
-            tickets,
             snapshot,
             pr.closed_ts.is_none(),
             &sentinels,
@@ -826,7 +822,6 @@ impl Interner {
 fn interval_bound(
     pr: &Pr,
     object_id: &'static str,
-    tickets: &'static [String],
     author: &str,
     interner: &mut Interner,
     state: &Status,
@@ -848,9 +843,6 @@ fn interval_bound(
     let facts = facts(state, bots, interner);
     Interval {
         object_id,
-        repo: interner.intern(&pr.repo),
-        number: pr.pr_id,
-        tickets,
         author: interner.intern(author),
         start,
         end,
@@ -879,7 +871,6 @@ fn interval_bound(
 fn tail_interval(
     pr: &Pr,
     object_id: &'static str,
-    tickets: &'static [String],
     author: &str,
     interner: &mut Interner,
     state: &Status,
@@ -906,9 +897,6 @@ fn tail_interval(
     let evidence = interner.intern(&evidence);
     Interval {
         object_id,
-        repo: interner.intern(&pr.repo),
-        number: pr.pr_id,
-        tickets,
         author: interner.intern(author),
         start,
         end,
@@ -939,7 +927,6 @@ fn timeline(
     intervals: &mut Vec<Interval>,
     interner: &mut Interner,
     object_id: &'static str,
-    tickets: &'static [String],
     snapshot: i64,
     open_pr: bool,
     sentinels: &BTreeSet<String>,
@@ -970,7 +957,6 @@ fn timeline(
                 let interval = interval_bound(
                     &pr,
                     object_id,
-                    tickets,
                     &author,
                     interner,
                     previous,
@@ -1000,8 +986,8 @@ fn timeline(
     let end = pr.closed_ts.unwrap_or(snapshot);
     if end > tail_start {
         let interval = tail_interval(
-            &pr, object_id, tickets, &author, interner, &current, tail_start, end, open_pr,
-            bots, declined_ts,
+            &pr, object_id, &author, interner, &current, tail_start, end, open_pr, bots,
+            declined_ts,
         );
         intervals.push(interval);
     }

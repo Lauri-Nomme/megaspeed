@@ -1166,9 +1166,6 @@ mod tests {
     ) -> Interval {
         Interval {
             object_id,
-            repo: "demo/widget",
-            number: 1,
-            tickets: Box::leak(vec![String::from("DEMO-1")].into_boxed_slice()),
             author: "AaAa",
             start,
             end,
@@ -1224,7 +1221,6 @@ mod tests {
                 commits: Vec::new(),
                 interval_start: start as u32,
                 interval_len: (flat.len() - start) as u32,
-                bots: std::collections::HashSet::new(),
             });
         }
         let mut order: Vec<u32> = (0..flat.len() as u32).collect();
