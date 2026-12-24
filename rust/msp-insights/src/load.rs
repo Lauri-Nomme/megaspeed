@@ -14,21 +14,6 @@ struct Objects {
     commits_by_pr: HashMap<(String, i64), Vec<i64>>,
 }
 
-/// The two THREAD attributes the loader wants. Reading them through a typed
-/// deserialiser skips the rest of the blob instead of allocating a map for it:
-/// 14,204 threads make that the difference between a Value per row and none.
-#[derive(Default, serde::Deserialize)]
-struct ThreadAttributes {
-    #[serde(default)]
-    thread_outcome: Option<String>,
-    #[serde(default)]
-    comment_kind: Option<String>,
-}
-
-fn parse_thread(value: &Val) -> ThreadAttributes {
-    serde_json::from_str(&value.text()).unwrap_or_default()
-}
-
 fn text(value: &Val) -> String {
     value.text()
 }
@@ -132,12 +117,12 @@ pub fn load(
 
     // -- who an event is about ---------------------------------------------
     let mut people_by_event: HashMap<String, Vec<String>> = HashMap::new();
-    for row in attributes_of(
-        db,
+    let mut people_query = db.query(
         "select event_key, object_id from event_objects where object_type = 'PERSON' \
          order by event_key, object_id",
         &[Col::Text, Col::Text],
-    )? {
+    )?;
+    while let Some(row) = people_query.next() {
         let key = text(&row[0]);
         if let Some(person) = person_of(&text(&row[1])) {
             if !person.is_empty() {
@@ -145,37 +130,37 @@ pub fn load(
             }
         }
     }
+    drop(people_query);
 
     phase.mark("people (event_objects)");
     // -- thread outcome and comment kind (prd/41 B6, prd/81) ----------------
     let mut thread_outcome: HashMap<String, String> = HashMap::new();
     let mut thread_kind: HashMap<String, String> = HashMap::new();
-    let thread_rows = attributes_of(
-        db,
-        "select object_id, coalesce(cast(attributes as varchar), '') from objects \
+    let mut thread_query = db.query(
+        "select object_id, json_extract_string(attributes, '$.thread_outcome'), \
+         json_extract_string(attributes, '$.comment_kind') from objects \
          where object_type = 'THREAD' order by object_id",
-        &[Col::Text, Col::Text],
+        &[Col::Text, Col::Text, Col::Text],
     )?;
-    phase.mark("threads (duckdb)");
-    for row in thread_rows {
+    while let Some(row) = thread_query.next() {
         let object_id = text(&row[0]);
-        let attributes = parse_thread(&row[1]);
-        if let Some(outcome) = attributes.thread_outcome {
+        if let Some(outcome) = opt_text(&row[1]) {
             thread_outcome.insert(object_id.clone(), outcome);
         }
-        if let Some(kind) = attributes.comment_kind {
+        if let Some(kind) = opt_text(&row[2]) {
             thread_kind.insert(object_id, kind);
         }
     }
+    drop(thread_query);
     let mut outcome_by_event: HashMap<String, String> = HashMap::new();
     let mut kind_by_event: HashMap<String, String> = HashMap::new();
     if !thread_outcome.is_empty() || !thread_kind.is_empty() {
-        for row in attributes_of(
-            db,
+        let mut link_query = db.query(
             "select event_key, object_id from event_objects where object_type = 'THREAD' \
              order by event_key, object_id",
             &[Col::Text, Col::Text],
-        )? {
+        )?;
+        while let Some(row) = link_query.next() {
             let key = text(&row[0]);
             let object_id = text(&row[1]);
             if let Some(outcome) = thread_outcome.get(&object_id) {
@@ -185,6 +170,7 @@ pub fn load(
                 kind_by_event.insert(key, kind.clone());
             }
         }
+        drop(link_query);
     }
 
     phase.mark("threads (parse + links)");
@@ -193,18 +179,19 @@ pub fn load(
         prs: BTreeMap::new(),
         commits_by_pr: HashMap::new(),
     };
-    for row in attributes_of(
-        db,
+    let mut object_query = db.query(
         "select object_type, object_id, coalesce(repo, ''), pr_id, \
          coalesce(array_to_string(ticket_keys, chr(31)), ''), coalesce(actor, ''), \
          coalesce(state, ''), epoch_us(created_at), epoch_us(closed_at), \
-         coalesce(cast(attributes as varchar), '') from objects \
+         coalesce(case when object_type = 'PR' then cast(attributes as varchar) else '' end, '') \
+         from objects where object_type in ('PR', 'COMMIT') \
          order by object_type, object_id",
         &[
             Col::Text, Col::Text, Col::Text, Col::Int, Col::Text, Col::Text, Col::Text, Col::Int,
             Col::Int, Col::Text,
         ],
-    )? {
+    )?;
+    while let Some(row) = object_query.next() {
         let object_type = text(&row[0]);
         if object_type == "PR" {
             let object_id = text(&row[1]);
@@ -246,23 +233,24 @@ pub fn load(
             }
         }
     }
+    drop(object_query);
 
     phase.mark("objects (PRs, commits)");
     // -- bots (concepts.md §2) ---------------------------------------------
     let mut bots: HashSet<String> = HashSet::new();
-    for row in attributes_of(
-        db,
-        "select object_id, coalesce(cast(attributes as varchar), '') from objects \
-         where object_type = 'PERSON'",
+    let mut bot_query = db.query(
+        "select object_id, coalesce(json_extract_string(attributes, '$.actor_kind'), '') \
+         from objects where object_type = 'PERSON'",
         &[Col::Text, Col::Text],
-    )? {
-        let payload = parse_attributes(&row[1]);
-        if json_str(&payload, "actor_kind").as_deref() == Some("bot") {
+    )?;
+    while let Some(row) = bot_query.next() {
+        if text(&row[1]) == "bot" {
             if let Some(person) = person_of(&text(&row[0])) {
                 bots.insert(person);
             }
         }
     }
+    drop(bot_query);
 
     phase.mark("bots");
 
