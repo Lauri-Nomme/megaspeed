@@ -213,6 +213,23 @@ Every step:
 * **time before/after** — the win here is expected to be small; the change must
   not cost time.
 
+## Progress, measured
+
+Every step is gated on the same four-config body diff (0 at each), the per-block
+diffs (0 at days=28 and 1882), and kept ids **and order** equal to the reference.
+
+| step | what | peak RSS | body build | rows no longer materialised |
+|---|---|---:|---:|---:|
+| — | value path | 444 MB | 0.330 s | — |
+| 1 | `reviewer_responsiveness` | 428 MB | 0.320 s | 3,286 |
+| 2 | `comment_tax` (+ `seq` tiebreak) | 413 MB | 0.290 s | 7,366 |
+| 3 | the eight PR-row metrics | 365 MB | 0.238 s | 16,541 |
+| 4 | the story/Jira family | 349 MB | 0.217 s | 7,698 |
+
+After step 4 the only row list still materialised is `stale_prs`'s 20 rows, and
+the peak is the court itself (~300 MB of the 349). The rows are no longer where
+the memory is; the substrate is — see `docs/court-and-folds.md`.
+
 ## Step 1, measured (`reviewer_responsiveness`, commit `fe65c57`)
 
 | | before | after |
