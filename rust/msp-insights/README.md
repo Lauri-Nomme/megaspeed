@@ -14,18 +14,18 @@ earlier 2.1x on the load was against the pre-optimisation loader and is gone.
 
 | piece | python | rust | ratio |
 |---|---|---|---|
-| court reconstruction (the load) | 0.67 s | 0.47 s | 1.45x |
-| court + jira load | 0.94 s | 0.61 s | 1.6x |
-| metrics: 18 of 27 keys ported (standalone) | 0.516 s | 0.250 s | 2.1x |
-| **body build, warm, all 27 keys (1882)** | **0.528 s** | **0.305 s** | **1.73x** |
-| **body build, warm, all 27 keys (28)** | **0.177 s** | **0.105 s** | **1.69x** |
-| cold /api/insights, compute (1882) | 1.91 s | 0.97 s | 2.0x |
+| court reconstruction (the load) | 0.67 s | 0.44 s | 1.5x |
+| court + jira load | 0.94 s | 0.57 s | 1.6x |
+| metrics: all 27 keys (standalone) | 0.594 s | 0.225 s | 2.6x |
+| **body build, warm, all 27 keys (1882)** | **0.535 s** | **0.318 s** | **1.68x** |
+| **body build, warm, all 27 keys (28)** | **0.179 s** | **0.105 s** | **1.70x** |
+| cold /api/insights, compute (1882) | 1.91 s | 1.05 s | 1.82x |
 
 The load port alone does not move the warm request: the bundle is cached per
-store version, so the warm path never pays for it. What it buys is 0.21 s of the
+store version, so the warm path never pays for it. What it buys is 0.23 s of the
 cold request; the request itself is what buys on the warm path, and it now buys
 on all of it: `--json` emits the whole body (22 top-level keys, 27 metric keys,
-the ranked suggestions, the at-stake attribution, the legend), so the 1.44x is
+the ranked suggestions, the at-stake attribution, the legend), so the 1.68x is
 the whole compute path, not 85 % of it.
 
 The warm numbers are `server.app._insights_payload` against
@@ -91,7 +91,7 @@ the rust column is the same phases of this binary at that measurement):
 | threads | 0.05 | 0.05 |
 | sizes | 0.01 | 0.01 |
 | aging rule (first call) | 0.16 | 0.02 |
-| rules.insights (18 of 27 keys in rust, at that measurement) | 0.72 | 0.45 |
+| the request (all 27 keys + suggestions in rust) | 0.72 | 0.32 |
 | legend | 0.02 | 0.01 |
 | total compute | **1.91** | **1.06** |
 
@@ -104,6 +104,40 @@ Warm, the request is 0.53-0.66 s of Python compute and 0.31 s of rust at
 days=1882 (0.18 vs 0.11 at days=28). Cold, the same request is 0.97 s against
 1.91 s. Warm HTTP adds ~0.02 s of encode and the server round trip.
 
+## Memory: the one place Python wins
+
+Peak RSS for the same work, fresh process, `ru_maxrss` cross-checked against
+`VmRSS` sampled every 2 ms:
+
+| phase | python | rust |
+|---|---:|---:|
+| interpreter / runtime only | 67 MB | ~10 MB |
+| after court load | 269 MB | 321 MB |
+| after Jira load | 348 MB | — |
+| whole body | 400 MB | 445 MB |
+
+The Rust port is **not** a memory win, and the gap is representation, not
+language: every `Interval` owns its own `String` for `object_id`, `repo`,
+`author`, `phase`, `ball`, `by`, `kind`, `evidence` and `activity` plus four
+`Vec<String>`, so 34,721 intervals cost ~8.9 KB each, and the flatten makes a
+second owner of every one. Python's dict holds *references* to the same `str`
+objects, so a PR's identity is stored once per PR, not once per interval —
+~5.8 KB per interval. Measured per interval, the court is the payload's
+dominant allocation on both sides.
+
+What the load did fix, with the peak attributed per phase (406 MB before):
+the events query was collected into `Vec<Vec<Val>>` before parsing, so the raw
+rows and the structs were resident together (64 MB); `by_pr` cloned every event
+while the list was alive (35 MB); the thread maps outlived their one reader.
+Streaming, moving and dropping took the load peak **406 -> 321 MB** with the
+court dump unchanged.
+
+What is still open, and is a model change rather than a tweak: intern the
+per-interval strings (`Rc<str>` or a string table with indices), store PR
+identity once and let intervals name it by index, and emit the body through a
+streaming writer instead of holding a `serde_json::Value` tree (that tree is
+the other large allocation at the end of the request).
+
 ## Coverage and the shared pass
 
 `--blocks` runs every ported block over one pass. Python times are the block
@@ -114,7 +148,6 @@ of the scaling pair, so the ratio can be read against the work's shape:
 | block | rows | python 28 | python 1882 | rust 28 | rust 1882 | ratio 28 / 1882 |
 |---|---|---|---|---|---|---|
 | reviewer_responsiveness | 13,575 | 0.0143 | 0.0909 | 0.0059 | 0.0329 | 2.4 / 2.8 |
-| aging (thresholds) †† | 0 | — | — | 0.0176 | 0.0228 | — |
 | stale_prs | 56 | 0.0825 | 0.0810 | 0.0314 | 0.0321 | 2.6 / 2.5 |
 | waiting_time_decomposition | 2,401 | 0.0016 | 0.0561 | 0.0005 | 0.0144 | 3.2 / 3.9 |
 | flow_efficiency | 5,686 | 0.0056 | 0.0522 | 0.0017 | 0.0282 | 3.3 / 1.9 |
@@ -132,23 +165,26 @@ of the scaling pair, so the ratio can be read against the work's shape:
 | yield | 982 | 0.0008 | 0.0125 | 0.0001 | 0.0050 | 8.0 / 2.5 |
 | survival ‡ | 5,727 | 0.0008 | 0.0097 | 0.0001 | 0.0017 | 8.0 / 5.7 |
 | rebase_waste | 2,204 | 0.0005 | 0.0087 | 0.0003 | 0.0050 | 1.7 / 1.7 |
-| stability †† | 94 | — | — | 0.0001 | 0.0026 | — |
-| stacked_cascade †† | 76 | — | — | 0.0038 | 0.0046 | — |
-| rework †† | 369 | — | — | 0.0031 | 0.0029 | — |
-| legend †† | 79 | — | — | 0.0063 | 0.0085 | — |
-| sentinel_queue / sentinel_tail / vacation_blocking | 0 | — | — | 0.0000 | 0.0000 | — |
-| **sum** (18 keys) | | **0.2040** | **0.5627** | **0.0567** | **0.2063** | **3.6 / 2.7** |
+| stability | 296 | — | 0.0048 | — | 0.0030 | — / 1.6 |
+| stacked_cascade | 41 | — | 0.0047 | — | 0.0044 | — / 1.1 |
+| aging (thresholds) | — | — | 0.1580 | — | 0.0252 | — / 6.3 |
+| rework (top level) | 369 | — | 0.0520 | — | 0.0034 | — / 15 |
+| legend (top level) | 79 | — | 0.0233 | — | 0.0096 | — / 2.4 |
+| vacation_blocking | 0 | — | 0.0002 | — | 0.0001 | — / 2.0 |
+| sentinel_queue / sentinel_tail | 0 | — | 0.0000 | — | 0.0000 | — |
+| **sum** (18 keys, both windows) | | **0.2040** | **0.5627** | **0.0567** | **0.2063** | **3.6 / 2.7** |
+| **all 27 keys at 1882** | | | **0.6206** | | **0.2254** | **2.8x** |
 | shared facts: sprint outcomes | | | | 0.0034 | 0.0037 | |
 | shared facts: per-PR facts | | | | 0.0050 | 0.0051 | |
-| **blocks (shared substrate)** | | | | **0.0660** | **0.2194** | **3.1 / 2.6** |
+| **blocks (shared substrate)** | | | | **0.0718** | **0.2546** | **3.2 / 2.4** |
 | substrate (one pass, rust) | | | | 0.0044 | 0.0299 | |
-| **rust blocks + pass** | | | | **0.0705** | **0.2497** | |
-| **rust, all 27 keys + rework + legend** | | | | **0.0894** | **0.2546** | |
+| **rust blocks + pass** | | | | **0.0763** | **0.2832** | |
 
-†† The keys added in the last round. `aging` and `rework` both need every
-story's cycle; the age threshold is priced first, so `rework`'s own row is the
-marginal cost of the fold. The Python pays for these inside the same
-`metrics()` call, so they are part of its 0.605 s `metrics_total`, not extra.
+The six keys added in the last round were measured at `days=1882` only, so
+their `days=28` columns are dashes rather than guesses. `aging` and `rework` both
+need every story's cycle; the age threshold is priced first, so `rework`'s own
+row is the marginal cost of the fold. The Python pays for these inside the same
+`metrics()` call, so they are part of its 0.62 s `metrics_total`, not extra.
 
 † These blocks read state the Python's `jira_metrics_total` builds once and
 hands down (the sprint facts, the delivery rows, the carry metrics). Called on
@@ -343,18 +379,18 @@ on this branch (a 1.2 MB document across pyo3 and across a pipe: 0.02 s and
 
 | shape | per request | note |
 |---|---|---|
-| pyo3, court resident in the extension | 0.33 s | 0.31 warm compute + 0.02 marshal; the court never crosses as a Python object — it is an opaque handle the extension owns, and only the block results cross |
-| pyo3, court rebuilt per call | 0.83 s | the 0.47 s load per request kills it |
-| sidecar, fresh process per call | 0.98 s | rebuild + start + JSON out; worse than the 0.61 s Python it would replace |
-| sidecar, long-lived (court resident) | 0.34 s | same as pyo3 with 0.01 more for the pipe |
-| batch mode, N windows one process | 0.46 / 0.39 / 0.35 s at 4 / 10 / 50 | amortises the store-scoped load; for a dashboard that wants several windows at once, not for one page |
+| pyo3, court resident in the extension | 0.34 s | 0.318 warm body + 0.02 marshal; the court never crosses as a Python object — it is an opaque handle the extension owns, and only the body crosses |
+| pyo3, court rebuilt per call | 0.78 s | the 0.44 s load per request, plus the 0.318 s body and the marshal |
+| sidecar, fresh process per call | 0.82 s | rebuild + start + JSON out; worse than the 0.535 s Python it would replace |
+| sidecar, long-lived (court resident) | 0.35 s | same as pyo3 with 0.01 more for the pipe |
+| batch mode, N windows one process | 0.43 / 0.36 / 0.33 s at 4 / 10 / 50 | amortises the store-scoped load; for a dashboard that wants several windows at once, not for one page |
 
 The crossover: the bridge costs 0.02 s (pyo3) or 0.03 s (JSON) per request,
-which is 6.1 % / 9.1 % of a warm 0.33 s and 2.1 % / 3.1 % of a cold 0.97 s. The
+which is 6.3 % / 9.4 % of a warm 0.318 s and 1.9 % / 2.9 % of a cold 1.05 s. The
 port now covers the whole request, so the bridge is paid for by everything above
-it rather than by a share.
+it rather than by a share of it.
 
-I would pick **pyo3 with the court resident** (0.39 s). If the service must not
+I would pick **pyo3 with the court resident** (0.34 s). If the service must not
 link Rust, the long-lived sidecar is 0.01 s worse and keeps the boundary honest.
 The per-call sidecar is not worth building: it is slower than the Python it
 replaces.
