@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2787** (2,761 passed, 26 skipped, 607 subtests) + **126** (`scrape/tests`) + **995** (node `app/test`) + **134** (`deploy/opencode-plugin`) green.
+Tests: **2788** (2,762 passed, 26 skipped, 607 subtests) + **126** (`scrape/tests`) + **995** (node `app/test`) + **134** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,29 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.57.1 — a fractional second no longer walks the calendar
+
+- **The day walk was still paying for every story.** v0.57.0's calendar rewrote
+  business hours onto integer-microsecond running totals, but kept the old
+  fractional-second escape hatch: a bound with microseconds went to the uncached
+  day-by-day walk. The store's snapshot carries microseconds
+  (`21:47:47.896222`) and every story is priced against it, so **245 spans per
+  request** took that walk — 0.107 s of `waiting_time_decomposition` on *every*
+  call, not just the first. Nine Jira blocks had tripled against `fce3a24`
+  (`carry_over` 0.036 -> 0.065, `jira_conformance` 0.038 -> 0.068,
+  `worklog_cross_check` 0.025 -> 0.133) while the rules blocks stayed flat.
+- **The fix is one deletion.** The totals are integer microseconds, so a
+  fraction is just more microseconds and `F(t2) - F(t1)` is exact. Measured
+  paired, interleaved: `metrics_total` 0.84 -> 0.59 s, `jira_metrics_total`
+  0.36 -> 0.12 s, cold **1.91 s** (was 2.13), warm **0.61 s** (was 0.85), HTTP
+  cold **2.02 s** / warm **0.62 s**.
+- **Payload unchanged.** Team and person digests identical on `days=28` and
+  `days=1882` apart from `generated_at`; 65,257 priced spans audited against the
+  walk, 269 of them fractional, max difference 0.
+- The 126,000-case oracle compares within 1e-9 when a bound is fractional (the
+  walk adds two rounded floats per fractional day; one ULP was observed) and
+  exactly otherwise.
 
 ## v0.57.0 — prd/73, second pass: the load halved and the rules hoisted
 
