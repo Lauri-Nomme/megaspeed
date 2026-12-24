@@ -88,6 +88,9 @@ pub struct Substrate<'a> {
     /// Story key -> its cycle, when the substrate was built with the ticket
     /// layer. One derivation per story, read by every ticket block.
     pub cycles: HashMap<String, Cycle>,
+    /// Every story's cycle, built on first use: `rework` and the aging
+    /// thresholds read the whole store, not the window's cohort.
+    all_cycles: OnceCell<HashMap<String, Cycle>>,
     /// time_to_merge, built once: cycle_time quotes its median (the Python's
     /// `_CourtPass.survival`), so a request that reads both pays for one fit.
     survival: OnceCell<crate::json::Json>,
@@ -148,9 +151,37 @@ impl<'a> Substrate<'a> {
             parents: OnceCell::new(),
             facts: OnceCell::new(),
             cycles,
+            all_cycles: OnceCell::new(),
             survival: OnceCell::new(),
             window,
             build_seconds,
+        }
+    }
+
+    /// Every story's cycle, built once (store-scoped, lazily).
+    pub fn all_cycles(
+        &self,
+        court: &Court,
+        data: &JiraData,
+    ) -> &HashMap<String, Cycle> {
+        self.all_cycles.get_or_init(|| {
+            data.stories
+                .iter()
+                .map(|story| (story.key.clone(), cycle::build(story, court)))
+                .collect()
+        })
+    }
+
+    /// One story's cycle, from whichever map carries it.
+    pub fn cycle(
+        &self,
+        court: &Court,
+        data: &JiraData,
+        story: &crate::jira::Story,
+    ) -> Option<&Cycle> {
+        match self.cycles.get(&story.key) {
+            Some(cycle) => Some(cycle),
+            None => self.all_cycles(court, data).get(&story.key),
         }
     }
 

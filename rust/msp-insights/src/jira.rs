@@ -13,6 +13,12 @@ use crate::model::{Court, PrState};
 
 pub const POINT_CHURN_SHARE_TARGET: f64 = 0.10;
 
+/// Below this many deliveries a rate is not shown, counts only.
+pub const MIN_DELIVERIES: i64 = 10;
+
+pub const NO_JIRA_NOTE: &str = "no Jira data in this store (no STORY objects): the \
+ticket layer needs the Jira ingest. The PR-side metrics are unaffected.";
+
 #[derive(Clone, Debug)]
 pub struct StoryEvent {
     pub key: String,
@@ -40,6 +46,8 @@ pub struct Story {
     pub created: Option<i64>,
     pub closed: Option<i64>,
     pub points: Option<i64>,
+    /// The Jira *issue type* (never ``summary_class``, a different fact).
+    pub issue_type: Option<String>,
     pub events: Vec<StoryEvent>,
     /// Indices into the court's PR states that name this story's key.
     pub prs: Vec<usize>,
@@ -198,6 +206,15 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
                     created: row[5].opt_int(),
                     closed: row[6].opt_int(),
                     points: attributes.get("points").and_then(|value| value.as_i64()),
+                    // Python's `a or b`: an empty issue_type falls through.
+                    issue_type: attributes
+                        .get("issue_type")
+                        .and_then(|value| value.as_str())
+                        .filter(|text| !text.is_empty())
+                        .or_else(|| {
+                            attributes.get("issuetype").and_then(|value| value.as_str())
+                        })
+                        .map(|text| text.to_string()),
                     events: Vec::new(),
                     prs: Vec::new(),
                 });
@@ -256,13 +273,18 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
         story.prs = prs_by_key.get(&story.key).cloned().unwrap_or_default();
     }
 
+    let note = if stories.is_empty() {
+        Some(String::from(NO_JIRA_NOTE))
+    } else {
+        None
+    };
     Ok(JiraData {
         stories,
         sprint_rows,
         sprints,
         epics,
         events: event_count,
-        note: None,
+        note,
     })
 }
 
@@ -501,4 +523,614 @@ pub fn ready_boundary(story: &Story) -> Option<i64> {
                 && started.map(|started| event.ts <= started).unwrap_or(true)
         })
         .map(|event| event.ts)
+}
+
+/// analysis.jira.JiraData.summary: the ticket layer's availability block.
+pub fn summary(data: &JiraData) -> Json {
+    let mut out = jobject();
+    out.set("available", Json::from(data.available()))
+        .set("stories", Json::from(data.stories.len() as i64))
+        .set("epics", Json::from(data.epics))
+        .set("sprints", Json::from(data.sprints))
+        .set("events", Json::from(data.events))
+        .set(
+            "note",
+            match &data.note {
+                Some(text) => Json::from(text.clone()),
+                None => jstr("STORY/SPRINT/EPIC objects and the story-key join to PRs"),
+            },
+        );
+    out
+}
+
+/// The stability signals a story's status history can produce.
+pub const STABILITY_FLIPS: [(&str, &str, &str, &str); 3] = [
+    ("reopen", "reopened after done", "done", "ready"),
+    (
+        "failed_verification",
+        "failed verification",
+        "in_verification",
+        "in_progress",
+    ),
+    ("review_bounce", "review bounced", "in_review", "in_progress"),
+];
+
+/// The three flip counts of one story, from a single scan of its status events.
+///
+/// The Python memoises `_status_flips` per story and the lens asks it three
+/// times per story in this block alone; one pass derives all three here.
+fn stability_counts(story: &Story) -> [i64; 3] {
+    let mut counts = [0i64; 3];
+    for event in story.events.iter().filter(|event| event.activity == "status_changed") {
+        let from = normalize_stage(event.attr_str("from_status"));
+        let to = normalize_stage(event.attr_str("to_status"));
+        for (index, (_field, _label, want_from, want_to)) in STABILITY_FLIPS.iter().enumerate() {
+            if from == *want_from && to == *want_to {
+                counts[index] += 1;
+            }
+        }
+    }
+    counts
+}
+
+/// analysis.jira.stability: DORA's instability factor from tracker data.
+pub fn stability(
+    court: &Court,
+    data: &JiraData,
+    sub: &crate::substrate::Substrate,
+    window: (i64, i64),
+) -> Json {
+    // The cohort is the completed stories created in the window; the substrate
+    // already derived exactly those cycles (one per story, in the window).
+    let mut cohort: Vec<&Story> = Vec::new();
+    for story in &data.stories {
+        let start = match story.start() {
+            Some(start) => start,
+            None => continue,
+        };
+        if start < window.0 || start > window.1 {
+            continue;
+        }
+        let cycle = match sub.cycles.get(&story.key) {
+            Some(cycle) => cycle,
+            None => continue,
+        };
+        let completed = match (cycle.get("created"), cycle.get("done")) {
+            (Some(created), Some(done)) => done > created,
+            _ => false,
+        };
+        if completed {
+            cohort.push(story);
+        }
+    }
+    let n = cohort.len() as i64;
+    let hidden = n < MIN_DELIVERIES;
+    let mut out = jobject();
+    out.set("available", Json::from(!cohort.is_empty()))
+        .set("n", Json::from(n))
+        .set("min_deliveries", Json::from(MIN_DELIVERIES));
+    let mut counts = [0i64; 3];
+    let mut items: [Vec<&str>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for story in &cohort {
+        let story_counts = stability_counts(story);
+        for (index, count) in story_counts.iter().enumerate() {
+            counts[index] += count;
+            if *count != 0 {
+                items[index].push(story.key.as_str());
+            }
+        }
+    }
+    for (index, (field, label, from_stage, to_stage)) in
+        STABILITY_FLIPS.iter().enumerate()
+    {
+        let count = counts[index];
+        let mut sorted = items[index].clone();
+        sorted.sort_unstable();
+        let mut entry = jobject();
+        entry
+            .set("label", jstr(*label))
+            .set("count", Json::from(count))
+            .set(
+                "rate",
+                if n != 0 && !hidden {
+                    Json::from(pyr(count as f64 / n as f64, 3))
+                } else {
+                    Json::Null
+                },
+            )
+            .set(
+                "signals",
+                Json::Array(vec![jstr(format!("{from_stage} → {to_stage}"))]),
+            )
+            .set(
+                "items",
+                Json::Array(sorted.into_iter().map(jstr).collect()),
+            );
+        if hidden {
+            entry.set(
+                "note",
+                jstr(format!(
+                    "{n} deliveries — too few for a rate (minimum {MIN_DELIVERIES})"
+                )),
+            );
+        }
+        out.set(field, entry);
+    }
+    // The bug share needs the Jira issue type, which the store may not carry.
+    let typed = cohort
+        .iter()
+        .filter(|story| story.issue_type.is_some())
+        .count() as i64;
+    let mut bug_share = jobject();
+    if typed == 0 {
+        bug_share
+            .set("available", Json::from(false))
+            .set("count", Json::Null)
+            .set("rate", Json::Null)
+            .set(
+                "reason",
+                jstr("the store's issue objects carry no issue type"),
+            );
+    } else if typed < n {
+        bug_share
+            .set("available", Json::from(false))
+            .set("count", Json::Null)
+            .set("rate", Json::Null)
+            .set(
+                "reason",
+                jstr(format!(
+                    "only {typed} of {n} stories carry an issue type in this store"
+                )),
+            );
+    } else {
+        let bugs = cohort
+            .iter()
+            .filter(|story| {
+                matches!(
+                    story
+                        .issue_type
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .to_lowercase()
+                        .as_str(),
+                    "bug" | "defect"
+                )
+            })
+            .count() as i64;
+        bug_share
+            .set("available", Json::from(true))
+            .set("label", jstr("bug share"))
+            .set("count", Json::from(bugs))
+            .set("n", Json::from(n))
+            .set(
+                "rate",
+                if n != 0 && !hidden {
+                    Json::from(pyr(bugs as f64 / n as f64, 3))
+                } else {
+                    Json::Null
+                },
+            )
+            .set("basis", jstr("bug-type stories ÷ deliveries"))
+            .set("proxy", Json::from(true))
+            .set(
+                "note",
+                jstr(
+                    "a labelled proxy for a rework rate: a bug-type story is not \
+                     proof that the bug came from a failed change",
+                ),
+            );
+    }
+    out.set("bug_share", bug_share);
+    let proxy = counts[0] + counts[1];
+    let mut proxy_block = jobject();
+    proxy_block
+        .set("label", jstr("rework proxy"))
+        .set("count", Json::from(proxy))
+        .set(
+            "rate",
+            if n != 0 && !hidden {
+                Json::from(pyr(proxy as f64 / n as f64, 3))
+            } else {
+                Json::Null
+            },
+        )
+        .set("basis", jstr("reopened or failed verification / deliveries"))
+        .set("proxy", Json::from(true))
+        .set(
+            "note",
+            jstr("not DORA's rework rate: this store has no deploy or incident data"),
+        );
+    out.set("rework_proxy", proxy_block);
+
+    let mut merged = 0i64;
+    let mut no_approval: Vec<&str> = Vec::new();
+    for state in &court.prs {
+        if state.pr.created_ts < window.0 || state.pr.created_ts > window.1 {
+            continue;
+        }
+        if state.pr.state != "merged" {
+            continue;
+        }
+        merged += 1;
+        if !state.events.iter().any(|event| event.activity == "pr_approved") {
+            no_approval.push(state.pr.object_id.as_str());
+        }
+    }
+    no_approval.sort_unstable();
+    let mut zero = jobject();
+    zero.set("label", jstr("merged with no approval"))
+        .set("count", Json::from(no_approval.len() as i64))
+        .set("n", Json::from(merged))
+        .set(
+            "rate",
+            if merged != 0 {
+                Json::from(pyr(no_approval.len() as f64 / merged as f64, 3))
+            } else {
+                Json::Null
+            },
+        )
+        .set(
+            "items",
+            Json::Array(no_approval.into_iter().map(jstr).collect()),
+        );
+    out.set("zero_approval_merges", zero);
+    out.set(
+        "basis",
+        jstr(
+            "each direct rate is a loop-back count ÷ deliveries in the window; the \
+             bug share and the rework proxy are labelled proxies, never DORA's \
+             change-failure or rework rate (no deploy/incident source)",
+        ),
+    )
+    .set(
+        "note",
+        note(
+            data,
+            "no STORY objects in this store: there is no status history to derive \
+             loop-back rates from",
+            !cohort.is_empty(),
+        ),
+    );
+    out
+}
+
+/// Where a bounce is over: the story reached the stage it fell out of again.
+const REWORK_FLIPS: [(&str, &str, &str); 2] = [
+    ("failed_verification", "in_verification", "in_progress"),
+    ("review_bounces", "in_review", "in_progress"),
+];
+
+fn rework_recovery(group: &str) -> &'static [&'static str] {
+    match group {
+        "failed_verification" => &["in_verification", "done"],
+        _ => &["in_review", "in_verification", "done"],
+    }
+}
+
+fn field_f64(row: &Json, key: &str) -> f64 {
+    row.get(key).and_then(|value| value.as_f64()).unwrap_or(0.0)
+}
+
+fn field_str<'a>(row: &'a Json, key: &str) -> &'a str {
+    row.get(key).and_then(|value| value.as_str()).unwrap_or("")
+}
+
+fn field_i64(row: &Json, key: &str) -> i64 {
+    row.get(key).and_then(|value| value.as_i64()).unwrap_or(0)
+}
+
+/// analysis.jira._rework_group: one signal group's rows, count and hours.
+fn rework_group(label: &str, note: &str, mut rows: Vec<Json>) -> Json {
+    rows.sort_by(|left, right| {
+        (-field_f64(left, "hours"))
+            .partial_cmp(&-field_f64(right, "hours"))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(field_str(left, "key").cmp(field_str(right, "key")))
+            .then(field_i64(left, "number").cmp(&field_i64(right, "number")))
+    });
+    let count: i64 = rows.iter().map(|row| field_i64(row, "count")).sum();
+    let stories = {
+        let mut keys: Vec<&str> = rows
+            .iter()
+            .map(|row| field_str(row, "key"))
+            .filter(|key| !key.is_empty())
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        keys.len()
+    };
+    let total: f64 = crate::metrics::py_sum(rows.iter().map(|row| field_f64(row, "hours")));
+    let mut out = jobject();
+    out.set("label", jstr(label))
+        .set("note", jstr(note))
+        .set("count", Json::from(count))
+        .set("stories", Json::from(stories as i64))
+        .set("hours", Json::from(pyr(total, 2)))
+        .set("rows", Json::Array(rows))
+        .set("affected", Json::from(stories > 0));
+    out
+}
+
+/// analysis.jira.rework: story-level rework over the whole store (prd/51).
+///
+/// The cohort is every story in the store, not the Rules window, so the cycle
+/// of each one is derived here when the substrate (which is window-scoped) does
+/// not carry it. The derivation is a pure function of the story, so reusing the
+/// substrate's copy can never read a different answer.
+pub fn rework(
+    court: &Court,
+    data: &JiraData,
+    sub: &crate::substrate::Substrate,
+    calendar: Option<&Calendar>,
+) -> Json {
+    // All 2,361 cycles are derived here (the Python memoises them per Story, and
+    // the aging thresholds ask for the same ones), so `rework` and the aging
+    // block share one store-wide map on the substrate.
+    let cycle_of = |story: &Story| -> Option<&crate::cycle::Cycle> {
+        sub.cycle(court, data, story)
+    };
+    let hours_between = |person: Option<&str>, t1: i64, t2: i64| -> f64 {
+        if t2 > t1 {
+            crate::metrics::pyr(crate::cycle::raw_hours(calendar, person, t1, t2), 2)
+        } else {
+            0.0
+        }
+    };
+    let mut reopened: Vec<Json> = Vec::new();
+    let mut verification: Vec<Json> = Vec::new();
+    let mut bounces: Vec<Json> = Vec::new();
+    let mut unmerged: Vec<Json> = Vec::new();
+    for story in &data.stories {
+        let cycle = match cycle_of(story) {
+            Some(cycle) => cycle,
+            None => continue,
+        };
+        let status: Vec<&StoryEvent> = story
+            .events
+            .iter()
+            .filter(|event| event.activity == "status_changed")
+            .collect();
+        let flips: Vec<&&StoryEvent> = status
+            .iter()
+            .filter(|event| {
+                normalize_stage(event.attr_str("from_status")) == "done"
+                    && normalize_stage(event.attr_str("to_status")) == "ready"
+            })
+            .collect();
+        if !flips.is_empty() {
+            let first_done = cycle.get("first_done").or(Some(flips[0].ts));
+            let final_done = cycle.get("done");
+            let end = final_done.unwrap_or(court.snapshot);
+            let hours = match first_done {
+                Some(first_done) => hours_between(story.actor.as_deref(), first_done, end),
+                None => 0.0,
+            };
+            let mut row = jobject();
+            row.set("kind", jstr("story"))
+                .set("object_id", Json::from(story.object_id.clone()))
+                .set("key", Json::from(story.key.clone()))
+                .set("tickets", Json::Array(vec![Json::from(story.key.clone())]))
+                .set("points", jopt_int(story.points))
+                .set("count", Json::from(flips.len() as i64))
+                .set("hours", Json::from(hours))
+                .set("first_done", jopt_str(first_done.map(metrics::iso)))
+                .set("final_done", jopt_str(final_done.map(metrics::iso)))
+                .set("open", Json::from(final_done.is_none()))
+                .set(
+                    "events",
+                    Json::Array(
+                        flips
+                            .iter()
+                            .map(|event| {
+                                let mut item = jobject();
+                                item.set("ts", Json::from(metrics::iso(event.ts)))
+                                    .set("from", jstr("done"))
+                                    .set("to", jstr("ready"));
+                                item
+                            })
+                            .collect(),
+                    ),
+                )
+                .set("affected", Json::from(true));
+            reopened.push(row);
+        }
+        let end = cycle.get("done").unwrap_or(court.snapshot);
+        for (group, from_stage, to_stage) in REWORK_FLIPS {
+            let recovered = rework_recovery(group);
+            let mut loops: Vec<Json> = Vec::new();
+            for (index, event) in status.iter().enumerate() {
+                if normalize_stage(event.attr_str("from_status")) != from_stage {
+                    continue;
+                }
+                if normalize_stage(event.attr_str("to_status")) != to_stage {
+                    continue;
+                }
+                let recovered_at = status[index + 1..]
+                    .iter()
+                    .find(|later| recovered.contains(&normalize_stage(later.attr_str("to_status"))))
+                    .map(|later| later.ts)
+                    .unwrap_or(end);
+                let hours = hours_between(story.actor.as_deref(), event.ts, recovered_at);
+                let mut loop_row = jobject();
+                loop_row
+                    .set("ts", Json::from(metrics::iso(event.ts)))
+                    .set("from", jstr(from_stage))
+                    .set("to", jstr(to_stage))
+                    .set("recovered", Json::from(metrics::iso(recovered_at)))
+                    .set("hours", Json::from(hours));
+                loops.push(loop_row);
+            }
+            if loops.is_empty() {
+                continue;
+            }
+            let total = crate::metrics::py_sum(
+                loops
+                    .iter()
+                    .map(|item| item.get("hours").and_then(|v| v.as_f64()).unwrap_or(0.0)),
+            );
+            let mut row = jobject();
+            row.set("kind", jstr("story"))
+                .set("object_id", Json::from(story.object_id.clone()))
+                .set("key", Json::from(story.key.clone()))
+                .set("tickets", Json::Array(vec![Json::from(story.key.clone())]))
+                .set("points", jopt_int(story.points))
+                .set("count", Json::from(loops.len() as i64))
+                .set("hours", Json::from(pyr(total, 2)))
+                .set("events", Json::Array(loops))
+                .set("affected", Json::from(true));
+            if group == "failed_verification" {
+                verification.push(row);
+            } else {
+                bounces.push(row);
+            }
+        }
+        for state in pr_states(court, story) {
+            let pr = &state.pr;
+            if pr.state == "merged" {
+                continue;
+            }
+            let latest = match state.intervals.last() {
+                Some(latest) if !latest.roster.is_empty() => latest,
+                _ => continue,
+            };
+            let mut approved: Vec<&str> = latest.approved.iter().map(|p| p.as_str()).collect();
+            approved.sort_unstable();
+            let mut roster: Vec<&str> = latest.roster.iter().map(|p| p.as_str()).collect();
+            roster.sort_unstable();
+            if approved.is_empty() || approved != roster {
+                continue;
+            }
+            let approved_at = match state
+                .events
+                .iter()
+                .filter(|event| event.activity == "pr_approved")
+                .map(|event| event.ts)
+                .max()
+            {
+                Some(stamp) => stamp,
+                None => continue,
+            };
+            let closed_at = pr.closed_ts;
+            let end = closed_at.unwrap_or(court.snapshot);
+            let hours = hours_between(Some(pr.actor.as_str()), approved_at, end);
+            let closed_by = state
+                .events
+                .iter()
+                .rev()
+                .find(|event| event.activity == "pr_declined" || event.activity == "pr_closed")
+                .map(|event| event.actor.clone());
+            let repo_short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo).to_string();
+            let mut row = jobject();
+            row.set("kind", jstr("pr"))
+                .set("object_id", Json::from(pr.object_id.clone()))
+                .set("key", Json::from(story.key.clone()))
+                .set("tickets", Json::Array(vec![Json::from(story.key.clone())]))
+                .set("id", Json::from(format!("{repo_short}#{}", pr.pr_id)))
+                .set("number", Json::from(pr.pr_id))
+                .set("repo", Json::from(pr.repo.clone()))
+                .set("repo_short", Json::from(repo_short.clone()))
+                .set("state", jopt_str(Some(pr.state.clone())))
+                .set("author", jopt_str(Some(pr.actor.clone())))
+                .set("points", jopt_int(story.points))
+                .set("count", Json::from(1))
+                .set("hours", Json::from(hours))
+                .set(
+                    "approved_by",
+                    Json::Array(approved.iter().map(|person| jstr(*person)).collect()),
+                )
+                .set("approved_at", Json::from(metrics::iso(approved_at)))
+                .set("closed_at", jopt_str(closed_at.map(metrics::iso)))
+                .set("closed_by", jopt_str(closed_by.clone()))
+                .set(
+                    "bot_closed",
+                    Json::from(
+                        closed_by
+                            .as_ref()
+                            .map(|person| court.bots.contains(person))
+                            .unwrap_or(false),
+                    ),
+                )
+                .set(
+                    "waiting_on",
+                    Json::Array(vec![Json::from(pr.actor.clone())]),
+                )
+                .set("affected", Json::from(true));
+            unmerged.push(row);
+        }
+    }
+    let reopened_group = rework_group(
+        "reopened after done",
+        "a done → ready flip: the story came back after it was closed",
+        reopened,
+    );
+    let verification_group = rework_group(
+        "failed verification",
+        "in verification → in progress: QA sent the story back",
+        verification,
+    );
+    let bounce_group = rework_group(
+        "review bounces",
+        "in review → in progress: review sent the story back",
+        bounces,
+    );
+    let unmerged_group = rework_group(
+        "approved but never merged",
+        "every reviewer approved and the PR never merged",
+        unmerged,
+    );
+    let groups = [
+        &reopened_group,
+        &verification_group,
+        &bounce_group,
+        &unmerged_group,
+    ];
+    let count: i64 = groups
+        .iter()
+        .map(|group| group.get("count").and_then(|v| v.as_i64()).unwrap_or(0))
+        .sum();
+    let hours = pyr(
+        crate::metrics::py_sum(
+            groups
+                .iter()
+                .map(|group| group.get("hours").and_then(|v| v.as_f64()).unwrap_or(0.0)),
+        ),
+        2,
+    );
+    let mut out = jobject();
+    out.set("available", Json::from(!data.stories.is_empty()))
+        .set(
+            "scope",
+            jstr(
+                "every story in the store unless a repo scope narrows it (not the \
+                 Rules window)",
+            ),
+        )
+        .set("stories", Json::from(data.stories.len() as i64))
+        .set("reopened", reopened_group)
+        .set("failed_verification", verification_group)
+        .set("review_bounces", bounce_group)
+        .set("approved_unmerged", unmerged_group)
+        .set("count", Json::from(count))
+        .set("hours", Json::from(hours))
+        .set(
+            "basis",
+            jstr(
+                "reopened = done → ready flips, priced first done → final done (or \
+                 the snapshot); a verification/review bounce is priced from the \
+                 backward flip to the next return to that stage (or done); an \
+                 approved-but-unmerged PR is priced final approval → its close (or \
+                 the snapshot)",
+            ),
+        )
+        .set(
+            "note",
+            note(
+                data,
+                "no STORY objects in this store: there is no status history to \
+                 derive rework from",
+                !data.stories.is_empty(),
+            ),
+        );
+    out
 }

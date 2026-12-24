@@ -210,6 +210,8 @@ pub struct Court {
     pub snapshot: i64,
     pub sentinels: BTreeSet<String>,
     pub bots: HashSet<String>,
+    /// prd/40: does the sentinel's gate open only after every peer answered?
+    pub sentinel_after_peers: bool,
 }
 
 impl Court {

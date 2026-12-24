@@ -834,6 +834,7 @@ mod tests {
             snapshot: 2_000_000_000,
             sentinels: Default::default(),
             bots: Default::default(),
+            sentinel_after_peers: true,
         }
     }
 

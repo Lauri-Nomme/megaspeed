@@ -22,6 +22,11 @@ def main() -> int:
     ap.add_argument("--tenant", default=None)
     ap.add_argument("--days", type=int, default=1882)
     ap.add_argument("--block", required=True)
+    ap.add_argument("--level", default="team")
+    ap.add_argument(
+        "--metrics-file", default=None,
+        help="a metrics JSON to run templates() over, instead of the store's own",
+    )
     ap.add_argument("--root", default=str(SERVICE_ROOT))
     args = ap.parse_args()
     sys.path.insert(0, args.root)
@@ -69,6 +74,19 @@ def main() -> int:
         "survival": lambda: rules.time_to_merge(court, window),
         "review_cost": lambda: rules.review_cost(court, window),
         "vacation_blocking": lambda: rules.vacation_blocking(court, window),
+        "stacked_cascade": lambda: __import__(
+            "analysis.stack", fromlist=["x"]
+        ).metrics(court, window),
+        "rework": lambda: jira_mod.rework(court, data),
+        "jira": lambda: data.summary(),
+        "templates": lambda: rules.templates(
+            json.load(open(args.metrics_file)),
+            args.level,
+            json.load(open(args.metrics_file))["review_cost"]["hours_per_round"],
+            court.bots,
+            window=window,
+        ),
+        "insights": lambda: insights(),
         "sentinel_queue": lambda: rules.sentinel_queue(court, window),
         "sentinel_tail": lambda: rules.sentinel_tail(court, window),
         "aging": lambda: __import__("analysis.aging", fromlist=["x"]).rule_thresholds(
@@ -78,6 +96,31 @@ def main() -> int:
             court, [story for story in data.stories] if data else None, window=window
         ),
     }
+    def insights() -> dict:
+        """rules.insights minus the envelope and the policy lab.
+
+        The same chain the payload builds, in the same order: metrics ->
+        templates -> rank -> attribute_at_stake -> cap_drill_down. The lab note
+        is skipped (it needs the server's advice artefact); a request whose
+        cross-check is unavailable attaches nothing, which is this case.
+        """
+        computed = rules.metrics(
+            court, threads, window, sizes=sizes, jira=data, caps=caps
+        )
+        suggestions = rules.rank(
+            rules.templates(
+                computed, args.level,
+                computed["review_cost"]["hours_per_round"], court.bots,
+                window=window,
+            )
+        )
+        at_stake = rules.attribute_at_stake(suggestions)
+        return {
+            "metrics": rules.cap_drill_down(computed, suggestions),
+            "suggestions": suggestions,
+            "at_stake": at_stake,
+        }
+
     call = blocks.get(args.block)
     if call is None:
         print(f"unknown block {args.block}; known: {sorted(blocks)}", file=sys.stderr)
