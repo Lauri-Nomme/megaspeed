@@ -21,11 +21,12 @@ end of body      458 MB
 
 `metrics()` is where it happens, and it is not the JSON writer: the body is
 streamed already (`json::Out`), so nothing is duplicated at the end. The peak
-is **38,270 uncapped drill-down rows**:
+is **41,028 uncapped drill-down rows** (v0.57.1 store, days=1882; 38,270 before
+the sentinel flag added `sentinel_queue`'s 1,504):
 
 | | |
 |---|---:|
-| rows built across the 27 metric keys | 38,270 |
+| rows built across the 27 metric keys | 41,028 |
 | encoded size, uncapped | 12.8 MB |
 | encoded size after the cap | 1.23 MB |
 | memory as `serde_json::Value` objects | ~135 MB |
@@ -169,8 +170,8 @@ Three invariants follow, and each has already bitten this port once:
 
 ## Worked example: `reviewer_responsiveness`
 
-13,575 rows at days=1882, the largest block, and its scope is a person — it
-exercises everything:
+6,268 rows at days=1882 (the largest is `comment_tax` at 7,566), and its scope
+is a person — it exercises everything:
 
 * producer: the review episodes (already in the substrate) → one `Item` per
   (person, PR) episode with `scope = person:<p>`, `render = (not affected,
@@ -186,8 +187,8 @@ the same shape with a different item and key.
 
 One metric at a time, each gated by the same checks:
 
-1. `reviewer_responsiveness` (13,575 rows, person scope);
-2. `comment_tax` (15,685 thread rows — the other biggest, no scope heap);
+1. `reviewer_responsiveness` (6,268 rows, person scope) — **done**, see below;
+2. `comment_tax` (7,566 thread rows, no scope heap) — needs the tiebreak below;
 3. `stale_prs` + `delivery_list` (the only cross-metric row dependency:
    `stale_prs` reads the rows `delivery_list` built — one producer, two
    consumers);
@@ -212,13 +213,38 @@ Every step:
 * **time before/after** — the win here is expected to be small; the change must
   not cost time.
 
+## Step 1, measured (`reviewer_responsiveness`, commit `fe65c57`)
+
+| | before | after |
+|---|---:|---:|
+| rows build for the block | 6,268 | 6,268 |
+| rows retained | 6,268 | 2,982 (200 team + 200 per person × 14 reachable) |
+| peak RSS, whole body | 444 MB | 428 MB |
+| body build | 0.330 s | 0.320 s |
+
+Both gates at 0 (block diff at 28 and 1882; body diff at four configurations),
+kept ids and their order identical to the reference, counts identical. The peak
+moved 17 MB, not the ~100 MB the rows cost, because this metric's team prefix
+plus its per-person prefixes still retain 2,982 rows — the machinery is correct
+and the *scope breadth* is what limits the win.
+
+### What step 1 found: the wire key is not always total
+
+`comment_tax` has 7,566 rows but only **2,001 distinct wire keys** — 1,302 tie
+groups, the largest 52 rows — because thread rows carry the PR's `id` and have
+no `person`, so `(-hours, affected, id, person)` ties. The reference's order
+there is the stable insertion order. Any heap or sort on that key therefore
+needs a **sequence number as the final tiebreak**; the design's "the wire order
+is total" holds only for per-PR and per-person rows. This is a required
+addition before step 2, not a detail.
+
 ## Expected effect
 
 | | now | after |
 |---|---:|---:|
-| rows materialised at peak | 38,270 | ≤ 200 × scopes |
+| rows materialised at peak | 41,028 | ≤ 200 × scopes |
 | row memory | ~135 MB | a few MB |
-| peak RSS | 445 MB | ~320 MB |
+| peak RSS | 444 MB | ~320 MB |
 | peak vs Python (400 MB) | worse | better |
 
 Time: neutral to slightly better. The uncapped rows are not serialised today
