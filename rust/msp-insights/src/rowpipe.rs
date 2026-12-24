@@ -6,16 +6,20 @@
 //! into sinks, the sinks retain only what a rendered prefix can need, and the
 //! emit step writes the survivors straight through `json::Out`.
 //!
-//! Step 1 wires only `reviewer_responsiveness`; other metrics still use the
-//! value pass until their producers are migrated (docs/row-pipeline.md).
+//! Steps 1 and 2 wire `reviewer_responsiveness` and `comment_tax`; other
+//! metrics still use the value pass until their producers are migrated
+//! (docs/row-pipeline.md).
 //!
-//! The three invariants from the reference (`analysis/rules.py` v0.57.1) live
-//! here, in one place:
+//! The invariants from the reference (`analysis/rules.py` v0.57.1) live here,
+//! in one place:
 //!
-//! * selection is `(not affected, -impact)` ascending, ties broken by the
-//!   total wire key (the reference keeps the earliest row in the drill-sorted
-//!   list, whose order for equal selection keys is exactly the wire key);
-//! * the wire order is `(-hours, not affected, id, person)`, total;
+//! * selection is `(not affected, -impact)` ascending, ties broken by the wire
+//!   key (the reference keeps the earliest row in the drill-sorted list, whose
+//!   order for equal selection keys is exactly the wire key);
+//! * the wire order is `(-hours, not affected, id, person)` and, because it is
+//!   not always total (thread rows share the PR's `id` and have no `person`),
+//!   the row's sequence number is the final tiebreak — the reference's sort is
+//!   stable, so a tie keeps insertion order;
 //! * totals are counted over the full stream, never over the survivors.
 
 use std::cmp::Ordering;
@@ -69,14 +73,19 @@ impl RenderKey {
     }
 }
 
-/// The wire key: `(-hours, not affected, id, person)` ascending. Total: the
-/// `person` term is the last resort for a per-(person, PR) row.
+/// The wire key: `(-hours, not affected, id, person, sequence)` ascending.
+///
+/// Total by construction. `person` is the last identity term for a
+/// per-(person, PR) row; `seq` is the row's position in the producer's
+/// traversal, which is what the reference's stable sort keeps when even `id`
+/// and `person` tie (thread rows carry the PR's `id` and have no `person`).
 #[derive(Clone, Copy, Debug)]
 pub struct DrillKey<'a> {
     pub hours: f64,
     pub affected: bool,
     pub id: &'a str,
     pub person: &'a str,
+    pub seq: u64,
 }
 
 impl DrillKey<'_> {
@@ -88,6 +97,7 @@ impl DrillKey<'_> {
             .then((!self.affected).cmp(&(!other.affected)))
             .then(self.id.cmp(other.id))
             .then(self.person.cmp(other.person))
+            .then(self.seq.cmp(&other.seq))
     }
 }
 
@@ -126,22 +136,53 @@ pub struct ReviewBody<'a> {
     pub last_ts: i64,
 }
 
+/// The typed body of a `comment_tax` row (a review thread). It borrows the
+/// thread and the PR the thread belongs to; only a retained row clones.
+pub struct CommentBody<'a> {
+    pub object_id: &'a str,
+    pub repo: &'a str,
+    pub number: Option<i64>,
+    pub tickets: &'a [String],
+    pub comment_type: &'a str,
+    pub outcome: &'a str,
+    pub wasted: bool,
+    pub created_at: Option<i64>,
+}
+
+/// The metric-specific part of an item. A new metric adds a variant; the sinks
+/// and the sequence tiebreak are shared.
+pub enum ItemBody<'a> {
+    Review(ReviewBody<'a>),
+    Comment(CommentBody<'a>),
+}
+
 /// One drill-down item: the row's data plus the keys, computed once by the
 /// producer (never once per comparison).
 pub struct Item<'a> {
     pub render: RenderKey,
     pub drill: DrillKey<'a>,
     pub scope: Scope<'a>,
-    pub body: ReviewBody<'a>,
+    pub body: ItemBody<'a>,
 }
 
-/// A row a sink retained, owning everything it needs to be emitted later.
-pub struct KeptReview {
+/// A row a sink retained, owning everything it needs to be emitted later. The
+/// keys are the same for every metric; the body is the metric's typed variant.
+pub struct KeptRow {
     render: RenderKey,
     hours: f64,
     affected: bool,
     id: String,
     person: String,
+    seq: u64,
+    body: KeptBody,
+}
+
+enum KeptBody {
+    Review(KeptReview),
+    Comment(KeptComment),
+}
+
+struct KeptReview {
     object_id: String,
     repo: String,
     number: i64,
@@ -156,31 +197,60 @@ pub struct KeptReview {
     to_ts: String,
 }
 
-impl KeptReview {
-    fn from(item: &Item<'_>) -> KeptReview {
-        let pr = item.body.pr;
-        KeptReview {
+struct KeptComment {
+    object_id: String,
+    repo: String,
+    number: Option<i64>,
+    tickets: Vec<String>,
+    comment_type: String,
+    outcome: String,
+    wasted: bool,
+    created_at: Option<i64>,
+}
+
+impl KeptRow {
+    fn from(item: &Item<'_>) -> KeptRow {
+        let body = match &item.body {
+            ItemBody::Review(body) => {
+                let pr = body.pr;
+                KeptBody::Review(KeptReview {
+                    object_id: pr.object_id.clone(),
+                    repo: pr.repo.clone(),
+                    number: pr.pr_id,
+                    tickets: pr.ticket_keys.clone(),
+                    state: if pr.closed_ts.is_some() {
+                        pr.state.clone()
+                    } else {
+                        String::from("open")
+                    },
+                    waits: body.waits,
+                    required_hours: body.required_hours,
+                    unrequired_hours: body.unrequired_hours,
+                    unrequired: body.unrequired,
+                    longest_hours: body.longest_hours,
+                    from_ts: iso(body.first_ts),
+                    to_ts: iso(body.last_ts),
+                })
+            }
+            ItemBody::Comment(body) => KeptBody::Comment(KeptComment {
+                object_id: body.object_id.to_string(),
+                repo: body.repo.to_string(),
+                number: body.number,
+                tickets: body.tickets.to_vec(),
+                comment_type: body.comment_type.to_string(),
+                outcome: body.outcome.to_string(),
+                wasted: body.wasted,
+                created_at: body.created_at,
+            }),
+        };
+        KeptRow {
             render: item.render,
             hours: item.drill.hours,
             affected: item.drill.affected,
             id: item.drill.id.to_string(),
             person: item.drill.person.to_string(),
-            object_id: pr.object_id.clone(),
-            repo: pr.repo.clone(),
-            number: pr.pr_id,
-            tickets: pr.ticket_keys.clone(),
-            state: if pr.closed_ts.is_some() {
-                pr.state.clone()
-            } else {
-                String::from("open")
-            },
-            waits: item.body.waits,
-            required_hours: item.body.required_hours,
-            unrequired_hours: item.body.unrequired_hours,
-            unrequired: item.body.unrequired,
-            longest_hours: item.body.longest_hours,
-            from_ts: iso(item.body.first_ts),
-            to_ts: iso(item.body.last_ts),
+            seq: item.drill.seq,
+            body,
         }
     }
 
@@ -190,11 +260,21 @@ impl KeptReview {
             affected: self.affected,
             id: &self.id,
             person: &self.person,
+            seq: self.seq,
         }
     }
 
+    fn object_id(&self) -> &str {
+        match &self.body {
+            KeptBody::Review(row) => &row.object_id,
+            KeptBody::Comment(row) => &row.object_id,
+        }
+    }
+
+    /// The dedupe identity across the team and scope heaps. A comment thread
+    /// has no person, so its object id alone is unique.
     fn identity(&self) -> (&str, &str) {
-        (&self.object_id, &self.person)
+        (self.object_id(), &self.person)
     }
 
     /// Compare a retained row with a candidate without materialising the
@@ -206,78 +286,141 @@ impl KeptReview {
     }
 
     fn write<W: io::Write>(&self, out: &mut Out<W>) -> io::Result<()> {
-        out.begin_object()?;
-        out.key("kind")?.string("pr")?;
-        out.key("object_id")?.string(&self.object_id)?;
-        out.key("repo")?.string(&self.repo)?;
-        out.key("number")?.int(self.number)?;
-        out.key("id")?.string(&self.id)?;
-        out.key("tickets")?.begin_array()?;
-        for ticket in &self.tickets {
-            out.string(ticket)?;
+        match &self.body {
+            KeptBody::Review(row) => {
+                out.begin_object()?;
+                out.key("kind")?.string("pr")?;
+                out.key("object_id")?.string(&row.object_id)?;
+                out.key("repo")?.string(&row.repo)?;
+                out.key("number")?.int(row.number)?;
+                out.key("id")?.string(&self.id)?;
+                out.key("tickets")?.begin_array()?;
+                for ticket in &row.tickets {
+                    out.string(ticket)?;
+                }
+                out.end_array()?;
+                out.key("state")?.string(&row.state)?;
+                out.key("person")?.string(&self.person)?;
+                out.key("ball")?.string(crate::model::REVIEW)?;
+                out.key("hours")?.number(self.hours)?;
+                out.key("waits")?.int(row.waits)?;
+                out.key("required_hours")?.number(row.required_hours)?;
+                out.key("unrequired_hours")?.number(row.unrequired_hours)?;
+                out.key("unrequired")?.bool(row.unrequired)?;
+                out.key("longest_hours")?.number(row.longest_hours)?;
+                out.key("from_ts")?.string(&row.from_ts)?;
+                out.key("to_ts")?.string(&row.to_ts)?;
+                out.key("affected")?.bool(self.affected)?;
+                out.end_object()?;
+            }
+            KeptBody::Comment(row) => {
+                out.begin_object()?;
+                out.key("kind")?.string("thread")?;
+                out.key("object_id")?.string(&row.object_id)?;
+                out.key("repo")?.string(&row.repo)?;
+                out.key("number")?;
+                match row.number {
+                    Some(number) => out.int(number)?,
+                    None => out.null()?,
+                };
+                out.key("id")?.string(&self.id)?;
+                out.key("tickets")?.begin_array()?;
+                for ticket in &row.tickets {
+                    out.string(ticket)?;
+                }
+                out.end_array()?;
+                out.key("comment_type")?.string(&row.comment_type)?;
+                out.key("outcome")?.string(&row.outcome)?;
+                out.key("wasted")?.bool(row.wasted)?;
+                out.key("affected")?.bool(self.affected)?;
+                out.key("created_at")?;
+                match row.created_at {
+                    Some(created) => out.string(&iso(created))?,
+                    None => out.null()?,
+                };
+                out.end_object()?;
+            }
         }
-        out.end_array()?;
-        out.key("state")?.string(&self.state)?;
-        out.key("person")?.string(&self.person)?;
-        out.key("ball")?.string(crate::model::REVIEW)?;
-        out.key("hours")?.number(self.hours)?;
-        out.key("waits")?.int(self.waits)?;
-        out.key("required_hours")?.number(self.required_hours)?;
-        out.key("unrequired_hours")?.number(self.unrequired_hours)?;
-        out.key("unrequired")?.bool(self.unrequired)?;
-        out.key("longest_hours")?.number(self.longest_hours)?;
-        out.key("from_ts")?.string(&self.from_ts)?;
-        out.key("to_ts")?.string(&self.to_ts)?;
-        out.key("affected")?.bool(self.affected)?;
-        out.end_object()?;
         Ok(())
     }
 
     fn to_json(&self) -> Json {
         let mut out = crate::json::jobject();
-        out.set("kind", Json::from("pr"))
-            .set("object_id", Json::from(self.object_id.clone()))
-            .set("repo", Json::from(self.repo.clone()))
-            .set("number", Json::from(self.number))
-            .set("id", Json::from(self.id.clone()))
-            .set(
-                "tickets",
-                Json::Array(self.tickets.iter().cloned().map(Json::from).collect()),
-            )
-            .set("state", Json::from(self.state.clone()))
-            .set("person", Json::from(self.person.clone()))
-            .set("ball", Json::from(crate::model::REVIEW))
-            .set("hours", Json::from(self.hours))
-            .set("waits", Json::from(self.waits))
-            .set("required_hours", Json::from(self.required_hours))
-            .set("unrequired_hours", Json::from(self.unrequired_hours))
-            .set("unrequired", Json::from(self.unrequired))
-            .set("longest_hours", Json::from(self.longest_hours))
-            .set("from_ts", Json::from(self.from_ts.clone()))
-            .set("to_ts", Json::from(self.to_ts.clone()))
-            .set("affected", Json::from(self.affected));
+        match &self.body {
+            KeptBody::Review(row) => {
+                out.set("kind", Json::from("pr"))
+                    .set("object_id", Json::from(row.object_id.clone()))
+                    .set("repo", Json::from(row.repo.clone()))
+                    .set("number", Json::from(row.number))
+                    .set("id", Json::from(self.id.clone()))
+                    .set(
+                        "tickets",
+                        Json::Array(row.tickets.iter().cloned().map(Json::from).collect()),
+                    )
+                    .set("state", Json::from(row.state.clone()))
+                    .set("person", Json::from(self.person.clone()))
+                    .set("ball", Json::from(crate::model::REVIEW))
+                    .set("hours", Json::from(self.hours))
+                    .set("waits", Json::from(row.waits))
+                    .set("required_hours", Json::from(row.required_hours))
+                    .set("unrequired_hours", Json::from(row.unrequired_hours))
+                    .set("unrequired", Json::from(row.unrequired))
+                    .set("longest_hours", Json::from(row.longest_hours))
+                    .set("from_ts", Json::from(row.from_ts.clone()))
+                    .set("to_ts", Json::from(row.to_ts.clone()))
+                    .set("affected", Json::from(self.affected));
+            }
+            KeptBody::Comment(row) => {
+                out.set("kind", Json::from("thread"))
+                    .set("object_id", Json::from(row.object_id.clone()))
+                    .set("repo", Json::from(row.repo.clone()))
+                    .set(
+                        "number",
+                        match row.number {
+                            Some(number) => Json::from(number),
+                            None => Json::Null,
+                        },
+                    )
+                    .set("id", Json::from(self.id.clone()))
+                    .set(
+                        "tickets",
+                        Json::Array(row.tickets.iter().cloned().map(Json::from).collect()),
+                    )
+                    .set("comment_type", Json::from(row.comment_type.clone()))
+                    .set("outcome", Json::from(row.outcome.clone()))
+                    .set("wasted", Json::from(row.wasted))
+                    .set("affected", Json::from(self.affected))
+                    .set(
+                        "created_at",
+                        match row.created_at {
+                            Some(created) => Json::from(iso(created)),
+                            None => Json::Null,
+                        },
+                    );
+            }
+        }
         out
     }
 }
 
-impl PartialEq for KeptReview {
-    fn eq(&self, other: &KeptReview) -> bool {
+impl PartialEq for KeptRow {
+    fn eq(&self, other: &KeptRow) -> bool {
         self.cmp(other) == Ordering::Equal
     }
 }
 
-impl Eq for KeptReview {}
+impl Eq for KeptRow {}
 
-impl PartialOrd for KeptReview {
-    fn partial_cmp(&self, other: &KeptReview) -> Option<Ordering> {
+impl PartialOrd for KeptRow {
+    fn partial_cmp(&self, other: &KeptRow) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 /// Ascending selection order: `BinaryHeap`'s greatest element is the worst row,
 /// which is the one a new item competes with.
-impl Ord for KeptReview {
-    fn cmp(&self, other: &KeptReview) -> Ordering {
+impl Ord for KeptRow {
+    fn cmp(&self, other: &KeptRow) -> Ordering {
         self.render
             .cmp(&other.render)
             .then(self.drill().cmp(&other.drill()))
@@ -329,7 +472,7 @@ impl Sink for CountSink {
 /// The team-scope drill: a bounded heap under the selection key.
 pub struct TopKSink {
     cap: usize,
-    heap: BinaryHeap<KeptReview>,
+    heap: BinaryHeap<KeptRow>,
 }
 
 impl TopKSink {
@@ -340,7 +483,7 @@ impl TopKSink {
         }
     }
 
-    pub fn rows(&self) -> impl Iterator<Item = &KeptReview> {
+    pub fn rows(&self) -> impl Iterator<Item = &KeptRow> {
         self.heap.iter()
     }
 
@@ -352,7 +495,7 @@ impl Sink for TopKSink {
             return Flow::Enough;
         }
         if self.heap.len() < self.cap {
-            self.heap.push(KeptReview::from(item));
+            self.heap.push(KeptRow::from(item));
             return Flow::Continue;
         }
         let worst = self.heap.peek().expect("a full heap is not empty");
@@ -361,7 +504,7 @@ impl Sink for TopKSink {
             // earlier row, which is what the reference's stable prefix does.
             Ordering::Greater => {
                 self.heap.pop();
-                self.heap.push(KeptReview::from(item));
+                self.heap.push(KeptRow::from(item));
                 Flow::Continue
             }
             Ordering::Equal | Ordering::Less => Flow::Enough,
@@ -444,11 +587,11 @@ impl RowSet {
     /// The kept set: the team prefix union every named scope's prefix, in wire
     /// order. `names` are the `rows_scopes` keys a suggestion actually drills
     /// into; an unnamed scope's heap never reaches the wire.
-    fn kept(&self, names: Option<&BTreeSet<String>>) -> Vec<&KeptReview> {
+    fn kept(&self, names: Option<&BTreeSet<String>>) -> Vec<&KeptRow> {
         fn keep<'a>(
-            kept: &mut Vec<&'a KeptReview>,
+            kept: &mut Vec<&'a KeptRow>,
             seen: &mut BTreeSet<(String, String)>,
-            row: &'a KeptReview,
+            row: &'a KeptRow,
         ) {
             let (object_id, person) = row.identity();
             if seen.insert((object_id.to_string(), person.to_string())) {
@@ -456,7 +599,7 @@ impl RowSet {
             }
         }
         let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-        let mut kept: Vec<&KeptReview> = Vec::new();
+        let mut kept: Vec<&KeptRow> = Vec::new();
         for row in self.team.rows() {
             keep(&mut kept, &mut seen, row);
         }
@@ -587,6 +730,7 @@ mod tests {
         person: &str,
         hours: f64,
         affected: bool,
+        seq: u64,
     ) {
         let item = Item {
             render: RenderKey {
@@ -598,9 +742,10 @@ mod tests {
                 affected,
                 id: &id,
                 person,
+                seq,
             },
             scope: Scope::Person(person),
-            body: ReviewBody {
+            body: ItemBody::Review(ReviewBody {
                 pr,
                 waits: 1,
                 required_hours: hours,
@@ -609,7 +754,42 @@ mod tests {
                 longest_hours: hours,
                 first_ts: 0,
                 last_ts: 1,
+            }),
+        };
+        rows.feed(&item);
+    }
+
+    fn feed_comment(
+        rows: &mut RowSet,
+        seq: u64,
+        object_id: &str,
+        pr_id: Option<i64>,
+        id: &str,
+        wasted: bool,
+    ) {
+        let item = Item {
+            render: RenderKey {
+                affected: wasted,
+                impact: if wasted { 1.0 } else { 0.0 },
             },
+            drill: DrillKey {
+                hours: 0.0,
+                affected: wasted,
+                id,
+                person: "",
+                seq,
+            },
+            scope: Scope::Team,
+            body: ItemBody::Comment(CommentBody {
+                object_id,
+                repo: "demo/widget",
+                number: pr_id,
+                tickets: &[],
+                comment_type: "question",
+                outcome: if wasted { "rejected" } else { "acted_on" },
+                wasted,
+                created_at: Some(1),
+            }),
         };
         rows.feed(&item);
     }
@@ -628,9 +808,9 @@ mod tests {
             (3, "p2", 7.0, false),
             (4, "p1", 6.0, false),
         ];
-        for (n, person, hours, affected) in plan {
+        for (seq, (n, person, hours, affected)) in plan.into_iter().enumerate() {
             let id = format!("widget#{n}");
-            feed(&mut rows, &prs[n], id, person, hours, affected);
+            feed(&mut rows, &prs[n], id, person, hours, affected, seq as u64);
         }
 
         let team_only = rows.to_json(None);
@@ -671,9 +851,9 @@ mod tests {
     fn ties_follow_the_total_wire_key() {
         let prs: Vec<Pr> = (0..3).map(|n| pr(&format!("PR:{n}"), n)).collect();
         let mut rows = RowSet::new(2);
-        feed(&mut rows, &prs[0], String::from("widget#2"), "p1", 5.0, false);
-        feed(&mut rows, &prs[1], String::from("widget#10"), "p1", 5.0, false);
-        feed(&mut rows, &prs[2], String::from("widget#1"), "p1", 4.0, false);
+        feed(&mut rows, &prs[0], String::from("widget#2"), "p1", 5.0, false, 0);
+        feed(&mut rows, &prs[1], String::from("widget#10"), "p1", 5.0, false, 1);
+        feed(&mut rows, &prs[2], String::from("widget#1"), "p1", 4.0, false, 2);
         let value = rows.to_json(None);
         let ids: Vec<&str> = value["rows"]
             .as_array()
@@ -693,7 +873,7 @@ mod tests {
         let mut rows = RowSet::new(1);
         for (n, pr) in prs.iter().enumerate() {
             let id = format!("widget#{n}");
-            feed(&mut rows, pr, id, "p1", n as f64, n == 0);
+            feed(&mut rows, pr, id, "p1", n as f64, n == 0, n as u64);
         }
         let value = rows.to_json(None);
         assert_eq!(value["rows_total"], Json::from(6));
@@ -702,9 +882,15 @@ mod tests {
         let mut aggregate = AggregateSink::default();
         let item = Item {
             render: RenderKey { affected: false, impact: 1.0 },
-            drill: DrillKey { hours: 1.0, affected: false, id: "widget#0", person: "p1" },
+            drill: DrillKey {
+                hours: 1.0,
+                affected: false,
+                id: "widget#0",
+                person: "p1",
+                seq: 0,
+            },
             scope: Scope::Person("p1"),
-            body: ReviewBody {
+            body: ItemBody::Review(ReviewBody {
                 pr: &prs[0],
                 waits: 1,
                 required_hours: 1.0,
@@ -713,7 +899,7 @@ mod tests {
                 longest_hours: 1.0,
                 first_ts: 0,
                 last_ts: 1,
-            },
+            }),
         };
         assert_eq!(aggregate.feed(&item), Flow::Continue);
         assert!(aggregate.wants_all());
@@ -727,7 +913,15 @@ mod tests {
         let mut rows = RowSet::new(2);
         for (n, pr) in prs.iter().enumerate() {
             let id = format!("widget#{n}");
-            feed(&mut rows, pr, id, if n % 2 == 0 { "p1" } else { "p2" }, n as f64, n == 3);
+            feed(
+                &mut rows,
+                pr,
+                id,
+                if n % 2 == 0 { "p1" } else { "p2" },
+                n as f64,
+                n == 3,
+                n as u64,
+            );
         }
         let mut names = BTreeSet::new();
         names.insert(String::from("person:p2"));
@@ -740,5 +934,60 @@ mod tests {
         }
         let streamed: Json = serde_json::from_slice(&buf).unwrap();
         assert_eq!(streamed, rows.to_json(Some(&names)));
+    }
+
+    /// Thread rows share the PR's `id` and have no `person`: rows with
+    /// identical wire keys must keep insertion order, as the reference's stable
+    /// sort does, both in the kept set and on the wire.
+    #[test]
+    fn identical_wire_keys_keep_insertion_order() {
+        let mut rows = RowSet::new(2);
+        for (seq, object_id) in ["THREAD:a", "THREAD:b", "THREAD:c"].iter().enumerate() {
+            feed_comment(
+                &mut rows,
+                seq as u64,
+                object_id,
+                Some(7),
+                "widget#7",
+                true,
+            );
+        }
+        let value = rows.to_json(None);
+        let objects: Vec<&str> = value["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["object_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            objects,
+            vec!["THREAD:a", "THREAD:b"],
+            "the cap keeps the earliest two of three identical keys"
+        );
+        assert_eq!(value["rows_total"], Json::from(3));
+    }
+
+    /// Pins comment_tax's kept set: affected rows first, then insertion order
+    /// within a tie, counted over every row — never over the survivors.
+    #[test]
+    fn comment_tax_kept_set_is_affected_then_insertion_order() {
+        let mut rows = RowSet::new(2);
+        // A and B are unaffected and share the PR label; C is wasted (affected).
+        feed_comment(&mut rows, 0, "THREAD:a", Some(7), "widget#7", false);
+        feed_comment(&mut rows, 1, "THREAD:b", Some(7), "widget#7", false);
+        feed_comment(&mut rows, 2, "THREAD:c", Some(7), "widget#7", true);
+        feed_comment(&mut rows, 3, "THREAD:d", Some(7), "widget#7", false);
+        let value = rows.to_json(None);
+        let objects: Vec<&str> = value["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["object_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(objects, vec!["THREAD:c", "THREAD:a"]);
+        assert_eq!(value["rows_total"], Json::from(4));
+        assert_eq!(value["rows_affected"], Json::from(1));
+        assert_eq!(value["rows"][0]["wasted"], Json::from(true));
+        assert_eq!(value["rows"][0]["kind"], Json::from("thread"));
     }
 }

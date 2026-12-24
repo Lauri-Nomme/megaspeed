@@ -15,6 +15,7 @@ use crate::facts::{self, PrFacts};
 use crate::json::*;
 use crate::metrics::{self, py_sum, pyr};
 use crate::model::Court;
+use crate::rowpipe;
 use crate::substrate::Substrate;
 use crate::survival;
 
@@ -815,13 +816,51 @@ pub fn comment_tax(
     threads: &[crate::threads::Thread],
     window: (i64, i64),
 ) -> Json {
+    let fold = fold_comment_tax(court, threads, window);
+    let mut out = comment_block(&fold);
+    out.set("rows", comment_rows(&fold));
+    out
+}
+
+/// One classified thread as a row source: enough to build either the value row
+/// or a typed item, with the thread and its PR held by reference.
+struct CommentSource<'a> {
+    thread: &'a crate::threads::Thread,
+    pr: Option<&'a crate::model::Pr>,
+    comment_type: &'a str,
+    outcome: &'a str,
+    wasted: bool,
+}
+
+/// The full-stream fold behind `comment_tax`: every aggregate counter plus one
+/// source per classified thread, in the reference's insertion order.
+struct CommentTax<'a> {
+    considered: i64,
+    classified: i64,
+    wasted: i64,
+    kinds: BTreeMap<String, i64>,
+    outcomes: BTreeMap<String, i64>,
+    matrix: BTreeMap<String, BTreeMap<String, i64>>,
+    by_type: BTreeMap<String, (i64, i64)>,
+    versions: BTreeMap<String, i64>,
+    sources: Vec<CommentSource<'a>>,
+}
+
+/// analysis.rules.comment_tax, step 1: the one pass that classifies threads and
+/// records their order. Row data is not built here; `sources` is the stream the
+/// value path and the push pipeline both read.
+fn fold_comment_tax<'a>(
+    court: &'a Court,
+    threads: &'a [crate::threads::Thread],
+    window: (i64, i64),
+) -> CommentTax<'a> {
     let (start, end) = window;
     let states = metrics::cohort(court, window);
     let cohort: std::collections::HashSet<&str> = states
         .iter()
         .map(|state| state.pr.object_id.as_str())
         .collect();
-    let pr_by_label: HashMap<String, &crate::model::Pr> = court
+    let pr_by_label: HashMap<String, &'a crate::model::Pr> = court
         .prs
         .iter()
         .map(|state| {
@@ -839,7 +878,7 @@ pub fn comment_tax(
     let mut considered = 0i64;
     let mut classified = 0i64;
     let mut wasted = 0i64;
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
+    let mut sources: Vec<CommentSource<'a>> = Vec::new();
     for thread in threads {
         let label = thread.pr_object();
         let in_cohort = match &label {
@@ -862,7 +901,7 @@ pub fn comment_tax(
             )
             .or_insert(0) += 1;
         let comment_type = match &thread.comment_type {
-            Some(comment_type) if !comment_type.is_empty() => comment_type.clone(),
+            Some(comment_type) if !comment_type.is_empty() => comment_type.as_str(),
             _ => continue,
         };
         classified += 1;
@@ -875,63 +914,63 @@ pub fn comment_tax(
             )
             .or_insert(0) += 1;
         let outcome = match &thread.thread_outcome {
-            Some(outcome) if !outcome.is_empty() => outcome.clone(),
-            _ => String::from("unresolved"),
+            Some(outcome) if !outcome.is_empty() => outcome.as_str(),
+            _ => "unresolved",
         };
         *matrix
-            .entry(comment_type.clone())
+            .entry(comment_type.to_string())
             .or_default()
-            .entry(outcome.clone())
+            .entry(outcome.to_string())
             .or_insert(0) += 1;
-        *outcomes.entry(outcome.clone()).or_insert(0) += 1;
-        by_type.entry(comment_type.clone()).or_insert((0, 0)).0 += 1;
+        *outcomes.entry(outcome.to_string()).or_insert(0) += 1;
+        by_type
+            .entry(comment_type.to_string())
+            .or_insert((0, 0))
+            .0 += 1;
         let wasted_here = outcome == "rejected" || outcome == "walked_back";
         if wasted_here {
             wasted += 1;
-            by_type.entry(comment_type.clone()).or_insert((0, 0)).1 += 1;
+            by_type
+                .entry(comment_type.to_string())
+                .or_insert((0, 0))
+                .1 += 1;
         }
-        let pr = label.as_ref().and_then(|label| pr_by_label.get(label));
-        let short = thread.repo.rsplit('/').next().unwrap_or(&thread.repo);
-        let tickets: Vec<Json> = match pr {
-            Some(pr) => pr.ticket_keys.iter().cloned().map(Json::from).collect(),
-            None => Vec::new(),
-        };
-        let mut row: Vec<(String, Json)> = Vec::new();
-        row.push((String::from("kind"), jstr("thread")));
-        row.push((
-            String::from("object_id"),
-            Json::from(thread.object_id.clone()),
-        ));
-        row.push((String::from("repo"), Json::from(thread.repo.clone())));
-        row.push(("number".to_string(), jopt_int(thread.pr_id)));
-        row.push((
-            String::from("id"),
-            Json::from(format!(
-                "{short}#{}",
-                thread
-                    .pr_id
-                    .map(|number| number.to_string())
-                    .unwrap_or_default()
-            )),
-        ));
-        row.push((String::from("tickets"), Json::Array(tickets)));
-        row.push((
-            String::from("comment_type"),
-            Json::from(comment_type.clone()),
-        ));
-        row.push((String::from("outcome"), Json::from(outcome.clone())));
-        row.push((String::from("wasted"), Json::from(wasted_here)));
-        row.push((String::from("affected"), Json::from(wasted_here)));
-        row.push((
-            String::from("created_at"),
-            match thread.created_at {
-                Some(created) if created != 0 => Json::from(metrics::iso(created)),
-                _ => Json::Null,
-            },
-        ));
-        rows.push(row);
+        let pr = label
+            .as_ref()
+            .and_then(|label| pr_by_label.get(label))
+            .copied();
+        sources.push(CommentSource {
+            thread,
+            pr,
+            comment_type,
+            outcome,
+            wasted: wasted_here,
+        });
     }
-    let disclosure = crate::threads::thread_label_disclosure(&versions);
+    CommentTax {
+        considered,
+        classified,
+        wasted,
+        kinds,
+        outcomes,
+        matrix,
+        by_type,
+        versions,
+        sources,
+    }
+}
+
+/// The block's own numbers, everything except the drill rows.
+fn comment_block(fold: &CommentTax<'_>) -> Json {
+    let considered = fold.considered;
+    let classified = fold.classified;
+    let wasted = fold.wasted;
+    let kinds = &fold.kinds;
+    let outcomes = &fold.outcomes;
+    let matrix = &fold.matrix;
+    let by_type = &fold.by_type;
+    let versions = &fold.versions;
+    let disclosure = crate::threads::thread_label_disclosure(versions);
     let kind = disclosure
         .get("kind")
         .and_then(|value| value.as_str())
@@ -966,14 +1005,17 @@ determined, so wasted_share is a floor, not a flattering estimate"
         outcome_note.push_str(&head);
         outcome_note.push_str(chars.as_str());
     }
-    let mut kinds_sorted: Vec<(String, i64)> = kinds.into_iter().collect();
+    let mut kinds_sorted: Vec<(String, i64)> = kinds
+        .iter()
+        .map(|(kind, count)| (kind.clone(), *count))
+        .collect();
     kinds_sorted.sort_by(|left, right| (-left.1, left.0.clone()).cmp(&(-right.1, right.0.clone())));
     let mut kinds_json = jobject();
     for (kind, count) in &kinds_sorted {
         kinds_json.set(kind, Json::from(*count));
     }
     let mut by_type_json = jobject();
-    for (comment_type, (threads, wasted)) in &by_type {
+    for (comment_type, (threads, wasted)) in by_type {
         let mut entry = jobject();
         entry
             .set("threads", Json::from(*threads))
@@ -981,7 +1023,7 @@ determined, so wasted_share is a floor, not a flattering estimate"
         by_type_json.set(comment_type, entry);
     }
     let mut matrix_json = jobject();
-    for (comment_type, by_outcome) in &matrix {
+    for (comment_type, by_outcome) in matrix {
         let mut entry = jobject();
         for (outcome, count) in by_outcome {
             entry.set(outcome, Json::from(*count));
@@ -1019,11 +1061,120 @@ determined, so wasted_share is a floor, not a flattering estimate"
             Json::from(outcomes.get("acted_on").copied().unwrap_or(0)),
         )
         .set("classifier", disclosure)
-        .set("rows", rows_json(drill_order(rows)))
         .set("outcome_note", Json::from(outcome_note))
         .set("by_type", by_type_json)
         .set("matrix", matrix_json);
     out
+}
+
+/// The value pass: every row, drill-ordered. Kept as the `--block` oracle while
+/// the push producer below is the body's path.
+fn comment_rows(fold: &CommentTax<'_>) -> Json {
+    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
+    for source in &fold.sources {
+        let thread = source.thread;
+        let tickets: Vec<Json> = match source.pr {
+            Some(pr) => pr.ticket_keys.iter().cloned().map(Json::from).collect(),
+            None => Vec::new(),
+        };
+        let short = thread.repo.rsplit('/').next().unwrap_or(&thread.repo);
+        let mut row: Vec<(String, Json)> = Vec::new();
+        row.push((String::from("kind"), jstr("thread")));
+        row.push((
+            String::from("object_id"),
+            Json::from(thread.object_id.clone()),
+        ));
+        row.push((String::from("repo"), Json::from(thread.repo.clone())));
+        row.push(("number".to_string(), jopt_int(thread.pr_id)));
+        row.push((
+            String::from("id"),
+            Json::from(format!(
+                "{short}#{}",
+                thread
+                    .pr_id
+                    .map(|number| number.to_string())
+                    .unwrap_or_default()
+            )),
+        ));
+        row.push((String::from("tickets"), Json::Array(tickets)));
+        row.push((
+            String::from("comment_type"),
+            Json::from(source.comment_type.to_string()),
+        ));
+        row.push((
+            String::from("outcome"),
+            Json::from(source.outcome.to_string()),
+        ));
+        row.push((String::from("wasted"), Json::from(source.wasted)));
+        row.push((String::from("affected"), Json::from(source.wasted)));
+        row.push((
+            String::from("created_at"),
+            match thread.created_at {
+                Some(created) if created != 0 => Json::from(metrics::iso(created)),
+                _ => Json::Null,
+            },
+        ));
+        rows.push(row);
+    }
+    rows_json(drill_order(rows))
+}
+
+/// The push producer: the same fold and the same block numbers, but one typed
+/// item per classified thread is fed into the sinks. `seq` is the thread's
+/// position in the reference's row list, the final tiebreak for the many rows
+/// that share `id` (the PR's label) and have no `person`.
+pub fn comment_tax_streamed(
+    court: &Court,
+    threads: &[crate::threads::Thread],
+    window: (i64, i64),
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let fold = fold_comment_tax(court, threads, window);
+    let out = comment_block(&fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    for (seq, source) in fold.sources.iter().enumerate() {
+        let thread = source.thread;
+        let short = thread.repo.rsplit('/').next().unwrap_or(&thread.repo);
+        let id = format!(
+            "{short}#{}",
+            thread
+                .pr_id
+                .map(|number| number.to_string())
+                .unwrap_or_default()
+        );
+        let tickets: &[String] = match source.pr {
+            Some(pr) => pr.ticket_keys.as_slice(),
+            None => &[],
+        };
+        let item = rowpipe::Item {
+            render: rowpipe::RenderKey {
+                affected: source.wasted,
+                impact: if source.wasted { 1.0 } else { 0.0 },
+            },
+            drill: rowpipe::DrillKey {
+                // A thread row carries no hours: the reference's impact term
+                // is `wasted` (1.0 / 0.0) and its wire key has 0 hours.
+                hours: 0.0,
+                affected: source.wasted,
+                id: &id,
+                person: "",
+                seq: seq as u64,
+            },
+            scope: rowpipe::Scope::Team,
+            body: rowpipe::ItemBody::Comment(rowpipe::CommentBody {
+                object_id: &thread.object_id,
+                repo: &thread.repo,
+                number: thread.pr_id,
+                tickets,
+                comment_type: source.comment_type,
+                outcome: source.outcome,
+                wasted: source.wasted,
+                created_at: thread.created_at.filter(|created| *created != 0),
+            }),
+        };
+        rows.feed(&item);
+    }
+    (out, rows)
 }
 
 #[cfg(test)]

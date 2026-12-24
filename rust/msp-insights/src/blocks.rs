@@ -502,7 +502,7 @@ pub fn reviewer_responsiveness_streamed(
     let fold = fold_review(court, sub);
     let out = review_block(court, &fold);
     let mut rows = rowpipe::RowSet::new(cap);
-    for entry in &fold.waits {
+    for (seq, entry) in fold.waits.iter().enumerate() {
         let pr = match sub.pr_meta.get(entry.object_id.as_str()) {
             Some(pr) => *pr,
             None => continue,
@@ -521,9 +521,10 @@ pub fn reviewer_responsiveness_streamed(
                 affected,
                 id: &id,
                 person: &entry.person,
+                seq: seq as u64,
             },
             scope: rowpipe::Scope::Person(&entry.person),
-            body: rowpipe::ReviewBody {
+            body: rowpipe::ItemBody::Review(rowpipe::ReviewBody {
                 pr,
                 waits: entry.waits,
                 required_hours: pyr(entry.required_hours, 2),
@@ -532,7 +533,7 @@ pub fn reviewer_responsiveness_streamed(
                 longest_hours: pyr(entry.longest_hours, 2),
                 first_ts: entry.first_ts,
                 last_ts: entry.last_ts,
-            },
+            }),
         };
         rows.feed(&item);
     }

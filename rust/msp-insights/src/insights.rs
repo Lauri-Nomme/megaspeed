@@ -174,9 +174,15 @@ fn metrics(input: &MetricsInput) -> (Json, BTreeMap<String, rowpipe::RowSet>) {
         blocks::reviewer_responsiveness_streamed(court, sub, DRILL_CAP)
     );
     row_sets.insert(String::from("reviewer_responsiveness"), responsiveness_rows);
+    let (comment_tax, comment_tax_rows) = timed!(
+        "comment_tax",
+        rules::comment_tax_streamed(court, threads, window, DRILL_CAP)
+    );
+    row_sets.insert(String::from("comment_tax"), comment_tax_rows);
 
     let mut out = jobject();
     out.set("reviewer_responsiveness", responsiveness)
+        .set("comment_tax", comment_tax)
         .set(
             "time_to_first_review",
             timed!(
@@ -209,10 +215,6 @@ fn metrics(input: &MetricsInput) -> (Json, BTreeMap<String, rowpipe::RowSet>) {
     .set(
         "rebase_waste",
         timed!("rebase_waste", rules::rebase_waste(court, window)),
-    )
-    .set(
-        "comment_tax",
-        timed!("comment_tax", rules::comment_tax(court, threads, window)),
     )
     .set(
         "conformance",
