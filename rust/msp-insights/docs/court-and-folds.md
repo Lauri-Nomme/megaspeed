@@ -20,7 +20,7 @@ On this store (v0.57.1, days=1882):
 | PRs | 2,758 |
 | events read (replies excluded) | 79,626 |
 | intervals | 34,721 |
-| court, resident in the Rust binary | ~313 MB |
+| court, resident in the Rust binary | ~237 MB (was 313 before the interval owner) |
 | court, Python (`_analysis_bundle` peak minus interpreter) | ~200 MB |
 
 It holds, per PR: the PR row, its events (raw attributes), its commits, its
@@ -101,6 +101,24 @@ What *would* help, and is worth doing with the same change:
 **Verdict:** flatten-as-you-build is not a win by itself; **one owner + indices**
 is ~50 MB and removes a 0.04 s copy. It is a model change across ~7 call sites,
 gated by the court dump and every block diff.
+
+**Done** (`0993568`). `Court.intervals` is the only owner; a PR records
+`interval_start`/`interval_len` and the walk pushes straight into the flat
+vector, so a per-PR slice is contiguous and needs no vector at all. Time order is
+`Court.order: Vec<u32>`, sorted by `(start, object_id)`.
+
+| | before | after |
+|---|---:|---:|
+| `--json` peak RSS | 348.5 MB | **293.1 MB** |
+| `--load` peak RSS | 300.7 MB | **236.6 MB** |
+| load | 0.497 s | **0.419 s** |
+| flatten + sort | 0.047 s | **0.001 s** |
+
+The court dump is byte-identical to the parent, all 31 block names diff 0 at both
+windows, and the body diff is 0 in all four configurations. Two order-sensitive
+sites (`vacation_blocking`'s per-object accumulation, `delivery`'s benchmark
+cohorts) deliberately still walk `court.ordered()` rather than the build order,
+so their sums stay bit-identical rather than merely equal.
 
 ## 4. Q2 — are the metrics one fold or 27? Could they be one?
 
