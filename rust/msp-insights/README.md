@@ -148,6 +148,9 @@ converted only for the ~10 % the cap keeps. That is a pipeline change (the cap
 needs the suggestion list, which needs the metric *aggregates*, not their rows),
 and the measured target is a peak near 320 MB — below Python's 400 MB.
 
+The design for it — a push pipeline of typed items into registered sinks, with
+the cap as the emit step — is in [`docs/row-pipeline.md`](docs/row-pipeline.md).
+
 ## Coverage and the shared pass
 
 `--blocks` runs every ported block over one pass. Python times are the block
