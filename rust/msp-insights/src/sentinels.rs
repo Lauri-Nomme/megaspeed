@@ -793,7 +793,7 @@ pub fn vacation_blocking(
             let low = interval.start.max(v_start);
             let high = interval.end.min(v_end);
             let hours = calendar.business_hours_ignoring_vacations(low, high);
-            *per_item.entry(interval.object_id.as_str()).or_insert(0.0) += hours;
+            *per_item.entry(interval.object_id).or_insert(0.0) += hours;
         }
         let delegated: BTreeSet<&str> = court
             .ordered()
@@ -803,11 +803,11 @@ pub fn vacation_blocking(
                         .holders()
                         .iter()
                         .any(|holder| !pseudo.contains(&holder.as_str()) && holder != person)
-                    && per_item.contains_key(interval.object_id.as_str())
+                    && per_item.contains_key(interval.object_id)
                     && interval.start < v_end
                     && interval.end > v_start
             })
-            .map(|interval| interval.object_id.as_str())
+            .map(|interval| interval.object_id)
             .collect();
         let blocked: Vec<&str> = per_item
             .keys()

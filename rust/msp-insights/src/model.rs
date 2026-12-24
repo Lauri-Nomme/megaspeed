@@ -218,32 +218,36 @@ pub struct Pr {
 
 #[derive(Clone, Debug, Default)]
 pub struct Interval {
-    pub object_id: String,
-    pub repo: String,
+    pub object_id: &'static str,
+    pub repo: &'static str,
     pub number: i64,
-    pub tickets: Vec<String>,
-    pub author: String,
+    /// The PR's ticket keys, shared by every interval of the PR (leaked once
+    /// per PR at load rather than cloned per interval).
+    pub tickets: &'static [String],
+    pub author: &'static str,
     pub start: i64,
     pub end: i64,
-    pub phase: String,
-    pub ball: String,
-    pub ball_person: Option<String>,
-    pub by: String,
-    pub kind: String,
-    pub evidence: Option<String>,
+    pub phase: &'static str,
+    pub ball: &'static str,
+    pub ball_person: Option<&'static str>,
+    pub by: &'static str,
+    pub kind: &'static str,
+    pub evidence: Option<&'static str>,
     pub commits: i64,
     pub open: bool,
-    pub ball_people: Vec<String>,
-    pub roster: Vec<String>,
-    pub pending_all: Vec<String>,
-    pub approved: Vec<String>,
+    pub ball_people: Vec<&'static str>,
+    pub roster: Vec<&'static str>,
+    pub pending_all: Vec<&'static str>,
+    pub approved: Vec<&'static str>,
     pub author_open: bool,
     pub ready: bool,
     pub ci: bool,
     pub business_seconds: Option<f64>,
-    pub holder_hours: BTreeMap<String, f64>,
+    /// (person, business hours) in person order; a BTreeMap's iteration order
+    /// without the per-entry map node and key allocation.
+    pub holder_hours: Vec<(&'static str, f64)>,
     pub abandoned: bool,
-    pub activity: String,
+    pub activity: &'static str,
 }
 
 impl Interval {
@@ -259,8 +263,12 @@ impl Interval {
     }
 
     pub fn hours_for(&self, person: &str) -> f64 {
-        match self.holder_hours.get(person) {
-            Some(hours) => *hours,
+        match self
+            .holder_hours
+            .iter()
+            .find(|(name, _hours)| *name == person)
+        {
+            Some((_name, hours)) => *hours,
             None => self.hours(),
         }
     }
@@ -270,11 +278,11 @@ impl Interval {
     }
 
     pub fn waited_on(&self) -> Option<String> {
-        if let Some(person) = &self.ball_person {
-            return Some(person.clone());
+        if let Some(person) = self.ball_person {
+            return Some(person.to_string());
         }
         if self.ball == "author" {
-            return Some(self.author.clone());
+            return Some(self.author.to_string());
         }
         if self.ball == REVIEW || self.ball == "sentinel" {
             return Some(String::from(REVIEW));
@@ -282,7 +290,7 @@ impl Interval {
         if self.ball.is_empty() {
             return None;
         }
-        Some(self.ball.clone())
+        Some(self.ball.to_string())
     }
 
     /// holders: every party the ball was concurrently with (person resolution).
@@ -291,7 +299,11 @@ impl Interval {
             return Vec::new();
         }
         if !self.ball_people.is_empty() || !self.roster.is_empty() {
-            return self.ball_people.clone();
+            return self
+                .ball_people
+                .iter()
+                .map(|person| person.to_string())
+                .collect();
         }
         match self.waited_on() {
             Some(person) => vec![person],
@@ -328,7 +340,7 @@ impl Interval {
         if self.ball == REVIEW || self.ball == "sentinel" {
             return String::from(REVIEW);
         }
-        self.ball.clone()
+        self.ball.to_string()
     }
 }
 

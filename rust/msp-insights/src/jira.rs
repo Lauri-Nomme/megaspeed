@@ -1106,9 +1106,9 @@ pub fn rework(
                 Some(latest) if !latest.roster.is_empty() => latest,
                 _ => continue,
             };
-            let mut approved: Vec<&str> = latest.approved.iter().map(|p| p.as_str()).collect();
+            let mut approved: Vec<&str> = latest.approved.to_vec();
             approved.sort_unstable();
-            let mut roster: Vec<&str> = latest.roster.iter().map(|p| p.as_str()).collect();
+            let mut roster: Vec<&str> = latest.roster.to_vec();
             roster.sort_unstable();
             if approved.is_empty() || approved != roster {
                 continue;

@@ -763,7 +763,7 @@ fn fold_flow_efficiency<'a>(
         let mut spans: Vec<(i64, i64)> = Vec::new();
         for interval in intervals {
             let hours = interval.hours();
-            if ACTIVE_PHASES.contains(&interval.phase.as_str()) {
+            if ACTIVE_PHASES.contains(&interval.phase) {
                 active += hours;
                 active_intervals += 1;
                 spans.push((interval.start, interval.end));
@@ -771,7 +771,7 @@ fn fold_flow_efficiency<'a>(
                     rework += hours;
                 }
             } else {
-                *waiting_by_phase.entry(interval.phase.clone()).or_insert(0.0) += hours;
+                *waiting_by_phase.entry(interval.phase.to_string()).or_insert(0.0) += hours;
             }
         }
         let touches: Vec<&Event> = state
@@ -1157,40 +1157,40 @@ mod tests {
     use crate::substrate::Substrate;
 
     fn interval(
-        object_id: &str,
-        person: &str,
-        phase: &str,
+        object_id: &'static str,
+        person: &'static str,
+        phase: &'static str,
         start: i64,
         end: i64,
         hours: f64,
     ) -> Interval {
         Interval {
-            object_id: object_id.to_string(),
-            repo: String::from("demo/widget"),
+            object_id,
+            repo: "demo/widget",
             number: 1,
-            tickets: vec![String::from("DEMO-1")],
-            author: String::from("AaAa"),
+            tickets: Box::leak(vec![String::from("DEMO-1")].into_boxed_slice()),
+            author: "AaAa",
             start,
             end,
-            phase: phase.to_string(),
-            ball: String::from("review"),
-            ball_person: Some(person.to_string()),
-            by: String::from("AaAa"),
-            kind: String::from("pr_opened"),
-            evidence: Some(String::from("review")),
+            phase,
+            ball: "review",
+            ball_person: Some(person),
+            by: "AaAa",
+            kind: "pr_opened",
+            evidence: Some("review"),
             commits: 0,
             open: false,
-            ball_people: vec![person.to_string()],
-            roster: vec![person.to_string()],
-            pending_all: vec![person.to_string()],
+            ball_people: vec![person],
+            roster: vec![person],
+            pending_all: vec![person],
             approved: Vec::new(),
             author_open: false,
             ready: false,
             ci: false,
             business_seconds: Some(hours * 3600.0),
-            holder_hours: [(person.to_string(), hours)].into_iter().collect(),
+            holder_hours: vec![(person, hours)],
             abandoned: false,
-            activity: String::from("pr_opened"),
+            activity: "pr_opened",
         }
     }
 

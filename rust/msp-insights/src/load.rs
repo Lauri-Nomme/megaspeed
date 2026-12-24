@@ -331,6 +331,7 @@ pub fn load(
     // the walk, so there is no second vector and no clone.
     let mut prs: Vec<PrState> = Vec::new();
     let mut intervals: Vec<Interval> = Vec::new();
+    let mut interner = Interner::default();
     for (object_id, pr) in &objects.prs {
         let mut pr_events = by_pr.remove(object_id).unwrap_or_default();
         pr_events.sort_by(|left, right| (left.ts, &left.key).cmp(&(right.ts, &right.key)));
@@ -341,6 +342,9 @@ pub fn load(
             .unwrap_or_default();
         commits.sort();
         let start = intervals.len();
+        let object_id_static = interner.intern(object_id);
+        let tickets: &'static [String] =
+            Box::leak(pr.ticket_keys.clone().into_boxed_slice());
         let mut state = PrState {
             pr: pr.clone(),
             events: pr_events,
@@ -352,6 +356,9 @@ pub fn load(
         timeline(
             &mut state,
             &mut intervals,
+            &mut interner,
+            object_id_static,
+            tickets,
             snapshot,
             pr.closed_ts.is_none(),
             &sentinels,
@@ -359,7 +366,7 @@ pub fn load(
             &bots,
         );
         state.interval_len = (intervals.len() - start) as u32;
-        price(&mut intervals[start..], calendar);
+        price(&mut intervals[start..], calendar, &mut interner);
         prs.push(state);
     }
 
@@ -387,7 +394,7 @@ pub fn load(
 }
 
 /// Business hours per interval and per holder (prd/19, prd/40 S8).
-fn price(intervals: &mut [Interval], calendar: Option<&Calendar>) {
+fn price(intervals: &mut [Interval], calendar: Option<&Calendar>, interner: &mut Interner) {
     for interval in intervals.iter_mut() {
         interval.business_seconds = calendar
             .map(|calendar| calendar.business_hours(None, interval.start, interval.end) * 3600.0);
@@ -399,7 +406,10 @@ fn price(intervals: &mut [Interval], calendar: Option<&Calendar>) {
             };
             holder_hours.insert(person, hours);
         }
-        interval.holder_hours = holder_hours;
+        interval.holder_hours = holder_hours
+            .into_iter()
+            .map(|(person, hours)| (interner.intern(&person), hours))
+            .collect();
     }
 }
 
@@ -722,7 +732,8 @@ fn holders_of(
     state: &Status,
     next: Option<&Event>,
     bots: &HashSet<String>,
-) -> Vec<String> {
+    interner: &mut Interner,
+) -> Vec<&'static str> {
     if let Some(event) = next {
         if event.activity == "pr_declined" && bots.contains(&event.actor) {
             return Vec::new();
@@ -750,26 +761,33 @@ fn holders_of(
             }
         }
     }
-    people.into_iter().collect()
+    people
+        .into_iter()
+        .map(|person| interner.intern(&person))
+        .collect()
 }
 
 struct Facts {
-    roster: Vec<String>,
-    pending_all: Vec<String>,
-    approved: Vec<String>,
+    roster: Vec<&'static str>,
+    pending_all: Vec<&'static str>,
+    approved: Vec<&'static str>,
     author_open: bool,
     ready: bool,
     ci: bool,
 }
 
-fn facts(state: &Status, bots: &HashSet<String>) -> Facts {
+fn facts(state: &Status, bots: &HashSet<String>, interner: &mut Interner) -> Facts {
     Facts {
-        roster: state.reviewers.iter().cloned().collect(),
+        roster: state
+            .reviewers
+            .iter()
+            .map(|person| interner.intern(person))
+            .collect(),
         pending_all: state
             .pending_all
             .iter()
             .filter(|person| !bots.contains(*person))
-            .cloned()
+            .map(|person| interner.intern(person))
             .collect(),
         approved: state
             .status
@@ -777,7 +795,7 @@ fn facts(state: &Status, bots: &HashSet<String>) -> Facts {
             .filter(|(person, value)| {
                 value.as_str() == STATUS_APPROVED && !bots.contains(*person)
             })
-            .map(|(person, _)| person.clone())
+            .map(|(person, _)| interner.intern(person))
             .collect(),
         author_open: state.author_open,
         ready: state.ready,
@@ -785,9 +803,35 @@ fn facts(state: &Status, bots: &HashSet<String>) -> Facts {
     }
 }
 
+/// One table for the short strings an interval carries: the closed sets
+/// (phases, balls, kinds, repos, activities, evidence labels, people) are
+/// interned once and every interval holds a shared `&'static str` instead of
+/// its own `String` allocation.
+#[derive(Default)]
+struct Interner {
+    seen: HashMap<Box<str>, &'static str>,
+}
+
+impl Interner {
+    fn intern(&mut self, text: &str) -> &'static str {
+        if text.is_empty() {
+            return "";
+        }
+        if let Some(value) = self.seen.get(text) {
+            return value;
+        }
+        let leaked: &'static str = Box::leak(text.to_string().into_boxed_str());
+        self.seen.insert(leaked.into(), leaked);
+        leaked
+    }
+}
+
 fn interval_bound(
     pr: &Pr,
+    object_id: &'static str,
+    tickets: &'static [String],
     author: &str,
+    interner: &mut Interner,
     state: &Status,
     next: &Event,
     commits: &[i64],
@@ -803,22 +847,22 @@ fn interval_bound(
         .count() as i64;
     let (phase, evidence) = phase_for(state, author, next, commits_in);
     let ball_person = person_for(pr, state, next, bots);
-    let ball_people = holders_of(pr, state, Some(next), bots);
-    let facts = facts(state, bots);
+    let ball_people = holders_of(pr, state, Some(next), bots, interner);
+    let facts = facts(state, bots, interner);
     Interval {
-        object_id: pr.object_id.clone(),
-        repo: pr.repo.clone(),
+        object_id,
+        repo: interner.intern(&pr.repo),
         number: pr.pr_id,
-        tickets: pr.ticket_keys.clone(),
-        author: author.to_string(),
+        tickets,
+        author: interner.intern(author),
         start,
         end,
-        phase,
-        ball: state.ball.clone(),
-        ball_person,
-        by: state.by.clone(),
-        kind: state.kind.clone(),
-        evidence: Some(evidence),
+        phase: interner.intern(&phase),
+        ball: interner.intern(&state.ball),
+        ball_person: ball_person.as_deref().map(|person| interner.intern(person)),
+        by: interner.intern(&state.by),
+        kind: interner.intern(&state.kind),
+        evidence: Some(interner.intern(&evidence)),
         commits: commits_in,
         open: open_pr,
         ball_people,
@@ -829,15 +873,18 @@ fn interval_bound(
         ready: facts.ready,
         ci: facts.ci,
         business_seconds: None,
-        holder_hours: BTreeMap::new(),
+        holder_hours: Vec::new(),
         abandoned: declined_ts.map(|declined| end >= declined).unwrap_or(false),
-        activity: state.activity.clone(),
+        activity: interner.intern(&state.activity),
     }
 }
 
 fn tail_interval(
     pr: &Pr,
+    object_id: &'static str,
+    tickets: &'static [String],
     author: &str,
+    interner: &mut Interner,
     state: &Status,
     start: i64,
     end: i64,
@@ -856,21 +903,23 @@ fn tail_interval(
             String::from("no events since"),
         )
     };
-    let ball_people = holders_of(pr, state, None, bots);
-    let facts = facts(state, bots);
+    let ball_people = holders_of(pr, state, None, bots, interner);
+    let facts = facts(state, bots, interner);
+    let phase = interner.intern(&phase);
+    let evidence = interner.intern(&evidence);
     Interval {
-        object_id: pr.object_id.clone(),
-        repo: pr.repo.clone(),
+        object_id,
+        repo: interner.intern(&pr.repo),
         number: pr.pr_id,
-        tickets: pr.ticket_keys.clone(),
-        author: author.to_string(),
+        tickets,
+        author: interner.intern(author),
         start,
         end,
         phase,
-        ball: state.ball.clone(),
+        ball: interner.intern(&state.ball),
         ball_person: None,
-        by: state.by.clone(),
-        kind: state.kind.clone(),
+        by: interner.intern(&state.by),
+        kind: interner.intern(&state.kind),
         evidence: Some(evidence),
         commits: 0,
         open: open_pr,
@@ -882,15 +931,18 @@ fn tail_interval(
         ready: facts.ready,
         ci: facts.ci,
         business_seconds: None,
-        holder_hours: BTreeMap::new(),
+        holder_hours: Vec::new(),
         abandoned: declined_ts.is_some(),
-        activity: state.activity.clone(),
+        activity: interner.intern(&state.activity),
     }
 }
 
 fn timeline(
     state: &mut PrState,
     intervals: &mut Vec<Interval>,
+    interner: &mut Interner,
+    object_id: &'static str,
+    tickets: &'static [String],
     snapshot: i64,
     open_pr: bool,
     sentinels: &BTreeSet<String>,
@@ -920,7 +972,10 @@ fn timeline(
             if event.ts > previous.since {
                 let interval = interval_bound(
                     &pr,
+                    object_id,
+                    tickets,
                     &author,
+                    interner,
                     previous,
                     event,
                     &state.commits,
@@ -948,7 +1003,8 @@ fn timeline(
     let end = pr.closed_ts.unwrap_or(snapshot);
     if end > tail_start {
         let interval = tail_interval(
-            &pr, &author, &current, tail_start, end, open_pr, bots, declined_ts,
+            &pr, object_id, tickets, &author, interner, &current, tail_start, end, open_pr,
+            bots, declined_ts,
         );
         intervals.push(interval);
     }
@@ -1008,12 +1064,12 @@ pub fn review_round_events<'a>(
 pub fn pending_at_close(court: &Court) -> HashMap<String, BTreeSet<String>> {
     let mut last: HashMap<String, &Interval> = HashMap::new();
     for interval in court.ordered() {
-        let replace = match last.get(&interval.object_id) {
+        let replace = match last.get(interval.object_id) {
             Some(previous) => interval.end >= previous.end,
             None => true,
         };
         if replace {
-            last.insert(interval.object_id.clone(), interval);
+            last.insert(interval.object_id.to_string(), interval);
         }
     }
     let mut out: HashMap<String, BTreeSet<String>> = HashMap::new();

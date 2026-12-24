@@ -112,9 +112,9 @@ impl<'a> Substrate<'a> {
         let mut by_pr: HashMap<&'a str, Vec<&'a Interval>> = HashMap::new();
         let mut order: Vec<&'a str> = Vec::new();
         for interval in court.ordered() {
-            let entry = by_pr.entry(interval.object_id.as_str()).or_default();
+            let entry = by_pr.entry(interval.object_id).or_default();
             if entry.is_empty() {
-                order.push(interval.object_id.as_str());
+                order.push(interval.object_id);
             }
             entry.push(interval);
         }
@@ -225,7 +225,7 @@ impl<'a> Substrate<'a> {
     pub fn phase_hours(&self) -> BTreeMap<String, f64> {
         let mut out: BTreeMap<String, f64> = BTreeMap::new();
         for interval in self.by_pr.values().flatten() {
-            *out.entry(interval.phase.clone()).or_insert(0.0) += interval.hours();
+            *out.entry(interval.phase.to_string()).or_insert(0.0) += interval.hours();
         }
         out
     }
@@ -255,8 +255,8 @@ fn episodes<'a>(
             }
             let people: Vec<String> = match kind {
                 EpisodeKind::Author => {
-                    if interval.author_open && !court.bots.contains(&interval.author) {
-                        vec![interval.author.clone()]
+                    if interval.author_open && !court.bots.contains(interval.author) {
+                        vec![interval.author.to_string()]
                     } else {
                         Vec::new()
                     }

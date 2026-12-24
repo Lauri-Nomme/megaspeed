@@ -160,7 +160,7 @@ fn fold_worklog<'a>(
                     None => continue,
                 };
                 for interval in court.intervals_of(state) {
-                    if ACTIVE_PHASES.contains(&interval.phase.as_str()) {
+                    if ACTIVE_PHASES.contains(&interval.phase) {
                         active_hours += interval.hours();
                         story_active += interval.hours();
                     }

@@ -417,7 +417,7 @@ pub fn build(story: &Story, court: &Court) -> Cycle {
     let mut rounds = 0i64;
     for state in &states {
         for interval in court.intervals_of(state) {
-            if ACTIVE_PHASES.contains(&interval.phase.as_str()) {
+            if ACTIVE_PHASES.contains(&interval.phase) {
                 spans.push((interval.start, interval.end, Some(state.pr.actor.clone())));
             }
         }

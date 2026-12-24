@@ -325,7 +325,7 @@ fn compute<'a>(
     let mut intervals: HashMap<&str, Vec<&crate::model::Interval>> = HashMap::new();
     for interval in court.ordered() {
         intervals
-            .entry(interval.object_id.as_str())
+            .entry(interval.object_id)
             .or_default()
             .push(interval);
     }

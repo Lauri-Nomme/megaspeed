@@ -161,7 +161,7 @@ fn phase_of(interval: Option<&Interval>, last_measured: Option<&Interval>) -> St
         None => return String::from("no events"),
     };
     if interval.phase != SNAPSHOT_PHASE {
-        return interval.phase.clone();
+        return interval.phase.to_string();
     }
     if !interval.pending_all.is_empty() {
         return String::from("review");
@@ -181,12 +181,12 @@ fn phase_of(interval: Option<&Interval>, last_measured: Option<&Interval>) -> St
         return String::from("waiting");
     }
     if let Some(last) = last_measured {
-        return last.phase.clone();
+        return last.phase.to_string();
     }
     if interval.ball == "ready" || interval.ball == "review" {
         return String::from("review");
     }
-    interval.phase.clone()
+    interval.phase.to_string()
 }
 
 fn sorted_intervals<'a>(intervals: &[&'a Interval]) -> Vec<&'a Interval> {
@@ -235,7 +235,7 @@ fn phase_cohort(court: &Court) -> HashMap<String, Vec<f64>> {
         let mut spans: BTreeMap<String, f64> = BTreeMap::new();
         for interval in court.intervals_of(state) {
             if interval.hours() > 0.0 {
-                *spans.entry(interval.phase.clone()).or_insert(0.0) += pyr(interval.hours(), 2);
+                *spans.entry(interval.phase.to_string()).or_insert(0.0) += pyr(interval.hours(), 2);
             }
         }
         for (phase, hours) in spans {
@@ -445,19 +445,19 @@ fn walk_delivery(
     let mut last_event: HashMap<&str, &Interval> = HashMap::new();
     let mut last_measured: HashMap<&str, &Interval> = HashMap::new();
     for interval in court.ordered() {
-        match last_event.get(interval.object_id.as_str()) {
+        match last_event.get(interval.object_id) {
             Some(previous) if interval.end < previous.end => {}
             _ => {
-                last_event.insert(interval.object_id.as_str(), interval);
+                last_event.insert(interval.object_id, interval);
             }
         }
         if !interval.measured() {
             continue;
         }
-        match last_measured.get(interval.object_id.as_str()) {
+        match last_measured.get(interval.object_id) {
             Some(previous) if interval.end < previous.end => {}
             _ => {
-                last_measured.insert(interval.object_id.as_str(), interval);
+                last_measured.insert(interval.object_id, interval);
             }
         }
     }
@@ -469,7 +469,7 @@ fn walk_delivery(
         let mut spans: BTreeMap<String, f64> = BTreeMap::new();
         for interval in court.intervals_of(state) {
             if interval.hours() > 0.0 {
-                *spans.entry(interval.phase.clone()).or_insert(0.0) += pyr(interval.hours(), 2);
+                *spans.entry(interval.phase.to_string()).or_insert(0.0) += pyr(interval.hours(), 2);
             }
         }
         let rounded: BTreeMap<String, f64> = spans
@@ -520,8 +520,22 @@ fn walk_delivery(
             .or_else(|| current.map(|interval| interval.author_open))
             .unwrap_or(false);
         let roster: Vec<String> = tail
-            .map(|interval| interval.roster.clone())
-            .or_else(|| current.map(|interval| interval.roster.clone()))
+            .map(|interval| {
+                interval
+                    .roster
+                    .iter()
+                    .map(|person| person.to_string())
+                    .collect()
+            })
+            .or_else(|| {
+                current.map(|interval| {
+                    interval
+                        .roster
+                        .iter()
+                        .map(|person| person.to_string())
+                        .collect()
+                })
+            })
             .unwrap_or_default();
         let latest = tail.or(current);
         let owes: Vec<String> = latest
@@ -530,7 +544,7 @@ fn walk_delivery(
                     .pending_all
                     .iter()
                     .filter(|person| !is_synthetic(person))
-                    .cloned()
+                    .map(|person| person.to_string())
                     .collect()
             })
             .unwrap_or_default();
@@ -556,11 +570,17 @@ fn walk_delivery(
             .cloned()
             .collect();
         let approved: Vec<String> = latest
-            .map(|interval| interval.approved.clone())
+            .map(|interval| {
+                interval
+                    .approved
+                    .iter()
+                    .map(|person| person.to_string())
+                    .collect()
+            })
             .unwrap_or_default();
         let ball = tail
-            .map(|interval| interval.ball.clone())
-            .or_else(|| current.map(|interval| interval.ball.clone()))
+            .map(|interval| interval.ball.to_string())
+            .or_else(|| current.map(|interval| interval.ball.to_string()))
             .unwrap_or_else(|| String::from("unknown"));
         let role_label = if ball == "review" || ball == "sentinel" {
             String::from("review")
@@ -619,7 +639,7 @@ fn walk_delivery(
             union.len() as i64
         };
         let kind = tail
-            .map(|interval| interval.kind.clone())
+            .map(|interval| interval.kind.to_string())
             .filter(|kind| !kind.is_empty())
             .unwrap_or_else(|| String::from("no_events"));
         let age_business_days = pyr(age_hours / BUSINESS_HOURS_PER_DAY, 2);
@@ -740,7 +760,7 @@ fn walk_delivery(
             .set(
                 "last_phase",
                 jstr(current
-                    .map(|interval| interval.phase.clone())
+                    .map(|interval| interval.phase.to_string())
                     .unwrap_or_else(|| String::from("no events"))),
             )
             .set("kind", jstr(&kind))
@@ -751,13 +771,13 @@ fn walk_delivery(
             .set(
                 "last_event_activity",
                 jstr(match tail {
-                    Some(interval) if !interval.activity.is_empty() => interval.activity.clone(),
+                    Some(interval) if !interval.activity.is_empty() => interval.activity.to_string(),
                     _ => kind.clone(),
                 }),
             )
             .set(
                 "last_event_actor",
-                jopt_str(tail.map(|interval| interval.by.clone())),
+                jopt_str(tail.map(|interval| interval.by.to_string())),
             )
             .set(
                 "ci",
