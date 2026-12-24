@@ -188,44 +188,6 @@ pub fn load(
     }
 
     phase.mark("threads (parse + links)");
-    // -- events ------------------------------------------------------------
-    // Streamed, not collected: materialising all 79,626 rows as owned Vals and
-    // then parsing them held both the raw rows and the structs at once, 64 MB of
-    // peak for nothing. The phase marks now name the stream rather than
-    // pretending the C API fetch and our parse are separable.
-    let mut query = db.query(
-        "select event_key, epoch_us(ts), activity, actor, coalesce(repo, ''), pr_id, \
-         coalesce(cast(attributes as varchar), '') from events \
-         where coalesce(json_extract_string(attributes, '$.reply'), 'false') <> 'true' \
-         order by ts asc, event_key asc",
-        &[Col::Text, Col::Int, Col::Text, Col::Text, Col::Text, Col::Int, Col::Text],
-    )?;
-    let mut events: Vec<Event> = Vec::new();
-    while let Some(row) = query.next() {
-        let key = text(&row[0]);
-        let attributes = parse_event_attributes(&row[6]);
-        events.push(Event {
-            people: people_by_event.get(&key).cloned().unwrap_or_default(),
-            thread_outcome: outcome_by_event.get(&key).cloned(),
-            comment_kind: kind_by_event.get(&key).cloned(),
-            key,
-            ts: row[1].int(),
-            activity: text(&row[2]),
-            actor: text(&row[3]),
-            repo: text(&row[4]),
-            pr_id: row[5].opt_int(),
-            attributes,
-        });
-    }
-    drop(query);
-    let event_count = events.len();
-    // The thread maps were read per event above; nothing reads them again, and
-    // they are 14,204 threads' worth of attributes.
-    drop(people_by_event);
-    drop(outcome_by_event);
-    drop(kind_by_event);
-
-    phase.mark("events (stream + parse)");
     // -- objects: PRs and the commits that carry a PR id --------------------
     let mut objects = Objects {
         prs: BTreeMap::new(),
@@ -303,13 +265,44 @@ pub fn load(
     }
 
     phase.mark("bots");
-    // -- sentinels, and the events per PR -----------------------------------
+
+    // -- events, straight into their PR's vector ----------------------------
+    // One transient copy, not two: each parsed event is moved into its PR's
+    // vector as it is read, and the sentinel scan runs in the same pass. The
+    // query orders by (ts, event_key), so each PR's list is already in walk
+    // order (the explicit sort below still guards it).
+    let pr_index: HashMap<String, usize> = objects
+        .prs
+        .keys()
+        .enumerate()
+        .map(|(index, object_id)| (object_id.clone(), index))
+        .collect();
+    let mut by_pr: Vec<Vec<Event>> = (0..objects.prs.len()).map(|_| Vec::new()).collect();
     let mut sentinels: BTreeSet<String> = BTreeSet::new();
-    let mut by_pr: HashMap<String, Vec<Event>> = HashMap::new();
-    // Consumed, not borrowed: every event belongs to at most one PR, so the
-    // grouping can move it. Cloning held all 79,626 events twice (the list and
-    // the grouped copy) through the whole timeline phase.
-    for event in events {
+    let mut query = db.query(
+        "select event_key, epoch_us(ts), activity, actor, coalesce(repo, ''), pr_id, \
+         coalesce(cast(attributes as varchar), '') from events \
+         where coalesce(json_extract_string(attributes, '$.reply'), 'false') <> 'true' \
+         order by ts asc, event_key asc",
+        &[Col::Text, Col::Int, Col::Text, Col::Text, Col::Text, Col::Int, Col::Text],
+    )?;
+    let mut event_count = 0i64;
+    while let Some(row) = query.next() {
+        let key = text(&row[0]);
+        let attributes = parse_event_attributes(&row[6]);
+        let event = Event {
+            people: people_by_event.get(&key).cloned().unwrap_or_default(),
+            thread_outcome: outcome_by_event.get(&key).cloned(),
+            comment_kind: kind_by_event.get(&key).cloned(),
+            key,
+            ts: row[1].int(),
+            activity: text(&row[2]),
+            actor: text(&row[3]),
+            repo: text(&row[4]),
+            pr_id: row[5].opt_int(),
+            attributes,
+        };
+        event_count += 1;
         if event.attributes.sentinel == Some(true) {
             sentinels.insert(event.actor.clone());
             for person in &event.people {
@@ -317,14 +310,20 @@ pub fn load(
             }
         }
         if let Some(pr_id) = event.pr_id {
-            let key = pr_key(&event.repo, pr_id);
-            if objects.prs.contains_key(&key) {
-                by_pr.entry(key).or_default().push(event);
+            let pr_key_value = pr_key(&event.repo, pr_id);
+            if let Some(index) = pr_index.get(&pr_key_value) {
+                by_pr[*index].push(event);
             }
         }
     }
+    drop(query);
+    // The thread maps were read per event above; nothing reads them again, and
+    // they are 14,204 threads' worth of attributes.
+    drop(people_by_event);
+    drop(outcome_by_event);
+    drop(kind_by_event);
 
-    phase.mark("sentinels + by_pr");
+    phase.mark("events (stream + parse + group)");
     // -- one timeline per PR ------------------------------------------------
     // The court's flat vector is the only owner of the intervals; each PR
     // records its contiguous range. Pricing happens on that range right after
@@ -332,8 +331,8 @@ pub fn load(
     let mut prs: Vec<PrState> = Vec::new();
     let mut intervals: Vec<Interval> = Vec::new();
     let mut interner = Interner::default();
-    for (object_id, pr) in &objects.prs {
-        let mut pr_events = by_pr.remove(object_id).unwrap_or_default();
+    for (index, (object_id, pr)) in objects.prs.iter().enumerate() {
+        let mut pr_events = std::mem::take(&mut by_pr[index]);
         pr_events.sort_by(|left, right| (left.ts, &left.key).cmp(&(right.ts, &right.key)));
         let mut commits = objects
             .commits_by_pr
