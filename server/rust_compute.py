@@ -133,6 +133,37 @@ def _handle(store: str, tenant: str, calendar, data_dir, service_root):
     return handle
 
 
+def queues(*, tenant: str, path: Path, window=None, days=None,
+           level: str = "person", bucket_hours=None, repo: str | None = None,
+           calendar=None, data_dir=None, service_root=None) -> dict | None:
+    """analysis.ballcourt.queue_series, or ``None`` when Python must run it.
+
+    One substrate for the response-time table's pending-at-close set; the
+    scoped court is reused for `repo`. A missing extension, the flag off, or
+    any refusal returns ``None`` and logs.
+    """
+    if not enabled():
+        return None
+    if _extension is None:
+        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
+        return None
+    calendar = calendar or _CONFIG["calendar"]
+    data_dir = data_dir or _CONFIG["data_dir"]
+    service_root = service_root or _CONFIG["service_root"]
+    if calendar is None or data_dir is None or service_root is None:
+        _fallback("the service paths are not configured for the queues")
+        return None
+    try:
+        handle = _handle(
+            str(path), tenant, calendar, data_dir, service_root,
+        )
+        window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
+        return handle.queues(window_us, days, level, bucket_hours, repo)
+    except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
+        _fallback(f"the queues call refused: {exc}")
+        return None
+
+
 def stability(*, tenant: str, path: Path, window=None, days=None,
               bucket: str = "week", repo: str | None = None,
               calendar=None, data_dir=None, service_root=None) -> dict | None:

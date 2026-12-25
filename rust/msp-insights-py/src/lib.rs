@@ -415,6 +415,66 @@ impl Handle {
         Ok(py.detach(|| calendar.business_hours(person.as_deref(), start, end)))
     }
 
+    /// analysis.ballcourt.queue_series: per-person or per-queue streams.
+    ///
+    /// `window=(start_us, end_us)` or `days=` (the queues route's
+    /// `window_from_events`); `level` is "person" (default) or "queue";
+    /// `bucket_hours` defaults to the Python rule. `repo` scopes the court.
+    #[pyo3(signature = (window=None, days=None, level=None, bucket_hours=None, repo=None))]
+    fn queues(
+        &self,
+        py: Python<'_>,
+        window: Option<(i64, i64)>,
+        days: Option<f64>,
+        level: Option<String>,
+        bucket_hours: Option<f64>,
+        repo: Option<String>,
+    ) -> PyResult<Py<PyAny>> {
+        let level = level.unwrap_or_else(|| String::from("person"));
+        if level != "person" && level != "queue" {
+            return Err(PyValueError::new_err("level must be 'queue' or 'person'"));
+        }
+        if let Some(repo) = repo.as_deref() {
+            let repos = self.court.repos();
+            if !repos.iter().any(|known| *known == repo) {
+                let list = if repos.is_empty() {
+                    String::from("(none in this store)")
+                } else {
+                    repos.join(", ")
+                };
+                return Err(PyValueError::new_err(format!(
+                    "unknown repo {repo}: repo must be one of {list}"
+                )));
+            }
+        }
+        let block = py
+            .detach(|| -> Result<serde_json::Value, String> {
+                let scoped = repo.as_deref().map(|repo| self.scoped_court(repo));
+                let court: &PortCourt = match &scoped {
+                    Some(court) => court,
+                    None => &self.court,
+                };
+                let window = match window {
+                    Some(window) => window,
+                    None => {
+                        let first = court.first_interval_start().unwrap_or(court.snapshot);
+                        port::metrics::window_bounds(court.snapshot, days, Some(first))
+                    }
+                };
+                let sub = port::substrate::Substrate::build(court, window, None);
+                port::queues::series(
+                    court,
+                    &sub,
+                    self.calendar.as_ref(),
+                    &level,
+                    window,
+                    bucket_hours,
+                )
+            })
+            .map_err(runtime)?;
+        Ok(pythonize::pythonize(py, &block)?.unbind())
+    }
+
     /// analysis.stability.payload: the stability strip for one window.
     ///
     /// `window=(start_us, end_us)` or `days=`; `bucket` is "week" (default) or

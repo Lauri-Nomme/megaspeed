@@ -1615,7 +1615,11 @@ def digest_people(request: Request):
             jira = bundle.jira(con)
             delivery = _delivery_payload(con, tenant, path, days, None)
             window = analyse.window_from_events(court, _days(days))
-            queues = analyse.queue_series(court, "person", window)
+            queues = rust_compute.queues(
+                window=window, level="person", tenant=tenant, path=path,
+            )
+            if queues is None:
+                queues = analyse.queue_series(court, "person", window)
             aging = aging_view.payload(
                 court, jira, kind="story", only="live",
                 window=aging_view.window_for(court, jira, _days(days)),
@@ -2177,7 +2181,12 @@ def queues(request: Request):
             jira = bundle.jira(con)
             court, jira = _repo_scope(bundle.court, jira, repo)
             window = analyse.window_from_events(court, _days(days))
-            payload = analyse.queue_series(court, level, window, bucket_hours)
+            payload = rust_compute.queues(
+                window=window, level=level, bucket_hours=bucket_hours,
+                tenant=tenant, path=path, repo=repo,
+            )
+            if payload is None:
+                payload = analyse.queue_series(court, level, window, bucket_hours)
             # prd/42 M7: a pseudonym legend by role (sentinel / bot / author /
             # reviewer / story owner) — never a real name (prd/02). A repo scope
             # lists only the people who act in that repo (prd/49), and prd/67

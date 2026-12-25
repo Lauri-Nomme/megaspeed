@@ -4,8 +4,8 @@ The living map of the Python → Rust migration. Every unit that changes what is
 ported or who consumes it updates this file, so `git log docs/port-status.md`
 is the progress record.
 
-State: **v0.58.4 + the stability strip**. Python suite **2,806 passed / 26
-skipped / 634 subtests** with this tree in place (**2,785 / 47 / 634** in a bare
+State: **v0.58.5 + the queue series**. Python suite **2,809 passed / 26
+skipped / 638 subtests** with this tree in place (**2,788 / 47 / 638** in a bare
 worktree, where the untracked evidence store is absent), scrape **126**,
 `cargo test --release` **45**.
 
@@ -15,9 +15,9 @@ worktree, where the untracked evidence store is absent), scrape **126**,
 |---|---:|
 | routes in `server/app.py` | **45** |
 | routes served by Rust | **3** (`/api/insights`, `/api/digest/overview`, `/api/verdict`) |
-| routes with Rust analysis reads (partial) | **7** (`/api/digest/{flow,reviews,worklog,hygiene}`; `stability` in flow, `/api/sprints`, `/api/trend`, `/api/forecast`) |
+| routes with Rust analysis reads (partial) | **9** (`/api/digest/{flow,reviews,worklog,hygiene,people}`; `stability` in flow, `/api/sprints`, `/api/trend`, `/api/forecast`; `queues` in `/api/queues`) |
 | ported metric blocks + top-level keys | **31** |
-| extension queries | **13** (adds the batched `metrics` and `stability`) |
+| extension queries | **14** (adds the batched `metrics`, `stability` and `queues`) |
 | Python deletable today | **0** |
 
 ## 2. Consumers — route → Python code → where its data comes from
@@ -32,15 +32,17 @@ from the extension for the whole request.
 | `/api/digest/overview` | `server/digest.py` (`overview`) | Rust `insights()` + views | **yes** |
 | `/api/verdict` | `analysis/verdict.py` | Rust `insights()` + Python view | **yes** |
 | `/api/digest/{flow,reviews,worklog,hygiene}` | `server/digest.py` | Rust `metrics()` for the metric blocks and Rust `stability()` for flow's strip; court object for the views/tail/delivery lists | partial |
-| `/api/digest/{people,person,ticket,sprint,sprints,epics,epic}` | `server/digest.py` | court object + ticket/sprint/delivery payloads | no |
+| `/api/digest/people` | `server/digest.py` | Rust `queues()` for the WIP streams; delivery/aging payloads + Python view | partial |
+| `/api/digest/{person,ticket,sprint,sprints,epics,epic}` | `server/digest.py` | court object + ticket/sprint/delivery payloads | no |
 | `/api/sprints`, `/api/trend`, `/api/forecast` | `analysis/tickets.py`, `analysis/trend.py`, `analysis/forecast.py` | Rust `stability()` for the strip; court object + Python views (sprint lens, trend series, forecast bootstrap) | partial |
 | `/api/ticket/{key}`, `/api/epic/{key}`, `/api/epics`, `/api/sprint/{id}` | `analysis/tickets.py` | court object + ticket layer | no |
 | `/api/query`, `/api/query/catalog` | `server/query_layer.py` + `analysis/query_facts.py` | court object via its own registry | no |
 | `/api/aging` | `analysis/aging.py` | court object (`in_flight`) | no |
 | `/api/delivery` | `ballcourt.delivery_list` + `rules` | court object | no |
-| `/api/blocking`, `/api/queues`, `/api/pr-size` | `analysis/stack.py` + `rules` | court object | no |
-| `/api/trend`, `/api/trend/compare` | `analysis/trend.py` | court object + `rules` metrics | no |
-| `/api/forecast`, `/api/simulate`, `/api/eval` | `analysis/forecast.py`, `analysis/simulation.py` | court object + own statistics | no |
+| `/api/queues` | `analysis/ballcourt.py` (`queue_series`) | Rust `queues()` for the series and response table; legend + calendar/repo fields Python | partial |
+| `/api/blocking`, `/api/pr-size` | `analysis/stack.py` + `rules` | court object | no |
+| `/api/trend/compare` | `analysis/trend.py` | court object + `rules` metrics | no |
+| `/api/simulate`, `/api/eval` | `analysis/simulation.py` | court object + own statistics | no |
 | `/api/calendar`, `/api/meta`, `/api/health`, `/api/tenants`, `/api/annotations`, `/api/events`, `/api/events/counts`, `/api/objects`, `/api/screenshot` | `server/app.py` + `analysis/annotations.py` | store or config | n/a |
 
 The OpenCode plugin (`deploy/opencode-plugin`) calls **only** the digest, entity,
@@ -65,19 +67,21 @@ worklog, hygiene, raw, what_next, describe, query`.
 | a view from queries alone | `rework_loops` reproduces all 18 numbers + per-PR rounds |
 | batched `metrics()` | 4 blocks equal; 90 ms vs 151 ms for the four Python calls at 1882; 9 digest bodies equal at 1882/28 |
 | stability strip + in-flight dead count | payload equal at 1882/previous/28 and sprint; 343 ms Python → 26 ms Rust; `/api/digest/flow` 569 → 160 ms; four consumer bodies equal |
+| queue series + response table | payload equal at 1882/28, person/queue, explicit bucket; 263.7 → 29.3 ms (queue) and 375.1 → 43.3 ms (person); `/api/queues` 566 → 248 ms; people 569 → 249 ms |
 
 Extension API: `open(store, tenant, calendar=None, data_dir=None,
 service_root=None)` → `prs`, `intervals`, `repos`, `snapshot`, `bots`,
 `pr_rows`, `interval_rows`, `event_rows`, `holder_rows`, `story_rows`,
 `sprint_rows`, `business_hours`, `metric`, `metrics` (batched, one
 substrate), `stability(window=None, days=None, bucket="week", repo=None)`,
+`queues(window=None, days=None, level="person", bucket_hours=None, repo=None)`,
 `insights`.
 
 ## 4. Python-only, named
 
 | module | lines | why it is still Python |
 |---|---:|---|
-| `analysis/ballcourt.py` | 3,245 | the court object; every non-Rust route walks it |
+| `analysis/ballcourt.py` | 3,245 | the court object and the remaining views; `queue_series` is served by Rust now, the module is the fallback |
 | `analysis/jira.py` | 4,318 | ticket layer + the Jira metric functions |
 | `analysis/calendar.py` | 1,024 | arbitrary spans; only `business_hours` is exposed |
 | `analysis/tickets.py` | 2,724 | ticket/sprint/epic pages |
@@ -127,6 +131,7 @@ and the other routes both still need the analysis package.**
 | data surface | `9b928d2` … `f0a4ec4` | events, holders, stories, sprints, hours | all proven equal |
 | batched metrics | `905e5ab` | one substrate; digest metric reads | 4 blocks 90 vs 151 ms; flow 532→492, reviews 106→60, worklog 44→33 ms; 9 bodies equal |
 | stability strip | `b106e1e` | first analysis (not a view) to move | strip 343 → 26 ms; `/api/digest/flow` 569 → 160 ms; 4 consumer bodies equal |
+| queue series | `1b55c9b` | `queue_series` + response_times | 263.7 → 29.3 ms (queue) / 375.1 → 43.3 ms (person); `/api/queues` 566 → 248 ms; people 569 → 249 ms |
 
 ## 7. Keeping this current
 
