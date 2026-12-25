@@ -391,11 +391,17 @@ fn price(intervals: &mut [Interval], calendar: Option<&Calendar>, interner: &mut
     for interval in intervals.iter_mut() {
         interval.business_seconds = calendar
             .map(|calendar| calendar.business_hours(None, interval.start, interval.end) * 3600.0);
+        // One rounding per interval, after pricing: `hours()` is a field read
+        // because the blocks ask for it tens of thousands of times a request.
+        interval.hours = match interval.business_seconds {
+            Some(seconds) => crate::metrics::hours_of(seconds),
+            None => crate::metrics::hours_of(interval.seconds()),
+        };
         let mut holder_hours: BTreeMap<String, f64> = BTreeMap::new();
         for person in interval.holders() {
             let hours = match calendar {
                 Some(calendar) => calendar.business_hours(Some(&person), interval.start, interval.end),
-                None => interval.hours(),
+                None => interval.hours,
             };
             holder_hours.insert(person, hours);
         }
@@ -862,6 +868,7 @@ fn interval_bound(
         ready: facts.ready,
         ci: facts.ci,
         business_seconds: None,
+        hours: crate::metrics::hours_of(((end - start) as f64 / 1e6).max(0.0)),
         holder_hours: Vec::new(),
         abandoned: declined_ts.map(|declined| end >= declined).unwrap_or(false),
         activity: interner.intern(&state.activity),
@@ -916,6 +923,7 @@ fn tail_interval(
         ready: facts.ready,
         ci: facts.ci,
         business_seconds: None,
+        hours: crate::metrics::hours_of(((end - start) as f64 / 1e6).max(0.0)),
         holder_hours: Vec::new(),
         abandoned: declined_ts.is_some(),
         activity: interner.intern(&state.activity),

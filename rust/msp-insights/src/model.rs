@@ -238,6 +238,11 @@ pub struct Interval {
     pub ready: bool,
     pub ci: bool,
     pub business_seconds: Option<f64>,
+    /// The interval's hours, rounded once at load (`metrics::hours_of` over
+    /// the priced seconds). `hours()` is read ~100k times per request and
+    /// `hours_of` is a format-and-parse, not arithmetic; the value is a pure
+    /// function of `business_seconds`/the span, both final before it is set.
+    pub hours: f64,
     /// (person, business hours) in person order; a BTreeMap's iteration order
     /// without the per-entry map node and key allocation.
     pub holder_hours: Vec<(&'static str, f64)>,
@@ -251,10 +256,7 @@ impl Interval {
     }
 
     pub fn hours(&self) -> f64 {
-        match self.business_seconds {
-            Some(seconds) => crate::metrics::hours_of(seconds),
-            None => crate::metrics::hours_of(self.seconds()),
-        }
+        self.hours
     }
 
     pub fn hours_for(&self, person: &str) -> f64 {
