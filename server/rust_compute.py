@@ -41,6 +41,21 @@ MAX_HANDLES = 4
 _lock = threading.Lock()
 _handles: dict[tuple, object] = {}
 
+#: The service's effective calendar/tenants paths, set once by the app so the
+#: digests can call the batched metrics without importing the app.
+_CONFIG: dict[str, object] = {
+    "calendar": None,
+    "data_dir": None,
+    "service_root": None,
+}
+
+
+def configure(*, calendar, data_dir, service_root) -> None:
+    """Point the wrapper at the service's calendar and tenants directories."""
+    _CONFIG.update(
+        calendar=calendar, data_dir=data_dir, service_root=service_root
+    )
+
 
 def available() -> bool:
     """Whether the extension is importable in this interpreter."""
@@ -70,6 +85,20 @@ def _stamp(path) -> tuple[int, int] | None:
 
 def _fallback(reason: str) -> None:
     LOG.warning("rust insights: falling back to Python: %s", reason)
+
+
+def _micros(value) -> int:
+    """A naive-UTC datetime (the store's convention) or an integer as micros."""
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    from datetime import datetime
+
+    return int(
+        (value - datetime(1970, 1, 1)).total_seconds() * 1_000_000
+        + value.microsecond
+    )
 
 
 def _handle(store: str, tenant: str, calendar, data_dir, service_root):
@@ -103,6 +132,41 @@ def _handle(store: str, tenant: str, calendar, data_dir, service_root):
             _handles.clear()
         _handles[key] = handle
     return handle
+
+
+def metrics(*, names, tenant: str, path: Path, window=None, days=None,
+            repo: str | None = None, caps: dict | None = None,
+            calendar=None, data_dir=None, service_root=None) -> dict | None:
+    """A batched set of ported metric blocks over one window, or ``None``.
+
+    One extension call builds one substrate for every requested metric (the
+    digests' current/previous windows each get one call). A missing extension,
+    an unported name or any refusal returns ``None`` and logs, so the caller
+    runs the Python metrics exactly as before.
+    """
+    if not enabled():
+        return None
+    if _extension is None:
+        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
+        return None
+    calendar = calendar or _CONFIG["calendar"]
+    data_dir = data_dir or _CONFIG["data_dir"]
+    service_root = service_root or _CONFIG["service_root"]
+    if calendar is None or data_dir is None or service_root is None:
+        _fallback("the service paths are not configured for the batched metrics")
+        return None
+    caps = caps or {}
+    commits = caps.get("commits", rules.SIZE_COMMIT_CAP)
+    lines = caps.get("lines", rules.SIZE_LINE_CAP)
+    try:
+        handle = _handle(
+            str(path), tenant, calendar, data_dir, service_root,
+        )
+        window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
+        return handle.metrics(list(names), window_us, days, repo, (commits, lines))
+    except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
+        _fallback(f"the batched metrics refused: {exc}")
+        return None
 
 
 def insights(*, days, level: str, tenant: str, path: Path, repo: str | None,

@@ -5,7 +5,7 @@
 //! under `Python::detach` (the GIL is released), and only column vectors cross
 //! back.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -413,6 +413,92 @@ impl Handle {
             }
         };
         Ok(py.detach(|| calendar.business_hours(person.as_deref(), start, end)))
+    }
+
+    /// A set of ported metric blocks over one window, sharing one substrate.
+    ///
+    /// `window=(start_us, end_us)` is explicit (the digests' previous-window
+    /// calls); `days` resolves it like `pr_rows`/`insights` when omitted. An
+    /// unported name is a ValueError, so the caller can fall back for the whole
+    /// call rather than receive a partial map.
+    #[pyo3(signature = (names, window=None, days=None, repo=None, caps=None))]
+    fn metrics(
+        &self,
+        py: Python<'_>,
+        names: Vec<String>,
+        window: Option<(i64, i64)>,
+        days: Option<f64>,
+        repo: Option<String>,
+        caps: Option<(i64, i64)>,
+    ) -> PyResult<Py<PyAny>> {
+        for name in &names {
+            if !port::batch::NAMES.contains(&name.as_str()) {
+                return Err(PyValueError::new_err(format!(
+                    "metric {name:?} is not ported for the batched call"
+                )));
+            }
+        }
+        if let Some(repo) = repo.as_deref() {
+            let repos = self.court.repos();
+            if !repos.iter().any(|known| *known == repo) {
+                let list = if repos.is_empty() {
+                    String::from("(none in this store)")
+                } else {
+                    repos.join(", ")
+                };
+                return Err(PyValueError::new_err(format!(
+                    "unknown repo {repo}: repo must be one of {list}"
+                )));
+            }
+        }
+        let blocks = py
+            .detach(|| -> Result<BTreeMap<String, serde_json::Value>, String> {
+                let inputs = self.inputs()?;
+                let scoped = repo
+                    .as_deref()
+                    .map(|repo| (self.scoped_court(repo), self.scoped_jira(repo, &inputs.data)));
+                let court: &PortCourt = match &scoped {
+                    Some((court, _data)) => court,
+                    None => &self.court,
+                };
+                let data: &port::jira::JiraData = match &scoped {
+                    Some((_court, data)) => data,
+                    None => &inputs.data,
+                };
+                let window = match window {
+                    Some(window) => window,
+                    None => {
+                        let first = data
+                            .stories
+                            .iter()
+                            .filter_map(|story| story.start())
+                            .min();
+                        port::metrics::window_for(court, days, first)
+                    }
+                };
+                let caps = match caps {
+                    Some((commits, lines)) => {
+                        port::rules::size_caps(Some(commits), Some(lines))
+                    }
+                    None => port::rules::size_caps(None, None),
+                };
+                port::batch::metrics(
+                    court,
+                    self.calendar.as_ref(),
+                    window,
+                    data,
+                    &inputs.threads,
+                    &inputs.sizes,
+                    caps,
+                    &names,
+                )
+            })
+            .map_err(runtime)?;
+        let dict = PyDict::new(py);
+        for (name, block) in &blocks {
+            dict.set_item(name, pythonize::pythonize(py, block)?)?;
+        }
+        Ok(dict.into_any().unbind())
     }
 
     /// The whole `/api/insights` body, built from the same handle.
