@@ -75,6 +75,22 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.58.15 — the query fast path: no Python bundle when the samples serve
+
+- **The cold regression is gone.** `/api/query` now recognises documents the Rust
+  samples can answer (aggregate/series/compare, every metric in the sample set,
+  no clip/reference/annotation/sprint bucket, no epic/sprint/absence/cohort
+  dimension) and runs the unchanged document API on a **stub court** carrying
+  only the snapshot and the store floor — no bundle, no jira. Everything else
+  takes the bundle exactly as before.
+- **Measured**: first `wip` after a restart 1790 → **911 ms** (it was 2050 ms,
+  slower than Python's 1802); warm 14.9 → **1.1 ms**. Delivery 569, sprints
+  1445, insights 1426 cold — unchanged. Bodies equal on every cold row.
+- Parity: 14 query documents across all shapes (including the `rounds`/
+  `first_review` ones that take the fallback), 24 catalog projections, read
+  matrix **77/77**, no fallbacks.
+- Suite **2,843 / 667**, scrape 126; port gates unchanged.
+
 ## v0.58.14 — the query samples from Rust (and a cold regression to fix)
 
 - **The query API's sample building is Rust**: `wip` (daily gauge + instant
