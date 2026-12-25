@@ -138,7 +138,7 @@ gone. Three remain, and they are not alike:
 
 | blocker | cost | size | port it? |
 |---|---:|---:|---|
-| **query API** (`server/query_layer.py` + `analysis/query_facts.py`) | **~14 ms** per document, 4.6 KB catalog | ~6,100 lines, a generic document API with its own shapes (aggregate/series/rows/point/compare) and its own sample emitters | **no** for speed — it is already fast. It blocks deletion only as a court consumer; the cheaper route is to rewrite `query_facts` over the extension's data queries, keeping the generic API in Python |
+| **query API** (`server/query_layer.py` + `analysis/query_facts.py`) | **27 ms** for `cycle`, but **824 ms for `wip`**, ~125 ms for `in_flight_age`/`review_wait`, 69 `throughput`, 46 `segment_hours` (measured per metric at 1882; the catalog is 4.6 KB) | ~6,100 lines, a generic document API with its own shapes (aggregate/series/rows/point/compare) and its own sample emitters | **yes, and it is worth it**: the heavy emitters cost seconds-of-hundreds-of-ms, and each rebuilds the court walk. Rewire `query_facts` over the extension's columns, keep the document API in Python |
 | **policy lab** (`analysis/simulation.py`) | **8.4 s** per window, then persisted as the advice artefact | 2,398 lines, seeded Monte Carlo (stdlib only) | **only if the fallback must go**: porting must reproduce CPython's `random` draws *exactly*, or the artefact — and the body's `policy_lab` — differs. High exactness risk for a job that runs once per store/calendar/window |
 | **ticket/epic pages** (`analysis/tickets.py`) | 29 ms (`/api/ticket`), 15 ms (`/api/epics`) | 2,724 lines, ~30 functions (segments, PR rows, sprints, worklogs, benchmarks, change) | **not small**, and the payoff is 25 ms |
 
