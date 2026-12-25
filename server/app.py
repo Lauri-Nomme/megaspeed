@@ -1543,8 +1543,13 @@ def digest_sprints(request: Request):
             court = bundle.court
             jira = bundle.jira(con)
             window = insights_rules.window_for(court, _days(days) if days else None, jira)
-            lens = jira_analysis.sprints(court, jira, window)
-            portfolio = _sprint_portfolio(court, jira, window, lens.get("sprints") or [])
+            portfolio = rust_compute.sprint_portfolio(
+                window=window, tenant=tenant, path=path,
+            )
+            if portfolio is None:
+                lens = jira_analysis.sprints(court, jira, window)
+                portfolio = _sprint_portfolio(
+                    court, jira, window, lens.get("sprints") or [])
             digest = digest_view.sprints(
                 tenant=tenant, court=court, portfolio=portfolio, jira=jira,
                 days=days,

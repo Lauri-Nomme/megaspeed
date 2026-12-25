@@ -88,6 +88,29 @@ def drop_clock(body: Any) -> Any:
     return body
 
 
+def discover(base: str, timeout: float) -> dict:
+    """A real epic key and sprint address from the store under test.
+
+    The sprint and epic surfaces are addressed by the store's own objects, so
+    the sweep reads them off the server instead of carrying ids for one store.
+    """
+    found: dict = {}
+    status, body = fetch(base, "/api/epics", {}, timeout)
+    if status == 200 and isinstance(body, dict):
+        rows = body.get("rows") or body.get("epics") or []
+        if rows and rows[0].get("key"):
+            found["epic"] = rows[0]["key"]
+    status, body = fetch(base, "/api/sprints", {}, timeout)
+    if status == 200 and isinstance(body, dict):
+        ids = [
+            band.get("sprint_id") for band in body.get("sprints") or ()
+            if band.get("sprint_id") is not None
+        ]
+        if ids:
+            found["sprint"] = ids[-1]
+    return found
+
+
 def cases(base: dict, repo: str | None, person: str | None,
           windows: list[int]) -> Iterator[tuple[str, dict]]:
     """The matrix: every route the servers answer, parameterised."""
@@ -102,6 +125,8 @@ def cases(base: dict, repo: str | None, person: str | None,
         for digest in ("overview", "flow", "people", "reviews", "worklog",
                        "hygiene", "sprints", "epics"):
             yield f"/api/digest/{digest}", {"days": days}
+        yield "/api/sprints", {"days": days}
+        yield "/api/epics", {"days": days}
         yield "/api/verdict", {"days": days}
         yield "/api/trend", {"days": days}
         yield "/api/forecast", {"days": days}
@@ -119,6 +144,18 @@ def cases(base: dict, repo: str | None, person: str | None,
         for level in ("queue", "person"):
             yield "/api/queues", {"days": days, "level": level}
         yield "/api/queues", {"days": days, "level": "queue", "bucket_hours": 12}
+    # the sprint and epic surfaces are addressed by the store's own objects
+    # (`discover` reads one of each off the server), so the matrix does not
+    # carry ids for one store; `active`/`latest` exist on any store with a
+    # sprint in flight and answer identically when it has none.
+    for address in ("active", "latest"):
+        yield f"/api/digest/sprint/{address}", {}
+        yield f"/api/sprint/{address}", {}
+    if base.get("sprint") is not None:
+        yield f"/api/digest/sprint/{base['sprint']}", {}
+        yield f"/api/sprint/{base['sprint']}", {}
+    if base.get("epic"):
+        yield f"/api/epic/{base['epic']}", {}
     yield "/api/ticket/unknown-key", {}
     yield "/api/insights", {"days": 1882, "level": "bogus"}
     yield "/api/delivery", {"days": 1882, "direction": "waits"}
@@ -136,7 +173,10 @@ def main() -> int:
     args = ap.parse_args()
 
     windows = [int(value) for value in args.days.split(",") if value.strip()]
-    matrix = list(cases({}, args.repo, args.person, windows))
+    discovered = discover(args.python, args.timeout)
+    matrix = list(cases(discovered, args.repo, args.person, windows))
+    print(f"cases: {len(matrix)} (sprint={discovered.get('sprint')!r}, "
+          f"epic={discovered.get('epic')!r})")
 
     failed = 0
     same = 0
