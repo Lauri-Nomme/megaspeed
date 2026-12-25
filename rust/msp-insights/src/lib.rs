@@ -1,0 +1,34 @@
+//! The insights port as a library.
+//!
+//! The standalone binary and the PyO3 extension both link this crate, so the
+//! court, the blocks and the body are compiled once.
+
+pub mod aging;
+pub mod blocks;
+pub mod calendar;
+pub mod cycle;
+pub mod delivery;
+pub mod duck;
+pub mod facts;
+pub mod insights;
+pub mod jira;
+pub mod json;
+pub mod legend;
+pub mod load;
+pub mod metrics;
+pub mod model;
+pub mod payload;
+pub mod prpass;
+pub mod rowpipe;
+pub mod rules;
+pub mod sentinels;
+pub mod sprint;
+pub mod stack;
+pub mod suggestions;
+pub mod substrate;
+pub mod survival;
+pub mod threads;
+pub mod worklog;
+pub mod wtd;
+pub mod yield_block;
+pub mod pyapi;
