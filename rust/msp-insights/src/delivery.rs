@@ -11,7 +11,7 @@ use crate::blocks::{drill_order, rows_json};
 use crate::calendar::Calendar;
 use crate::json::*;
 use crate::metrics::{self, hours_of, pyr};
-use crate::model::{is_synthetic, Court, Interval, Pr};
+use crate::model::{is_synthetic, Court, Interval, Pr, REVIEW};
 use crate::rowpipe::{feed_fields, FieldId, RowSet, Scalar, Scope, SortTerm};
 use crate::substrate::Substrate;
 
@@ -368,13 +368,23 @@ fn charge_for(
     }
 }
 
+/// analysis.ballcourt.holder_attribution's full answer: the named holders with
+/// their roles, the one label a queue cell prints, and whether that label is a
+/// live queue rather than a person.
+pub(crate) struct Attribution {
+    pub people: Vec<(String, String)>,
+    pub label: String,
+    pub role: String,
+    pub queue: bool,
+}
+
 /// analysis.ballcourt.holder_attribution: the one holder string a queue cell prints.
-fn holder_attribution(
+pub(crate) fn attribution(
     latest: Option<&Interval>,
     author: Option<&str>,
     sentinels: &BTreeSet<String>,
     bots: &HashSet<String>,
-) -> (String, String) {
+) -> Attribution {
     let mut people: BTreeMap<String, String> = BTreeMap::new();
     if let Some(latest) = latest {
         for person in latest.person_holders() {
@@ -397,20 +407,51 @@ fn holder_attribution(
         }
     }
     if !people.is_empty() {
-        let label = people.keys().cloned().collect::<Vec<String>>().join(" + ");
-        let role = if people.len() == 1 {
-            people.values().next().cloned().unwrap_or_default()
+        let named: Vec<(String, String)> = people.into_iter().collect();
+        let label = named
+            .iter()
+            .map(|(person, _role)| person.clone())
+            .collect::<Vec<String>>()
+            .join(" + ");
+        let role = if named.len() == 1 {
+            named[0].1.clone()
         } else {
             String::new()
         };
-        return (label, role);
+        return Attribution {
+            people: named,
+            label,
+            role,
+            queue: false,
+        };
     }
     let ready = matches!(latest, Some(latest)
         if (latest.ball == "ready" || latest.ready) && !latest.author_open);
     if ready {
-        return (String::from(READY_TO_MERGE), String::from("merge"));
+        return Attribution {
+            people: Vec::new(),
+            label: String::from(READY_TO_MERGE),
+            role: String::from("merge"),
+            queue: true,
+        };
     }
-    (String::from(REVIEW_QUEUE), String::from("review"))
+    Attribution {
+        people: Vec::new(),
+        label: String::from(REVIEW_QUEUE),
+        role: String::from(REVIEW),
+        queue: true,
+    }
+}
+
+/// The `(label, role)` pair the delivery row carries.
+fn holder_attribution(
+    latest: Option<&Interval>,
+    author: Option<&str>,
+    sentinels: &BTreeSet<String>,
+    bots: &HashSet<String>,
+) -> (String, String) {
+    let attribution = attribution(latest, author, sentinels, bots);
+    (attribution.label, attribution.role)
 }
 
 // ------------------------------------------------------------------------- //
@@ -866,6 +907,8 @@ pub fn delivery_list(
     window: (i64, i64),
     stale_business_days: f64,
     done_tickets: &BTreeSet<String>,
+    person: Option<&str>,
+    direction: &str,
 ) -> Json {
     let mut collector = CollectRows::default();
     let parents = walk_delivery(
@@ -881,6 +924,34 @@ pub fn delivery_list(
     let (start, end) = window;
     let snapshot = court.snapshot;
     let open_total = rows.len();
+
+    // prd/102 §1: filter before rank. When a person is named, only the rows in
+    // the requested direction stay, and the cohort/counts below are recomputed
+    // over them; the unfiltered population travels as `of`. The unfiltered sort
+    // is stable, so sorting the survivors by the same key is the same order the
+    // Python gets by filtering first.
+    if let Some(person) = person {
+        if direction == "waits" {
+            rows.retain(|row| {
+                let author = matches!(row.get("author"), Some(Json::String(author)) if author == person);
+                let holds = match row.get("waiting_on") {
+                    Some(Json::Array(waiting)) => {
+                        waiting.iter().any(|other| matches!(other, Json::String(other) if other == person))
+                    }
+                    _ => false,
+                };
+                author && !holds
+            });
+        } else {
+            rows.retain(|row| match row.get("waiting_on") {
+                Some(Json::Array(waiting)) => waiting
+                    .iter()
+                    .any(|other| matches!(other, Json::String(other) if other == person)),
+                _ => false,
+            });
+        }
+    }
+    let filtered_n = rows.len();
 
     rows.sort_by(|left, right| {
         let flag = |row: &Json| read_bool(row.get("blocked"));
@@ -1035,7 +1106,22 @@ shared parent/epic keys are excluded and a PR counts once"),
             "scope_note",
             jstr("the person scope means 'waiting on X' here and in the queue view: a row matches when X is one of its holders (pending reviewer or the author whose debt stands), not when X authored it"),
         )
-        .set("person_filter", Json::Null)
+        .set(
+            "person_filter",
+            match person {
+                None => Json::Null,
+                Some(person) => {
+                    let mut value = jobject();
+                    value
+                        .set("person", jstr(person))
+                        .set("direction", jstr(direction))
+                        .set("population", jstr("open PRs"))
+                        .set("rows", Json::from(filtered_n as i64))
+                        .set("of", Json::from(open_total as i64));
+                    value
+                }
+            },
+        )
         .set(
             "clock_note",
             jstr("charges is one entry per person who owes: turn_h is that person's own open charge (business hours since the current enlistment, or the sentinel gate opening) and asked_since is that instant; a gated sentinel is charged:false with no clock. open_h is since created, phase_h is the business hours in the item's current derived phase, and waiting_hours stays the PR's last handover."),
@@ -1098,7 +1184,6 @@ shared parent/epic keys are excluded and a PR counts once"),
             },
         )
         .set("rows", Json::Array(rows));
-    let _ = open_total;
     out
 }
 

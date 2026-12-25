@@ -1620,10 +1620,15 @@ def digest_people(request: Request):
             )
             if queues is None:
                 queues = analyse.queue_series(court, "person", window)
-            aging = aging_view.payload(
-                court, jira, kind="story", only="live",
-                window=aging_view.window_for(court, jira, _days(days)),
+            aging_window = aging_view.window_for(court, jira, _days(days))
+            aging = rust_compute.aging(
+                window=aging_window, kind="story", only="live",
+                tenant=tenant, path=path,
             )
+            if aging is None:
+                aging = aging_view.payload(
+                    court, jira, kind="story", only="live", window=aging_window,
+                )
             digest = digest_view.people(
                 tenant=tenant, court=court, delivery=delivery, queues=queues,
                 aging=aging, jira=jira, days=days,
@@ -2230,10 +2235,15 @@ def _delivery_payload(con, tenant: str, path: Path, days, repo: str | None,
         # prd/102 §3: validate against the store's actors, never a pasted set.
         digest_view.resolve_person_kind(court, jira, person)
     window = analyse.window_from_events(court, _days(days))
-    done = jira_analysis.done_keys(jira)
-    payload = analyse.delivery_list(
-        court, window, done_tickets=done, person=person, direction=direction,
+    payload = rust_compute.delivery(
+        window=window, repo=repo, person=person, direction=direction,
+        tenant=tenant, path=path,
     )
+    if payload is None:
+        done = jira_analysis.done_keys(jira)
+        payload = analyse.delivery_list(
+            court, window, done_tickets=done, person=person, direction=direction,
+        )
     # prd/42 M4: a first-class list of Done-in-Jira tickets with an
     # open PR, with who owes each — the QA run had to reconstruct it.
     payload["done_open"] = ticket_view.done_but_open(court, jira, payload)
@@ -2391,10 +2401,15 @@ def aging(request: Request):
                 hit = _aging_cache.get(key)
             if hit is not None:
                 return JSONResponse(hit, headers={"X-Tenant": tenant})
-            payload = aging_view.payload(
-                court, jira, kind=kind, stage=stage, only=only, limit=limit,
-                window=window, mode=mode,
+            payload = rust_compute.aging(
+                window=window, kind=kind, stage=stage, only=only, limit=limit,
+                mode=mode, repo=repo, tenant=tenant, path=path,
             )
+            if payload is None:
+                payload = aging_view.payload(
+                    court, jira, kind=kind, stage=stage, only=only, limit=limit,
+                    window=window, mode=mode,
+                )
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["aging"])))
     except Exception as exc:  # noqa: BLE001
