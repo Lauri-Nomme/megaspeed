@@ -328,11 +328,6 @@ pub fn bands(
             rows.insert(sid, Band::empty(Some(sprint), sid, snapshot, facts));
         }
     }
-    let by_key: HashMap<&str, &Story> = data
-        .stories
-        .iter()
-        .map(|story| (story.key.as_str(), story))
-        .collect();
     // In store order: the per-band float sums (late_hours) accumulate in the
     // order the Python walks `data.stories`, so the last bits — and a rounded
     // half-way value — cannot drift.

@@ -693,6 +693,75 @@ impl Handle {
         Ok(pythonize::pythonize(py, &block)?.unbind())
     }
 
+    /// analysis.query_facts' sample builders (wip, in_flight_age,
+    /// review_wait/author_wait, cycle, segment_hours, throughput).
+    ///
+    /// One call, one substrate: a document's metrics share the walk. The rows
+    /// carry the same sample id, value, window stamps, cohort and dims.
+    #[pyo3(signature = (metrics, window=None, days=None, repo=None))]
+    fn query_samples(
+        &self,
+        py: Python<'_>,
+        metrics: Vec<String>,
+        window: Option<(i64, i64)>,
+        days: Option<f64>,
+        repo: Option<String>,
+    ) -> PyResult<Py<PyAny>> {
+        if let Some(repo) = repo.as_deref() {
+            let repos = self.court.repos();
+            if !repos.iter().any(|known| *known == repo) {
+                let list = if repos.is_empty() {
+                    String::from("(none in this store)")
+                } else {
+                    repos.join(", ")
+                };
+                return Err(PyValueError::new_err(format!(
+                    "unknown repo {repo}: repo must be one of {list}"
+                )));
+            }
+        }
+        let block = py
+            .detach(|| -> Result<serde_json::Value, String> {
+                let tickets = self.jira()?;
+                let scoped = repo.as_deref().map(|repo| {
+                    (
+                        self.scoped_court(repo),
+                        self.scoped_jira(repo, &tickets),
+                    )
+                });
+                let court: &PortCourt = match &scoped {
+                    Some((court, _data)) => court,
+                    None => &self.court,
+                };
+                let data: &port::jira::JiraData = match &scoped {
+                    Some((_court, data)) => data,
+                    None => &tickets,
+                };
+                let window = match window {
+                    Some(window) => window,
+                    None => {
+                        let first = data
+                            .stories
+                            .iter()
+                            .filter_map(|story| story.start())
+                            .min();
+                        port::metrics::window_for(court, days, first)
+                    }
+                };
+                let cycles = self.all_cycles(court, data, repo.as_deref().unwrap_or(""));
+                Ok(port::query_samples::samples(
+                    court,
+                    self.calendar.as_ref(),
+                    data,
+                    window,
+                    &metrics,
+                    cycles,
+                ))
+            })
+            .map_err(runtime)?;
+        Ok(pythonize::pythonize(py, &block)?.unbind())
+    }
+
     /// analysis.jira.sprints: the sprint lens — bands, scope and carry-over,
     /// plus the active sprint's at-risk forecast.
     ///

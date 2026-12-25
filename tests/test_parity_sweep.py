@@ -67,7 +67,11 @@ class QueryDocumentTests(unittest.TestCase):
         documents = sweep.query_documents(self.CATALOG, person="MiMe")
         shapes = {document["shape"] for _name, document in documents}
         self.assertEqual(shapes, {"aggregate", "series", "rows", "point", "compare"})
-        self.assertEqual(len(documents), 6)
+        names = [name for name, _document in documents]
+        # the heavy sample emitters travel with the matrix
+        self.assertIn("aggregate in_flight_age", names)
+        self.assertIn("series review_wait week", names)
+        self.assertEqual(len(documents), 8)
         holder = next(doc for name, doc in documents if name == "point holder")
         self.assertEqual(holder["entity"], "holder")
         self.assertEqual(holder["filters"], {"person": {"eq": "MiMe"}})

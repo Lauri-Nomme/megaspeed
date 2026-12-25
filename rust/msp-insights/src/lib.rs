@@ -37,4 +37,5 @@ pub mod worklog;
 pub mod wtd;
 pub mod yield_block;
 pub mod pyapi;
+pub mod query_samples;
 pub mod queues;

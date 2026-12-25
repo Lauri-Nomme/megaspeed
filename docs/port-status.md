@@ -4,10 +4,11 @@ The living map of the Python → Rust migration. Every unit that changes what is
 ported or who consumes it updates this file, so `git log docs/port-status.md`
 is the progress record.
 
-State: **v0.58.12 + the lab on extension columns**. Python suite **2,837
-passed / 26 skipped / 660 subtests** with this tree in place (**2,816 / 47 /
-660** in a bare worktree, where the untracked evidence store is absent), scrape
-**126**, `cargo test --release` **45**, parity sweep **77/77**.
+State: **v0.58.13 + the query samples**. Python suite **2,840 passed / 26
+skipped / 667 subtests** with this tree in place (**2,819 / 47 / 667** in a bare
+worktree, where the untracked evidence store is absent), scrape **126**,
+`cargo test --release` **45**, parity sweep **77 read cases + 24 catalog
+projections + 12 query documents, all matched**.
 
 ## 1. At a glance
 
@@ -15,9 +16,9 @@ passed / 26 skipped / 660 subtests** with this tree in place (**2,816 / 47 /
 |---|---:|
 | routes in `server/app.py` | **45** |
 | routes served by Rust | **3** (`/api/insights`, `/api/digest/overview`, `/api/verdict`) |
-| routes with Rust analysis reads (partial) | **17** (`/api/digest/{flow,reviews,worklog,hygiene,people,sprints,sprint/{id}}`; `delivery` in person/people/hygiene, `aging` in people, `queues` in `/api/queues`; `stability` in flow, `/api/trend`, `/api/forecast`; the whole list in `/api/delivery`, the page in `/api/aging`, the lens and the portfolio in `/api/sprints`, the lens in `/api/sprint/{id}`; the graph in `/api/blocking` and the lab's court in `/api/simulate`) |
+| routes with Rust analysis reads (partial) | **18** (`/api/digest/{flow,reviews,worklog,hygiene,people,sprints,sprint/{id}}`; `delivery` in person/people/hygiene, `aging` in people, `queues` in `/api/queues`; `stability` in flow, `/api/trend`, `/api/forecast`; the whole list in `/api/delivery`, the page in `/api/aging`, the lens and the portfolio in `/api/sprints`, the lens in `/api/sprint/{id}`; the graph in `/api/blocking`, the lab's court in `/api/simulate`, and the sample emitters in `/api/query`) |
 | ported metric blocks + top-level keys | **31** |
-| extension queries | **19** (adds the batched `metrics`, `stability`, `queues`, `delivery`, `aging`, `sprint_portfolio`, `sprints` and `blocking_graph`) |
+| extension queries | **20** (adds the batched `metrics`, `stability`, `queues`, `delivery`, `aging`, `sprint_portfolio`, `sprints`, `blocking_graph` and `query_samples`) |
 | Python deletable today | **0** |
 
 ## 2. Consumers — route → Python code → where its data comes from
@@ -41,7 +42,8 @@ from the extension for the whole request.
 | `/api/trend`, `/api/forecast` | `analysis/trend.py`, `analysis/forecast.py` | Rust `stability()` for the strip in trend; court object + Python views (trend series, forecast bootstrap) | partial |
 | `/api/sprint/{id}` | `analysis/tickets.py` (detail) | Rust `sprints()` for the lens band the address resolves against; the detail view stays Python | partial |
 | `/api/ticket/{key}`, `/api/epic/{key}`, `/api/epics` | `analysis/tickets.py` | court object + ticket layer | no |
-| `/api/query`, `/api/query/catalog` | `server/query_layer.py` + `analysis/query_facts.py` | court object via its own registry | no |
+| `/api/query` | `server/query_layer.py` (documents, dims, filters, aggregations) | Rust `query_samples()` for the six heavy emitters (+`cycle`), one substrate per document; the document API stays Python | partial |
+| `/api/query/catalog` | `analysis/query_registry.py` | the registry projection (no court read) | n/a |
 | `/api/aging` | `analysis/aging.py` (view) | Rust `aging()` for thresholds/rows/feed; `rule_thresholds` + identity fields Python | partial |
 | `/api/delivery` | `ballcourt.delivery_list` (view) | Rust `delivery(..., page=True)` for the whole body — the list, `done_open`, the open-thread counts and the calendar/repo identity; the Python bundle is only for the fallback | partial |
 | `/api/queues` | `analysis/ballcourt.py` (`queue_series`) | Rust `queues()` for the series and response table; legend + calendar/repo fields Python | partial |
@@ -266,6 +268,7 @@ porting unit adds its new parameters to the matrix.
 | sprint page portfolio | `64bcbf7` | `sprint_portfolio(bands_in_window=true)`: the route's band filter inside the port | `/api/sprints` 473 → 152 ms (1882), 122 → 114 ms (28), 471 → 153 ms (all-time), 103/3/104 rows; `/api/digest/sprints` unchanged; sweep 75/75 |
 | sprint lens | `d5f56e7` | `sprints()`: bands (one derivation with the portfolio), scope, carry-over, at-risk | lens 80.2 → 52.5 ms (1882), 65.9 → 22.9 ms (28); `/api/sprints` 587 → 133 ms (1882), 474 → 136 ms (all-time); detail pages identical; sweep 75/75 |
 | lab on extension columns | `d649996` | `blocking_graph()` + sentinels + `server/rust_court.py`; `/api/blocking` and the lab switched | adapter 453 ms; `calibrate`/`simulate`/advice artefact identical; `/api/blocking` 77 → 34 ms; sweep 77/77 |
+| query samples | `e4158a7` | `query_samples()`: wip, in_flight_age, review/author wait, cycle, segment_hours, throughput | wip 851 → 626 ms (1882), 38 → 16 (28); in_flight 111 → 15; review 107 → 71; author 73 → 31; throughput 57 → 34; segment 154 → 46 (1882) / 29 → 45 (28); 12 documents equal |
 | parity sweep gate | `d273527` | query API, cold process, invalidation, plugin bench | 106 matched / 0 failed (74 read + 24 catalog + 6 query documents + invalidation + bench); cold `/api/delivery` 1233 → 1629 ms (rust) vs warm 108 → 53 ms; invalidation 1489/1820 ms first, bodies identical, timestamps restored; bench 25/25 answers equal |
 | delivery page cold fix | `4d157ed` | `done_open` + open-thread counts into the extension; the route skips the bundle | cold `/api/delivery` 1251 → 562 ms (was 1629), warm 112 → 50 ms; bodies equal at 1882/28 + person/repo, 400/404 unchanged; sweep 74/74 |
 

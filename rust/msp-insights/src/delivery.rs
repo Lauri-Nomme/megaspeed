@@ -301,7 +301,7 @@ impl Charge {
     }
 }
 
-fn open_charges(court: &Court) -> HashMap<(String, String), Charge> {
+pub(crate) fn open_charges(court: &Court) -> HashMap<(String, String), Charge> {
     let mut out: HashMap<(String, String), Charge> = HashMap::new();
     for state in &court.prs {
         // Charges are only read for the open rows the list contains.
