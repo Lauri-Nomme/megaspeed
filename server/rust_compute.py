@@ -18,6 +18,8 @@ ingest or a calendar edit loads a fresh court and nothing else changes.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import os
 import threading
@@ -229,6 +231,79 @@ def sprints(*, tenant: str, path: Path, window=None, days=None,
     except Exception as exc:  # noqa: BLE001 - any other refusal is a fallback
         _fallback(f"the sprint lens call refused: {exc}")
         return None
+
+
+_QUERY_SESSION: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "megaspeed_query_session", default=None,
+)
+
+
+@contextlib.contextmanager
+def query_session(tenant: str, path, metrics=()):
+    """One query document's session: its batches, keyed by window.
+
+    A document's metrics share one substrate and one sample build, so the
+    session holds the batch the first metric asked for and the rest reuse it.
+    ``metrics`` is the document's own list, so a single-metric document does not
+    pay for the others. Outside a session (tests, the flag off, another caller)
+    the hook answers ``None`` and the Python emitters run.
+    """
+    token = _QUERY_SESSION.set({
+        "tenant": str(tenant),
+        "path": str(path),
+        "metrics": tuple(metrics),
+        "batches": {},
+        "failed": False,
+    })
+    try:
+        yield
+    finally:
+        _QUERY_SESSION.reset(token)
+
+
+def query_samples(metrics, window) -> dict | None:
+    """analysis.query_facts' sample batch from the extension, or ``None``.
+
+    ``(metrics, window) -> {metric: {samples, available, reason}}``; the batch
+    is fetched once per window in the current :func:`query_session`, so a
+    multi-metric document uses one substrate (analysis.query_facts installs
+    this as its ``SAMPLE_SOURCE``).
+    """
+    session = _QUERY_SESSION.get()
+    if session is None or session["failed"]:
+        return None
+    key = (_micros(window[0]), _micros(window[1]))
+    hit = session["batches"].get(key)
+    if hit is not None:
+        return hit
+    if not enabled():
+        return None
+    if _extension is None:
+        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
+        session["failed"] = True
+        return None
+    calendar = _CONFIG["calendar"]
+    data_dir = _CONFIG["data_dir"]
+    service_root = _CONFIG["service_root"]
+    if calendar is None or data_dir is None or service_root is None:
+        _fallback("the service paths are not configured for the query samples")
+        session["failed"] = True
+        return None
+    try:
+        handle = _handle(
+            session["path"], session["tenant"], calendar, data_dir, service_root,
+        )
+        wanted = [metric for metric in metrics if not session["metrics"]
+                  or metric in session["metrics"]]
+        if not wanted:
+            return None
+        batch = handle.query_samples(wanted, key, None, None)
+    except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
+        _fallback(f"the query samples refused: {exc}")
+        session["failed"] = True
+        return None
+    session["batches"][key] = batch
+    return batch
 
 
 def sprint_portfolio(*, tenant: str, path: Path, window=None, days=None,

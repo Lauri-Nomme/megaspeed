@@ -204,6 +204,9 @@ from server import rust_compute  # noqa: E402  (prd/73: optional Rust insights)
 rust_compute.configure(
     calendar=CALENDAR_CONFIG, data_dir=TENANTS_DIR, service_root=REPO_ROOT,
 )
+# prd/96: the query layer's sample emitters come from the extension when it is
+# available; a document asks for its metrics and one substrate builds them.
+query_facts.SAMPLE_SOURCE = rust_compute.query_samples
 from server import tenants as tenantreg  # noqa: E402  (tenant = data/<name>.duckdb)
 from server import version as build  # noqa: E402  (prd/32: tag + short SHA)
 from server import what_next as what_next_view  # noqa: E402  (prd/98 the brief)
@@ -4531,13 +4534,20 @@ async def query_run(request: Request):
                         bundle.sizes(con)
                         if query_layer.needs_pr_sizes(document) else None
                     )
-                    envelope = query_layer.execute(
-                        document, court=bundle.court, data=data,
-                        snapshot=bundle.court.snapshot, tenant=tenant,
-                        tenant_source=source, deadline=deadline,
-                        threads=threads, annotations=annotations,
-                        sizes=sizes,
+                    # the document's own metrics: a one-metric document builds
+                    # one metric's samples, a multi-metric one shares a batch
+                    wanted = tuple(
+                        entry.get("name") for entry in document.get("metrics") or ()
+                        if isinstance(entry, dict) and entry.get("name")
                     )
+                    with rust_compute.query_session(tenant, path, wanted):
+                        envelope = query_layer.execute(
+                            document, court=bundle.court, data=data,
+                            snapshot=bundle.court.snapshot, tenant=tenant,
+                            tenant_source=source, deadline=deadline,
+                            threads=threads, annotations=annotations,
+                            sizes=sizes,
+                        )
                     query_layer.trim_to_budget(
                         envelope,
                         query_layer.WIRE_BYTES - query_layer.ENVELOPE_RESERVE,

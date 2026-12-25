@@ -278,6 +278,65 @@ def query_documents(catalog: dict, person: str | None) -> list[tuple[str, dict]]
                 "compare": {"mode": "previous"},
             },
         ))
+    # The heavy sample emitters: their documents are what the port moved, so
+    # the matrix carries one per ported metric family.
+    if "wip" in metrics:
+        documents.append((
+            "aggregate wip by person",
+            {
+                "shape": "aggregate",
+                "metrics": [{"name": "wip", "aggs": ["count", "mean"]}],
+                "window": {"days": 365},
+                "group_by": [{"dim": "person"}],
+            },
+        ))
+    if "in_flight_age" in metrics:
+        documents.append((
+            "aggregate in_flight_age",
+            {
+                "shape": "aggregate",
+                "metrics": [{"name": "in_flight_age", "aggs": ["count", "p50"]}],
+                "window": {"days": 90},
+            },
+        ))
+    if "review_wait" in metrics:
+        documents.append((
+            "series review_wait week",
+            {
+                "shape": "series",
+                "metrics": [{"name": "review_wait", "aggs": ["count", "p50"]}],
+                "window": {"days": 90},
+                "bucket": "week",
+            },
+        ))
+    if "throughput" in metrics:
+        documents.append((
+            "compare throughput previous",
+            {
+                "shape": "compare",
+                "metrics": [{"name": "throughput", "aggs": ["count"]}],
+                "window": {"days": 28},
+                "compare": {"mode": "previous"},
+            },
+        ))
+    if "segment_hours" in metrics:
+        documents.append((
+            "aggregate segment_hours",
+            {
+                "shape": "aggregate",
+                "metrics": [{"name": "segment_hours", "aggs": ["count", "p50"]}],
+                "window": {"days": 1882},
+            },
+        ))
+    if "author_wait" in metrics:
+        documents.append((
+            "aggregate author_wait",
+            {
+                "shape": "aggregate",
+                "metrics": [{"name": "author_wait", "aggs": ["count", "p50"]}],
+                "window": {"days": 1882},
+            },
+        ))
     if "pr" in entities:
         documents.append((
             "rows pr",

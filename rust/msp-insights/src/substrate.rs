@@ -107,6 +107,41 @@ pub fn overlaps(interval: &Interval, window: (i64, i64)) -> bool {
 }
 
 impl<'a> Substrate<'a> {
+    /// The by-PR index and the PR meta only: `cycle`, `in_flight_age`,
+    /// `segment_hours` and `throughput` read the window and the cycles, never
+    /// the episode runs, so they must not pay for two walks they do not read.
+    pub fn build_shallow(
+        court: &'a Court,
+        window: (i64, i64),
+        jira: Option<&JiraData>,
+    ) -> Substrate<'a> {
+        let started = Instant::now();
+        let mut by_pr: HashMap<&'a str, Vec<&'a Interval>> = HashMap::new();
+        for interval in court.ordered() {
+            by_pr.entry(interval.object_id).or_default().push(interval);
+        }
+        let pr_meta: HashMap<&'a str, &'a crate::model::Pr> = court
+            .prs
+            .iter()
+            .map(|state| (state.pr.object_id.as_str(), &state.pr))
+            .collect();
+        let _ = jira;
+        Substrate {
+            by_pr,
+            review_episodes: Vec::new(),
+            author_episodes: Vec::new(),
+            pending: OnceCell::new(),
+            pr_meta,
+            parents: OnceCell::new(),
+            facts: OnceCell::new(),
+            cycles: HashMap::new(),
+            all_cycles: OnceCell::new(),
+            survival: OnceCell::new(),
+            window,
+            build_seconds: started.elapsed().as_secs_f64(),
+        }
+    }
+
     pub fn build(court: &'a Court, window: (i64, i64), jira: Option<&JiraData>) -> Substrate<'a> {
         let started = Instant::now();
         // Pass 1: group the intervals by PR. court.ordered() walks the flat
@@ -253,15 +288,25 @@ fn episodes<'a>(
     kind: EpisodeKind,
 ) -> Vec<Episode> {
     let mut out: Vec<Episode> = Vec::new();
-    // First-encounter order, the same order the Python's dict iteration gives.
-    for object_id in order {
+    // The Python groups `by_pr_window` by walking the global interval list and
+    // keeping only the overlapping ones, so a PR enters at the position of its
+    // **first overlapping** interval — not its first interval overall. At a
+    // narrow window the two orders differ, and the episode list order with it.
+    let mut window_order: Vec<&str> = Vec::new();
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for interval in court.ordered() {
+        if !overlaps(interval, window) {
+            continue;
+        }
+        if seen.insert(interval.object_id) {
+            window_order.push(interval.object_id);
+        }
+    }
+    for object_id in &window_order {
         let intervals = match by_pr.get(*object_id) {
             Some(intervals) => intervals,
             None => continue,
         };
-        if !intervals.iter().any(|interval| overlaps(interval, window)) {
-            continue;
-        }
         let mut open: Vec<Episode> = Vec::new();
         for interval in intervals {
             if !overlaps(interval, window) {

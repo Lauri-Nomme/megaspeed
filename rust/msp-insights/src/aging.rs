@@ -384,7 +384,7 @@ fn pr_cycle_cohort(
 }
 
 /// analysis.aging.story_cycle_cohort: completed stories' cycle hours.
-fn story_cycle_cohort(
+pub(crate) fn story_cycle_cohort(
     court: &Court,
     sub: &Substrate,
     calendar: Option<&Calendar>,
@@ -917,7 +917,7 @@ fn story_rows(
 }
 
 /// analysis.aging._pr_rows.
-fn pr_rows(
+pub(crate) fn pr_rows(
     court: &Court,
     sub: &Substrate,
     calendar: Option<&Calendar>,

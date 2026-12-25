@@ -47,6 +47,9 @@ from analysis import query_registry as registry
 from analysis import rules
 
 
+_EPOCH = datetime(1970, 1, 1)
+
+
 @dataclass(slots=True)
 class Sample:
     """One row of a metric's sample population."""
@@ -2186,6 +2189,80 @@ def describe_values(name: str, court, data, *, offset: int = 0) -> dict:
 # --------------------------------------------------------------------------- #
 # dispatch
 # --------------------------------------------------------------------------- #
+#: The metrics whose samples the extension can build (`query_samples`). The
+#: document layer asks for all of them in one batch, so a multi-metric document
+#: pays one substrate; anything not here stays Python.
+RUST_SAMPLES = (
+    "wip", "in_flight_age", "review_wait", "author_wait", "cycle",
+    "segment_hours", "throughput",
+)
+
+#: The server installs a callable ``(metrics, window) -> {metric: block} | None``
+#: when the extension is available; ``None`` keeps every emitter Python.
+SAMPLE_SOURCE = None
+
+
+def _epoch(micros):
+    """Epoch micros as a naive-UTC datetime (the store's convention)."""
+    return _EPOCH + timedelta(microseconds=int(micros))
+
+
+def _rust_result(metric: str, window, kind: str):
+    """The metric's samples from the extension, or ``None`` for the Python path."""
+    source = SAMPLE_SOURCE
+    if source is None or metric not in RUST_SAMPLES:
+        return None
+    batch = source(RUST_SAMPLES, window)
+    if not batch:
+        return None
+    block = batch.get(metric)
+    if block is None:
+        return None
+    # The extension sends parallel columns: 141k sample dicts cost more to
+    # cross the seam than the emitter they replace. A metric can mix shapes
+    # (`throughput` has PR rows and story rows), so each row names one.
+    shapes = block.get("dim_shapes") or ()
+    shape_of = block.get("dim_shape") or ()
+    fixed = {
+        "available", "reason", "dim_shapes", "dim_shape", "sample_id", "value",
+        "start", "end", "sample_time", "cohort",
+    }
+    columns = {key: value for key, value in block.items() if key not in fixed}
+    ids = block.get("sample_id") or ()
+    values = block.get("value") or ()
+    starts = block.get("start") or ()
+    ends = block.get("end") or ()
+    times = block.get("sample_time") or ()
+    cohorts = block.get("cohort") or ()
+    samples: list[Sample] = []
+    append = samples.append
+    # The daily gauge repeats the same instants across people; a per-block memo
+    # keeps the conversion to the distinct stamps (a few thousand, not 400k).
+    stamps: dict[int, datetime] = {}
+
+    def stamp(micros):
+        if micros is None:
+            return None
+        cached = stamps.get(micros)
+        if cached is None:
+            cached = stamps[micros] = _epoch(micros)
+        return cached
+
+    for index, sample_id in enumerate(ids):
+        keys = shapes[shape_of[index] if shape_of else 0]
+        dims = {key: columns[key][index] for key in keys}
+        append(Sample(
+            sample_id, values[index], stamp(starts[index]), stamp(ends[index]),
+            stamp(times[index]), cohorts[index], dims,
+        ))
+    return EmitResult(
+        metric, registry.METRICS[metric]["sample"],
+        _select(samples, window, kind),
+        available=bool(block.get("available", True)),
+        reason=block.get("reason"),
+    )
+
+
 EMITTERS = {
     "review_wait": emit_review_wait,
     "author_wait": emit_author_wait,
@@ -2214,7 +2291,9 @@ def emit(metric: str, court, data, window, window_kind: str | None = None,
     kind = window_kind or record["default_window_kind"]
     if kind not in record["window_kinds"]:
         raise ValueError(f"{metric} does not declare window kind {kind!r}")
-    result = EMITTERS[metric](court, data, window, kind)
+    result = _rust_result(metric, window, kind)
+    if result is None:
+        result = EMITTERS[metric](court, data, window, kind)
     if clip:
         if kind != "overlapped":  # pragma: no cover - validation rejects first
             raise ValueError(f"{metric} cannot be clipped on window kind {kind!r}")
