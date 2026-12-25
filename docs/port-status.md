@@ -131,6 +131,23 @@ and the other routes both still need the analysis package.**
   `rule_thresholds`. Nothing is deletable yet: the fallback and the other routes
   still need the analysis package.
 
+## 5a. The three remaining blockers, measured
+
+Deleting `ballcourt.py` / `jira.py` / `calendar.py` needs their last consumers
+gone. Three remain, and they are not alike:
+
+| blocker | cost | size | port it? |
+|---|---:|---:|---|
+| **query API** (`server/query_layer.py` + `analysis/query_facts.py`) | **~14 ms** per document, 4.6 KB catalog | ~6,100 lines, a generic document API with its own shapes (aggregate/series/rows/point/compare) and its own sample emitters | **no** for speed — it is already fast. It blocks deletion only as a court consumer; the cheaper route is to rewrite `query_facts` over the extension's data queries, keeping the generic API in Python |
+| **policy lab** (`analysis/simulation.py`) | **8.4 s** per window, then persisted as the advice artefact | 2,398 lines, seeded Monte Carlo (stdlib only) | **only if the fallback must go**: porting must reproduce CPython's `random` draws *exactly*, or the artefact — and the body's `policy_lab` — differs. High exactness risk for a job that runs once per store/calendar/window |
+| **ticket/epic pages** (`analysis/tickets.py`) | 29 ms (`/api/ticket`), 15 ms (`/api/epics`) | 2,724 lines, ~30 functions (segments, PR rows, sprints, worklogs, benchmarks, change) | **not small**, and the payoff is 25 ms |
+
+So the deletion answer is: **all three block the loaders' removal, and none of
+them is worth porting for its own sake.** The lab is the one hard blocker for
+deleting the *insights* fallback; the query API and the ticket pages are
+blockers for the loaders, and the cheapest route for both is to feed them from
+the extension's columns rather than port their logic.
+
 ## 5b. Before any deletion: the parity sweep
 
 Deleting Python is gated on a **full parity QA session**, not on the per-unit
