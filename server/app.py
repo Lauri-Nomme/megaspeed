@@ -2646,17 +2646,20 @@ def insights(request: Request):
     # with a logged fallback to _insights_payload, which is still the whole
     # service when the extension is absent or the flag is unset.
     if rust_compute.enabled():
-        body = rust_compute.insights(
-            days=days,
-            level=level,
-            tenant=tenant,
-            path=path,
-            repo=(request.query_params.get("repo") or "").strip() or None,
-            caps=caps,
-            calendar=CALENDAR_CONFIG,
-            data_dir=TENANTS_DIR,
-            service_root=REPO_ROOT,
-        )
+        try:
+            body = rust_compute.insights(
+                days=days,
+                level=level,
+                tenant=tenant,
+                path=path,
+                repo=(request.query_params.get("repo") or "").strip() or None,
+                caps=caps,
+                calendar=CALENDAR_CONFIG,
+                data_dir=TENANTS_DIR,
+                service_root=REPO_ROOT,
+            )
+        except ValueError as exc:
+            return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["insights"])))
         if body is not None:
             return body
     try:
