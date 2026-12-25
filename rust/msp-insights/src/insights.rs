@@ -85,6 +85,7 @@ struct MetricsInput<'a> {
     caps: (i64, i64),
     window: (i64, i64),
     sprint_facts: &'a SprintFacts<'a>,
+    policy_lab: &'a Json,
 }
 
 /// analysis.rules.metrics: every prd/17 metric, in one deterministic pass.
@@ -105,6 +106,7 @@ fn metrics(
         caps,
         window,
         sprint_facts,
+        policy_lab: _,
     } = *input;
     // prd/59: the two stale constants are supplied by the aging helper, so the
     // rule, the delivery list and the aging tab quote one threshold.
@@ -334,7 +336,7 @@ fn metrics(
         "yield",
         timed!(
             "yield",
-            yield_block::first_pass_yield(court, sub, data, calendar, window)
+            yield_block::first_pass_yield(court, sub, data, calendar, window, at(input.policy_lab, "implied_yield"))
         ),
     )
     .set(
@@ -1082,6 +1084,7 @@ pub fn run(
         caps,
         window,
         sprint_facts,
+        policy_lab,
     };
     let (computed, rows, example_keys) = metrics(&input);
     let round_hours = num_or(at(at(&computed, "review_cost"), "hours_per_round"), 24.0);

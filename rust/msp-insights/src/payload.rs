@@ -36,12 +36,19 @@ pub struct Options {
     pub now: String,
     pub service_root: String,
     pub data_dir: String,
+    /// The calendar config path the advice-cache key is built from. The
+    /// service may point `MEGASPEED_CALENDAR_CONFIG` somewhere else, so the
+    /// caller passes the effective path rather than letting it be derived.
+    pub calendar_config: Option<String>,
     pub repo: Option<String>,
 }
 
 impl Options {
     pub fn calendar_config(&self) -> String {
-        format!("{}/config/calendar.default.yaml", self.service_root)
+        match &self.calendar_config {
+            Some(path) => path.clone(),
+            None => format!("{}/config/calendar.default.yaml", self.service_root),
+        }
     }
     pub fn tenant_calendar(&self) -> String {
         format!("{}/{}/calendar.yaml", self.data_dir, self.tenant)

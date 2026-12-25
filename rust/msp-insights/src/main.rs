@@ -421,6 +421,7 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
                     &data,
                     calendar.as_ref(),
                     window,
+                    &Json::Null,
                 )
             }
             "comment_tax" => {
@@ -642,6 +643,7 @@ fn all_blocks(args: &Args) -> Result<(), String> {
         &data,
         calendar.as_ref(),
         window,
+        &Json::Null,
     );
     run("yield", started, &mut block_seconds);
     let started = Instant::now();
@@ -804,6 +806,7 @@ fn json_body(args: &Args) -> Result<(), String> {
         now,
         service_root: args.service_root.clone(),
         data_dir: args.data_dir.clone(),
+        calendar_config: None,
         repo: args.repo.clone(),
     };
     // A warm run is a second request in this process: the reconstructed court

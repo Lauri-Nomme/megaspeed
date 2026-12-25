@@ -25,31 +25,45 @@ fn runtime(error: String) -> PyErr {
 
 /// The default calendar, layered with the tenant's, exactly as the binary's
 /// `calendar_for` does: `MSP_CALENDAR` or `<repo>/config/calendar.default.yaml`
-/// plus `<store dir>/<tenant>/calendar.yaml` when it exists.
-fn calendar_for(store: &str, tenant: &str) -> Result<Option<Calendar>, String> {
-    let calendar_path = std::env::var("MSP_CALENDAR").unwrap_or_else(|_| {
-        format!(
-            "{}/../../config/calendar.default.yaml",
-            env!("CARGO_MANIFEST_DIR")
-        )
-    });
-    let dir = match store.rsplit_once('/') {
-        Some((dir, _file)) => dir,
-        None => ".",
-    };
+/// plus `<data dir>/<tenant>/calendar.yaml` when it exists. A service passes
+/// its effective files explicitly, so the numbers match its Python path.
+fn calendar_for(
+    store: &str,
+    tenant: &str,
+    calendar: Option<&str>,
+    data_dir: Option<&str>,
+) -> Result<(Option<Calendar>, Option<String>), String> {
+    let calendar_path = calendar
+        .map(|path| path.to_string())
+        .or_else(|| std::env::var("MSP_CALENDAR").ok())
+        .unwrap_or_else(|| {
+            format!(
+                "{}/../../config/calendar.default.yaml",
+                env!("CARGO_MANIFEST_DIR")
+            )
+        });
+    let dir = data_dir.unwrap_or_else(|| store_dir(store));
     let tenant_path = format!("{dir}/{tenant}/calendar.yaml");
     if std::path::Path::new(&calendar_path).exists() {
-        Ok(Some(Calendar::load(&calendar_path, Some(&tenant_path))?))
+        Ok((
+            Some(Calendar::load(&calendar_path, Some(&tenant_path))?),
+            Some(calendar_path),
+        ))
     } else {
-        Ok(None)
+        Ok((None, Some(calendar_path)))
     }
 }
 
-fn load_court(store: &str, tenant: &str) -> Result<(PortCourt, Option<Calendar>), String> {
-    let calendar = calendar_for(store, tenant)?;
+fn load_court(
+    store: &str,
+    tenant: &str,
+    calendar: Option<&str>,
+    data_dir: Option<&str>,
+) -> Result<(PortCourt, Option<Calendar>, Option<String>), String> {
+    let (calendar, calendar_path) = calendar_for(store, tenant, calendar, data_dir)?;
     let mut db = Duckdb::open_read_only(store)?;
     let court = load::load(&mut db, store, tenant, calendar.as_ref(), true)?;
-    Ok((court, calendar))
+    Ok((court, calendar, calendar_path))
 }
 
 /// The service root the binary defaults to: the calendar config and the
@@ -75,6 +89,13 @@ struct Handle {
     tenant: String,
     court: PortCourt,
     calendar: Option<Calendar>,
+    /// The calendar file the advice key is built from (the service passes its
+    /// effective `MEGASPEED_CALENDAR_CONFIG`).
+    calendar_path: Option<String>,
+    /// `<data dir>/.cache/advice` is where the policy-lab artefact lives; the
+    /// service passes its tenants dir.
+    data_dir: String,
+    service_root: String,
 }
 
 #[pymethods]
@@ -181,8 +202,9 @@ impl Handle {
                     level,
                     days,
                     now: port::metrics::iso(chrono::Utc::now().timestamp_micros()),
-                    service_root: service_root(),
-                    data_dir: store_dir(&self.store).to_string(),
+                    service_root: self.service_root.clone(),
+                    data_dir: self.data_dir.clone(),
+                    calendar_config: self.calendar_path.clone(),
                     repo: None,
                 };
                 let mut buffer: Vec<u8> = Vec::new();
@@ -207,18 +229,45 @@ impl Handle {
 }
 
 /// Load a store once and return the handle.
+///
+/// `calendar` is the default calendar config file and `data_dir` is the
+/// tenants directory (its `<tenant>/calendar.yaml` is layered, and its
+/// `.cache/advice` holds the policy-lab artefact); `service_root` only
+/// supplies the derived calendar path when `calendar` is omitted.
 #[pyfunction]
-fn open(py: Python<'_>, store: String, tenant: String) -> PyResult<Handle> {
+#[pyo3(signature = (store, tenant, calendar=None, data_dir=None, service_root=None))]
+fn open(
+    py: Python<'_>,
+    store: String,
+    tenant: String,
+    calendar: Option<String>,
+    data_dir: Option<String>,
+    service_root: Option<String>,
+) -> PyResult<Handle> {
     let store_for_load = store.clone();
     let tenant_for_load = tenant.clone();
-    let (court, calendar) = py
-        .detach(move || load_court(&store_for_load, &tenant_for_load))
+    let calendar_for_load = calendar.clone();
+    let data_dir_for_load = data_dir.clone();
+    let (court, loaded_calendar, calendar_path) = py
+        .detach(move || {
+            load_court(
+                &store_for_load,
+                &tenant_for_load,
+                calendar_for_load.as_deref(),
+                data_dir_for_load.as_deref(),
+            )
+        })
         .map_err(runtime)?;
+    let data_dir = data_dir.unwrap_or_else(|| store_dir(&store).to_string());
+    let service_root = service_root.unwrap_or_else(crate::service_root);
     Ok(Handle {
         store,
         tenant,
         court,
-        calendar,
+        calendar: loaded_calendar,
+        calendar_path,
+        data_dir,
+        service_root,
     })
 }
 

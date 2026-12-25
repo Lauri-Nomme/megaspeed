@@ -163,6 +163,7 @@ pub fn first_pass_yield(
     data: &crate::jira::JiraData,
     calendar: Option<&Calendar>,
     window: (i64, i64),
+    implied: &Json,
 ) -> Json {
     let all_facts = sub.facts_for(court, calendar);
     let mut cohort: Vec<&Story> = Vec::new();
@@ -334,10 +335,22 @@ this store (no merged PRs)",
         Some(clean_joint) if n != 0 => Some(pyr(clean_joint as f64 / n as f64, 3)),
         _ => None,
     };
-    let mut implied = jobject();
-    implied
-        .set("steps", jobject())
-        .set("basis", jstr(IMPLIED_BASIS));
+    // The lab-implied per-step yield is a warning threshold, not a measured
+    // number: the server's policy-lab artefact supplies it (prd/62). An absent
+    // or empty report states that no step is marked.
+    let implied = if implied
+        .as_object()
+        .map(|object| !object.is_empty())
+        .unwrap_or(false)
+    {
+        implied.clone()
+    } else {
+        let mut fallback = jobject();
+        fallback
+            .set("steps", jobject())
+            .set("basis", jstr(IMPLIED_BASIS));
+        fallback
+    };
     let mut out = jobject();
     out.set("available", Json::from(!cohort.is_empty()))
         .set("cohort", jstr("completed stories"))
