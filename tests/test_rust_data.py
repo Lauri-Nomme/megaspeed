@@ -176,6 +176,17 @@ class RustDataSurfaceTests(unittest.TestCase):
             if story_index == 0
         ]
         self.assertEqual(got, want)
+        # the story -> PR join, in the story's PR order
+        joined = {}
+        for story_index, pr_object in zip(
+            stories["story_pr"], stories["story_pr_object"]
+        ):
+            joined.setdefault(story_index, []).append(pr_object)
+        for index, story in enumerate(self.data.stories):
+            self.assertEqual(
+                joined.get(index, []),
+                [state.pr["object_id"] for state in story.prs],
+            )
         # sprints, by object id
         sprints = self.handle.sprint_rows()
         got_sprints = dict(zip(sprints["object_id"], sprints["state"]))

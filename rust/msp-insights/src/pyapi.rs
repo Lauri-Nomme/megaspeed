@@ -351,6 +351,10 @@ pub struct StoryColumns {
     pub member_sprint: Vec<i64>,
     pub member_ts: Vec<i64>,
     pub member_added: Vec<bool>,
+    pub story_pr: Vec<i64>,
+    pub story_pr_index: Vec<i64>,
+    pub story_pr_object: Vec<String>,
+    pub story_pr_repo: Vec<String>,
 }
 
 fn event_sprint_id(event: &crate::jira::StoryEvent) -> Option<i64> {
@@ -415,6 +419,10 @@ pub fn story_columns(
         member_sprint: Vec::new(),
         member_ts: Vec::new(),
         member_added: Vec::new(),
+        story_pr: Vec::new(),
+        story_pr_index: Vec::new(),
+        story_pr_object: Vec::new(),
+        story_pr_repo: Vec::new(),
     };
     for (story_index, story) in stories.iter().enumerate() {
         out.object_id.push(story.object_id.clone());
@@ -434,6 +442,14 @@ pub fn story_columns(
         out.target_end.push(story.target_end.clone());
         out.target_start_field.push(story.target_start_field.clone());
         out.target_end_field.push(story.target_end_field.clone());
+        for pr_index in &story.prs {
+            if let Some(state) = court.prs.get(*pr_index) {
+                out.story_pr.push(story_index as i64);
+                out.story_pr_index.push(*pr_index as i64);
+                out.story_pr_object.push(state.pr.object_id.clone());
+                out.story_pr_repo.push(state.pr.repo.clone());
+            }
+        }
         for event in &story.events {
             let index = out.event_ts.len() as i64;
             let attributes = &event.attributes;

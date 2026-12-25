@@ -292,6 +292,22 @@ def main():
             link_problems.append((event_id, got, wanted))
     check("event->sprint links (full)", link_problems, [], problems)
 
+    # the story -> PR join (analysis.jira.load's prs_by_key)
+    got_story_prs = defaultdict(list)
+    for story, pr_index, pr_object, repo in zip(
+        stories["story_pr"], stories["story_pr_index"],
+        stories["story_pr_object"], stories["story_pr_repo"],
+    ):
+        got_story_prs[story].append((pr_index, pr_object, repo))
+    index_of = {id(state): index for index, state in enumerate(court.prs)}
+    python_story_prs = [
+        [(index_of[id(state)], state.pr["object_id"], state.pr["repo"])
+         for state in story.prs]
+        for story in data.stories
+    ]
+    got_story_prs = [got_story_prs[index] for index in range(len(data.stories))]
+    check("story->PR join (full)", got_story_prs, python_story_prs, problems)
+
     # -- sprints: full equality ---------------------------------------------- #
     got_sprints = sorted(zip(
         sprints["object_id"], sprints["id"], sprints["sprint_no"],
@@ -311,7 +327,11 @@ def main():
     starts = [micros(interval.start) for interval in court.intervals if interval.start]
     low = min(starts) - 365 * 86400 * 1_000_000
     high = micros(court.snapshot)
-    person_choices = [None, *calendar.vacations.keys()]
+    person_choices = [
+        None,
+        *calendar.vacations.keys(),
+        *sorted(set(holders["person"]))[:3],
+    ]
     worst = 0.0
     exact = 0
     for _ in range(20_000):

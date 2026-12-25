@@ -364,6 +364,10 @@ impl Handle {
         dict.set_item("member_sprint", columns.member_sprint)?;
         dict.set_item("member_ts", columns.member_ts)?;
         dict.set_item("member_added", columns.member_added)?;
+        dict.set_item("story_pr", columns.story_pr)?;
+        dict.set_item("story_pr_index", columns.story_pr_index)?;
+        dict.set_item("story_pr_object", columns.story_pr_object)?;
+        dict.set_item("story_pr_repo", columns.story_pr_repo)?;
         Ok(dict.into_any().unbind())
     }
 
