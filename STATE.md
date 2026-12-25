@@ -75,6 +75,24 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.58.13 — the lab reads extension columns; the blocking graph is Rust
+
+- **The last fallback's data source is closed.** `blocking_graph` is ported
+  (measured/abandoned split, role labels, concurrent holders, CI wait, bot
+  handover, per-day shares) and exposed with the sentinel set and calendar info;
+  `server/rust_court.py` builds a real `BallCourt` from `pr_rows` /
+  `interval_rows` / `event_rows` / `holder_rows` and hands it to the Monte Carlo,
+  whose logic is untouched.
+- **The advice artefact is byte-identical** (2,543 bytes, same sha) with the
+  court or with the column-built court; `/api/simulate` and `/api/blocking` bodies
+  equal at 1882/28 and both levels. `/api/blocking` 77 → **34 ms**.
+- **Honest cost**: the adapter materialises the same objects `ballcourt.load`
+  builds (2,758 PRs, 34,721 intervals, 45,104 events) in 453 ms — it buys the
+  migration direction, not time. `/api/simulate`'s cold request is **slower**
+  (2.9 → 3.9 s) because the route still builds the Python bundle for
+  `refinement_cost`/`stability`, both already ported; warm is the cache.
+- Suite **2,837 / 660**, scrape 126, sweep **77/77**; port gates unchanged.
+
 ## v0.58.12 — the sprint lens, from one shared derivation
 
 - **The lens and the portfolio now read the same bands.** `sprint.rs` carries the
