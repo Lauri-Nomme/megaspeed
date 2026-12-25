@@ -165,6 +165,10 @@ The substrate those rows come from, why it is a shared working set rather than a
 stream, and what the flatten and the 27 folds cost are in
 [`docs/court-and-folds.md`](docs/court-and-folds.md).
 
+Why replacing the insights route deleted no Python, why gRPC and CPython-in-WASM
+do not fix that, and the PyO3 shape where Rust owns the data and only flat
+columns cross is in [`docs/pyo3-seam.md`](docs/pyo3-seam.md).
+
 ## Coverage and the shared pass
 
 `--blocks` runs every ported block over one pass. Python times are the block
