@@ -375,11 +375,20 @@ pub fn load(
     phase.mark("interval order");
     let _ = tenant;
     let _ = event_count;
+    // The live log's size: `BallCourt.events` counts a story row no PR claims.
+    let mut query = db.query(
+        "select count(*) from events where \
+         coalesce(json_extract_string(attributes, '$.reply'), 'false') <> 'true'",
+        &[Col::Int],
+    )?;
+    let events = query.next().map(|row| row[0].int()).unwrap_or(0);
+    drop(query);
     Ok(Court {
         intervals,
         order,
         prs,
         snapshot,
+        events,
         sentinels,
         bots,
         sentinel_after_peers,

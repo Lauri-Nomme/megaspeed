@@ -1285,6 +1285,7 @@ mod tests {
             order,
             prs,
             snapshot: 2_000_000_000,
+            events: 0,
             sentinels: Default::default(),
             bots: Default::default(),
             sentinel_after_peers: true,

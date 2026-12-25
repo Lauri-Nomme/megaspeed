@@ -1,0 +1,235 @@
+"""A court object rebuilt from the extension's columns.
+
+The policy lab (`analysis.simulation`) is stdlib-only Monte Carlo over a small
+court surface: per-PR `pr` rows and events, the interval hours, the sentinel
+set, `business_hours`, the window, and the calendar's day table. This module
+fetches those columns from the extension once and presents a real
+`ballcourt.BallCourt`, so every helper the lab calls (`rules.cycle_time`,
+`rules.flow_efficiency`, `stack.build`, `ballcourt.first_review`) works
+unchanged — the point is the *source*, not a re-implementation.
+
+What it materialises, honestly:
+
+* every PR row (1,315 in the reference store) — the stack-depth census reads
+  the whole store, not the window's cohort;
+* the window cohort's intervals, events and holder hours — the lab only reads
+  the cohort's own timelines, so non-cohort PRs carry none.
+
+At the reference store's 1882-day window that is the same objects
+`ballcourt.load` builds (~35k intervals, ~45k events), so the adapter costs
+about what the Python court costs; it buys the migration direction, not time.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from analysis import ballcourt
+
+_EPOCH = datetime(1970, 1, 1)
+_MICRO = timedelta(microseconds=1)
+
+
+def _micros(value: datetime) -> int:
+    return (value - _EPOCH) // _MICRO
+
+
+def _dt(micros: int) -> datetime:
+    return _EPOCH + timedelta(microseconds=micros)
+
+
+class _CalendarShim:
+    """The day table the lab reads, priced by the extension's own calendar."""
+
+    __slots__ = ("_handle", "default_window", "_id", "_description")
+
+    def __init__(self, handle, info: dict) -> None:
+        self._handle = handle
+        window = info.get("default_window")
+        self.default_window = (
+            (int(window[0]), int(window[1])) if window else None
+        )
+        self._id = info.get("id") or "none"
+        self._description = info.get("description") or ""
+
+    def calendar_id(self) -> str:
+        return self._id
+
+    def describe(self) -> str:
+        return self._description
+
+    def business_hours(self, person, t1, t2) -> float:
+        if t1 is None or t2 is None or t2 <= t1:
+            return 0.0
+        return self._handle.business_hours(_micros(t1), _micros(t2), person)
+
+
+def _events(columns) -> dict[str, list]:
+    """The window cohort's events as the loader's dicts, per PR object id."""
+    out: dict[str, list] = {}
+    count = len(columns["ts"])
+    for index in range(count):
+        attributes: dict = {}
+        for key in ("push_class", "cause", "to_status", "from_status", "change",
+                    "severity", "result", "state", "points", "sentinel",
+                    "thread_outcome", "comment_kind"):
+            value = columns[key][index]
+            if value is not None:
+                attributes[key] = value
+        if columns["approvals_lost"][index]:
+            attributes["approvals_lost"] = True
+        out.setdefault(columns["object_id"][index], []).append(
+            {
+                "_ts": _dt(columns["ts"][index]),
+                "activity": columns["activity"][index],
+                "actor": columns["actor"][index],
+                "comment_kind": columns["comment_kind"][index],
+                "attributes": attributes,
+            }
+        )
+    return out
+
+
+def _holders(columns) -> tuple[dict[int, dict], dict[str, dict[int, list]]]:
+    """Per-interval holder hours, and the roster/pending/approved sets."""
+    hours: dict[int, dict] = {}
+    for index, person, value in zip(
+        columns["interval"], columns["person"], columns["hours"]
+    ):
+        hours.setdefault(index, {})[person] = value
+    sets: dict[str, dict[int, list]] = {
+        "ball_people": {}, "roster": {}, "pending_all": {}, "approved": {},
+    }
+    for index, kind, person in zip(
+        columns["set_interval"], columns["set_kind"], columns["set_person"]
+    ):
+        if kind in sets:
+            sets[kind].setdefault(index, []).append(person)
+    return hours, sets
+
+
+def _intervals(columns, holder_rows, pr_by_id) -> list:
+    hours, sets = _holders(holder_rows)
+    out = []
+    for index, object_id in enumerate(columns["object_id"]):
+        value = columns["hours"][index]
+        pr = pr_by_id.get(object_id) or {}
+        out.append(
+            ballcourt.Interval(
+                object_id=object_id,
+                repo=pr.get("repo", ""),
+                number=pr.get("pr_id", 0),
+                tickets=tuple(pr.get("ticket_keys") or ()),
+                author=columns["author"][index],
+                start=_dt(columns["start"][index]),
+                end=_dt(columns["end"][index]),
+                phase=columns["phase"][index],
+                ball=columns["ball"][index],
+                ball_person=columns["holder"][index],
+                by=columns["by"][index],
+                kind=columns["kind"][index],
+                evidence=columns["evidence"][index],
+                commits=columns["commits"][index],
+                open=columns["open"][index],
+                ball_people=tuple(sets["ball_people"].get(index, ())),
+                roster=tuple(sets["roster"].get(index, ())),
+                pending_all=tuple(sets["pending_all"].get(index, ())),
+                approved=tuple(sets["approved"].get(index, ())),
+                # the column is the rounded business hours; the property
+                # rounds again, so the two agree exactly
+                business_seconds=value * 3600.0,
+                holder_hours=hours.get(index, {}),
+                abandoned=columns["abandoned"][index],
+                activity=columns["activity"][index],
+            )
+        )
+    return out
+
+
+def build(handle, window, repo: str | None = None) -> ballcourt.BallCourt:
+    """A `BallCourt` for ``window=(start, end)`` from the extension's columns.
+
+    All PR rows are fetched (the stack census is store-wide); the events, the
+    intervals and the holder hours only for the window's cohort. ``repo``
+    narrows the court the way `ballcourt.scope_to_repo` does — its PRs, their
+    intervals and events; roles do not narrow.
+    """
+    span = (_micros(window[0]), _micros(window[1]))
+
+    prs = handle.pr_rows(None)
+    keep = [
+        index for index, row_repo in enumerate(prs["repo"])
+        if repo is None or row_repo == repo
+    ]
+    kept_ids = {prs["object_id"][index] for index in keep}
+    pr_by_id = {}
+    for index in keep:
+        object_id = prs["object_id"][index]
+        pr_by_id[object_id] = {
+            "repo": prs["repo"][index],
+            "pr_id": prs["number"][index],
+            "ticket_keys": list(prs["ticket_keys"][index]),
+        }
+    info = handle.calendar_info()
+    calendar = _CalendarShim(handle, info) if info.get("available") else None
+    intervals = [
+        interval for interval in _intervals(
+            handle.interval_rows(None, span), handle.holder_rows(None, span),
+            pr_by_id,
+        )
+        if interval.object_id in kept_ids
+    ]
+    events = {
+        object_id: rows
+        for object_id, rows in _events(handle.event_rows(None, span)).items()
+        if object_id in kept_ids
+    }
+
+    bots = frozenset(handle.bots)
+    own: dict[str, list] = {}
+    for interval in intervals:
+        own.setdefault(interval.object_id, []).append(interval)
+    states = []
+    for index in keep:
+        object_id = prs["object_id"][index]
+        closed = prs["closed"][index]
+        pr = {
+            "object_id": object_id,
+            "repo": prs["repo"][index],
+            "pr_id": prs["number"][index],
+            "ticket_keys": list(prs["ticket_keys"][index]),
+            "actor": prs["author"][index],
+            "state": prs["state"][index],
+            "created_ts": _dt(prs["created"][index]),
+            "closed_ts": _dt(closed) if closed is not None else None,
+            "source_ref": prs["source_ref"][index],
+            "target_ref": prs["target_ref"][index],
+        }
+        states.append(
+            ballcourt.PRState(
+                pr=pr,
+                events=events.get(object_id, []),
+                # only the length is read (one canonical commit count)
+                commits=[0] * prs["commits"][index],
+                intervals=sorted(
+                    own.get(object_id, []),
+                    key=lambda interval: interval.start,
+                ),
+                bots=bots,
+            )
+        )
+
+    return ballcourt.BallCourt(
+        intervals=sorted(
+            intervals, key=lambda interval: (interval.start, interval.object_id)
+        ),
+        prs=states,
+        snapshot=_dt(handle.snapshot),
+        sentinels=set(handle.sentinels()),
+        events=handle.events,
+        calendar=calendar,
+        # the intervals' hours were priced by the handle with the process's own
+        # sentinel-after-peers setting; the flag is not re-read here
+        sentinel_after_peers=True,
+        bots=set(bots),
+    )
