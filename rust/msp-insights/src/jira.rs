@@ -27,6 +27,9 @@ pub struct StoryEvent {
     pub activity: String,
     pub actor: String,
     pub attributes: crate::model::Attributes,
+    /// The `SPRINT:` objects linked to this event, in link order (the store's
+    /// own answer when the event predates the `sprint_id` attribute).
+    pub sprints: Vec<String>,
 }
 
 impl StoryEvent {
@@ -49,6 +52,15 @@ pub struct Story {
     pub points: Option<i64>,
     /// The Jira *issue type* (never ``summary_class``, a different fact).
     pub issue_type: Option<String>,
+    pub summary_class: Option<String>,
+    pub epic_key: Option<String>,
+    pub assignee: Option<String>,
+    pub reporter: Option<String>,
+    pub owner_kind: Option<String>,
+    pub target_start: Option<String>,
+    pub target_end: Option<String>,
+    pub target_start_field: Option<String>,
+    pub target_end_field: Option<String>,
     pub events: Vec<StoryEvent>,
     /// Indices into the court's PR states that name this story's key.
     pub prs: Vec<usize>,
@@ -117,6 +129,7 @@ pub struct SprintRow {
     pub start: Option<i64>,
     pub end: Option<i64>,
     pub planned_end: Option<String>,
+    pub goal_class: Option<String>,
 }
 
 pub struct JiraData {
@@ -213,6 +226,10 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
                         .get("end_date")
                         .and_then(|value| value.as_str())
                         .map(|text| text.to_string()),
+                    goal_class: attributes
+                        .get("goal_class")
+                        .and_then(|value| value.as_str())
+                        .map(|text| text.to_string()),
                 });
             }
             "EPIC" => epics += 1,
@@ -239,6 +256,13 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
                     text if text.is_empty() => None,
                     text => Some(text),
                 };
+                let text_attr = |key: &str| {
+                    attributes
+                        .get(key)
+                        .and_then(|value| value.as_str())
+                        .filter(|text| !text.is_empty())
+                        .map(|text| text.to_string())
+                };
                 stories.push(Story {
                     object_id,
                     key,
@@ -248,14 +272,17 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
                     closed: row[6].opt_int(),
                     points: attributes.get("points").and_then(|value| value.as_i64()),
                     // Python's `a or b`: an empty issue_type falls through.
-                    issue_type: attributes
-                        .get("issue_type")
-                        .and_then(|value| value.as_str())
-                        .filter(|text| !text.is_empty())
-                        .or_else(|| {
-                            attributes.get("issuetype").and_then(|value| value.as_str())
-                        })
-                        .map(|text| text.to_string()),
+                    issue_type: text_attr("issue_type")
+                        .or_else(|| text_attr("issuetype")),
+                    summary_class: text_attr("summary_class"),
+                    epic_key: text_attr("epic_key"),
+                    assignee: text_attr("assignee"),
+                    reporter: text_attr("reporter"),
+                    owner_kind: text_attr("owner_kind"),
+                    target_start: text_attr("target_start"),
+                    target_end: text_attr("target_end"),
+                    target_start_field: text_attr("target_start_field"),
+                    target_end_field: text_attr("target_end_field"),
                     events: Vec::new(),
                     prs: Vec::new(),
                 });
@@ -294,11 +321,32 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
             activity: row[2].text(),
             actor: row[3].text(),
             attributes,
+            sprints: Vec::new(),
         });
         event_count += 1;
     }
     drop(query);
+    // analysis.jira.load's SPRINT_LINK_SQL: the sprint objects an event links
+    // to, in link order. Membership's `sprint_id` attribute is the fast path;
+    // this is the store's own answer when the row predates it.
+    let mut sprint_links: HashMap<String, Vec<String>> = HashMap::new();
+    let mut query = db.query(
+        "select event_key, object_id from event_objects where object_type = 'SPRINT'          order by event_key, object_id",
+        &[Col::Text, Col::Text],
+    )?;
+    while let Some(row) = query.next() {
+        sprint_links
+            .entry(row[0].text())
+            .or_default()
+            .push(row[1].text());
+    }
+    drop(query);
     for story in stories.iter_mut() {
+        for event in story.events.iter_mut() {
+            if let Some(links) = sprint_links.get(&event.key) {
+                event.sprints = links.clone();
+            }
+        }
         story
             .events
             .sort_by(|left, right| (left.ts, &left.key).cmp(&(right.ts, &right.key)));
