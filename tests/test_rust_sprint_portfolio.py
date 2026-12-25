@@ -91,6 +91,29 @@ class RustSprintPortfolioTests(unittest.TestCase):
                 )
                 self.assertEqual(got, want)
 
+    def test_the_filtered_portfolio_matches_the_sprint_route(self):
+        """`bands_in_window` is the route's own filter over the lens bands."""
+        for days in (1882.0, 28.0, None):
+            window = insights_rules.window_for(self.court, days, self.jira)
+            lens = jira_analysis.sprints(self.court, self.jira, window)
+            bands = lens.get("sprints") or []
+            if days is not None:
+                bands = app_module._sprint_bands_in_window(bands, window)
+            with self.subTest(days=days):
+                want = app_module._sprint_portfolio(
+                    self.court, self.jira, window, bands)
+                got = self.handle.sprint_portfolio(
+                    (micros(window[0]), micros(window[1])), None, None,
+                    days is not None,
+                )
+                self.assertEqual(got, want)
+                self.assertEqual(got["rows_total"], len(got["rows"]))
+                # the filter is a real restriction: the windowed answer is
+                # never larger than the unfiltered one
+                unfiltered = self.handle.sprint_portfolio(
+                    (micros(window[0]), micros(window[1])), None, None, False)
+                self.assertLessEqual(got["rows_total"], unfiltered["rows_total"])
+
     def test_the_digest_reads_the_same_portfolio(self):
         want = self._python()
         got = self.handle.sprint_portfolio(

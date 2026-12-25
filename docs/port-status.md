@@ -4,10 +4,10 @@ The living map of the Python → Rust migration. Every unit that changes what is
 ported or who consumes it updates this file, so `git log docs/port-status.md`
 is the progress record.
 
-State: **v0.58.7 + the sprint portfolio**. Python suite **2,817 passed / 26
-skipped / 648 subtests** with this tree in place (**2,796 / 47 / 648** in a bare
-worktree, where the untracked evidence store is absent), scrape **126**,
-`cargo test --release` **45**, parity sweep **74/74**.
+State: **v0.58.10 + the sprint page's portfolio**. Python suite **2,830 passed /
+26 skipped / 653 subtests** with this tree in place (**2,809 / 47 / 653** in a
+bare worktree, where the untracked evidence store is absent), scrape **126**,
+`cargo test --release` **45**, parity sweep **75/75**.
 
 ## 1. At a glance
 
@@ -15,7 +15,7 @@ worktree, where the untracked evidence store is absent), scrape **126**,
 |---|---:|
 | routes in `server/app.py` | **45** |
 | routes served by Rust | **3** (`/api/insights`, `/api/digest/overview`, `/api/verdict`) |
-| routes with Rust analysis reads (partial) | **13** (`/api/digest/{flow,reviews,worklog,hygiene,people,sprints}`; `delivery` in person/people/hygiene, `aging` in people, `queues` in `/api/queues`; `stability` in flow, `/api/sprints`, `/api/trend`, `/api/forecast`; the whole list in `/api/delivery`, the page in `/api/aging` and the portfolio in `/api/digest/sprints`) |
+| routes with Rust analysis reads (partial) | **13** (`/api/digest/{flow,reviews,worklog,hygiene,people,sprints}`; `delivery` in person/people/hygiene, `aging` in people, `queues` in `/api/queues`; `stability` in flow, `/api/sprints`, `/api/trend`, `/api/forecast`; the whole list in `/api/delivery`, the page in `/api/aging`, the portfolio in `/api/sprints` and `/api/digest/sprints`) |
 | ported metric blocks + top-level keys | **31** |
 | extension queries | **17** (adds the batched `metrics`, `stability`, `queues`, `delivery`, `aging` and `sprint_portfolio`) |
 | Python deletable today | **0** |
@@ -36,7 +36,8 @@ from the extension for the whole request.
 | `/api/digest/person` | `server/digest.py` | Rust `delivery()` for the rows/charges; Python view | partial |
 | `/api/digest/sprints` | `server/digest.py` (`sprints`) | Rust `sprint_portfolio()` for the bands, scope, cycle columns and delivered split; Python view | partial |
 | `/api/digest/{ticket,sprint,epics,epic}` | `server/digest.py` | court object + ticket/sprint/delivery payloads | no |
-| `/api/sprints`, `/api/trend`, `/api/forecast` | `analysis/tickets.py`, `analysis/trend.py`, `analysis/forecast.py` | Rust `stability()` for the strip; court object + Python views (sprint lens, trend series, forecast bootstrap) | partial |
+| `/api/sprints` | `analysis/jira.py` (lens) + `server/digest.py` | Rust `sprint_portfolio(bands_in_window=True)` for the comparison rows under the route's own band filter; the lens bands, the forecast URLs and the envelope stay Python | partial |
+| `/api/trend`, `/api/forecast` | `analysis/trend.py`, `analysis/forecast.py` | Rust `stability()` for the strip in trend; court object + Python views (trend series, forecast bootstrap) | partial |
 | `/api/ticket/{key}`, `/api/epic/{key}`, `/api/epics`, `/api/sprint/{id}` | `analysis/tickets.py` | court object + ticket layer | no |
 | `/api/query`, `/api/query/catalog` | `server/query_layer.py` + `analysis/query_facts.py` | court object via its own registry | no |
 | `/api/aging` | `analysis/aging.py` (view) | Rust `aging()` for thresholds/rows/feed; `rule_thresholds` + identity fields Python | partial |
@@ -74,6 +75,7 @@ worklog, hygiene, raw, what_next, describe, query`.
 | delivery page (`done_open` + open-thread counts) | body equal at 1882/28, default/person/repo and the 400/404 paths; warm `/api/delivery` 108 → 47 ms; the route no longer loads the Python bundle, so the cold first request is 1251 → 562 ms (was 1629) |
 | aging payload | equal at 1882/28: story (all/live/a stage), PR (review/cycle), `fixed`, a limit, a repo; 99.1 → 27.7 ms (story) and 130.1 → 34.3 ms (pr) at 1882; 10.6 → 8.5 ms (story) and 90.9 → 14.9 ms (pr) at 28 |
 | sprint portfolio (lens scope + sprint cycle buckets) | payload equal at 1882/28/all-time and under a repo scope; 433 → 27 ms (1882), 107 → 14 ms (28); `/api/digest/sprints` 462 → 50 ms (1882), 138 → 30 ms (28) |
+| sprint portfolio under the route's band filter | equal at 1882/28/all-time in `/api/sprints` (103/3/104 rows, `rows_total` included); `/api/sprints` 473 → 152 ms (1882), 471 → 153 ms (all-time); `/api/digest/sprints` unchanged |
 
 Extension API: `open(store, tenant, calendar=None, data_dir=None,
 service_root=None)` → `prs`, `intervals`, `repos`, `snapshot`, `bots`,
@@ -219,6 +221,7 @@ porting unit adds its new parameters to the matrix.
 | queue series | `1b55c9b` | `queue_series` + response_times | 263.7 → 29.3 ms (queue) / 375.1 → 43.3 ms (person); `/api/queues` 566 → 248 ms; people 569 → 249 ms |
 | delivery list + aging page | `34aad4c` | `delivery_list` (with the person filter) + `aging.payload` | list 80.6 → 27.2 ms (1882) / 82.7 → 10.9 ms (28); aging 99.1 → 27.7 ms (story) and 130.1 → 34.3 ms (pr); `/api/delivery` 108 → 55 ms; people 583 → 138 ms; hygiene 235 → 142 ms |
 | sprint portfolio | `6c4cd19` | sprint lens scope/outcome + sprint cycle buckets + portfolio rows | portfolio 433 → 27 ms (1882), 107 → 14 ms (28); `/api/digest/sprints` 462 → 50 ms (1882), 138 → 30 ms (28); sweep 74/74 |
+| sprint page portfolio | `64bcbf7` | `sprint_portfolio(bands_in_window=true)`: the route's band filter inside the port | `/api/sprints` 473 → 152 ms (1882), 122 → 114 ms (28), 471 → 153 ms (all-time), 103/3/104 rows; `/api/digest/sprints` unchanged; sweep 75/75 |
 | parity sweep gate | `d273527` | query API, cold process, invalidation, plugin bench | 106 matched / 0 failed (74 read + 24 catalog + 6 query documents + invalidation + bench); cold `/api/delivery` 1233 → 1629 ms (rust) vs warm 108 → 53 ms; invalidation 1489/1820 ms first, bodies identical, timestamps restored; bench 25/25 answers equal |
 | delivery page cold fix | `4d157ed` | `done_open` + open-thread counts into the extension; the route skips the bundle | cold `/api/delivery` 1251 → 562 ms (was 1629), warm 112 → 50 ms; bodies equal at 1882/28 + person/repo, 400/404 unchanged; sweep 74/74 |
 
