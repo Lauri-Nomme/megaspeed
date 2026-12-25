@@ -26,6 +26,29 @@ fn runtime(error: String) -> PyErr {
     PyRuntimeError::new_err(error)
 }
 
+/// A timestamp as epoch microseconds: an int/float is already one; a string is
+/// ISO (`2026-06-24T12:19:27Z`) or the store's naive form.
+fn micros(value: &Bound<'_, pyo3::PyAny>) -> PyResult<i64> {
+    if let Ok(micros) = value.extract::<i64>() {
+        return Ok(micros);
+    }
+    if let Ok(micros) = value.extract::<f64>() {
+        return Ok(micros as i64);
+    }
+    let text: String = value.extract()?;
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(&text) {
+        return Ok(parsed.timestamp_micros());
+    }
+    for format in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S"] {
+        if let Ok(parsed) = chrono::NaiveDateTime::parse_from_str(&text, format) {
+            return Ok(parsed.and_utc().timestamp_micros());
+        }
+    }
+    Err(PyValueError::new_err(format!(
+        "cannot parse timestamp {text:?}; pass epoch microseconds or ISO-8601"
+    )))
+}
+
 /// The default calendar, layered with the tenant's, exactly as the binary's
 /// `calendar_for` does: `MSP_CALENDAR` or `<repo>/config/calendar.default.yaml`
 /// plus `<data dir>/<tenant>/calendar.yaml` when it exists. A service passes
@@ -186,6 +209,14 @@ impl Handle {
         self.court.repos().into_iter().map(String::from).collect()
     }
 
+    /// The store-wide bot identities the review rules exclude.
+    #[getter]
+    fn bots(&self) -> Vec<String> {
+        let mut bots: Vec<String> = self.court.bots.iter().cloned().collect();
+        bots.sort();
+        bots
+    }
+
     /// The window's PR cohort as parallel columns.
     #[pyo3(signature = (days=None))]
     fn pr_rows(&self, py: Python<'_>, days: Option<f64>) -> PyResult<Py<PyAny>> {
@@ -242,6 +273,142 @@ impl Handle {
             .detach(|| pyapi::metric_block(&self.court, self.calendar.as_ref(), days, &name))
             .map_err(runtime)?;
         Ok(pythonize::pythonize(py, &block)?.unbind())
+    }
+
+    /// One row per event the court keeps, for the window's PR cohort.
+    #[pyo3(signature = (days=None))]
+    fn event_rows(&self, py: Python<'_>, days: Option<f64>) -> PyResult<Py<PyAny>> {
+        let columns = py.detach(|| pyapi::event_columns(&self.court, days));
+        let dict = PyDict::new(py);
+        dict.set_item("pr", columns.pr)?;
+        dict.set_item("ts", columns.ts)?;
+        dict.set_item("activity", columns.activity)?;
+        dict.set_item("actor", columns.actor)?;
+        dict.set_item("push_class", columns.push_class)?;
+        dict.set_item("cause", columns.cause)?;
+        dict.set_item("to_status", columns.to_status)?;
+        dict.set_item("from_status", columns.from_status)?;
+        dict.set_item("change", columns.change)?;
+        dict.set_item("severity", columns.severity)?;
+        dict.set_item("result", columns.result)?;
+        dict.set_item("state", columns.state)?;
+        dict.set_item("points", columns.points)?;
+        dict.set_item("sentinel", columns.sentinel)?;
+        dict.set_item("approvals_lost", columns.approvals_lost)?;
+        dict.set_item("thread_outcome", columns.thread_outcome)?;
+        dict.set_item("comment_kind", columns.comment_kind)?;
+        Ok(dict.into_any().unbind())
+    }
+
+    /// Per interval: holders with their priced hours, and the three person
+    /// sets the blocks read (in the Python list order).
+    #[pyo3(signature = (days=None))]
+    fn holder_rows(&self, py: Python<'_>, days: Option<f64>) -> PyResult<Py<PyAny>> {
+        let columns = py.detach(|| pyapi::holder_columns(&self.court, days));
+        let dict = PyDict::new(py);
+        dict.set_item("interval", columns.interval)?;
+        dict.set_item("person", columns.person)?;
+        dict.set_item("hours", columns.hours)?;
+        dict.set_item("set_interval", columns.set_interval)?;
+        dict.set_item("set_kind", columns.set_kind)?;
+        dict.set_item("position", columns.position)?;
+        dict.set_item("set_person", columns.set_person)?;
+        Ok(dict.into_any().unbind())
+    }
+
+    /// The ticket layer: stories, their events, event→sprint links and the
+    /// reduced sprint membership.
+    #[pyo3(signature = (days=None))]
+    fn story_rows(&self, py: Python<'_>, days: Option<f64>) -> PyResult<Py<PyAny>> {
+        let columns = py
+            .detach(|| -> Result<pyapi::StoryColumns, String> {
+                let inputs = self.inputs()?;
+                Ok(pyapi::story_columns(&inputs.data, &self.court, days))
+            })
+            .map_err(runtime)?;
+        let dict = PyDict::new(py);
+        dict.set_item("object_id", columns.object_id)?;
+        dict.set_item("key", columns.key)?;
+        dict.set_item("actor", columns.actor)?;
+        dict.set_item("assignee", columns.assignee)?;
+        dict.set_item("reporter", columns.reporter)?;
+        dict.set_item("state", columns.state)?;
+        dict.set_item("created", columns.created)?;
+        dict.set_item("closed", columns.closed)?;
+        dict.set_item("points", columns.points)?;
+        dict.set_item("epic", columns.epic)?;
+        dict.set_item("summary_class", columns.summary_class)?;
+        dict.set_item("issue_type", columns.issue_type)?;
+        dict.set_item("owner_kind", columns.owner_kind)?;
+        dict.set_item("target_start", columns.target_start)?;
+        dict.set_item("target_end", columns.target_end)?;
+        dict.set_item("target_start_field", columns.target_start_field)?;
+        dict.set_item("target_end_field", columns.target_end_field)?;
+        dict.set_item("event_story", columns.event_story)?;
+        dict.set_item("event_ts", columns.event_ts)?;
+        dict.set_item("event_activity", columns.event_activity)?;
+        dict.set_item("event_actor", columns.event_actor)?;
+        dict.set_item("event_to_status", columns.event_to_status)?;
+        dict.set_item("event_from_status", columns.event_from_status)?;
+        dict.set_item("event_points", columns.event_points)?;
+        dict.set_item("event_change", columns.event_change)?;
+        dict.set_item("event_sprint_id", columns.event_sprint_id)?;
+        dict.set_item("event_at_start", columns.event_at_start)?;
+        dict.set_item("event_time_spent_seconds", columns.event_time_spent_seconds)?;
+        dict.set_item("event_log_delay_seconds", columns.event_log_delay_seconds)?;
+        dict.set_item("event_log_delay_bucket", columns.event_log_delay_bucket)?;
+        dict.set_item("link_event", columns.link_event)?;
+        dict.set_item("link_position", columns.link_position)?;
+        dict.set_item("link_sprint", columns.link_sprint)?;
+        dict.set_item("member_story", columns.member_story)?;
+        dict.set_item("member_sprint", columns.member_sprint)?;
+        dict.set_item("member_ts", columns.member_ts)?;
+        dict.set_item("member_added", columns.member_added)?;
+        Ok(dict.into_any().unbind())
+    }
+
+    /// The SPRINT objects (planning windows, store-scoped).
+    #[pyo3(signature = (days=None))]
+    fn sprint_rows(&self, py: Python<'_>, days: Option<f64>) -> PyResult<Py<PyAny>> {
+        let _ = days; // sprints are store-scoped planning windows
+        let columns = py
+            .detach(|| -> Result<pyapi::SprintColumns, String> {
+                let inputs = self.inputs()?;
+                Ok(pyapi::sprint_columns(&inputs.data))
+            })
+            .map_err(runtime)?;
+        let dict = PyDict::new(py);
+        dict.set_item("object_id", columns.object_id)?;
+        dict.set_item("id", columns.id)?;
+        dict.set_item("sprint_no", columns.sprint_no)?;
+        dict.set_item("state", columns.state)?;
+        dict.set_item("start", columns.start)?;
+        dict.set_item("end", columns.end)?;
+        dict.set_item("planned_end", columns.planned_end)?;
+        dict.set_item("goal_class", columns.goal_class)?;
+        Ok(dict.into_any().unbind())
+    }
+
+    /// analysis.calendar.Calendar.business_hours for an arbitrary span.
+    #[pyo3(signature = (t1, t2, person=None))]
+    fn business_hours(
+        &self,
+        py: Python<'_>,
+        t1: &Bound<'_, pyo3::PyAny>,
+        t2: &Bound<'_, pyo3::PyAny>,
+        person: Option<String>,
+    ) -> PyResult<f64> {
+        let start = micros(t1)?;
+        let end = micros(t2)?;
+        let calendar = match self.calendar.as_ref() {
+            Some(calendar) => calendar,
+            None => {
+                return Err(PyRuntimeError::new_err(
+                    "no business-hours calendar configured for this handle",
+                ))
+            }
+        };
+        Ok(py.detach(|| calendar.business_hours(person.as_deref(), start, end)))
     }
 
     /// The whole `/api/insights` body, built from the same handle.

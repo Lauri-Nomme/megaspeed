@@ -41,7 +41,13 @@ pub struct SprintFacts<'a> {
 }
 
 fn event_sprint_id(event: &crate::jira::StoryEvent) -> Option<i64> {
-    event.attributes.sprint_id
+    event.attributes.sprint_id.or_else(|| {
+        event.sprints.iter().find_map(|linked| {
+            linked
+                .split_once('#')
+                .and_then(|(_head, rest)| rest.parse::<i64>().ok())
+        })
+    })
 }
 
 fn at_start(event: &crate::jira::StoryEvent) -> bool {
