@@ -134,6 +134,46 @@ impl JiraData {
     }
 }
 
+/// analysis.jira.scope_to_repo: keep the stories joined to a PR in `repo` and
+/// only that repo's PR indices; sprints and epics are planning windows and
+/// parent links, not repo-specific objects, so they survive unchanged.
+///
+/// `court` is the unscoped court the story indices point into; the returned
+/// data's `Story::prs` indices are remapped to the scoped court's order.
+pub fn scope_to_repo(data: &JiraData, court: &Court, repo: &str) -> JiraData {
+    let mut mapping: Vec<Option<usize>> = vec![None; court.prs.len()];
+    let mut next = 0usize;
+    for (old, state) in court.prs.iter().enumerate() {
+        if state.pr.repo == repo {
+            mapping[old] = Some(next);
+            next += 1;
+        }
+    }
+    let mut stories: Vec<Story> = Vec::new();
+    for story in &data.stories {
+        let prs: Vec<usize> = story
+            .prs
+            .iter()
+            .filter_map(|old| mapping[*old])
+            .collect();
+        if prs.is_empty() {
+            continue;
+        }
+        let mut scoped = story.clone();
+        scoped.prs = prs;
+        stories.push(scoped);
+    }
+    let events = stories.iter().map(|story| story.events.len() as i64).sum();
+    JiraData {
+        stories,
+        sprint_rows: data.sprint_rows.clone(),
+        sprints: data.sprints,
+        epics: data.epics,
+        events,
+        note: data.note.clone(),
+    }
+}
+
 /// analysis.jira.load, as far as the cycle boundary needs it: the STORY objects
 /// with their attributes, their events, and the PR states joined on the key.
 pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {

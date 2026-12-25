@@ -5,7 +5,10 @@
 //! under `Python::detach` (the GIL is released), and only column vectors cross
 //! back.
 
-use pyo3::exceptions::PyRuntimeError;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -96,6 +99,57 @@ struct Handle {
     /// service passes its tenants dir.
     data_dir: String,
     service_root: String,
+    /// The store-wide request inputs (jira, threads, sizes), read once.
+    inputs: Mutex<Option<Arc<payload::Inputs>>>,
+    /// The repo slices derived from the court and the ticket layer, per repo.
+    scoped_courts: Mutex<HashMap<String, Arc<PortCourt>>>,
+    scoped_jira: Mutex<HashMap<String, Arc<port::jira::JiraData>>>,
+}
+
+impl Handle {
+    /// The store inputs, loaded on first use; the handle already invalidates
+    /// on the store/calendar stamps the wrapper keys it by.
+    fn inputs(&self) -> Result<Arc<payload::Inputs>, String> {
+        if let Some(inputs) = self.inputs.lock().unwrap().as_ref() {
+            return Ok(inputs.clone());
+        }
+        let mut db = Duckdb::open_read_only(&self.store)?;
+        let inputs = Arc::new(payload::Inputs::load(&mut db, &self.court)?);
+        let mut guard = self.inputs.lock().unwrap();
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        *guard = Some(inputs.clone());
+        Ok(inputs)
+    }
+
+    fn scoped_court(&self, repo: &str) -> Arc<PortCourt> {
+        if let Some(court) = self.scoped_courts.lock().unwrap().get(repo) {
+            return court.clone();
+        }
+        let court = Arc::new(self.court.scope_to_repo(repo));
+        self.scoped_courts
+            .lock()
+            .unwrap()
+            .insert(repo.to_string(), court.clone());
+        court
+    }
+
+    fn scoped_jira(
+        &self,
+        repo: &str,
+        data: &port::jira::JiraData,
+    ) -> Arc<port::jira::JiraData> {
+        if let Some(scoped) = self.scoped_jira.lock().unwrap().get(repo) {
+            return scoped.clone();
+        }
+        let scoped = Arc::new(port::jira::scope_to_repo(data, &self.court, repo));
+        self.scoped_jira
+            .lock()
+            .unwrap()
+            .insert(repo.to_string(), scoped.clone());
+        scoped
+    }
 }
 
 #[pymethods]
@@ -124,6 +178,12 @@ impl Handle {
     #[getter]
     fn snapshot(&self) -> i64 {
         self.court.snapshot
+    }
+
+    /// The store's PR repositories, sorted (the set `?repo=` validates against).
+    #[getter]
+    fn repos(&self) -> Vec<String> {
+        self.court.repos().into_iter().map(String::from).collect()
     }
 
     /// The window's PR cohort as parallel columns.
@@ -185,18 +245,47 @@ impl Handle {
     }
 
     /// The whole `/api/insights` body, built from the same handle.
-    #[pyo3(signature = (days=None, level=None))]
+    ///
+    /// `repo` scopes the court and the ticket layer (an unknown repo is the
+    /// same `ValueError` the Python `_repo_param` raises); `caps` is the
+    /// requested PR-size `(commits, lines)`, `None` for the v1 defaults.
+    #[pyo3(signature = (days=None, level=None, repo=None, caps=None))]
     fn insights(
         &self,
         py: Python<'_>,
         days: Option<f64>,
         level: Option<String>,
+        repo: Option<String>,
+        caps: Option<(i64, i64)>,
     ) -> PyResult<Py<PyAny>> {
+        if let Some(repo) = repo.as_deref() {
+            let repos = self.court.repos();
+            if !repos.iter().any(|known| *known == repo) {
+                let list = if repos.is_empty() {
+                    String::from("(none in this store)")
+                } else {
+                    repos.join(", ")
+                };
+                return Err(PyValueError::new_err(format!(
+                    "unknown repo {repo}: repo must be one of {list}"
+                )));
+            }
+        }
         let level = level.unwrap_or_else(|| String::from("team"));
         let body = py
             .detach(|| -> Result<Vec<u8>, String> {
-                let mut db = Duckdb::open_read_only(&self.store)?;
-                let inputs = payload::Inputs::load(&mut db, &self.court)?;
+                let inputs = self.inputs()?;
+                let scoped = repo
+                    .as_deref()
+                    .map(|repo| (self.scoped_court(repo), self.scoped_jira(repo, &inputs.data)));
+                let court: &PortCourt = match &scoped {
+                    Some((court, _data)) => court,
+                    None => &self.court,
+                };
+                let data: &port::jira::JiraData = match &scoped {
+                    Some((_court, data)) => data,
+                    None => &inputs.data,
+                };
                 let options = payload::Options {
                     tenant: self.tenant.clone(),
                     level,
@@ -205,16 +294,19 @@ impl Handle {
                     service_root: self.service_root.clone(),
                     data_dir: self.data_dir.clone(),
                     calendar_config: self.calendar_path.clone(),
-                    repo: None,
+                    repo: repo.clone(),
+                    caps: caps.map(|(commits, lines)| (Some(commits), Some(lines))).unwrap_or((None, None)),
                 };
                 let mut buffer: Vec<u8> = Vec::new();
                 {
                     let mut out = Out::new(&mut buffer);
-                    payload::build(
+                    payload::build_parts(
                         &mut out,
-                        &self.court,
+                        court,
                         self.calendar.as_ref(),
-                        &inputs,
+                        data,
+                        &inputs.threads,
+                        &inputs.sizes,
                         &options,
                         &self.store,
                     )?;
@@ -268,6 +360,9 @@ fn open(
         calendar_path,
         data_dir,
         service_root,
+        inputs: Mutex::new(None),
+        scoped_courts: Mutex::new(HashMap::new()),
+        scoped_jira: Mutex::new(HashMap::new()),
     })
 }
 

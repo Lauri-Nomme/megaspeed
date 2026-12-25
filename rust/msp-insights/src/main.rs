@@ -808,6 +808,7 @@ fn json_body(args: &Args) -> Result<(), String> {
         data_dir: args.data_dir.clone(),
         calendar_config: None,
         repo: args.repo.clone(),
+        caps: (None, None),
     };
     // A warm run is a second request in this process: the reconstructed court
     // stays in memory, the request-dependent blocks are rebuilt. That is the
