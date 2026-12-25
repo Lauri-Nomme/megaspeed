@@ -4,10 +4,10 @@ The living map of the Python → Rust migration. Every unit that changes what is
 ported or who consumes it updates this file, so `git log docs/port-status.md`
 is the progress record.
 
-State: **v0.58.11 + the sprint lens**. Python suite **2,831 passed / 26
-skipped / 656 subtests** with this tree in place (**2,810 / 47 / 656** in a bare
-worktree, where the untracked evidence store is absent), scrape **126**,
-`cargo test --release` **45**, parity sweep **75/75**.
+State: **v0.58.12 + the lab on extension columns**. Python suite **2,837
+passed / 26 skipped / 660 subtests** with this tree in place (**2,816 / 47 /
+660** in a bare worktree, where the untracked evidence store is absent), scrape
+**126**, `cargo test --release` **45**, parity sweep **77/77**.
 
 ## 1. At a glance
 
@@ -15,9 +15,9 @@ worktree, where the untracked evidence store is absent), scrape **126**,
 |---|---:|
 | routes in `server/app.py` | **45** |
 | routes served by Rust | **3** (`/api/insights`, `/api/digest/overview`, `/api/verdict`) |
-| routes with Rust analysis reads (partial) | **15** (`/api/digest/{flow,reviews,worklog,hygiene,people,sprints,sprint/{id}}`; `delivery` in person/people/hygiene, `aging` in people, `queues` in `/api/queues`; `stability` in flow, `/api/trend`, `/api/forecast`; the whole list in `/api/delivery`, the page in `/api/aging`, the lens and the portfolio in `/api/sprints`, and the lens in `/api/sprint/{id}`) |
+| routes with Rust analysis reads (partial) | **17** (`/api/digest/{flow,reviews,worklog,hygiene,people,sprints,sprint/{id}}`; `delivery` in person/people/hygiene, `aging` in people, `queues` in `/api/queues`; `stability` in flow, `/api/trend`, `/api/forecast`; the whole list in `/api/delivery`, the page in `/api/aging`, the lens and the portfolio in `/api/sprints`, the lens in `/api/sprint/{id}`; the graph in `/api/blocking` and the lab's court in `/api/simulate`) |
 | ported metric blocks + top-level keys | **31** |
-| extension queries | **18** (adds the batched `metrics`, `stability`, `queues`, `delivery`, `aging`, `sprint_portfolio` and `sprints`) |
+| extension queries | **19** (adds the batched `metrics`, `stability`, `queues`, `delivery`, `aging`, `sprint_portfolio`, `sprints` and `blocking_graph`) |
 | Python deletable today | **0** |
 
 ## 2. Consumers — route → Python code → where its data comes from
@@ -45,10 +45,11 @@ from the extension for the whole request.
 | `/api/aging` | `analysis/aging.py` (view) | Rust `aging()` for thresholds/rows/feed; `rule_thresholds` + identity fields Python | partial |
 | `/api/delivery` | `ballcourt.delivery_list` (view) | Rust `delivery(..., page=True)` for the whole body — the list, `done_open`, the open-thread counts and the calendar/repo identity; the Python bundle is only for the fallback | partial |
 | `/api/queues` | `analysis/ballcourt.py` (`queue_series`) | Rust `queues()` for the series and response table; legend + calendar/repo fields Python | partial |
-| `/api/blocking`, `/api/pr-size` | `analysis/stack.py` + `rules` | court object | no |
+| `/api/blocking` | `analysis/ballcourt.py` (`blocking_graph`) | Rust `blocking_graph()` for the whole graph | partial |
+| `/api/pr-size` | `analysis/stack.py` + `rules` | court object | no |
 | `/api/trend/compare` | `analysis/trend.py` | court object + `rules` metrics | no |
-| `/api/simulate`, `/api/eval` | `analysis/simulation.py` | court object + own statistics | no |
-| `/api/calendar`, `/api/meta`, `/api/health`, `/api/tenants`, `/api/annotations`, `/api/events`, `/api/events/counts`, `/api/objects`, `/api/screenshot` | `server/app.py` + `analysis/annotations.py` | store or config | n/a |
+| `/api/simulate` | `analysis/simulation.py` (Monte Carlo) | Rust columns behind `server/rust_court.py`: the lab calibrates on a court rebuilt from `pr_rows`/`event_rows`/`interval_rows`/`holder_rows` + the sentinel set + `business_hours`; the Monte Carlo stays Python | partial |
+| `/api/calendar`, `/api/meta`, `/api/health`, `/api/tenants`, `/api/annotations`, `/api/events`, `/api/events/counts`, `/api/objects`, `/api/screenshot`, `/api/eval` | `server/app.py` + `analysis/annotations.py` | store or config (the eval/screenshot bridge is a harness, not an analysis) | n/a |
 
 The OpenCode plugin (`deploy/opencode-plugin`) calls **only** the digest, entity,
 query, delivery and health routes — never `/api/insights`. Its tools are
@@ -90,7 +91,9 @@ substrate), `stability(window=None, days=None, bucket="week", repo=None)`,
 page=False)`,
 `aging(window=None, days=None, kind="story", stage=None, only="all",
 limit=None, mode=None, repo=None)`,
-`sprint_portfolio(window=None, days=None, repo=None)`, `insights`.
+`sprint_portfolio(window=None, days=None, repo=None)`,
+`blocking_graph(window=None, days=None, level="queue", repo=None)`,
+`sentinels`, `calendar_info`, `events`, `insights`.
 
 ## 4. Python-only, named
 
@@ -139,7 +142,7 @@ gone. Three remain, and they are not alike:
 | blocker | cost | size | port it? |
 |---|---:|---:|---|
 | **query API** (`server/query_layer.py` + `analysis/query_facts.py`) | **~14 ms** per document, 4.6 KB catalog | ~6,100 lines, a generic document API with its own shapes (aggregate/series/rows/point/compare) and its own sample emitters | **no** for speed — it is already fast. It blocks deletion only as a court consumer; the cheaper route is to rewrite `query_facts` over the extension's data queries, keeping the generic API in Python |
-| **policy lab** (`analysis/simulation.py`) | **8.4 s** per window, then persisted as the advice artefact | 2,398 lines, seeded Monte Carlo (stdlib only) | **only if the fallback must go**: porting must reproduce CPython's `random` draws *exactly*, or the artefact — and the body's `policy_lab` — differs. High exactness risk for a job that runs once per store/calendar/window |
+| **policy lab** (`analysis/simulation.py`) | **8.4 s** per window, then persisted as the advice artefact | 2,398 lines, seeded Monte Carlo (stdlib only) | **not ported**, but its *data source* is: the lab now calibrates on a court rebuilt from the extension's columns (`server/rust_court.py`), so it no longer blocks the loaders' removal. Porting the Monte Carlo itself stays out of scope: CPython's `random` draws would have to be reproduced exactly, or the artefact differs |
 | **ticket/epic pages** (`analysis/tickets.py`) | 29 ms (`/api/ticket`), 15 ms (`/api/epics`) | 2,724 lines, ~30 functions (segments, PR rows, sprints, worklogs, benchmarks, change) | **not small**, and the payoff is 25 ms |
 
 So the deletion answer is: **all three block the loaders' removal, and none of
@@ -243,6 +246,7 @@ porting unit adds its new parameters to the matrix.
 | sprint portfolio | `6c4cd19` | sprint lens scope/outcome + sprint cycle buckets + portfolio rows | portfolio 433 → 27 ms (1882), 107 → 14 ms (28); `/api/digest/sprints` 462 → 50 ms (1882), 138 → 30 ms (28); sweep 74/74 |
 | sprint page portfolio | `64bcbf7` | `sprint_portfolio(bands_in_window=true)`: the route's band filter inside the port | `/api/sprints` 473 → 152 ms (1882), 122 → 114 ms (28), 471 → 153 ms (all-time), 103/3/104 rows; `/api/digest/sprints` unchanged; sweep 75/75 |
 | sprint lens | `d5f56e7` | `sprints()`: bands (one derivation with the portfolio), scope, carry-over, at-risk | lens 80.2 → 52.5 ms (1882), 65.9 → 22.9 ms (28); `/api/sprints` 587 → 133 ms (1882), 474 → 136 ms (all-time); detail pages identical; sweep 75/75 |
+| lab on extension columns | `d649996` | `blocking_graph()` + sentinels + `server/rust_court.py`; `/api/blocking` and the lab switched | adapter 453 ms; `calibrate`/`simulate`/advice artefact identical; `/api/blocking` 77 → 34 ms; sweep 77/77 |
 | parity sweep gate | `d273527` | query API, cold process, invalidation, plugin bench | 106 matched / 0 failed (74 read + 24 catalog + 6 query documents + invalidation + bench); cold `/api/delivery` 1233 → 1629 ms (rust) vs warm 108 → 53 ms; invalidation 1489/1820 ms first, bodies identical, timestamps restored; bench 25/25 answers equal |
 | delivery page cold fix | `4d157ed` | `done_open` + open-thread counts into the extension; the route skips the bundle | cold `/api/delivery` 1251 → 562 ms (was 1629), warm 112 → 50 ms; bodies equal at 1882/28 + person/repo, 400/404 unchanged; sweep 74/74 |
 
