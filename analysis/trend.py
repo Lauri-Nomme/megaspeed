@@ -561,6 +561,7 @@ def trend(
     *,
     annotations: list[dict] | None = None,
     spans: list[dict] | None = None,
+    stability: dict | None = None,
 ) -> dict:
     """The time series for one metric, one point per bucket.
 
@@ -725,8 +726,12 @@ def trend(
         "annotation_counts": annotation_counts,
         # the "Record a change" menu's closed vocabulary (one source of truth)
         "kinds": annotation_view.catalogue(),
-        "stability": stability_view.payload(
-            court, data, window, bucket=bucket, bounds=bounds,
+        "stability": (
+            stability
+            if stability is not None
+            else stability_view.payload(
+                court, data, window, bucket=bucket, bounds=bounds,
+            )
         ),
         "summary": {
             "first": first["value"] if first else None,

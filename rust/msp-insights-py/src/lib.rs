@@ -415,6 +415,77 @@ impl Handle {
         Ok(py.detach(|| calendar.business_hours(person.as_deref(), start, end)))
     }
 
+    /// analysis.stability.payload: the stability strip for one window.
+    ///
+    /// `window=(start_us, end_us)` or `days=`; `bucket` is "week" (default) or
+    /// "sprint". One substrate is built for the Kaplan–Meier median; the
+    /// in-flight dead count walks the story cycles only when Little's Law
+    /// reports dead WIP.
+    #[pyo3(signature = (window=None, days=None, bucket=None, repo=None))]
+    fn stability(
+        &self,
+        py: Python<'_>,
+        window: Option<(i64, i64)>,
+        days: Option<f64>,
+        bucket: Option<String>,
+        repo: Option<String>,
+    ) -> PyResult<Py<PyAny>> {
+        if let Some(repo) = repo.as_deref() {
+            let repos = self.court.repos();
+            if !repos.iter().any(|known| *known == repo) {
+                let list = if repos.is_empty() {
+                    String::from("(none in this store)")
+                } else {
+                    repos.join(", ")
+                };
+                return Err(PyValueError::new_err(format!(
+                    "unknown repo {repo}: repo must be one of {list}"
+                )));
+            }
+        }
+        let bucket = bucket.unwrap_or_else(|| String::from("week"));
+        if bucket != "week" && bucket != "sprint" {
+            return Err(PyValueError::new_err(format!(
+                "bucket must be one of ['sprint', 'week'], not {bucket:?}"
+            )));
+        }
+        let block = py
+            .detach(|| -> Result<serde_json::Value, String> {
+                let inputs = self.inputs()?;
+                let scoped = repo
+                    .as_deref()
+                    .map(|repo| (self.scoped_court(repo), self.scoped_jira(repo, &inputs.data)));
+                let court: &PortCourt = match &scoped {
+                    Some((court, _data)) => court,
+                    None => &self.court,
+                };
+                let data: &port::jira::JiraData = match &scoped {
+                    Some((_court, data)) => data,
+                    None => &inputs.data,
+                };
+                let window = match window {
+                    Some(window) => window,
+                    None => {
+                        let first = data
+                            .stories
+                            .iter()
+                            .filter_map(|story| story.start())
+                            .min();
+                        port::metrics::window_for(court, days, first)
+                    }
+                };
+                port::stability::payload(
+                    court,
+                    self.calendar.as_ref(),
+                    data,
+                    window,
+                    &bucket,
+                )
+            })
+            .map_err(runtime)?;
+        Ok(pythonize::pythonize(py, &block)?.unbind())
+    }
+
     /// A set of ported metric blocks over one window, sharing one substrate.
     ///
     /// `window=(start_us, end_us)` is explicit (the digests' previous-window
