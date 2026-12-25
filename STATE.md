@@ -75,6 +75,22 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.58.12 — the sprint lens, from one shared derivation
+
+- **The lens and the portfolio now read the same bands.** `sprint.rs` carries the
+  full membership, `sprint_lens.rs` owns the bands (scope counters, done/late/
+  never, points, committed/adopted, the one-day grace, carry-in/out, velocity,
+  the future-placeholder clear, the dateless note, sprint-length outliers,
+  at-risk, the delivery block), and the portfolio reads them instead of deriving
+  its own. The route and the digest cannot disagree about a sprint's scope.
+- **Measured**: the lens 80 → **52 ms**; `/api/sprints` **0.466 → 0.129 s**
+  (1882), 28 and all-time similar; `/api/digest/sprints` unchanged at 55 ms.
+- **Parity**: `/api/sprints` at three windows, `/api/sprint/{id}`,
+  `/api/digest/sprint/{id}` and the digest all 0 differences; sweep **75/75**.
+- Two exactness notes the gate found: bands must be filled in store order (the
+  per-band float sum), and the carry row's `object_id` is the story's, not its key.
+- Suite **2,831 / 656**, scrape 126; port gates and court dump unchanged.
+
 ## v0.58.11 — `/api/sprints` under the route's band filter
 
 - **`/api/sprints` 0.479 → 0.156 s.** It was still building the portfolio in
