@@ -75,6 +75,27 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.58.14 — the query samples from Rust (and a cold regression to fix)
+
+- **The query API's sample building is Rust**: `wip` (daily gauge + instant
+  snapshot), `in_flight_age`, `review_wait`/`author_wait` (episodes + open
+  charges), `cycle`, `segment_hours`, `throughput`, with the dims reproduced
+  exactly (person/kind/role/repo/pr/ticket/state/kind; mixed PR+story rows for
+  throughput) and a columnar transport (141k dicts cost more than the emitter).
+  One substrate per document; the document API, validation, filters, catalog and
+  the four cheap emitters stay Python.
+- **Emitter level**: wip 851 → 626 ms, in_flight 111 → 15, review_wait 107 → 71,
+  author_wait 73 → 31, segment 154 → 46 at 1882 (slower at 28 for segment and
+  small throughput; cycle pays a few ms of overhead).
+- **Route level, honestly: cold is slower** — the first `wip` after a restart is
+  1802 ms (Python) vs 2050 ms (Rust), because `/api/query` still builds the
+  Python bundle *and* the handle. Warm is equal (~14 ms) on both, since the
+  samples are cached. The fix is the delivery pattern: skip the bundle when the
+  Rust session serves — the next unit.
+- Parity: 12 query documents across all shapes equal, 24 catalog projections
+  byte-identical, sweep 77 read + 24 catalog + 12 query, 0 failed.
+- Suite **2,840 / 667**, scrape 126; port gates unchanged.
+
 ## v0.58.13 — the lab reads extension columns; the blocking graph is Rust
 
 - **The last fallback's data source is closed.** `blocking_graph` is ported
