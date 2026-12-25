@@ -885,7 +885,7 @@ pub(crate) struct CarrySource<'a> {
     pub(crate) points: Option<i64>,
 }
 
-pub(crate) struct Carry<'a> {
+pub struct Carry<'a> {
     pub(crate) stories: i64,
     pub(crate) with_sprints: i64,
     readded: i64,
@@ -894,7 +894,7 @@ pub(crate) struct Carry<'a> {
     pub(crate) sources: Vec<CarrySource<'a>>,
 }
 
-pub(crate) fn fold_carry_over<'a>(
+pub fn fold_carry_over<'a>(
     court: &Court,
     calendar: Option<&Calendar>,
     data: &'a JiraData,

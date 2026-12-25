@@ -333,14 +333,14 @@ pub(crate) struct ChurnSource<'a> {
     object_points: Option<i64>,
 }
 
-pub(crate) struct Churn<'a> {
+pub struct Churn<'a> {
     stories: i64,
     pointed_stories: i64,
     churned_events: i64,
     pub(crate) sources: Vec<ChurnSource<'a>>,
 }
 
-pub(crate) fn fold_point_churn<'a>(data: &'a JiraData, window: (i64, i64)) -> Churn<'a> {
+pub fn fold_point_churn<'a>(data: &'a JiraData, window: (i64, i64)) -> Churn<'a> {
     let stories = cohort(data, window);
     let mut pointed_stories = 0i64;
     let mut churned_events = 0i64;

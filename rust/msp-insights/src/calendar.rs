@@ -8,7 +8,7 @@
 
 use chrono::{Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc, Weekday};
 use chrono_tz::Tz;
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -164,7 +164,7 @@ pub struct Calendar {
     /// prefix, so a query is two lookups instead of a walk over every day
     /// between the two timestamps (the Python walks them, and a five-year span
     /// is 1,900 iterations per call).
-    index: OnceCell<Option<DayIndex>>,
+    index: OnceLock<Option<DayIndex>>,
 }
 
 fn easter_sunday(year: i32) -> NaiveDate {
@@ -405,7 +405,7 @@ impl Calendar {
             dated: BTreeMap::new(),
             recurring: BTreeMap::new(),
             vacations: BTreeMap::new(),
-            index: OnceCell::new(),
+            index: OnceLock::new(),
         };
         let text = std::fs::read_to_string(default_path)
             .map_err(|error| format!("{default_path}: {error}"))?;

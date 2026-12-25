@@ -5,43 +5,16 @@
 //!   --court-dump  one line per interval, for diffing the reconstruction
 //!   --json        the response body, byte for byte
 
-mod aging;
-mod blocks;
-mod calendar;
-mod cycle;
-mod delivery;
-mod duck;
-mod facts;
-mod insights;
-mod jira;
-mod json;
-mod legend;
-mod load;
-mod metrics;
-mod model;
-mod payload;
-mod prpass;
-mod rowpipe;
-mod rules;
-mod sentinels;
-mod sprint;
-mod stack;
-mod suggestions;
-mod substrate;
-mod survival;
-mod threads;
-mod worklog;
-mod wtd;
-mod yield_block;
+use msp_insights::{aging, blocks, calendar, cycle, delivery, duck, facts, insights, jira, json, legend, load, metrics, payload, prpass, rowpipe, rules, sentinels, sprint, stack, suggestions, substrate, survival, threads, worklog, wtd, yield_block};
 
 use std::env;
 use std::io::Write;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use duck::{Col, Duckdb};
-use json::{jobject, Json, JsonSet};
-use model::Court;
+use msp_insights::duck::{Col, Duckdb};
+use msp_insights::json::{jobject, Json, JsonSet};
+use msp_insights::model::Court;
 
 /// Write one document through serde_json, buffered.
 fn emit(value: &Json) -> Result<(), String> {

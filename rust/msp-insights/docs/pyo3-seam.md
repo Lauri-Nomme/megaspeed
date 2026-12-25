@@ -142,3 +142,64 @@ A spike, not the product:
 Success is not "it runs": it is **the same numbers in less time with one court**,
 and a measured boundary cost small enough that the views' remaining Python is
 not the bottleneck.
+
+## 7. The spike, measured
+
+Built as specified: the port now has a library target (`src/lib.rs`) that
+`src/main.rs` links, so the court and the blocks are compiled once; the
+`msp-insights-py` cdylib links that library. The binary is unchanged
+(`--court-dump` byte-identical, body diff 0 in the four configurations, 45
+tests).
+
+* **Versions.** pyo3 0.30.1 with the venv's CPython 3.14.11 (non-abi3,
+  `extension-module`), and pythonize 0.30 for `serde_json::Value` → Python
+  dicts. It builds and imports; the decision risk is closed.
+* **Build.** `PYO3_PYTHON=<venv>/bin/python MSP_DUCKDB_DIR=... cargo build
+  --release`; the crate's `build.rs` bakes the rpath and `ldd` resolves
+  `libduckdb.so` without `LD_LIBRARY_PATH`.
+* **GIL.** `open()` and every query run under `Python::detach`; a Python
+  thread counted 2,229 iterations during a 0.34 s second open.
+* **Surface.** `open(store, tenant)` → a handle with `pr_rows(days)`,
+  `interval_rows(days)`, `metric(name, days)`, `insights(days, level)`, and
+  `store`/`tenant`/`prs`/`intervals`/`snapshot` getters. Rust errors become
+  `RuntimeError`s.
+
+Measured on `/vokk/personal/work/megaspeed/grail-tlla.duckdb` at days=1882
+(`spike.py`; medians of 3, `open` and the bundle load once):
+
+| | |
+|---|---:|
+| `open` (one court) | 0.348 s |
+| Python `ballcourt.load` (the bundle) | 0.678 s |
+| `pr_rows` (2,758 rows × 17 columns) | 6.4 ms |
+| `interval_rows` (34,721 rows × 8 columns) | 7.8 ms |
+| per 1,000 PR rows / interval rows | 2.34 / 0.22 ms |
+| one PyO3 call (attribute getter) | 28 ns |
+| returned Python-object footprint | 1.88 MB / 11.67 MB |
+| cycle view from columns | 0.24 ms |
+| Python `cycle_time` | 14.3 ms |
+| flow view from columns | 2.36 ms |
+| Python `flow_efficiency` | 49.8 ms |
+| `metric("flow_efficiency")` (block as dict) | 33.9 ms |
+| `insights()` body as dict | 0.285 s |
+
+Values are equal, not close: cycle n/median = 2555/2.97 and flow
+n/aggregate/median = 2528/0.5911/1.0, the same as the reference; the Rust
+metric blocks also match on n, median, p85 and p90, and the body's numbers
+match. The two column views take 2.6 ms against 64.2 ms for the Python
+functions (66.0 ms when they share one `_CourtPass`).
+
+**Verdict: go.** The boundary is not the bottleneck — the whole PR cohort
+crosses in 6.4 ms, an individual call costs 28 ns, and the Python aggregation
+over the columns is 4 % of the Python metric code it replaces. `open` halves
+the bundle load and the court exists once.
+
+**Gaps before the loaders can go.** `ballcourt.py` still owns the event layer
+(only the flow touch *count* is a column; rework, rebase, conformance,
+first-review attribution and sentinel reads want event rows or the per-PR
+facts they derive), per-holder interval hours, and the interval holder/pending/
+approved sets. `jira.py` needs story/sprint rows, which this surface does not
+have. `calendar.py` needs a `business_hours(t1, t2, person=None)` call: the
+interval hours are pre-priced, but aging, survival fallbacks and sprint windows
+ask for arbitrary spans. The window also needs the first-story floor for
+all-time requests.
