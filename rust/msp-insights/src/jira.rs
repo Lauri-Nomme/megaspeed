@@ -137,6 +137,10 @@ pub struct JiraData {
     pub sprint_rows: Vec<SprintRow>,
     pub sprints: i64,
     pub epics: i64,
+    /// EPIC ticket key -> the epic's own state (analysis.jira.epic_objects).
+    /// Only that pair is read: primary_ticket ranks a story above an epic and
+    /// an open ticket above a closed one.
+    pub epic_states: std::collections::BTreeMap<String, Option<String>>,
     pub events: i64,
     pub note: Option<String>,
 }
@@ -182,6 +186,7 @@ pub fn scope_to_repo(data: &JiraData, court: &Court, repo: &str) -> JiraData {
         sprint_rows: data.sprint_rows.clone(),
         sprints: data.sprints,
         epics: data.epics,
+        epic_states: data.epic_states.clone(),
         events,
         note: data.note.clone(),
     }
@@ -192,6 +197,8 @@ pub fn scope_to_repo(data: &JiraData, court: &Court, repo: &str) -> JiraData {
 pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
     let mut stories: Vec<Story> = Vec::new();
     let mut sprint_rows: Vec<SprintRow> = Vec::new();
+    let mut epic_states: std::collections::BTreeMap<String, Option<String>> =
+        std::collections::BTreeMap::new();
     let mut sprints = 0i64;
     let mut epics = 0i64;
     let mut query = db.query(
@@ -232,7 +239,29 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
                         .map(|text| text.to_string()),
                 });
             }
-            "EPIC" => epics += 1,
+            "EPIC" => {
+                epics += 1;
+                // analysis.jira.load: the key is the first ticket key, else the
+                // object id after its `KIND:` prefix.
+                let object_id = row[1].text();
+                let key = row[2]
+                    .text()
+                    .split('\u{1f}')
+                    .next()
+                    .filter(|text| !text.is_empty())
+                    .map(|text| text.to_string())
+                    .or_else(|| {
+                        object_id
+                            .split_once(':')
+                            .map(|(_kind, rest)| rest.to_string())
+                    })
+                    .unwrap_or_default();
+                let state = match row[4].text() {
+                    text if text.is_empty() => None,
+                    text => Some(text),
+                };
+                epic_states.insert(key, state);
+            }
             "STORY" => {
                 let object_id = row[1].text();
                 let attributes: Value = serde_json::from_str(&row[7].text()).unwrap_or(Value::Null);
@@ -373,6 +402,7 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
         sprint_rows,
         sprints,
         epics,
+        epic_states,
         events: event_count,
         note,
     })
@@ -665,6 +695,89 @@ pub fn refinement_cost(
 /// started, else the object's own closed timestamp -- and None when the story
 /// was reopened after that stamp and left open ``(prd/36 §4)``, so an open
 /// story is never reported as Done.
+/// analysis.ballcourt._ticket_number: `DEMO-60130` -> `60130`, `-1` without one.
+fn ticket_number(key: &str) -> i64 {
+    key.rsplit_once('-')
+        .map(|(_head, suffix)| suffix)
+        .unwrap_or("")
+        .parse::<i64>()
+        .unwrap_or(-1)
+}
+
+/// analysis.ballcourt.ticket_maps: `(kind_by_key, state_by_key)`.
+///
+/// Stories are `STORY`; epics fill the gaps via `setdefault`, so a key that is
+/// both stays a story.
+pub fn ticket_maps(
+    data: &JiraData,
+) -> (
+    std::collections::HashMap<String, &'static str>,
+    std::collections::HashMap<String, Option<String>>,
+) {
+    let mut kinds: std::collections::HashMap<String, &'static str> =
+        std::collections::HashMap::new();
+    let mut states: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
+    for story in &data.stories {
+        kinds.insert(story.key.clone(), "STORY");
+        if let Some(state) = &story.state {
+            states.insert(story.key.clone(), Some(state.clone()));
+        }
+    }
+    for (key, state) in &data.epic_states {
+        kinds.entry(key.clone()).or_insert("EPIC");
+        if let Some(state) = state {
+            states.entry(key.clone()).or_insert_with(|| Some(state.clone()));
+        }
+    }
+    (kinds, states)
+}
+
+/// analysis.ballcourt.primary_ticket: the one canonical key for a PR.
+///
+/// Rules, first match wins: a story/ticket key over an epic key; among those a
+/// live (`open`) ticket over a closed one; then the newest ticket number.
+pub fn primary_ticket(
+    keys: &[String],
+    kinds: &std::collections::HashMap<String, &'static str>,
+    states: &std::collections::HashMap<String, Option<String>>,
+) -> Option<String> {
+    let mut best: Option<(String, (i32, i32, i64))> = None;
+    for key in keys {
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let kind = kinds.get(key).copied().unwrap_or("");
+        let kind_rank = if kind == "STORY" || kind == "TICKET" {
+            0
+        } else if kind == "EPIC" {
+            2
+        } else {
+            1
+        };
+        let state = states
+            .get(key)
+            .and_then(|state| state.as_deref())
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        let live_rank = if state == "open" {
+            0
+        } else if state.is_empty() {
+            1
+        } else {
+            2
+        };
+        let rank = (kind_rank, live_rank, -ticket_number(key));
+        match &best {
+            Some((_, current)) if *current <= rank => {}
+            _ => best = Some((key.to_string(), rank)),
+        }
+    }
+    best.map(|(key, _rank)| key)
+}
+
 pub fn done_keys(data: &JiraData) -> std::collections::BTreeSet<String> {
     let mut out = std::collections::BTreeSet::new();
     for story in &data.stories {

@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::cell::OnceCell;
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::calendar::Calendar;
@@ -89,8 +90,10 @@ pub struct Substrate<'a> {
     /// layer. One derivation per story, read by every ticket block.
     pub cycles: HashMap<String, Cycle>,
     /// Every story's cycle, built on first use: `rework` and the aging
-    /// thresholds read the whole store, not the window's cohort.
-    all_cycles: OnceCell<HashMap<String, Cycle>>,
+    /// thresholds read the whole store, not the window's cohort. A caller that
+    /// keeps a store-wide derivation (the extension's handle) hands it in with
+    /// `with_cycles`, so a Jira-only request is not rebuilt per call.
+    all_cycles: OnceCell<Arc<HashMap<String, Cycle>>>,
     /// time_to_merge, built once: cycle_time quotes its median (the Python's
     /// `_CourtPass.survival`), so a request that reads both pays for one fit.
     survival: OnceCell<crate::json::Json>,
@@ -165,12 +168,23 @@ impl<'a> Substrate<'a> {
         court: &Court,
         data: &JiraData,
     ) -> &HashMap<String, Cycle> {
-        self.all_cycles.get_or_init(|| {
-            data.stories
-                .iter()
-                .map(|story| (story.key.clone(), cycle::build(story, court)))
-                .collect()
-        })
+        self.all_cycles
+            .get_or_init(|| {
+                Arc::new(
+                    data.stories
+                        .iter()
+                        .map(|story| (story.key.clone(), cycle::build(story, court)))
+                        .collect(),
+                )
+            })
+            .as_ref()
+    }
+
+    /// Hand in a store-wide cycle map (the handle's cache) instead of building
+    /// one per request. The map must have been built on this same court.
+    pub fn with_cycles(self, cycles: Arc<HashMap<String, Cycle>>) -> Self {
+        let _ = self.all_cycles.set(cycles);
+        self
     }
 
     /// One story's cycle, from whichever map carries it.

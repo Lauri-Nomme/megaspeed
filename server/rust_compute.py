@@ -133,6 +133,82 @@ def _handle(store: str, tenant: str, calendar, data_dir, service_root):
     return handle
 
 
+def delivery(*, tenant: str, path: Path, window=None, days=None,
+             repo: str | None = None, person: str | None = None,
+             direction: str = "owes", calendar=None, data_dir=None,
+             service_root=None) -> dict | None:
+    """analysis.ballcourt.delivery_list, or ``None`` when Python must run it.
+
+    The wrapper returns the list only: the caller adds the ticket layer's
+    ``done_open``, the thread counts, the calendar identity and the repo field,
+    as before. A missing extension, the flag off, or any refusal returns
+    ``None`` and logs.
+    """
+    if not enabled():
+        return None
+    if _extension is None:
+        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
+        return None
+    calendar = calendar or _CONFIG["calendar"]
+    data_dir = data_dir or _CONFIG["data_dir"]
+    service_root = service_root or _CONFIG["service_root"]
+    if calendar is None or data_dir is None or service_root is None:
+        _fallback("the service paths are not configured for the delivery list")
+        return None
+    try:
+        handle = _handle(
+            str(path), tenant, calendar, data_dir, service_root,
+        )
+        window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
+        return handle.delivery(window_us, days, repo, person, direction)
+    except ValueError:
+        # The arguments the Python also refuses (an unknown repo): the route
+        # owns the 400/404, so this is not a silent fallback.
+        raise
+    except Exception as exc:  # noqa: BLE001 - any other refusal is a fallback
+        _fallback(f"the delivery call refused: {exc}")
+        return None
+
+
+def aging(*, tenant: str, path: Path, window=None, days=None,
+          kind: str = "story", stage: str | None = None, only: str = "all",
+          limit: int | None = None, mode: str | None = None,
+          repo: str | None = None, calendar=None, data_dir=None,
+          service_root=None) -> dict | None:
+    """analysis.aging.payload, or ``None`` when Python must run it.
+
+    The handle keeps every story's cycle, so a Jira-only request does not
+    rebuild the derivation the Python memoises on the story. A missing
+    extension, the flag off, or any refusal returns ``None`` and logs.
+    """
+    if not enabled():
+        return None
+    if _extension is None:
+        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
+        return None
+    calendar = calendar or _CONFIG["calendar"]
+    data_dir = data_dir or _CONFIG["data_dir"]
+    service_root = service_root or _CONFIG["service_root"]
+    if calendar is None or data_dir is None or service_root is None:
+        _fallback("the service paths are not configured for the aging payload")
+        return None
+    try:
+        handle = _handle(
+            str(path), tenant, calendar, data_dir, service_root,
+        )
+        window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
+        return handle.aging(
+            window_us, days, kind, stage, only, limit, mode, repo,
+        )
+    except ValueError:
+        # An unknown kind/stage/repo: the Python raises the same ValueError and
+        # the route maps it to a 400, so re-raise instead of falling back.
+        raise
+    except Exception as exc:  # noqa: BLE001 - any other refusal is a fallback
+        _fallback(f"the aging call refused: {exc}")
+        return None
+
+
 def queues(*, tenant: str, path: Path, window=None, days=None,
            level: str = "person", bucket_hours=None, repo: str | None = None,
            calendar=None, data_dir=None, service_root=None) -> dict | None:

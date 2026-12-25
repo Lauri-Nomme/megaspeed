@@ -124,9 +124,17 @@ struct Handle {
     service_root: String,
     /// The store-wide request inputs (jira, threads, sizes), read once.
     inputs: Mutex<Option<Arc<payload::Inputs>>>,
+    /// The ticket layer alone: the delivery list and the aging rows read the
+    /// Jira and nothing else, so they must not load the threads and PR sizes
+    /// `inputs()` carries.
+    tickets: Mutex<Option<Arc<port::jira::JiraData>>>,
     /// The repo slices derived from the court and the ticket layer, per repo.
     scoped_courts: Mutex<HashMap<String, Arc<PortCourt>>>,
     scoped_jira: Mutex<HashMap<String, Arc<port::jira::JiraData>>>,
+    /// Every story's cycle, per scope ("" is the whole court, else the repo):
+    /// the Python memoises `_cycle` on the story, so a Jira-only request must
+    /// not rebuild 2,000 cycles it already derived.
+    cycles: Mutex<HashMap<String, Arc<HashMap<String, port::cycle::Cycle>>>>,
 }
 
 impl Handle {
@@ -146,6 +154,20 @@ impl Handle {
         Ok(inputs)
     }
 
+    fn jira(&self) -> Result<Arc<port::jira::JiraData>, String> {
+        if let Some(data) = self.tickets.lock().unwrap().as_ref() {
+            return Ok(data.clone());
+        }
+        let mut db = Duckdb::open_read_only(&self.store)?;
+        let data = Arc::new(port::jira::load(&mut db, &self.court)?);
+        let mut guard = self.tickets.lock().unwrap();
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        *guard = Some(data.clone());
+        Ok(data)
+    }
+
     fn scoped_court(&self, repo: &str) -> Arc<PortCourt> {
         if let Some(court) = self.scoped_courts.lock().unwrap().get(repo) {
             return court.clone();
@@ -156,6 +178,29 @@ impl Handle {
             .unwrap()
             .insert(repo.to_string(), court.clone());
         court
+    }
+
+    /// Every story's cycle for one scope, built once per handle.
+    fn all_cycles(
+        &self,
+        court: &PortCourt,
+        data: &port::jira::JiraData,
+        scope: &str,
+    ) -> Arc<HashMap<String, port::cycle::Cycle>> {
+        if let Some(hit) = self.cycles.lock().unwrap().get(scope) {
+            return hit.clone();
+        }
+        let map: HashMap<String, port::cycle::Cycle> = data
+            .stories
+            .iter()
+            .map(|story| (story.key.clone(), port::cycle::build(story, court)))
+            .collect();
+        let map = Arc::new(map);
+        self.cycles
+            .lock()
+            .unwrap()
+            .insert(scope.to_string(), map.clone());
+        map
     }
 
     fn scoped_jira(
@@ -413,6 +458,172 @@ impl Handle {
             }
         };
         Ok(py.detach(|| calendar.business_hours(person.as_deref(), start, end)))
+    }
+
+    /// analysis.ballcourt.delivery_list: the triage list.
+    ///
+    /// `window=(start_us, end_us)` or `days=` (the route's
+    /// `window_from_events`); `repo` scopes the court and the ticket layer;
+    /// `person`/`direction` ("owes" default, or "waits") narrow the rows the
+    /// way prd/102 §1 does, and `person_filter` states the population.
+    #[pyo3(signature = (window=None, days=None, repo=None, person=None, direction=None))]
+    fn delivery(
+        &self,
+        py: Python<'_>,
+        window: Option<(i64, i64)>,
+        days: Option<f64>,
+        repo: Option<String>,
+        person: Option<String>,
+        direction: Option<String>,
+    ) -> PyResult<Py<PyAny>> {
+        if let Some(repo) = repo.as_deref() {
+            let repos = self.court.repos();
+            if !repos.iter().any(|known| *known == repo) {
+                let list = if repos.is_empty() {
+                    String::from("(none in this store)")
+                } else {
+                    repos.join(", ")
+                };
+                return Err(PyValueError::new_err(format!(
+                    "unknown repo {repo}: repo must be one of {list}"
+                )));
+            }
+        }
+        let direction = direction.unwrap_or_else(|| String::from("owes"));
+        let block = py
+            .detach(|| -> Result<serde_json::Value, String> {
+                let tickets = self.jira()?;
+                let scoped = repo.as_deref().map(|repo| {
+                    (
+                        self.scoped_court(repo),
+                        self.scoped_jira(repo, &tickets),
+                    )
+                });
+                let court: &PortCourt = match &scoped {
+                    Some((court, _data)) => court,
+                    None => &self.court,
+                };
+                let data: &port::jira::JiraData = match &scoped {
+                    Some((_court, data)) => data,
+                    None => &tickets,
+                };
+                let window = match window {
+                    Some(window) => window,
+                    None => {
+                        let first = court.first_interval_start().unwrap_or(court.snapshot);
+                        port::metrics::window_bounds(court.snapshot, days, Some(first))
+                    }
+                };
+                let sub = port::substrate::Substrate::build(court, window, Some(data));
+                let done = port::jira::done_keys(data);
+                Ok(port::delivery::delivery_list(
+                    court,
+                    &sub,
+                    self.calendar.as_ref(),
+                    window,
+                    port::delivery::STALE_BUSINESS_DAYS,
+                    &done,
+                    person.as_deref(),
+                    &direction,
+                ))
+            })
+            .map_err(runtime)?;
+        Ok(pythonize::pythonize(py, &block)?.unbind())
+    }
+
+    /// analysis.aging.payload: the Aging page's thresholds, rows and feed.
+    ///
+    /// `window=(start_us, end_us)` or `days=` (the route's `window_for`);
+    /// `kind` is "story" (default) or "pr", `stage` one of the stages the store
+    /// can answer, `only` "all" (default) or "live", `mode` "self"/"fixed".
+    #[pyo3(signature = (window=None, days=None, kind=None, stage=None, only=None, limit=None, mode=None, repo=None))]
+    fn aging(
+        &self,
+        py: Python<'_>,
+        window: Option<(i64, i64)>,
+        days: Option<f64>,
+        kind: Option<String>,
+        stage: Option<String>,
+        only: Option<String>,
+        limit: Option<i64>,
+        mode: Option<String>,
+        repo: Option<String>,
+    ) -> PyResult<Py<PyAny>> {
+        let kind = kind.unwrap_or_else(|| String::from("story"));
+        if kind != "story" && kind != "pr" {
+            return Err(PyValueError::new_err(
+                "kind must be one of ['pr', 'story']",
+            ));
+        }
+        let only = only.unwrap_or_else(|| String::from("all"));
+        if only != "live" && only != "all" {
+            return Err(PyValueError::new_err("only must be 'live' or 'all'"));
+        }
+        if let Some(repo) = repo.as_deref() {
+            let repos = self.court.repos();
+            if !repos.iter().any(|known| *known == repo) {
+                let list = if repos.is_empty() {
+                    String::from("(none in this store)")
+                } else {
+                    repos.join(", ")
+                };
+                return Err(PyValueError::new_err(format!(
+                    "unknown repo {repo}: repo must be one of {list}"
+                )));
+            }
+        }
+        let block = py
+            .detach(|| -> Result<serde_json::Value, port::aging::Refused> {
+                let tickets = self.jira()?;
+                let scoped = repo.as_deref().map(|repo| {
+                    (
+                        self.scoped_court(repo),
+                        self.scoped_jira(repo, &tickets),
+                    )
+                });
+                let court: &PortCourt = match &scoped {
+                    Some((court, _data)) => court,
+                    None => &self.court,
+                };
+                let data: &port::jira::JiraData = match &scoped {
+                    Some((_court, data)) => data,
+                    None => &tickets,
+                };
+                let window = match window {
+                    Some(window) => window,
+                    None => {
+                        let first = data
+                            .stories
+                            .iter()
+                            .filter_map(|story| story.start())
+                            .min();
+                        port::metrics::window_for(court, days, first)
+                    }
+                };
+                let cycles = self.all_cycles(court, data, repo.as_deref().unwrap_or(""));
+                let sub = port::substrate::Substrate::build(court, window, Some(data))
+                    .with_cycles(cycles);
+                port::aging::payload(
+                    court,
+                    &sub,
+                    self.calendar.as_ref(),
+                    data,
+                    &kind,
+                    stage.as_deref(),
+                    &only,
+                    limit,
+                    window,
+                    mode.as_deref(),
+                )
+            })
+            .map_err(|refused| {
+                if refused.invalid {
+                    PyValueError::new_err(refused.message)
+                } else {
+                    runtime(refused.message)
+                }
+            })?;
+        Ok(pythonize::pythonize(py, &block)?.unbind())
     }
 
     /// analysis.ballcourt.queue_series: per-person or per-queue streams.
@@ -751,6 +962,8 @@ fn open(
         inputs: Mutex::new(None),
         scoped_courts: Mutex::new(HashMap::new()),
         scoped_jira: Mutex::new(HashMap::new()),
+        tickets: Mutex::new(None),
+        cycles: Mutex::new(HashMap::new()),
     })
 }
 
