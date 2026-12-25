@@ -4,10 +4,10 @@ The living map of the Python → Rust migration. Every unit that changes what is
 ported or who consumes it updates this file, so `git log docs/port-status.md`
 is the progress record.
 
-State: **v0.58.6 + the delivery list and the aging page**. Python suite **2,814
-passed / 26 skipped / 646 subtests** with this tree in place (**2,793 / 47 / 646**
-in a bare worktree, where the untracked evidence store is absent), scrape
-**126**, `cargo test --release` **45**.
+State: **v0.58.7 + the sprint portfolio**. Python suite **2,817 passed / 26
+skipped / 648 subtests** with this tree in place (**2,796 / 47 / 648** in a bare
+worktree, where the untracked evidence store is absent), scrape **126**,
+`cargo test --release` **45**, parity sweep **74/74**.
 
 ## 1. At a glance
 
@@ -15,9 +15,9 @@ in a bare worktree, where the untracked evidence store is absent), scrape
 |---|---:|
 | routes in `server/app.py` | **45** |
 | routes served by Rust | **3** (`/api/insights`, `/api/digest/overview`, `/api/verdict`) |
-| routes with Rust analysis reads (partial) | **12** (`/api/digest/{flow,reviews,worklog,hygiene,people}`; `delivery` in person/people/hygiene, `aging` in people, `queues` in `/api/queues`; `stability` in flow, `/api/sprints`, `/api/trend`, `/api/forecast`; the whole list in `/api/delivery` and the page in `/api/aging`) |
+| routes with Rust analysis reads (partial) | **13** (`/api/digest/{flow,reviews,worklog,hygiene,people,sprints}`; `delivery` in person/people/hygiene, `aging` in people, `queues` in `/api/queues`; `stability` in flow, `/api/sprints`, `/api/trend`, `/api/forecast`; the whole list in `/api/delivery`, the page in `/api/aging` and the portfolio in `/api/digest/sprints`) |
 | ported metric blocks + top-level keys | **31** |
-| extension queries | **16** (adds the batched `metrics`, `stability`, `queues`, `delivery` and `aging`) |
+| extension queries | **17** (adds the batched `metrics`, `stability`, `queues`, `delivery`, `aging` and `sprint_portfolio`) |
 | Python deletable today | **0** |
 
 ## 2. Consumers — route → Python code → where its data comes from
@@ -34,7 +34,8 @@ from the extension for the whole request.
 | `/api/digest/{flow,reviews,worklog,hygiene}` | `server/digest.py` | Rust `metrics()` for the metric blocks, Rust `stability()` for flow's strip and Rust `delivery()` for the lists hygiene reads; court object for the views/tail/threads | partial |
 | `/api/digest/people` | `server/digest.py` | Rust `queues()`, `delivery()` and `aging()`; Python view | partial |
 | `/api/digest/person` | `server/digest.py` | Rust `delivery()` for the rows/charges; Python view | partial |
-| `/api/digest/{ticket,sprint,sprints,epics,epic}` | `server/digest.py` | court object + ticket/sprint/delivery payloads | no |
+| `/api/digest/sprints` | `server/digest.py` (`sprints`) | Rust `sprint_portfolio()` for the bands, scope, cycle columns and delivered split; Python view | partial |
+| `/api/digest/{ticket,sprint,epics,epic}` | `server/digest.py` | court object + ticket/sprint/delivery payloads | no |
 | `/api/sprints`, `/api/trend`, `/api/forecast` | `analysis/tickets.py`, `analysis/trend.py`, `analysis/forecast.py` | Rust `stability()` for the strip; court object + Python views (sprint lens, trend series, forecast bootstrap) | partial |
 | `/api/ticket/{key}`, `/api/epic/{key}`, `/api/epics`, `/api/sprint/{id}` | `analysis/tickets.py` | court object + ticket layer | no |
 | `/api/query`, `/api/query/catalog` | `server/query_layer.py` + `analysis/query_facts.py` | court object via its own registry | no |
@@ -71,6 +72,7 @@ worklog, hygiene, raw, what_next, describe, query`.
 | queue series + response table | payload equal at 1882/28, person/queue, explicit bucket; 263.7 → 29.3 ms (queue) and 375.1 → 43.3 ms (person); `/api/queues` 566 → 248 ms; people 569 → 249 ms |
 | delivery list + person filter | payload equal at 1882/28: default, both `owes`/`waits` directions and a repo scope; 80.6 → 27.2 ms (1882), 82.7 → 10.9 ms (28); `/api/delivery` 108 → 55 ms; people 583 → 138 ms; hygiene 235 → 142 ms |
 | aging payload | equal at 1882/28: story (all/live/a stage), PR (review/cycle), `fixed`, a limit, a repo; 99.1 → 27.7 ms (story) and 130.1 → 34.3 ms (pr) at 1882; 10.6 → 8.5 ms (story) and 90.9 → 14.9 ms (pr) at 28 |
+| sprint portfolio (lens scope + sprint cycle buckets) | payload equal at 1882/28/all-time and under a repo scope; 433 → 27 ms (1882), 107 → 14 ms (28); `/api/digest/sprints` 462 → 50 ms (1882), 138 → 30 ms (28) |
 
 Extension API: `open(store, tenant, calendar=None, data_dir=None,
 service_root=None)` → `prs`, `intervals`, `repos`, `snapshot`, `bots`,
@@ -80,14 +82,15 @@ substrate), `stability(window=None, days=None, bucket="week", repo=None)`,
 `queues(window=None, days=None, level="person", bucket_hours=None, repo=None)`,
 `delivery(window=None, days=None, repo=None, person=None, direction="owes")`,
 `aging(window=None, days=None, kind="story", stage=None, only="all",
-limit=None, mode=None, repo=None)`, `insights`.
+limit=None, mode=None, repo=None)`,
+`sprint_portfolio(window=None, days=None, repo=None)`, `insights`.
 
 ## 4. Python-only, named
 
 | module | lines | why it is still Python |
 |---|---:|---|
 | `analysis/ballcourt.py` | 3,245 | the court object and the remaining views; `queue_series` and `delivery_list` are served by Rust now, the module is the fallback |
-| `analysis/jira.py` | 4,318 | ticket layer + the Jira metric functions |
+| `analysis/jira.py` | 4,318 | ticket layer + the Jira metric functions; the sprint lens stays for `/api/sprints` and `/api/sprint/{id}`, the portfolio no longer runs it |
 | `analysis/calendar.py` | 1,024 | arbitrary spans; only `business_hours` is exposed |
 | `analysis/tickets.py` | 2,724 | ticket/sprint/epic pages |
 | `analysis/simulation.py` | 2,398 | the policy lab (a side effect the Rust reads) |
@@ -147,11 +150,15 @@ gets its own smaller re-run. The ledger below stays at 0 until then.
 
 **The harness exists**: `tools/parity_sweep.py` starts from two base URLs (flag
 off and on), walks the matrix and compares status, parsed bodies
-(`generated_at` dropped) and error bodies. First full run at v0.58.7:
-**63 cases, 63 matched, 0 failed** — insights (levels, caps, repo, unknown repo,
-bad level), the eight digests, verdict, trend, forecast, blocking, pr-size,
-delivery (default and `waits`), aging (story/pr × stage × only × mode × bad
-kind), queues (levels, `bucket_hours`), and the 400/404 paths.
+(`generated_at` dropped) and error bodies. It reads a real sprint id and epic key
+off the server under test, so the sprint and epic surfaces travel with the
+matrix instead of carrying one store's ids. Run at v0.58.7 (the sprint
+portfolio): **74 cases, 74 matched, 0 failed** — insights (levels, caps, repo,
+unknown repo, bad level), the eight digests, `/api/sprints`, `/api/epics`,
+`/api/sprint/{id|active|latest}`, `/api/digest/sprint/{id|active|latest}`,
+`/api/epic/{key}`, verdict, trend, forecast, blocking, pr-size, delivery
+(default and `waits`), aging (story/pr × stage × only × mode × bad kind), queues
+(levels, `bucket_hours`), and the 400/404 paths.
 
 Not yet in the matrix, and required before deletion: the **query API**
 (`/api/query`, `/api/query/catalog` — POST bodies), the **cold-process**
@@ -177,6 +184,7 @@ Every porting unit adds its new parameters to the matrix.
 | stability strip | `b106e1e` | first analysis (not a view) to move | strip 343 → 26 ms; `/api/digest/flow` 569 → 160 ms; 4 consumer bodies equal |
 | queue series | `1b55c9b` | `queue_series` + response_times | 263.7 → 29.3 ms (queue) / 375.1 → 43.3 ms (person); `/api/queues` 566 → 248 ms; people 569 → 249 ms |
 | delivery list + aging page | `34aad4c` | `delivery_list` (with the person filter) + `aging.payload` | list 80.6 → 27.2 ms (1882) / 82.7 → 10.9 ms (28); aging 99.1 → 27.7 ms (story) and 130.1 → 34.3 ms (pr); `/api/delivery` 108 → 55 ms; people 583 → 138 ms; hygiene 235 → 142 ms |
+| sprint portfolio | `6c4cd19` | sprint lens scope/outcome + sprint cycle buckets + portfolio rows | portfolio 433 → 27 ms (1882), 107 → 14 ms (28); `/api/digest/sprints` 462 → 50 ms (1882), 138 → 30 ms (28); sweep 74/74 |
 
 ## 7. Keeping this current
 
