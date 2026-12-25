@@ -75,6 +75,29 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.58.7 — the delivery and aging payloads from the port
+
+- **`delivery_list` with the prd/102 filter** (person/direction narrow the rows
+  before ranking; cohorts, benchmarks and counts recomputed over survivors, with
+  `person_filter`) and **`aging.payload`** (story and PR clocks, per-clock
+  thresholds, bands/rank/at-risk, chase and re-plan feeds, never-answered split)
+  are Rust. The handle keeps every story's cycle per scope, because without it a
+  Jira-only request rebuilt 2,361 cycles per call and was slower than Python.
+- **Measured**: delivery 108 → **55 ms**, people **583 → 138 ms**, hygiene
+  234 → **142 ms**, aging payloads 99–130 → **28–34 ms**; `/api/aging`'s cold
+  first call 156 → **110 ms**.
+- **Parity**: 28 route/parameter combinations byte-identical flag-off vs
+  flag-on (delivery default/owes/waits/repo, aging story/pr × stages × modes ×
+  limit × repo, people/person/hygiene at 1882/28), including the 400/404 bodies.
+- **Caveat, stated**: the *first* request after a restart is slower with the
+  flag on (delivery 1.2 → 1.6 s) because the route still builds the Python
+  bundle for `done_open`/thread counts while the handle opens its own court.
+  Every later request is the warm numbers above; the cold aging call is faster.
+- **Deletion gate recorded**: before any Python is removed, a full parity QA
+  sweep runs both implementations in parallel across the API/parameter surface —
+  see `docs/port-status.md` §5b.
+- Suite **2,814 / 646 subtests**, scrape 126; port gates and court dump unchanged.
+
 ## v0.58.6 — the queue series from the port
 
 - **`ballcourt.queue_series` (+ `response_times`) is Rust**: buckets, the

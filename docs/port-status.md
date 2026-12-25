@@ -121,6 +121,30 @@ and the other routes both still need the analysis package.**
   `rule_thresholds`. Nothing is deletable yet: the fallback and the other routes
   still need the analysis package.
 
+## 5b. Before any deletion: the parity sweep
+
+Deleting Python is gated on a **full parity QA session**, not on the per-unit
+diffs. The per-unit gates prove the pieces that changed; they do not prove the
+surface. The sweep, run before the first module is removed:
+
+- **both implementations in parallel** — the flag-off (Python) and flag-on
+  (Rust) servers on two ports, same store, same env, cold and warm;
+- **the whole API surface, parameterised**: every route × `days`
+  (28/1882/all), `level`, `repo` (valid and unknown), `person`/`direction`,
+  `kind`/`stage`/`only`/`mode`/`limit` for aging, `bucket_hours`, size caps,
+  `tenant`, and the 400/404 paths — compared on parsed bodies and canonical
+  text, with counts;
+- **the query API** (`/api/query`, `/api/query/catalog`) with a set of real
+  queries, since it has its own registry;
+- **cold process behaviour**: first request after a restart on both sides (the
+  handle's court/ticket load vs the Python bundle), and the cache-invalidation
+  case (touch the store or the calendar, both must rebuild);
+- **the plugin's surface** exercised through `deploy/opencode-plugin`'s bench,
+  which covers the tools end to end.
+
+Only after that matrix is green does a module get deleted, and each deletion
+gets its own smaller re-run. The ledger below stays at 0 until then.
+
 ## 6. Unit log
 
 | unit | commit | what changed | measured |
