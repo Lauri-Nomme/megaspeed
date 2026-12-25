@@ -73,6 +73,29 @@ write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
 
+## v0.58.3 — the data surface: events, holders, stories, sprints, hours
+
+- **The extension can now feed the views, not just the body.** Five coarse
+  queries, proven against Python's own data on the real store:
+  `event_rows` (45,104 × 17 — every row equal field-for-field),
+  `holder_rows` (53,506 holders + 140,280 ordered set rows — hours and the
+  `roster`/`pending`/`approved` lists equal, order included),
+  `story_rows` (2,363 stories, 34,251 events, links, membership, story→PR join —
+  all equal), `sprint_rows` (107 — all equal), and
+  `business_hours(t1, t2, person)` (20,000 random spans, DST crossings; worst
+  difference 5.7e-14).
+- **Proof that the surface is sufficient**: `rework_loops` computed in Python
+  from `event_rows` + `pr_rows` + `bots` alone reproduces all 18 of its numbers
+  and the per-PR rounds for 2,758 PRs.
+- **The insights switch moved into `_insights_payload`**, so
+  `/api/digest/overview` and `/api/verdict` use the Rust body too:
+  `digest/overview` 0.62 → **0.18 s**, equal to the Python path on all five
+  routes; no fallbacks logged.
+- Sizes/latency: events 13 ms, holders 26 ms, stories 16 ms, sprints 0.03 ms.
+- Still Python-only (named, not hidden): interval `by`/`kind`/`evidence`/
+  `activity` flags, event `people` links, epic objects and story `links_*`,
+  `ignore_vacations`, the sentinel set, threads/annotations, and the policy lab.
+
 ## v0.58.2 — no fallback left for a request the route accepts
 
 - **Repo scopes and PR-size caps now come from the Rust path.** The extension
