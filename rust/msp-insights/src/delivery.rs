@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::blocks::{drill_order, rows_json};
 use crate::calendar::Calendar;
+use crate::jira::JiraData;
 use crate::json::*;
 use crate::metrics::{self, hours_of, pyr};
 use crate::model::{is_synthetic, Court, Interval, Pr, REVIEW};
@@ -1582,6 +1583,312 @@ pub fn stale_prs_streamed(
         })
         .collect();
     (out, rows, examples)
+}
+
+
+// ------------------------------------------------------------------------- //
+// the delivery page: the list plus the two extras the route used to build
+// ------------------------------------------------------------------------- //
+
+/// analysis.tickets.done_but_open: open PRs whose ticket is already Done.
+///
+/// The page carried this list from the Python bundle, which forced a second
+/// court load on a cold request. The same source is used here: the Done
+/// boundary of the story's cycle, the canonical ticket per PR, and the delivery
+/// row's own holder/wait fields.
+fn done_but_open(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    data: &JiraData,
+    done: &BTreeSet<String>,
+    rows: &[Json],
+) -> Json {
+    let (kind_by_key, state_by_key) = crate::jira::ticket_maps(data);
+    let by_key: HashMap<&str, &crate::jira::Story> = data
+        .stories
+        .iter()
+        .map(|story| (story.key.as_str(), story))
+        .collect();
+    let rows_by_id: HashMap<&str, &Json> = rows
+        .iter()
+        .filter_map(|row| match row.get("object_id") {
+            Some(Json::String(object_id)) => Some((object_id.as_str(), row)),
+            _ => None,
+        })
+        .collect();
+    let mut out: Vec<Json> = Vec::new();
+    for state in &court.prs {
+        let pr = &state.pr;
+        if pr.closed_ts.is_some() {
+            continue;
+        }
+        let canonical = crate::jira::primary_ticket(&pr.ticket_keys, &kind_by_key, &state_by_key);
+        for key in &pr.ticket_keys {
+            let story = match by_key.get(key.as_str()) {
+                Some(story) => *story,
+                None => continue,
+            };
+            if canonical.as_deref() != Some(key.as_str()) || !done.contains(key) {
+                continue;
+            }
+            let closed = sub
+                .cycle(court, data, story)
+                .and_then(|cycle| cycle.get("done"));
+            let opened = pr.created_ts;
+            let after = match closed {
+                Some(closed) => opened > closed,
+                None => false,
+            };
+            let empty = Json::Object(JsonMap::new());
+            let row = rows_by_id.get(pr.object_id.as_str()).copied().unwrap_or(&empty);
+            let short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
+            let mut entry = jobject();
+            entry
+                .set("key", jstr(key))
+                .set("object_id", jstr(&pr.object_id))
+                .set("id", jstr(format!("{short}#{}", pr.pr_id)))
+                .set("repo", jstr(&pr.repo))
+                .set("repo_short", jstr(short))
+                .set("number", Json::from(pr.pr_id))
+                .set("state", jstr(&pr.state))
+                .set("author", jstr(&pr.actor))
+                .set("ticket_closed", jopt_str(closed.map(metrics::iso)))
+                .set("pr_opened", jstr(metrics::iso(opened)))
+                .set("opened_after_close", Json::from(after))
+                .set(
+                    "opened_after_close_hours",
+                    Json::from(match closed {
+                        Some(closed) if after => pyr(
+                            crate::cycle::raw_hours(
+                                calendar,
+                                Some(pr.actor.as_str()),
+                                closed,
+                                opened,
+                            ),
+                            2,
+                        ),
+                        _ => 0.0,
+                    }),
+                )
+                .set(
+                    "waiting_on",
+                    row.get("waiting_on").cloned().unwrap_or(Json::Array(Vec::new())),
+                )
+                .set("holder_label", row.get("holder_label").cloned().unwrap_or(Json::Null))
+                .set("holder_role", row.get("holder_role").cloned().unwrap_or(Json::Null))
+                .set("ball_label", row.get("ball_label").cloned().unwrap_or(Json::Null))
+                .set("ball", row.get("ball").cloned().unwrap_or(Json::Null))
+                .set(
+                    "waiting_roles",
+                    row.get("waiting_roles").cloned().unwrap_or(Json::Object(JsonMap::new())),
+                )
+                .set("waiting_hours", row.get("waiting_hours").cloned().unwrap_or(Json::Null))
+                .set("age_hours", row.get("age_hours").cloned().unwrap_or(Json::Null))
+                .set(
+                    "stale_reasons",
+                    row.get("stale_reasons").cloned().unwrap_or(Json::Array(Vec::new())),
+                )
+                .set(
+                    "reviewers_approved",
+                    row.get("reviewers_approved").cloned().unwrap_or(Json::Null),
+                )
+                .set(
+                    "reviewers_total",
+                    row.get("reviewers_total").cloned().unwrap_or(Json::Null),
+                );
+            out.push(entry);
+        }
+    }
+    out.sort_by(|left, right| {
+        let flag = |row: &Json| read_bool(row.get("opened_after_close"));
+        let hours = |row: &Json| read_f64(row.get("waiting_hours")).unwrap_or(0.0);
+        let key = |row: &Json| match row.get("key") {
+            Some(Json::String(key)) => key.clone(),
+            _ => String::new(),
+        };
+        flag(left)
+            .cmp(&flag(right))
+            .then(
+                hours(right)
+                    .partial_cmp(&hours(left))
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+            .then(key(left).cmp(&key(right)))
+    });
+    let unavailable = if court.prs.is_empty() {
+        Some(
+            "unavailable: this dataset holds no pull requests, so whether a Done \
+ticket's code was merged cannot be checked here",
+        )
+    } else if data.stories.is_empty() {
+        Some(
+            "unavailable: this dataset holds no Jira stories, so there is no Done \
+ticket to check against the PRs",
+        )
+    } else {
+        None
+    };
+    let opened_after = out
+        .iter()
+        .filter(|row| read_bool(row.get("opened_after_close")))
+        .count() as i64;
+    let mut block = jobject();
+    block
+        .set("available", Json::from(unavailable.is_none()))
+        .set("count", Json::from(out.len() as i64))
+        .set("opened_after_close", Json::from(opened_after))
+        .set("rows", Json::Array(out))
+        .set("unavailable_reason", jopt_str(unavailable))
+        .set(
+            "note",
+            jstr(unavailable.unwrap_or(
+                "a ticket is Done when its final done boundary exists; the PR is still \
+open at the snapshot. 'PR opened after the ticket closed' is a stronger finding: \
+the work cannot have been part of the delivered story",
+            )),
+        );
+    block
+}
+
+/// Why the page refused: the route maps an unknown person to its 404 and
+/// everything else to the generic error path.
+pub struct PageRefused {
+    pub message: String,
+    pub unknown_person: bool,
+}
+
+impl PageRefused {
+    fn person(person: &str) -> PageRefused {
+        PageRefused {
+            message: format!("unknown person {person:?}: not an actor in this store"),
+            unknown_person: true,
+        }
+    }
+}
+
+impl From<String> for PageRefused {
+    fn from(message: String) -> Self {
+        PageRefused {
+            message,
+            unknown_person: false,
+        }
+    }
+}
+
+/// The delivery page body: the list, `done_open`, the per-row open-thread
+/// counts and the identity fields the route used to add from the bundle.
+#[allow(clippy::too_many_arguments)]
+pub fn page(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    data: &JiraData,
+    threads: &[crate::threads::Thread],
+    window: (i64, i64),
+    stale_business_days: f64,
+    person: Option<&str>,
+    direction: &str,
+    repo: Option<&str>,
+) -> Result<Json, PageRefused> {
+    // prd/102 §3: an unaddressable pseudonym is a 404, not an empty list. The
+    // route cannot know without the bundle, so the page decides.
+    if let Some(person) = person {
+        if !store_actors(court, data).contains(person) {
+            return Err(PageRefused::person(person));
+        }
+    }
+    let done = crate::jira::done_keys(data);
+    let mut out = delivery_list(
+        court,
+        sub,
+        calendar,
+        window,
+        stale_business_days,
+        &done,
+        person,
+        direction,
+    );
+    let rows: Vec<Json> = match out.get("rows") {
+        Some(Json::Array(rows)) => rows.clone(),
+        _ => Vec::new(),
+    };
+    out.set(
+        "done_open",
+        done_but_open(court, sub, calendar, data, &done, &rows),
+    );
+    // prd/42 M6: the PR drawer shows open threads instead of a dash.
+    let mut open_threads: HashMap<(String, i64), i64> = HashMap::new();
+    for thread in threads {
+        if thread.closed_at.is_some() {
+            continue;
+        }
+        if let Some(pr_id) = thread.pr_id {
+            *open_threads
+                .entry((thread.repo.clone(), pr_id))
+                .or_insert(0) += 1;
+        }
+    }
+    if let Some(Json::Array(rows)) = out.get_mut("rows") {
+        for row in rows.iter_mut() {
+            let repo = match row.get("repo") {
+                Some(Json::String(repo)) => repo.clone(),
+                _ => String::new(),
+            };
+            let number = row.get("number").and_then(|value| value.as_i64()).unwrap_or(0);
+            let count = open_threads.get(&(repo, number)).copied().unwrap_or(0);
+            row.set("open_threads", Json::from(count));
+        }
+    }
+    out.set(
+        "calendar_id",
+        jstr(match calendar {
+            Some(calendar) => calendar.calendar_id(),
+            None => String::from("none"),
+        }),
+    );
+    out.set("repo", jopt_str(repo));
+    Ok(out)
+}
+
+/// analysis.digest.store_actors: every pseudonym this store can address.
+///
+/// The human set is the query layer's `values person` (PR authors, interval
+/// holders/authors, story actors; bots, sentinels and the synthetic roles are
+/// excluded there), and bots and derived sentinels are added back because they
+/// hold balls. Only membership is asked, so the order does not matter.
+pub fn store_actors(court: &Court, data: &JiraData) -> HashSet<String> {
+    let mut people: HashSet<String> = HashSet::new();
+    for state in &court.prs {
+        if !state.pr.actor.is_empty() {
+            people.insert(state.pr.actor.clone());
+        }
+    }
+    for interval in &court.intervals {
+        for person in interval.holders() {
+            people.insert(person);
+        }
+        if !interval.author.is_empty() {
+            people.insert(interval.author.to_string());
+        }
+    }
+    for story in &data.stories {
+        if let Some(actor) = &story.actor {
+            if !actor.is_empty() {
+                people.insert(actor.clone());
+            }
+        }
+    }
+    // `values person` excludes bots, sentinels and the synthetic roles, and the
+    // store's actors add the first two back.
+    people.retain(|person| {
+        !court.bots.contains(person)
+            && !court.sentinels.contains(person)
+            && !is_synthetic(person)
+    });
+    people.extend(court.bots.iter().cloned());
+    people.extend(court.sentinels.iter().cloned());
+    people
 }
 
 #[cfg(test)]

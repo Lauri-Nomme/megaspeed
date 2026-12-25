@@ -40,7 +40,7 @@ from the extension for the whole request.
 | `/api/ticket/{key}`, `/api/epic/{key}`, `/api/epics`, `/api/sprint/{id}` | `analysis/tickets.py` | court object + ticket layer | no |
 | `/api/query`, `/api/query/catalog` | `server/query_layer.py` + `analysis/query_facts.py` | court object via its own registry | no |
 | `/api/aging` | `analysis/aging.py` (view) | Rust `aging()` for thresholds/rows/feed; `rule_thresholds` + identity fields Python | partial |
-| `/api/delivery` | `ballcourt.delivery_list` (view) | Rust `delivery()` for the list; `done_open`, thread counts, identity Python | partial |
+| `/api/delivery` | `ballcourt.delivery_list` (view) | Rust `delivery(..., page=True)` for the whole body — the list, `done_open`, the open-thread counts and the calendar/repo identity; the Python bundle is only for the fallback | partial |
 | `/api/queues` | `analysis/ballcourt.py` (`queue_series`) | Rust `queues()` for the series and response table; legend + calendar/repo fields Python | partial |
 | `/api/blocking`, `/api/pr-size` | `analysis/stack.py` + `rules` | court object | no |
 | `/api/trend/compare` | `analysis/trend.py` | court object + `rules` metrics | no |
@@ -71,6 +71,7 @@ worklog, hygiene, raw, what_next, describe, query`.
 | stability strip + in-flight dead count | payload equal at 1882/previous/28 and sprint; 343 ms Python → 26 ms Rust; `/api/digest/flow` 569 → 160 ms; four consumer bodies equal |
 | queue series + response table | payload equal at 1882/28, person/queue, explicit bucket; 263.7 → 29.3 ms (queue) and 375.1 → 43.3 ms (person); `/api/queues` 566 → 248 ms; people 569 → 249 ms |
 | delivery list + person filter | payload equal at 1882/28: default, both `owes`/`waits` directions and a repo scope; 80.6 → 27.2 ms (1882), 82.7 → 10.9 ms (28); `/api/delivery` 108 → 55 ms; people 583 → 138 ms; hygiene 235 → 142 ms |
+| delivery page (`done_open` + open-thread counts) | body equal at 1882/28, default/person/repo and the 400/404 paths; warm `/api/delivery` 108 → 47 ms; the route no longer loads the Python bundle, so the cold first request is 1251 → 562 ms (was 1629) |
 | aging payload | equal at 1882/28: story (all/live/a stage), PR (review/cycle), `fixed`, a limit, a repo; 99.1 → 27.7 ms (story) and 130.1 → 34.3 ms (pr) at 1882; 10.6 → 8.5 ms (story) and 90.9 → 14.9 ms (pr) at 28 |
 | sprint portfolio (lens scope + sprint cycle buckets) | payload equal at 1882/28/all-time and under a repo scope; 433 → 27 ms (1882), 107 → 14 ms (28); `/api/digest/sprints` 462 → 50 ms (1882), 138 → 30 ms (28) |
 
@@ -80,7 +81,8 @@ service_root=None)` → `prs`, `intervals`, `repos`, `snapshot`, `bots`,
 `sprint_rows`, `business_hours`, `metric`, `metrics` (batched, one
 substrate), `stability(window=None, days=None, bucket="week", repo=None)`,
 `queues(window=None, days=None, level="person", bucket_hours=None, repo=None)`,
-`delivery(window=None, days=None, repo=None, person=None, direction="owes")`,
+`delivery(window=None, days=None, repo=None, person=None, direction="owes",
+page=False)`,
 `aging(window=None, days=None, kind="story", stage=None, only="all",
 limit=None, mode=None, repo=None)`,
 `sprint_portfolio(window=None, days=None, repo=None)`, `insights`.
@@ -173,12 +175,13 @@ documents + cache invalidation + the plugin bench.
   (`mode: previous`), rows (`entity: pr`), point (`entity: holder`) — POSTed to
   both and compared.
 - **cold process**: `--cold` starts a fresh pair per measured route and records
-  the first request after health against the warm time. v0.58.8:
-  `/api/delivery` first 1233 → 1629 ms and warm 108 → 53 ms — the Rust path is
-  **still slower cold** (the route builds the Python bundle for
-  `done_open`/threads while the handle opens its own court); `/api/digest/sprints`
-  first 1564 → 1488 ms, warm 492 → 48 ms; `/api/insights` first 2073 → 1433 ms,
-  warm 695 → 262 ms.
+  the first request after health against the warm time. v0.58.9:
+  `/api/delivery` first **1251 → 562 ms** and warm 112 → 50 ms — the one case
+  where the Rust path was slower cold (the route built the Python bundle for
+  `done_open`/threads on top of the handle's own court) is fixed, because the
+  page now carries both extras; `/api/digest/sprints` first 1569 → 1520 ms,
+  warm 473 → 46 ms; `/api/insights` first 2146 → 1447 ms, warm 689 → 255 ms
+  (unchanged, as those routes still build the bundle for their own inputs).
 - **cache invalidation**: `--invalidate` moves the store's and the calendar's
   mtime (content never written; `touched()` restores the exact atime/mtime and
   re-checks the size on exit) and asserts both sides paid a rebuild (first
@@ -217,6 +220,7 @@ porting unit adds its new parameters to the matrix.
 | delivery list + aging page | `34aad4c` | `delivery_list` (with the person filter) + `aging.payload` | list 80.6 → 27.2 ms (1882) / 82.7 → 10.9 ms (28); aging 99.1 → 27.7 ms (story) and 130.1 → 34.3 ms (pr); `/api/delivery` 108 → 55 ms; people 583 → 138 ms; hygiene 235 → 142 ms |
 | sprint portfolio | `6c4cd19` | sprint lens scope/outcome + sprint cycle buckets + portfolio rows | portfolio 433 → 27 ms (1882), 107 → 14 ms (28); `/api/digest/sprints` 462 → 50 ms (1882), 138 → 30 ms (28); sweep 74/74 |
 | parity sweep gate | `d273527` | query API, cold process, invalidation, plugin bench | 106 matched / 0 failed (74 read + 24 catalog + 6 query documents + invalidation + bench); cold `/api/delivery` 1233 → 1629 ms (rust) vs warm 108 → 53 ms; invalidation 1489/1820 ms first, bodies identical, timestamps restored; bench 25/25 answers equal |
+| delivery page cold fix | `4d157ed` | `done_open` + open-thread counts into the extension; the route skips the bundle | cold `/api/delivery` 1251 → 562 ms (was 1629), warm 112 → 50 ms; bodies equal at 1882/28 + person/repo, 400/404 unchanged; sweep 74/74 |
 
 ## 7. Keeping this current
 

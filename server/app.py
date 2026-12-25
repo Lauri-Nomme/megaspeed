@@ -2231,24 +2231,35 @@ def _delivery_payload(con, tenant: str, path: Path, days, repo: str | None,
     (prd/102 §1) narrow the rows to one person's side of the ball; an unknown
     person raises :class:`server.digest.PersonAddressError` (a 404 there).
     """
+    # The extension answers the whole page — the list, `done_open` and the
+    # open-thread counts — so a cold request does not also load the Python
+    # court. The bundle below is only for the fallback (or the flag off).
+    page = rust_compute.delivery(
+        days=_days(days), repo=repo, person=person, direction=direction,
+        page=True, tenant=tenant, path=path,
+    )
+    if page is not None:
+        return page
     bundle = _analysis_bundle(con, tenant, path)
     # prd/34 §5: "ticket Done but PR open" needs the ticket layer's end
     # state; the bundle caches it, so this costs one load per version.
     jira = bundle.jira(con)
+    if repo and repo not in bundle.court.repos:
+        # the route no longer validates the scope itself (that needed the
+        # bundle); the fallback keeps the same 400 the extension gives.
+        raise ValueError(
+            f"unknown repo {repo}: repo must be one of "
+            f"{', '.join(bundle.court.repos) or '(none in this store)'}"
+        )
     court, jira = _repo_scope(bundle.court, jira, repo)
     if person:
         # prd/102 §3: validate against the store's actors, never a pasted set.
         digest_view.resolve_person_kind(court, jira, person)
     window = analyse.window_from_events(court, _days(days))
-    payload = rust_compute.delivery(
-        window=window, repo=repo, person=person, direction=direction,
-        tenant=tenant, path=path,
+    done = jira_analysis.done_keys(jira)
+    payload = analyse.delivery_list(
+        court, window, done_tickets=done, person=person, direction=direction,
     )
-    if payload is None:
-        done = jira_analysis.done_keys(jira)
-        payload = analyse.delivery_list(
-            court, window, done_tickets=done, person=person, direction=direction,
-        )
     # prd/42 M4: a first-class list of Done-in-Jira tickets with an
     # open PR, with who owes each — the QA run had to reconstruct it.
     payload["done_open"] = ticket_view.done_but_open(court, jira, payload)
@@ -2299,16 +2310,19 @@ def delivery(request: Request):
         tenant, path = _tenant_of(request)
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
+    repo = (request.query_params.get("repo") or "").strip() or None
     try:
         with store_conn(path) as con:
             try:
-                repo = _repo_param(request, _analysis_bundle(con, tenant, path).court)
+                payload = _delivery_payload(
+                    con, tenant, path, days, repo, person=person,
+                    direction=direction or "owes",
+                )
+            except digest_view.PersonAddressError:
+                raise  # an unaddressable person is a 404, not a bad argument
             except ValueError as exc:
-                return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["delivery"])))
-            payload = _delivery_payload(
-                con, tenant, path, days, repo, person=person,
-                direction=direction or "owes",
-            )
+                return _bad_request(
+                    str(exc), valid=list(_params(ANALYSIS_PARAMS["delivery"])))
             return payload
     except digest_view.PersonAddressError as exc:
         return JSONResponse(status_code=exc.status, content=exc.payload(tenant))

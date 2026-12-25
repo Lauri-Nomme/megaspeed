@@ -128,6 +128,9 @@ struct Handle {
     /// Jira and nothing else, so they must not load the threads and PR sizes
     /// `inputs()` carries.
     tickets: Mutex<Option<Arc<port::jira::JiraData>>>,
+    /// The thread rows, loaded on first use: only the delivery page's
+    /// `open_threads` counts read them.
+    thread_rows: Mutex<Option<Arc<Vec<port::threads::Thread>>>>,
     /// The repo slices derived from the court and the ticket layer, per repo.
     scoped_courts: Mutex<HashMap<String, Arc<PortCourt>>>,
     scoped_jira: Mutex<HashMap<String, Arc<port::jira::JiraData>>>,
@@ -166,6 +169,20 @@ impl Handle {
         }
         *guard = Some(data.clone());
         Ok(data)
+    }
+
+    fn threads(&self) -> Result<Arc<Vec<port::threads::Thread>>, String> {
+        if let Some(rows) = self.thread_rows.lock().unwrap().as_ref() {
+            return Ok(rows.clone());
+        }
+        let mut db = Duckdb::open_read_only(&self.store)?;
+        let rows = Arc::new(port::threads::load(&mut db)?);
+        let mut guard = self.thread_rows.lock().unwrap();
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        *guard = Some(rows.clone());
+        Ok(rows)
     }
 
     fn scoped_court(&self, repo: &str) -> Arc<PortCourt> {
@@ -466,7 +483,7 @@ impl Handle {
     /// `window_from_events`); `repo` scopes the court and the ticket layer;
     /// `person`/`direction` ("owes" default, or "waits") narrow the rows the
     /// way prd/102 §1 does, and `person_filter` states the population.
-    #[pyo3(signature = (window=None, days=None, repo=None, person=None, direction=None))]
+    #[pyo3(signature = (window=None, days=None, repo=None, person=None, direction=None, page=false))]
     fn delivery(
         &self,
         py: Python<'_>,
@@ -475,6 +492,7 @@ impl Handle {
         repo: Option<String>,
         person: Option<String>,
         direction: Option<String>,
+        page: bool,
     ) -> PyResult<Py<PyAny>> {
         if let Some(repo) = repo.as_deref() {
             let repos = self.court.repos();
@@ -490,9 +508,17 @@ impl Handle {
             }
         }
         let direction = direction.unwrap_or_else(|| String::from("owes"));
+        // The page also carries `done_open` and the thread counts, so the route
+        // does not need the Python bundle for them; `page=false` stays the bare
+        // list the semantic tests compare with `delivery_list`.
         let block = py
-            .detach(|| -> Result<serde_json::Value, String> {
+            .detach(|| -> Result<serde_json::Value, port::delivery::PageRefused> {
                 let tickets = self.jira()?;
+                let threads = if page {
+                    Some(self.threads()?)
+                } else {
+                    None
+                };
                 let scoped = repo.as_deref().map(|repo| {
                     (
                         self.scoped_court(repo),
@@ -514,6 +540,23 @@ impl Handle {
                         port::metrics::window_bounds(court.snapshot, days, Some(first))
                     }
                 };
+                if page {
+                    let cycles = self.all_cycles(court, data, repo.as_deref().unwrap_or(""));
+                    let sub = port::substrate::Substrate::build(court, window, Some(data))
+                        .with_cycles(cycles);
+                    return Ok(port::delivery::page(
+                        court,
+                        &sub,
+                        self.calendar.as_ref(),
+                        data,
+                        threads.as_deref().map(|rows| rows.as_slice()).unwrap_or(&[]),
+                        window,
+                        port::delivery::STALE_BUSINESS_DAYS,
+                        person.as_deref(),
+                        &direction,
+                        repo.as_deref(),
+                    )?);
+                }
                 let sub = port::substrate::Substrate::build(court, window, Some(data));
                 let done = port::jira::done_keys(data);
                 Ok(port::delivery::delivery_list(
@@ -527,7 +570,13 @@ impl Handle {
                     &direction,
                 ))
             })
-            .map_err(runtime)?;
+            .map_err(|refused| {
+                if refused.unknown_person {
+                    pyo3::exceptions::PyLookupError::new_err(refused.message)
+                } else {
+                    runtime(refused.message)
+                }
+            })?;
         Ok(pythonize::pythonize(py, &block)?.unbind())
     }
 
@@ -1030,6 +1079,7 @@ fn open(
         scoped_courts: Mutex::new(HashMap::new()),
         scoped_jira: Mutex::new(HashMap::new()),
         tickets: Mutex::new(None),
+        thread_rows: Mutex::new(None),
         cycles: Mutex::new(HashMap::new()),
     })
 }
