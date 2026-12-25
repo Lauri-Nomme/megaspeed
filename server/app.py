@@ -2016,6 +2016,24 @@ def _calendar_brief(tenant: str) -> dict:
     }
 
 
+def _rust_insights(days, level, tenant, path, repo, caps):
+    """The Rust body when the flag is on and the extension can answer.
+
+    One switch for every caller of the analysis: ``/api/insights``,
+    ``/api/digest/overview`` and ``/api/verdict`` all read the same object, so
+    the choice is made here rather than in one route. ``None`` means the Python
+    path (logged by ``rust_compute``); an unknown repo raises ``ValueError`` so
+    the route still answers 400.
+    """
+    if not rust_compute.enabled():
+        return None
+    return rust_compute.insights(
+        days=_days(days), level=level, tenant=tenant, path=path, repo=repo,
+        caps=caps, calendar=CALENDAR_CONFIG, data_dir=TENANTS_DIR,
+        service_root=REPO_ROOT,
+    )
+
+
 def _days(days: float | None) -> float | None:
     if days is None:
         return None
@@ -2550,6 +2568,9 @@ def _insights_payload(con, tenant: str, path: Path, days, level: str,
     ``/api/digest/reviews`` read the page's own ranked list. Raises
     ``ValueError`` for an unknown repo (the route maps it to a 400).
     """
+    body = _rust_insights(days, level, tenant, path, repo, caps)
+    if body is not None:
+        return body
     bundle = _analysis_bundle(con, tenant, path)
     # prd/21: the ticket layer is loaded before the window, because a
     # Jira-only store's earliest item is a story, not a PR.
@@ -2641,27 +2662,8 @@ def insights(request: Request):
         tenant, path = _tenant_of(request)
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
-    # prd/73: the Rust port is opt-in. It answers the default scope (no repo,
-    # the v1 size caps, the persisted policy-lab artefact) and refuses the rest
-    # with a logged fallback to _insights_payload, which is still the whole
-    # service when the extension is absent or the flag is unset.
-    if rust_compute.enabled():
-        try:
-            body = rust_compute.insights(
-                days=days,
-                level=level,
-                tenant=tenant,
-                path=path,
-                repo=(request.query_params.get("repo") or "").strip() or None,
-                caps=caps,
-                calendar=CALENDAR_CONFIG,
-                data_dir=TENANTS_DIR,
-                service_root=REPO_ROOT,
-            )
-        except ValueError as exc:
-            return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["insights"])))
-        if body is not None:
-            return body
+    # prd/73: the Rust switch lives in _insights_payload, so every caller of
+    # the analysis (this route, /api/digest/overview, /api/verdict) gets it.
     try:
         with store_conn(path) as con:
             try:
@@ -2734,16 +2736,20 @@ def _verdict_payload(con, tenant: str, path: Path, days, repo: str | None) -> di
     cross_check = _advice_payload(con, tenant, path, court, jira, window, repo)
     # The ladder needs the *ranked* suggestions (titles, impact hours),
     # exactly the list Rules shows. No new metric is computed here.
-    insights = insights_rules.insights(
-        court, bundle.threads(con), window, level="team",
-        bots=bundle.bots(con), sizes=bundle.sizes(con), jira=jira,
-        policy_lab=cross_check,
-        implied=(cross_check or {}).get("implied_yield"),
-        aging=_aging_thresholds(
-            tenant, path, court, jira, window, repo,
-            aging_view.thresholds_mode(),
-        ),
+    insights = _rust_insights(
+        days, "team", tenant, path, repo, insights_rules.size_caps(None),
     )
+    if insights is None:
+        insights = insights_rules.insights(
+            court, bundle.threads(con), window, level="team",
+            bots=bundle.bots(con), sizes=bundle.sizes(con), jira=jira,
+            policy_lab=cross_check,
+            implied=(cross_check or {}).get("implied_yield"),
+            aging=_aging_thresholds(
+                tenant, path, court, jira, window, repo,
+                aging_view.thresholds_mode(),
+            ),
+        )
     payload = verdict_view.verdict(
         court, jira, window, insights.get("suggestions") or (),
         cross_check,
