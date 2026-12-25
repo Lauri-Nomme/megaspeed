@@ -274,9 +274,11 @@ event passes) were simply not where the time was.
 
 It was kept for the shape, not the speed: the eight metric modules no longer
 carry a cohort loop and the per-PR predicates have one implementation. Its real
-value was diagnostic — the instrumented pass showed that 6.0 of its 16.1 ms is
-34,721 `Interval::hours()` calls, each a `pyr` format-and-parse, which is what the
-next unit caches at load.
+value was diagnostic: the instrumented pass showed that 6.0 of its 16.1 ms was
+34,721 `Interval::hours()` calls, each a `pyr` format-and-parse. Caching the
+rounded hours at load (`8348089`) then took the pass 16.2 -> 11.0 ms and the body
+0.138 -> 0.127 s — a request makes **103,493** `hours()` calls, and they were all
+doing format-and-parse.
 
 ## Step 1, measured (`reviewer_responsiveness`, commit `fe65c57`)
 
