@@ -101,7 +101,7 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -201,6 +201,7 @@ from server import digest as digest_view  # noqa: E402  (prd/95 tool digests)
 from server import query as query  # noqa: E402  (filters, paging, aggregation)
 from server import query_layer as query_layer  # noqa: E402  (prd/96 query protocol)
 from server import rust_compute  # noqa: E402  (prd/73: optional Rust insights)
+from server import rust_court  # noqa: E402  (prd/96: the sample-only court stub)
 rust_compute.configure(
     calendar=CALENDAR_CONFIG, data_dir=TENANTS_DIR, service_root=REPO_ROOT,
 )
@@ -4451,6 +4452,83 @@ def query_catalog(request: Request):
     return JSONResponse(payload, headers={"X-Tenant": tenant})
 
 
+#: Dimensions whose answer is built from the court/ticket layer rather than the
+#: samples themselves (epics, sprints, the absence flags and the membership
+#: cohorts). A document that names one keeps the bundle path.
+_SAMPLE_FORBIDDEN_DIMS = frozenset({"epic", "sprint"}) | frozenset(
+    query_layer.registry.ABSENCE_DIMENSIONS
+) | frozenset(query_layer.COHORT_DIMENSIONS)
+
+
+def _sample_document(document: dict) -> bool:
+    """Can the extension's samples answer this document with no bundle?
+
+    The document API (validation, filters, aggregations) runs unchanged on a
+    stub court; only the metrics must all be sample-served, the shape must read
+    samples, and no dimension may need the court/ticket layer.
+    """
+    if document.get("shape") not in ("aggregate", "series", "compare"):
+        return False
+    metrics = [
+        entry.get("name") for entry in document.get("metrics") or ()
+        if isinstance(entry, dict) and entry.get("name")
+    ]
+    if not metrics or any(
+            name not in query_facts.RUST_SAMPLES for name in metrics):
+        return False
+    if document.get("clip") or document.get("reference"):
+        return False
+    if (document.get("compare") or {}).get("mode") == "annotation":
+        return False
+    if (document.get("bucket") or "") == "sprint":
+        return False
+    used: set[str] = set()
+    for entry in document.get("group_by") or ():
+        if isinstance(entry, dict) and entry.get("dim"):
+            used.add(entry["dim"])
+    used.update(key for key in (document.get("filters") or {}) if isinstance(key, str))
+    used.update(name for name in document.get("order_by") or () if isinstance(name, str))
+    return not (used & _SAMPLE_FORBIDDEN_DIMS)
+
+
+def _query_sample_envelope(document: dict, tenant: str, path: Path,
+                           source: str, metric_names: list[str]):
+    """The sample-only fast path: no DuckDB bundle when the extension answers.
+
+    Returns ``None`` when the flag is off, the document needs the bundle, or the
+    extension refuses — the caller then runs the ordinary path unchanged.
+    """
+    if not (_sample_document(document) and rust_compute.enabled()):
+        return None
+    context = rust_compute.query_context(tenant=tenant, path=path)
+    if context is None:
+        return None
+    snapshot = datetime(1970, 1, 1) + timedelta(microseconds=int(context["snapshot"]))
+    bundle_key = _query_bundle_key(tenant, path)
+    cache_key = _query_cache_key(tenant, bundle_key, document, tenant_source=source)
+    cached = _query_result_get(cache_key)
+    if cached is not None:
+        return cached
+    floor = context.get("floor")
+    court = rust_court.sample_court(
+        snapshot,
+        None if floor is None
+        else datetime(1970, 1, 1) + timedelta(microseconds=int(floor)),
+        bool(context.get("calendar", True)),
+    )
+    deadline = time.monotonic() + QUERY_BUDGET_SECONDS
+    with rust_compute.query_session(tenant, path, tuple(metric_names)):
+        envelope = query_layer.execute(
+            document, court=court, data=None, snapshot=snapshot, tenant=tenant,
+            tenant_source=source, deadline=deadline,
+        )
+    query_layer.trim_to_budget(
+        envelope, query_layer.WIRE_BYTES - query_layer.ENVELOPE_RESERVE,
+    )
+    _query_result_put(cache_key, envelope)
+    return envelope
+
+
 @app.post("/api/query")
 async def query_run(request: Request):
     """Execute one aggregate/series document over the cached bundle (§9.2)."""
@@ -4502,57 +4580,74 @@ async def query_run(request: Request):
                 item.get("name") for item in raw_metrics
                 if isinstance(item, dict) and item.get("name")
             ]
+        # The samples-only fast path: when the extension can answer every
+        # metric and no dimension needs the court, the query runs on a stub
+        # court and the DuckDB bundle is never built (one court load cold, not
+        # two). The guard keeps the ordinary path for everything else.
+        envelope = None
+        try:
+            envelope = _query_sample_envelope(
+                document, tenant, path, source, metric_names,
+            )
+        except query_layer.QueryError as exc:
+            ms = int((time.monotonic() - started) * 1000)
+            _query_log(shape=shape, metrics=metric_names, code=exc.code,
+                       ms=ms, size=0, tenant=tenant)
+            return JSONResponse(status_code=exc.status, content=exc.body())
+        except Exception as exc:  # noqa: BLE001
+            envelope = None
         # prd/98 Part B: the 2 s budget prices the query, not the one-time cold
         # build. A 72 MB store needs ~4 s to build the first bundle; charging
         # that to the deadline made the first morning call fail with
         # ``deadline_exceeded``. The deadline starts once the bundle is warm.
         try:
-            with store_conn(path) as con:
-                bundle = _query_bundle(con, tenant, path)
-                deadline = time.monotonic() + QUERY_BUDGET_SECONDS
-                bundle_key = _query_bundle_key(tenant, path)
-                cache_key = _query_cache_key(
-                    tenant, bundle_key, document, tenant_source=source,
-                )
-                cached = _query_result_get(cache_key)
-                if cached is not None:
-                    envelope = cached
-                else:
-                    data = bundle.jira(con)
-                    threads = (
-                        bundle.threads(con)
-                        if document.get("shape") == "rows"
-                        and document.get("entity") == "thread" else None
+            if envelope is None:
+                with store_conn(path) as con:
+                    bundle = _query_bundle(con, tenant, path)
+                    deadline = time.monotonic() + QUERY_BUDGET_SECONDS
+                    bundle_key = _query_bundle_key(tenant, path)
+                    cache_key = _query_cache_key(
+                        tenant, bundle_key, document, tenant_source=source,
                     )
-                    annotations = (
-                        annotation_view.load(con)
-                        if document.get("shape") == "compare"
-                        and (document.get("compare") or {}).get("mode") == "annotation"
-                        else None
-                    )
-                    sizes = (
-                        bundle.sizes(con)
-                        if query_layer.needs_pr_sizes(document) else None
-                    )
-                    # the document's own metrics: a one-metric document builds
-                    # one metric's samples, a multi-metric one shares a batch
-                    wanted = tuple(
-                        entry.get("name") for entry in document.get("metrics") or ()
-                        if isinstance(entry, dict) and entry.get("name")
-                    )
-                    with rust_compute.query_session(tenant, path, wanted):
-                        envelope = query_layer.execute(
-                            document, court=bundle.court, data=data,
-                            snapshot=bundle.court.snapshot, tenant=tenant,
-                            tenant_source=source, deadline=deadline,
-                            threads=threads, annotations=annotations,
-                            sizes=sizes,
+                    cached = _query_result_get(cache_key)
+                    if cached is not None:
+                        envelope = cached
+                    else:
+                        data = bundle.jira(con)
+                        threads = (
+                            bundle.threads(con)
+                            if document.get("shape") == "rows"
+                            and document.get("entity") == "thread" else None
                         )
-                    query_layer.trim_to_budget(
-                        envelope,
-                        query_layer.WIRE_BYTES - query_layer.ENVELOPE_RESERVE,
-                    )
-                    _query_result_put(cache_key, envelope)
+                        annotations = (
+                            annotation_view.load(con)
+                            if document.get("shape") == "compare"
+                            and (document.get("compare") or {}).get("mode") == "annotation"
+                            else None
+                        )
+                        sizes = (
+                            bundle.sizes(con)
+                            if query_layer.needs_pr_sizes(document) else None
+                        )
+                        # the document's own metrics: a one-metric document builds
+                        # one metric's samples, a multi-metric one shares a batch
+                        wanted = tuple(
+                            entry.get("name") for entry in document.get("metrics") or ()
+                            if isinstance(entry, dict) and entry.get("name")
+                        )
+                        with rust_compute.query_session(tenant, path, wanted):
+                            envelope = query_layer.execute(
+                                document, court=bundle.court, data=data,
+                                snapshot=bundle.court.snapshot, tenant=tenant,
+                                tenant_source=source, deadline=deadline,
+                                threads=threads, annotations=annotations,
+                                sizes=sizes,
+                            )
+                        query_layer.trim_to_budget(
+                            envelope,
+                            query_layer.WIRE_BYTES - query_layer.ENVELOPE_RESERVE,
+                        )
+                        _query_result_put(cache_key, envelope)
         except query_layer.QueryError as exc:
             ms = int((time.monotonic() - started) * 1000)
             _query_log(shape=shape, metrics=metric_names, code=exc.code,

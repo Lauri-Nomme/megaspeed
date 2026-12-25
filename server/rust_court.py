@@ -233,3 +233,55 @@ def build(handle, window, repo: str | None = None) -> ballcourt.BallCourt:
         sentinel_after_peers=True,
         bots=set(bots),
     )
+
+
+class _MiniPr:
+    """The one thing `query_layer._store_floor` reads off a court's PRs."""
+
+    __slots__ = ("pr",)
+
+    def __init__(self, created) -> None:
+        # `query_facts.context` files each PR's tickets; one synthetic row with
+        # the store's floor keeps the floor and adds no facts.
+        self.pr = {
+            "object_id": "PR:store-floor",
+            "created_ts": created,
+            "ticket_keys": [],
+        }
+
+
+class SampleCourt:
+    """A court stub for a sample-only query: the snapshot and the floor.
+
+    Every metric in such a document is answered by the extension's samples, so
+    no court walk is read beyond `snapshot` (validation, buckets) and the
+    earliest instant (the all-time label). The PR list is one synthetic row so
+    `_store_floor` reports the store's own floor, not a fabricated one.
+    """
+
+    __slots__ = (
+        "snapshot", "prs", "intervals", "bots", "sentinels", "calendar",
+    )
+
+    def __init__(self, snapshot, floor=None, calendar: bool = True) -> None:
+        self.snapshot = snapshot
+        self.prs = [_MiniPr(floor)] if floor is not None else []
+        self.intervals = []
+        self.bots = frozenset()
+        self.sentinels = frozenset()
+        # `query_layer._basis` asks only whether a calendar exists; a
+        # sample-only document never prices a span itself.
+        self.calendar = _CALENDAR_MARK if calendar else None
+
+
+class _CalendarMark:
+    """A calendar's presence, for the 'business hours' basis label."""
+
+    __slots__ = ()
+
+
+_CALENDAR_MARK = _CalendarMark()
+
+
+def sample_court(snapshot, floor=None, calendar: bool = True) -> SampleCourt:
+    return SampleCourt(snapshot, floor, calendar)

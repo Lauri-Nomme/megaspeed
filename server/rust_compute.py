@@ -261,6 +261,38 @@ def query_session(tenant: str, path, metrics=()):
         _QUERY_SESSION.reset(token)
 
 
+def query_context(*, tenant: str, path: Path, calendar=None, data_dir=None,
+                  service_root=None) -> dict | None:
+    """The snapshot and the store floor from the handle, or ``None``.
+
+    A sample-only query needs no DuckDB bundle: validation wants the snapshot
+    and an all-time label wants the earliest instant. Both come from the
+    extension's own court, so the cold request pays one court, not two.
+    """
+    if not enabled():
+        return None
+    if _extension is None:
+        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
+        return None
+    calendar = calendar or _CONFIG["calendar"]
+    data_dir = data_dir or _CONFIG["data_dir"]
+    service_root = service_root or _CONFIG["service_root"]
+    if calendar is None or data_dir is None or service_root is None:
+        _fallback("the service paths are not configured for the query context")
+        return None
+    try:
+        handle = _handle(str(path), tenant, calendar, data_dir, service_root)
+        info = handle.calendar_info()
+        return {
+            "snapshot": int(handle.snapshot),
+            "floor": handle.store_floor(),
+            "calendar": bool(info.get("available")),
+        }
+    except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
+        _fallback(f"the query context refused: {exc}")
+        return None
+
+
 def query_samples(metrics, window) -> dict | None:
     """analysis.query_facts' sample batch from the extension, or ``None``.
 
