@@ -133,6 +133,68 @@ def _handle(store: str, tenant: str, calendar, data_dir, service_root):
     return handle
 
 
+def blocking_graph(*, tenant: str, path: Path, window=None, days=None,
+                   level: str = "queue", repo: str | None = None,
+                   calendar=None, data_dir=None,
+                   service_root=None) -> dict | None:
+    """analysis.ballcourt.blocking_graph, or ``None`` when Python must run it."""
+    if not enabled():
+        return None
+    if _extension is None:
+        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
+        return None
+    calendar = calendar or _CONFIG["calendar"]
+    data_dir = data_dir or _CONFIG["data_dir"]
+    service_root = service_root or _CONFIG["service_root"]
+    if calendar is None or data_dir is None or service_root is None:
+        _fallback("the service paths are not configured for the blocking graph")
+        return None
+    try:
+        handle = _handle(
+            str(path), tenant, calendar, data_dir, service_root,
+        )
+        window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
+        return handle.blocking_graph(window_us, days, level, repo)
+    except ValueError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - any other refusal is a fallback
+        _fallback(f"the blocking graph call refused: {exc}")
+        return None
+
+
+def court_adapter(*, tenant: str, path: Path, window, repo: str | None = None,
+                  calendar=None, data_dir=None,
+                  service_root=None):
+    """A `ballcourt.BallCourt` built from the extension's columns, or ``None``.
+
+    The policy lab reads a court object; this adapter presents the same one
+    from the extension's columns (see :mod:`server.rust_court`), so the lab
+    stops reading the DuckDB-backed court. Any refusal returns ``None`` and the
+    caller keeps the Python court.
+    """
+    if not enabled():
+        return None
+    if _extension is None:
+        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
+        return None
+    calendar = calendar or _CONFIG["calendar"]
+    data_dir = data_dir or _CONFIG["data_dir"]
+    service_root = service_root or _CONFIG["service_root"]
+    if calendar is None or data_dir is None or service_root is None:
+        _fallback("the service paths are not configured for the court adapter")
+        return None
+    try:
+        from server import rust_court
+
+        handle = _handle(
+            str(path), tenant, calendar, data_dir, service_root,
+        )
+        return rust_court.build(handle, window, repo)
+    except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
+        _fallback(f"the court adapter refused: {exc}")
+        return None
+
+
 def sprints(*, tenant: str, path: Path, window=None, days=None,
             repo: str | None = None, calendar=None, data_dir=None,
             service_root=None) -> dict | None:

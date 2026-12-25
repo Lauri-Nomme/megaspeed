@@ -259,6 +259,12 @@ impl Handle {
         self.court.intervals.len()
     }
 
+    /// The whole live event log's size (`BallCourt.events`).
+    #[getter]
+    fn events(&self) -> i64 {
+        self.court.events
+    }
+
     /// The ingest watermark (epoch micros), the anchor every window uses.
     #[getter]
     fn snapshot(&self) -> i64 {
@@ -288,6 +294,9 @@ impl Handle {
         dict.set_item("object_id", columns.object_id)?;
         dict.set_item("repo", columns.repo)?;
         dict.set_item("number", columns.number)?;
+        dict.set_item("ticket_keys", columns.ticket_keys)?;
+        dict.set_item("source_ref", columns.source_ref)?;
+        dict.set_item("target_ref", columns.target_ref)?;
         dict.set_item("created", columns.created)?;
         dict.set_item("closed", columns.closed)?;
         dict.set_item("state", columns.state)?;
@@ -307,11 +316,17 @@ impl Handle {
 
     /// The cohort PRs' intervals as parallel columns (pr index, start, end,
     /// phase, ball, holder, hours, commits).
-    #[pyo3(signature = (days=None))]
-    fn interval_rows(&self, py: Python<'_>, days: Option<f64>) -> PyResult<Py<PyAny>> {
-        let columns = py.detach(|| pyapi::interval_columns(&self.court, days));
+    #[pyo3(signature = (days=None, window=None))]
+    fn interval_rows(
+        &self,
+        py: Python<'_>,
+        days: Option<f64>,
+        window: Option<(i64, i64)>,
+    ) -> PyResult<Py<PyAny>> {
+        let columns = py.detach(|| pyapi::interval_columns(&self.court, days, window));
         let dict = PyDict::new(py);
         dict.set_item("pr", columns.pr)?;
+        dict.set_item("object_id", columns.object_id)?;
         dict.set_item("start", columns.start)?;
         dict.set_item("end", columns.end)?;
         dict.set_item("phase", columns.phase)?;
@@ -319,6 +334,13 @@ impl Handle {
         dict.set_item("holder", columns.holder)?;
         dict.set_item("hours", columns.hours)?;
         dict.set_item("commits", columns.commits)?;
+        dict.set_item("author", columns.author)?;
+        dict.set_item("by", columns.by)?;
+        dict.set_item("kind", columns.kind)?;
+        dict.set_item("evidence", columns.evidence)?;
+        dict.set_item("open", columns.open)?;
+        dict.set_item("abandoned", columns.abandoned)?;
+        dict.set_item("activity", columns.activity)?;
         Ok(dict.into_any().unbind())
     }
 
@@ -338,11 +360,17 @@ impl Handle {
     }
 
     /// One row per event the court keeps, for the window's PR cohort.
-    #[pyo3(signature = (days=None))]
-    fn event_rows(&self, py: Python<'_>, days: Option<f64>) -> PyResult<Py<PyAny>> {
-        let columns = py.detach(|| pyapi::event_columns(&self.court, days));
+    #[pyo3(signature = (days=None, window=None))]
+    fn event_rows(
+        &self,
+        py: Python<'_>,
+        days: Option<f64>,
+        window: Option<(i64, i64)>,
+    ) -> PyResult<Py<PyAny>> {
+        let columns = py.detach(|| pyapi::event_columns(&self.court, days, window));
         let dict = PyDict::new(py);
         dict.set_item("pr", columns.pr)?;
+        dict.set_item("object_id", columns.object_id)?;
         dict.set_item("ts", columns.ts)?;
         dict.set_item("activity", columns.activity)?;
         dict.set_item("actor", columns.actor)?;
@@ -364,9 +392,14 @@ impl Handle {
 
     /// Per interval: holders with their priced hours, and the three person
     /// sets the blocks read (in the Python list order).
-    #[pyo3(signature = (days=None))]
-    fn holder_rows(&self, py: Python<'_>, days: Option<f64>) -> PyResult<Py<PyAny>> {
-        let columns = py.detach(|| pyapi::holder_columns(&self.court, days));
+    #[pyo3(signature = (days=None, window=None))]
+    fn holder_rows(
+        &self,
+        py: Python<'_>,
+        days: Option<f64>,
+        window: Option<(i64, i64)>,
+    ) -> PyResult<Py<PyAny>> {
+        let columns = py.detach(|| pyapi::holder_columns(&self.court, days, window));
         let dict = PyDict::new(py);
         dict.set_item("interval", columns.interval)?;
         dict.set_item("person", columns.person)?;
@@ -577,6 +610,86 @@ impl Handle {
                     runtime(refused.message)
                 }
             })?;
+        Ok(pythonize::pythonize(py, &block)?.unbind())
+    }
+
+    /// The store's sentinel pseudonyms, sorted: the one court identity the
+    /// remaining consumers (the lab, the query layer) still read directly.
+    fn sentinels(&self) -> Vec<String> {
+        self.court.sentinels.iter().cloned().collect()
+    }
+
+    /// The calendar identity a court adapter presents: its id, its sentence and
+    /// its default working window in minutes (the lab's hours-per-day).
+    fn calendar_info(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let dict = PyDict::new(py);
+        match self.calendar.as_ref() {
+            Some(calendar) => {
+                dict.set_item("available", true)?;
+                dict.set_item("id", calendar.calendar_id())?;
+                dict.set_item("description", calendar.describe())?;
+                let window = calendar.default_window_range();
+                dict.set_item("default_window", window)?;
+                dict.set_item("hours_per_day", calendar.default_window_hours())?;
+            }
+            None => {
+                dict.set_item("available", false)?;
+                dict.set_item("id", "none")?;
+                dict.set_item(
+                    "description",
+                    "wall-clock hours (no working-hours calendar configured)",
+                )?;
+                dict.set_item("default_window", py.None())?;
+                dict.set_item("hours_per_day", py.None())?;
+            }
+        }
+        Ok(dict.into_any().unbind())
+    }
+
+    /// analysis.ballcourt.blocking_graph: the weighted waiting graph.
+    #[pyo3(signature = (window=None, days=None, level=None, repo=None))]
+    fn blocking_graph(
+        &self,
+        py: Python<'_>,
+        window: Option<(i64, i64)>,
+        days: Option<f64>,
+        level: Option<String>,
+        repo: Option<String>,
+    ) -> PyResult<Py<PyAny>> {
+        let level = level.unwrap_or_else(|| String::from("queue"));
+        if level != "queue" && level != "person" {
+            return Err(PyValueError::new_err("level must be 'queue' or 'person'"));
+        }
+        if let Some(repo) = repo.as_deref() {
+            let repos = self.court.repos();
+            if !repos.iter().any(|known| *known == repo) {
+                let list = if repos.is_empty() {
+                    String::from("(none in this store)")
+                } else {
+                    repos.join(", ")
+                };
+                return Err(PyValueError::new_err(format!(
+                    "unknown repo {repo}: repo must be one of {list}"
+                )));
+            }
+        }
+        let block = py
+            .detach(|| -> Result<serde_json::Value, String> {
+                let scoped = repo.as_deref().map(|repo| self.scoped_court(repo));
+                let court: &PortCourt = match &scoped {
+                    Some(court) => court,
+                    None => &self.court,
+                };
+                let window = match window {
+                    Some(window) => window,
+                    None => {
+                        let first = court.first_interval_start().unwrap_or(court.snapshot);
+                        port::metrics::window_bounds(court.snapshot, days, Some(first))
+                    }
+                };
+                port::blocking::graph(court, self.calendar.as_ref(), &level, window)
+            })
+            .map_err(runtime)?;
         Ok(pythonize::pythonize(py, &block)?.unbind())
     }
 

@@ -372,6 +372,9 @@ pub struct Court {
     pub order: Vec<u32>,
     pub prs: Vec<PrState>,
     pub snapshot: i64,
+    /// The whole live event log's size (`BallCourt.events`): a row no PR claims
+    /// still counts. Read by the blocking graph's totals.
+    pub events: i64,
     pub sentinels: BTreeSet<String>,
     pub bots: HashSet<String>,
     /// prd/40: does the sentinel's gate open only after every peer answered?
@@ -448,11 +451,15 @@ impl Court {
             let right = &intervals[*right as usize];
             (left.start, &left.object_id).cmp(&(right.start, &right.object_id))
         });
+        // analysis.ballcourt.scope_to_repo re-counts the scoped event log as
+        // the sum of its PRs' events, not the store's total.
+        let events = prs.iter().map(|state| state.events.len() as i64).sum();
         Court {
             intervals,
             order,
             prs,
             snapshot: self.snapshot,
+            events,
             sentinels: self.sentinels.clone(),
             bots: self.bots.clone(),
             sentinel_after_peers: self.sentinel_after_peers,

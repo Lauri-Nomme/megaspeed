@@ -5,6 +5,7 @@
 
 pub mod aging;
 pub mod batch;
+pub mod blocking;
 pub mod blocks;
 pub mod calendar;
 pub mod cycle;

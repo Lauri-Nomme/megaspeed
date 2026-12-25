@@ -17,6 +17,11 @@ pub struct PrColumns {
     pub object_id: Vec<String>,
     pub repo: Vec<String>,
     pub number: Vec<i64>,
+    /// The PR's ticket keys and refs: the stack graph (`analysis.stack.build`)
+    /// and the row builders read them off the PR row.
+    pub ticket_keys: Vec<Vec<String>>,
+    pub source_ref: Vec<Option<String>>,
+    pub target_ref: Vec<Option<String>>,
     pub created: Vec<i64>,
     pub closed: Vec<Option<i64>>,
     pub state: Vec<String>,
@@ -62,6 +67,9 @@ pub fn pr_columns(court: &Court, calendar: Option<&Calendar>, days: Option<f64>)
         object_id: Vec::with_capacity(cohort.len()),
         repo: Vec::with_capacity(cohort.len()),
         number: Vec::with_capacity(cohort.len()),
+        ticket_keys: Vec::with_capacity(cohort.len()),
+        source_ref: Vec::with_capacity(cohort.len()),
+        target_ref: Vec::with_capacity(cohort.len()),
         created: Vec::with_capacity(cohort.len()),
         closed: Vec::with_capacity(cohort.len()),
         state: Vec::with_capacity(cohort.len()),
@@ -95,6 +103,9 @@ pub fn pr_columns(court: &Court, calendar: Option<&Calendar>, days: Option<f64>)
         out.object_id.push(pr.object_id.clone());
         out.repo.push(pr.repo.clone());
         out.number.push(pr.pr_id);
+        out.ticket_keys.push(pr.ticket_keys.clone());
+        out.source_ref.push(pr.source_ref.clone());
+        out.target_ref.push(pr.target_ref.clone());
         out.created.push(pr.created_ts);
         out.closed.push(pr.closed_ts);
         out.state.push(pr.state.clone());
@@ -120,6 +131,9 @@ pub fn pr_columns(court: &Court, calendar: Option<&Calendar>, days: Option<f64>)
 /// inside a PR is the court's start order).
 pub struct IntervalColumns {
     pub pr: Vec<i64>,
+    /// The PR's object id: the court adapter names an interval by its PR, and
+    /// the court object kept it on every interval.
+    pub object_id: Vec<String>,
     pub start: Vec<i64>,
     pub end: Vec<i64>,
     pub phase: Vec<String>,
@@ -127,14 +141,28 @@ pub struct IntervalColumns {
     pub holder: Vec<Option<String>>,
     pub hours: Vec<f64>,
     pub commits: Vec<i64>,
+    /// The interval's own identity: the court adapter rebuilds
+    /// `ballcourt.Interval` from these, so the lab's helpers read a real one.
+    pub author: Vec<String>,
+    pub by: Vec<String>,
+    pub kind: Vec<String>,
+    pub evidence: Vec<Option<String>>,
+    pub open: Vec<bool>,
+    pub abandoned: Vec<bool>,
+    pub activity: Vec<String>,
 }
 
-pub fn interval_columns(court: &Court, days: Option<f64>) -> IntervalColumns {
-    let window = metrics::window_for(court, days, None);
+pub fn interval_columns(
+    court: &Court,
+    days: Option<f64>,
+    window: Option<(i64, i64)>,
+) -> IntervalColumns {
+    let window = window.unwrap_or_else(|| metrics::window_for(court, days, None));
     let cohort = metrics::cohort(court, window);
     let total: usize = cohort.iter().map(|state| state.interval_len as usize).sum();
     let mut out = IntervalColumns {
         pr: Vec::with_capacity(total),
+        object_id: Vec::with_capacity(total),
         start: Vec::with_capacity(total),
         end: Vec::with_capacity(total),
         phase: Vec::with_capacity(total),
@@ -142,10 +170,18 @@ pub fn interval_columns(court: &Court, days: Option<f64>) -> IntervalColumns {
         holder: Vec::with_capacity(total),
         hours: Vec::with_capacity(total),
         commits: Vec::with_capacity(total),
+        author: Vec::with_capacity(total),
+        by: Vec::with_capacity(total),
+        kind: Vec::with_capacity(total),
+        evidence: Vec::with_capacity(total),
+        open: Vec::with_capacity(total),
+        abandoned: Vec::with_capacity(total),
+        activity: Vec::with_capacity(total),
     };
     for (index, state) in cohort.iter().enumerate() {
         for interval in court.intervals_of(state) {
             out.pr.push(index as i64);
+            out.object_id.push(interval.object_id.to_string());
             out.start.push(interval.start);
             out.end.push(interval.end);
             out.phase.push(interval.phase.to_string());
@@ -154,6 +190,14 @@ pub fn interval_columns(court: &Court, days: Option<f64>) -> IntervalColumns {
                 .push(interval.ball_person.map(|person| person.to_string()));
             out.hours.push(interval.hours());
             out.commits.push(interval.commits);
+            out.author.push(interval.author.to_string());
+            out.by.push(interval.by.to_string());
+            out.kind.push(interval.kind.to_string());
+            out.evidence
+                .push(interval.evidence.map(|text| text.to_string()));
+            out.open.push(interval.open);
+            out.abandoned.push(interval.abandoned);
+            out.activity.push(interval.activity.to_string());
         }
     }
     out
@@ -190,6 +234,7 @@ pub fn metric_block(
 /// One row per PR event, in the PR's own (ts, key) order.
 pub struct EventColumns {
     pub pr: Vec<i64>,
+    pub object_id: Vec<String>,
     pub ts: Vec<i64>,
     pub activity: Vec<String>,
     pub actor: Vec<String>,
@@ -212,12 +257,17 @@ fn text_opt(value: Option<&str>) -> Option<String> {
     value.map(|text| text.to_string())
 }
 
-pub fn event_columns(court: &Court, days: Option<f64>) -> EventColumns {
-    let window = metrics::window_for(court, days, None);
+pub fn event_columns(
+    court: &Court,
+    days: Option<f64>,
+    window: Option<(i64, i64)>,
+) -> EventColumns {
+    let window = window.unwrap_or_else(|| metrics::window_for(court, days, None));
     let cohort = metrics::cohort(court, window);
     let total: usize = cohort.iter().map(|state| state.events.len()).sum();
     let mut out = EventColumns {
         pr: Vec::with_capacity(total),
+        object_id: Vec::with_capacity(total),
         ts: Vec::with_capacity(total),
         activity: Vec::with_capacity(total),
         actor: Vec::with_capacity(total),
@@ -239,6 +289,7 @@ pub fn event_columns(court: &Court, days: Option<f64>) -> EventColumns {
         for event in &state.events {
             let attributes = &event.attributes;
             out.pr.push(index as i64);
+            out.object_id.push(state.pr.object_id.clone());
             out.ts.push(event.ts);
             out.activity.push(event.activity.to_string());
             out.actor.push(event.actor.to_string());
@@ -273,8 +324,12 @@ pub struct HolderColumns {
     pub set_person: Vec<String>,
 }
 
-pub fn holder_columns(court: &Court, days: Option<f64>) -> HolderColumns {
-    let window = metrics::window_for(court, days, None);
+pub fn holder_columns(
+    court: &Court,
+    days: Option<f64>,
+    window: Option<(i64, i64)>,
+) -> HolderColumns {
+    let window = window.unwrap_or_else(|| metrics::window_for(court, days, None));
     let cohort = metrics::cohort(court, window);
     let mut out = HolderColumns {
         interval: Vec::new(),
@@ -294,6 +349,7 @@ pub fn holder_columns(court: &Court, days: Option<f64>) -> HolderColumns {
                 out.hours.push(*hours);
             }
             for (kind, people) in [
+                ("ball_people", &interval.ball_people),
                 ("roster", &interval.roster),
                 ("pending_all", &interval.pending_all),
                 ("approved", &interval.approved),

@@ -162,6 +162,9 @@ def cases(base: dict, repo: str | None, person: str | None,
         yield "/api/trend", {"days": days}
         yield "/api/forecast", {"days": days}
         yield "/api/blocking", {"days": days}
+        # the policy lab (Monte Carlo) — the slowest case in the matrix, so one
+        # baseline per window rather than one per scenario
+        yield "/api/simulate", {"days": days}
         yield "/api/pr-size", {"days": days}
         yield "/api/delivery", {"days": days}
         yield "/api/delivery", {"days": days, "direction": "waits",

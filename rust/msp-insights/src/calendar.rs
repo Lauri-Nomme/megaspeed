@@ -437,6 +437,11 @@ impl Calendar {
         Ok(calendar)
     }
 
+    /// The default working window in minutes (`analysis.calendar.default_window`).
+    pub fn default_window_range(&self) -> Option<(i64, i64)> {
+        self.window
+    }
+
     /// The default working window's length in hours, when the calendar has one.
     pub fn default_window_hours(&self) -> Option<f64> {
         self.window

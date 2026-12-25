@@ -2157,7 +2157,11 @@ def blocking(request: Request):
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["blocking"])))
             court, _jira = _repo_scope(bundle.court, None, repo)
             window = analyse.window_from_events(court, _days(days))
-            payload = analyse.blocking_graph(court, level, window)
+            payload = rust_compute.blocking_graph(
+                window=window, level=level, repo=repo, tenant=tenant, path=path,
+            )
+            if payload is None:
+                payload = analyse.blocking_graph(court, level, window)
             # prd/44 DES-5: which calendar priced these hours (re-derivable).
             payload["calendar_id"] = court.calendar_id
             # prd/49: the slice this answer describes (absent = whole store).
@@ -2535,8 +2539,11 @@ def _compute_advice(con, tenant: str, path: Path, court, jira, window, repo: str
     """The lab report and whether it may be persisted (exceptions are transient)."""
     try:
         refinement = jira_analysis.refinement_cost(court, jira, window)
+        calibration_court = rust_compute.court_adapter(
+            window=window, repo=repo, tenant=tenant, path=path,
+        ) or court
         calibration = policy_lab.calibrate(
-            court, window, conn=con, refinement=refinement,
+            calibration_court, window, conn=con, refinement=refinement,
         )
         # prd/62: the measured stability baselines the model does not simulate.
         # Passing them here means the Rules note and the Policy lab row quote one
@@ -3820,8 +3827,13 @@ def simulate(request: Request):
             if window[1] <= window[0]:
                 window = insights_rules.window_for(court, _days(days), jira)
             refinement = jira_analysis.refinement_cost(court, jira, window)
+            # the lab reads its court surface from the extension's columns when
+            # the flag is on; the DuckDB-backed court remains the fallback
+            calibration_court = rust_compute.court_adapter(
+                window=window, repo=repo, tenant=tenant, path=path,
+            ) or court
             calibration = policy_lab.calibrate(
-                court, window, conn=con, refinement=refinement,
+                calibration_court, window, conn=con, refinement=refinement,
             )
             # prd/62: the measured stability panel travels with the comparison so
             # the guardrail's held-constant baselines are the panel's numbers —
