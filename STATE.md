@@ -2,7 +2,7 @@
 
 Live behind nginx (→ `127.0.0.1:8766`), default tenant `del-combined` (Bitbucket + Jira, backdated).
 GitHub: `Lauri-Nomme/megaspeed` (private, scrubbed).
-Tests: **2788** (2,762 passed, 26 skipped, 607 subtests) + **126** (`scrape/tests`) + **995** (node `app/test`) + **134** (`deploy/opencode-plugin`) green.
+Tests: **2793** (2,767 passed, 26 skipped, 615 subtests) + **126** (`scrape/tests`) + **995** (node `app/test`) + **134** (`deploy/opencode-plugin`) green.
 
 ## v0.12.0 — the decision layer (prd/58–64)
 
@@ -72,6 +72,31 @@ re-simulating. A stated no-result is not persisted (the next run retries), the
 write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
+
+## v0.58.0 — the insights compute can come from Rust
+
+- **The route can be served by the port**, behind `MEGASPEED_RUST_INSIGHTS=1`
+  (now set in `~/.config/megaspeed/env`): `server/rust_compute.py` loads the
+  PyO3 extension, keeps one court per (store, tenant, calendar, stamps) and
+  returns the body the route already returned. Measured on the live service,
+  days=1882: **0.34–0.38 s warm against 0.66–0.82 s**, bodies identical at four
+  configurations (28/1882 × team/person).
+- **Python is the fallback, never silently.** `?repo=`, non-default
+  `size_commits`/`size_lines`, a missing extension, and a missing policy-lab
+  artefact all fall back to `_insights_payload` with a logged reason. The first
+  cold window after a store change still computes the lab in Python.
+- **One court, not two**: the extension owns the reconstructed court; the
+  Python bundle is only built when a fallback runs. The extension reads the
+  same advice artefact and calendar config (`MEGASPEED_TENANTS_DIR`,
+  `MEGASPEED_CALENDAR_CONFIG`), so the key matches.
+- **Build/install**: `rust/msp-insights-py/build.sh` (from the port branch)
+  builds the cdylib and installs `msp_insights.so` into the venv's site-packages;
+  `MSP_DUCKDB_DIR` must be a path the service can see — `PrivateTmp=yes` hides
+  `/tmp`, so the library lives in `~/.local/lib/duckdb2/`.
+- **Tests retained and extended**: `tests/test_rust_compute.py` asserts the
+  extension body equals `_insights_payload` at four configurations and that the
+  flag-on route matches the default path; it skips when the `.so` is absent so
+  the suite stays green anywhere. Suite 2,793 / 615 subtests, scrape 126.
 
 ## v0.57.1 — a fractional second no longer walks the calendar
 
