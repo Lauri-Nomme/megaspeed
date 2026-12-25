@@ -1235,6 +1235,7 @@ mod tests {
             ready: false,
             ci: false,
             business_seconds: Some(hours * 3600.0),
+            hours: crate::metrics::hours_of(hours * 3600.0),
             holder_hours: vec![(person, hours)],
             abandoned: false,
             activity: "pr_opened",
