@@ -151,6 +151,25 @@ deleting the *insights* fallback; the query API and the ticket pages are
 blockers for the loaders, and the cheapest route for both is to feed them from
 the extension's columns rather than port their logic.
 
+## 5c. What deleting `ballcourt.py` actually requires
+
+An inventory of every importer (grep, not memory) says the loaders are not just
+consumed by three views — the analysis package itself imports them. `ballcourt`
+is imported by 14 modules, in three distinct roles:
+
+| role | examples | what deletion needs |
+|---|---|---|
+| **vocabulary** | `BUSINESS`, `REVIEW`, `CI`, `WAITING`, `SENTINEL`, `STALE`, `SYNTHETIC`, `PHASE`, `PR` | move to a small vocabulary module (or `ingest.taxonomy`); trivial, but every view imports them, so it must happen before the module can go |
+| **helpers** | `delivery_list`, `primary_ticket`, `ticket_maps`, `window_bounds`, `first_review`, `review_round_events`, `phase_of`, `pending_at_close`, `holder_attribution`, `open_charges`, `queue_series`, `blocking_graph`, `response_times` | most are **already ported** as blocks/queries; the Python callers (`aging`, `verdict`, `digest`, `rules`, `jira`, `query_facts`, `tickets`) must call the extension or the column adapter instead of the function |
+| **classes** | `BallCourt`, `Interval`, `PRState` (and `Charge`) | type hints in the adapters and a few builders; replaced by the adapter's own light structs |
+
+So the honest statement is: **the reconstruction (`load`/`_timeline`/pricing) can
+go** once every route uses the extension, but `ballcourt.py` as a *module* only
+goes after its vocabulary moves out and its helpers' last Python callers are
+rewired — that is one unit per role, not one unit total. The same applies to
+`jira.py` (14 importers: segment/cycle helpers used by tickets, query, forecast,
+trend, verdict) and `calendar.py` (only `ballcourt.py` and `rules.py` remain).
+
 ## 5b. Before any deletion: the parity sweep
 
 Deleting Python is gated on a **full parity QA session**, not on the per-unit
