@@ -1219,7 +1219,9 @@ def _sprint_payload(con, tenant: str, path: Path, wanted: str) -> tuple[dict | N
     court = bundle.court
     jira = bundle.jira(con)
     window = insights_rules.window_for(court, None, jira)
-    lens = jira_analysis.sprints(court, jira, window)
+    lens = rust_compute.sprints(window=window, tenant=tenant, path=path)
+    if lens is None:
+        lens = jira_analysis.sprints(court, jira, window)
     resolved = digest_view.resolve_sprint_address(
         wanted, lens.get("sprints") or [], court.snapshot,
     )
@@ -3119,7 +3121,11 @@ def sprints(request: Request):
             court = bundle.court
             jira = bundle.jira(con)
             window = insights_rules.window_for(court, _days(days), jira)
-            payload = jira_analysis.sprints(court, jira, window)
+            payload = rust_compute.sprints(
+                window=window, tenant=tenant, path=path,
+            )
+            if payload is None:
+                payload = jira_analysis.sprints(court, jira, window)
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
     start, end = window

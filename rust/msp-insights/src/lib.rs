@@ -24,6 +24,7 @@ pub mod rowpipe;
 pub mod rules;
 pub mod sentinels;
 pub mod sprint;
+pub mod sprint_lens;
 pub mod sprint_portfolio;
 pub mod stability;
 pub mod stack;

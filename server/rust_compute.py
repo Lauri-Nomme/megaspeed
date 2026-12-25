@@ -133,6 +133,42 @@ def _handle(store: str, tenant: str, calendar, data_dir, service_root):
     return handle
 
 
+def sprints(*, tenant: str, path: Path, window=None, days=None,
+            repo: str | None = None, calendar=None, data_dir=None,
+            service_root=None) -> dict | None:
+    """analysis.jira.sprints: the sprint lens (bands, scope, carry-over,
+    at-risk).
+
+    One call builds the membership/outcome facts and the bands the portfolio
+    reads too, so `/api/sprints` and the sprint detail pages no longer run the
+    lens in Python. A missing extension, the flag off, or any refusal returns
+    ``None`` and logs.
+    """
+    if not enabled():
+        return None
+    if _extension is None:
+        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
+        return None
+    calendar = calendar or _CONFIG["calendar"]
+    data_dir = data_dir or _CONFIG["data_dir"]
+    service_root = service_root or _CONFIG["service_root"]
+    if calendar is None or data_dir is None or service_root is None:
+        _fallback("the service paths are not configured for the sprint lens")
+        return None
+    try:
+        handle = _handle(
+            str(path), tenant, calendar, data_dir, service_root,
+        )
+        window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
+        return handle.sprints(window_us, days, repo)
+    except ValueError:
+        # An unknown repo is the argument the Python also refuses.
+        raise
+    except Exception as exc:  # noqa: BLE001 - any other refusal is a fallback
+        _fallback(f"the sprint lens call refused: {exc}")
+        return None
+
+
 def sprint_portfolio(*, tenant: str, path: Path, window=None, days=None,
                      repo: str | None = None, bands_in_window: bool = False,
                      calendar=None, data_dir=None,

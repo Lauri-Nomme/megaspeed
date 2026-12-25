@@ -91,6 +91,27 @@ class RustSprintPortfolioTests(unittest.TestCase):
                 )
                 self.assertEqual(got, want)
 
+    def test_the_sprint_lens_matches_python(self):
+        """The lens payload (bands, scope, carry-over, at-risk) across windows."""
+        for days in (1882.0, 28.0, None):
+            window = insights_rules.window_for(self.court, days, self.jira)
+            with self.subTest(days=days):
+                want = jira_analysis.sprints(self.court, self.jira, window)
+                got = self.handle.sprints(
+                    (micros(window[0]), micros(window[1])), None, None,
+                )
+                self.assertEqual(got, want)
+                self.assertEqual(got["count"], len(got["sprints"]))
+                # the lens and the portfolio read the same bands
+                portfolio = self.handle.sprint_portfolio(
+                    (micros(window[0]), micros(window[1])), None, None,
+                    days is not None,
+                )
+                self.assertEqual(
+                    portfolio["current"], got["active"],
+                    "the active sprint is the same answer in both payloads",
+                )
+
     def test_the_filtered_portfolio_matches_the_sprint_route(self):
         """`bands_in_window` is the route's own filter over the lens bands."""
         for days in (1882.0, 28.0, None):
