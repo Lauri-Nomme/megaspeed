@@ -10,6 +10,7 @@
 //! `Built::missing`, because a placeholder that happens to compare equal
 //! would make the comparison meaningless.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
@@ -41,6 +42,8 @@ pub struct Options {
     /// caller passes the effective path rather than letting it be derived.
     pub calendar_config: Option<String>,
     pub repo: Option<String>,
+    /// The requested PR-size caps (prd/39), or `None` for the v1 defaults.
+    pub caps: (Option<i64>, Option<i64>),
 }
 
 impl Options {
@@ -233,9 +236,8 @@ fn sample_block(
 }
 
 /// analysis.rules.insights' `targets` block.
-fn targets_block(calendar: Option<&Calendar>, computed: &Json) -> Json {
+fn targets_block(calendar: Option<&Calendar>, computed: &Json, caps: (i64, i64)) -> Json {
     let _ = calendar;
-    let caps = rules::size_caps(None, None);
     let review_cost = insights::at(computed, "review_cost");
     let mut out = jobject();
     out.set(
@@ -310,14 +312,31 @@ pub fn build<W: std::io::Write>(
     options: &Options,
     store: &str,
 ) -> Result<Built, String> {
-    if let Some(repo) = &options.repo {
-        return Err(format!(
-            "repo scope {repo:?} is not ported: /api/insights accepts ?repo= and this \
-             binary would answer the unscoped store"
-        ));
-    }
-    let first_story = inputs
-        .data
+    build_parts(
+        out,
+        court,
+        calendar,
+        &inputs.data,
+        &inputs.threads,
+        &inputs.sizes,
+        options,
+        store,
+    )
+}
+
+/// The body from already-scoped inputs: the extension passes a repo-scoped
+/// court and ticket layer with the store-wide threads and sizes.
+pub fn build_parts<W: std::io::Write>(
+    out: &mut Out<W>,
+    court: &Court,
+    calendar: Option<&Calendar>,
+    data: &jira::JiraData,
+    threads: &[threads::Thread],
+    sizes: &HashMap<String, rules::SizeInfo>,
+    options: &Options,
+    store: &str,
+) -> Result<Built, String> {
+    let first_story = data
         .stories
         .iter()
         .filter_map(|story| story.start())
@@ -326,8 +345,8 @@ pub fn build<W: std::io::Write>(
     let days = metrics::pyr(metrics::days_between(window.0, window.1), 1);
 
     // policy_lab: the lab's own report, read from the same artefact the server
-    // persists keyed by (store, calendar, window) — prd/43 §1, prd/77. Read
-    // before the body starts so a refusal is not a truncated object.
+    // persists keyed by (store, calendar, window, repo) — prd/43 §1, prd/77.
+    // Read before the body starts so a refusal is not a truncated object.
     let path = advice_path(options, store, window);
     let policy_lab = match load_ordered(&path)? {
         Some(report) => report,
@@ -338,8 +357,11 @@ pub fn build<W: std::io::Write>(
             ))
         }
     };
-    write_body(out, court, calendar, inputs, options, window, days, first_story, policy_lab)
-        .map_err(|error| error.to_string())?;
+    write_body(
+        out, court, calendar, data, threads, sizes, options, window, days, first_story,
+        policy_lab,
+    )
+    .map_err(|error| error.to_string())?;
     Ok(Built {
         missing: Vec::new(),
     })
@@ -355,18 +377,20 @@ pub fn build<W: std::io::Write>(
 /// returns; they are still written entry by entry and dropped before `rework`
 /// and `legend` are computed.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn write_body<W: std::io::Write>(
     out: &mut Out<W>,
     court: &Court,
     calendar: Option<&Calendar>,
-    inputs: &Inputs,
+    data: &jira::JiraData,
+    threads: &[threads::Thread],
+    sizes: &HashMap<String, rules::SizeInfo>,
     options: &Options,
     window: (i64, i64),
     days: f64,
     first_story: Option<i64>,
     policy_lab: Json,
 ) -> std::io::Result<()> {
-    let data = &inputs.data;
     out.begin_object()?;
     out.key("ok")?.bool(true)?;
     out.key("generated_at")?.string(&options.now)?;
@@ -386,14 +410,14 @@ fn write_body<W: std::io::Write>(
 
     let sub = Substrate::build(court, window, Some(data));
     let facts = sprint::SprintFacts::build(data, court);
-    let caps = rules::size_caps(None, None);
+    let caps = rules::size_caps(options.caps.0, options.caps.1);
     let pipeline = insights::run(
         court,
         &sub,
         calendar,
         data,
-        &inputs.threads,
-        &inputs.sizes,
+        threads,
+        sizes,
         caps,
         window,
         &facts,
@@ -440,7 +464,7 @@ fn write_body<W: std::io::Write>(
     let sample = sample_block(court, window, days, &computed);
     out.key("sample")?.value(&sample)?;
     drop(sample);
-    let targets = targets_block(calendar, &computed);
+    let targets = targets_block(calendar, &computed, caps);
     out.key("targets")?.value(&targets)?;
     drop(targets);
 

@@ -273,25 +273,31 @@ class RustInsightsParityTests(unittest.TestCase):
             patch.stop()
         cls.tmp.cleanup()
 
-    def python_body(self, days, level):
+    def python_body(self, days, level, repo=None, caps=None):
         with app_module.store_conn(self.store) as con:
             return app_module._insights_payload(
-                con, "del", self.store, days, level, None,
-                rules.default_size_caps(),
+                con, "del", self.store, days, level, repo,
+                caps or rules.default_size_caps(),
             )
 
-    def rust_body(self, days, level):
+    def rust_body(self, days, level, repo=None, caps=None):
         return rust_compute.insights(
             days=days,
             level=level,
             tenant="del",
             path=self.store,
-            repo=None,
-            caps=rules.default_size_caps(),
+            repo=repo,
+            caps=caps or rules.default_size_caps(),
             calendar=app_module.CALENDAR_CONFIG,
             data_dir=self.dir,
             service_root=app_module.REPO_ROOT,
         )
+
+    def store_repo(self):
+        """A repo the fixture store holds, read from the store (never pinned)."""
+        with app_module.store_conn(self.store) as con:
+            court = app_module._analysis_bundle(con, "del", self.store).court
+        return sorted(court.repos)[0]
 
     def test_extension_body_equals_the_python_body(self):
         """Four configurations, parsed values, only the clock dropped."""
@@ -331,35 +337,74 @@ class RustInsightsParityTests(unittest.TestCase):
                     )
         self.assertEqual(len(calls), len(CONFIGS), "the route did not take the Rust path")
 
-    def test_a_repo_scope_falls_back_with_a_warning(self):
-        default = get("/api/insights", tenant="del", days=1882, repo=REPO)
-        self.assertEqual(default.status, 200, default.body)
-        with mock.patch.dict(os.environ, {rust_compute.FLAG: "1"}):
-            with self.assertLogs("megaspeed.rust_compute", level="WARNING") as logs:
-                scoped = get("/api/insights", tenant="del", days=1882, repo=REPO)
-        self.assertEqual(scoped.status, 200, scoped.body)
-        self.assertTrue(
-            any("repo scope" in line for line in logs.output),
-            logs.output,
-        )
-        self.assertEqual(
-            without_clock(default.json()), without_clock(scoped.json())
-        )
+    def test_a_repo_scoped_body_equals_the_python_body(self):
+        """The scoped court/ticket layer reproduce all four configurations."""
+        repo = self.store_repo()
+        for days, level in CONFIGS:
+            with self.subTest(days=days, level=level):
+                python_body = self.python_body(days, level, repo=repo)
+                rust = self.rust_body(days, level, repo=repo)
+                self.assertIsNotNone(rust, "the extension refused a repo scope")
+                self.assertEqual(without_clock(python_body), without_clock(rust))
 
-    def test_non_default_caps_fall_back_with_a_warning(self):
-        default = get("/api/insights", tenant="del", days=1882, size_commits=5)
-        self.assertEqual(default.status, 200, default.body)
+    def test_requested_size_caps_match_the_python_body(self):
+        """Caps travel into the block and the body carries the caps it used."""
+        cases = (
+            {"commits": 5, "lines": 200},
+            {"commits": rules.SIZE_CAP_MIN, "lines": rules.SIZE_CAP_MIN},
+            {"commits": rules.SIZE_CAP_MAX, "lines": rules.SIZE_CAP_MAX},
+        )
+        for caps in cases:
+            with self.subTest(caps=caps):
+                python_body = self.python_body(1882, "team", caps=caps)
+                rust = self.rust_body(1882, "team", caps=caps)
+                self.assertIsNotNone(rust, "the extension refused the caps")
+                self.assertEqual(without_clock(python_body), without_clock(rust))
+                self.assertEqual(rust["metrics"]["pr_size"]["caps"], caps)
+
+    def test_the_route_scopes_and_caps_like_the_default_path(self):
+        repo = self.store_repo()
+        caps = {"commits": 5, "lines": 200}
+        cases = (
+            {"days": 1882, "repo": repo},
+            {"days": 28, "repo": repo},
+            {"days": 1882, "size_commits": 5, "size_lines": 200},
+            {"days": 1882, "size_commits": rules.SIZE_CAP_MAX,
+             "size_lines": rules.SIZE_CAP_MAX},
+        )
+        real = rust_compute.insights
+        answers = []
+
+        def counted(**kwargs):
+            body = real(**kwargs)
+            answers.append(body)
+            return body
+
+        with mock.patch.object(rust_compute, "insights", side_effect=counted):
+            for query in cases:
+                with self.subTest(**query):
+                    with mock.patch.dict(os.environ, {rust_compute.FLAG: "0"}):
+                        default = get("/api/insights", tenant="del", **query)
+                    self.assertEqual(default.status, 200, default.body)
+                    with mock.patch.dict(os.environ, {rust_compute.FLAG: "1"}):
+                        rust = get("/api/insights", tenant="del", **query)
+                    self.assertEqual(rust.status, 200, rust.body)
+                    self.assertEqual(
+                        without_clock(default.json()), without_clock(rust.json())
+                    )
+        self.assertEqual(len(answers), len(cases))
+        self.assertTrue(all(body is not None for body in answers),
+                        "a request fell back to Python")
+
+    def test_an_unknown_repo_is_the_same_400(self):
+        query = {"tenant": "del", "days": 1882, "repo": "NOPE/none"}
+        with mock.patch.dict(os.environ, {rust_compute.FLAG: "0"}):
+            default = get("/api/insights", **query)
         with mock.patch.dict(os.environ, {rust_compute.FLAG: "1"}):
-            with self.assertLogs("megaspeed.rust_compute", level="WARNING") as logs:
-                capped = get("/api/insights", tenant="del", days=1882, size_commits=5)
-        self.assertEqual(capped.status, 200, capped.body)
-        self.assertTrue(
-            any("PR-size caps" in line for line in logs.output),
-            logs.output,
-        )
-        self.assertEqual(
-            without_clock(default.json()), without_clock(capped.json())
-        )
+            rust = get("/api/insights", **query)
+        self.assertEqual(default.status, 400, default.body)
+        self.assertEqual(rust.status, 400, rust.body)
+        self.assertEqual(default.json(), rust.json())
 
     def test_a_missing_extension_is_explicit(self):
         """The wrapper says why it cannot answer; it never returns a body."""

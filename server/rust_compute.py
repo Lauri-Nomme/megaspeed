@@ -110,24 +110,33 @@ def insights(*, days, level: str, tenant: str, path: Path, repo: str | None,
              service_root: Path) -> dict | None:
     """The Rust body, or ``None`` when the caller must use the Python path.
 
-    Every ``None`` is logged: a fallback is never silent. The body is returned
-    as built by the port (tenant, repo, calendar_id, legend included).
+    Repo scope and PR-size caps are ported, so the only fallbacks left are a
+    missing extension and a refused request (a missing policy-lab artefact, a
+    store the port cannot open). An unknown repo is a ``ValueError`` with the
+    same message ``_repo_param`` raises, so the route still answers 400.
+
+    Every ``None`` is logged: a fallback is never silent.
     """
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None
-    if repo:
-        _fallback(f"repo scope {repo!r} is not ported")
-        return None
-    defaults = rules.default_size_caps()
-    if caps != defaults:
-        _fallback(f"PR-size caps {caps!r} are not the v1 defaults {defaults!r}")
-        return None
+    caps = caps or {}
+    commits = caps.get("commits", rules.SIZE_COMMIT_CAP)
+    lines = caps.get("lines", rules.SIZE_LINE_CAP)
     try:
         handle = _handle(
             str(path), tenant, calendar, data_dir, service_root,
         )
-        return handle.insights(days, level)
+        if repo:
+            known = list(handle.repos)
+            if repo not in known:
+                listing = ", ".join(known) or "(none in this store)"
+                raise ValueError(
+                    f"unknown repo {repo}: repo must be one of {listing}"
+                )
+        return handle.insights(days, level, repo, (commits, lines))
+    except ValueError:
+        raise
     except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
         _fallback(f"the extension refused: {exc}")
         return None

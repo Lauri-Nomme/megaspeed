@@ -409,6 +409,55 @@ impl Court {
             .filter(|state| state.pr.closed_ts.is_none())
             .collect()
     }
+
+    /// The PR repositories this store holds, sorted (analysis.ballcourt's
+    /// `BallCourt.repos`): the set `?repo=` validates against.
+    pub fn repos(&self) -> Vec<&str> {
+        let mut repos: Vec<&str> = self
+            .prs
+            .iter()
+            .map(|state| state.pr.repo.as_str())
+            .filter(|repo| !repo.is_empty())
+            .collect();
+        repos.sort_unstable();
+        repos.dedup();
+        repos
+    }
+
+    /// analysis.ballcourt.scope_to_repo: the same reconstruction narrowed to
+    /// one repo's PRs, their intervals and their PR-side events. Roles do not
+    /// narrow (sentinels and bots are store-wide identities), and the Jira
+    /// side is scoped separately (`jira::scope_to_repo`).
+    pub fn scope_to_repo(&self, repo: &str) -> Court {
+        let mut prs: Vec<PrState> = Vec::new();
+        let mut intervals: Vec<Interval> = Vec::new();
+        for state in &self.prs {
+            if state.pr.repo != repo {
+                continue;
+            }
+            let start = intervals.len();
+            intervals.extend_from_slice(self.intervals_of(state));
+            let mut scoped = state.clone();
+            scoped.interval_start = start as u32;
+            scoped.interval_len = (intervals.len() - start) as u32;
+            prs.push(scoped);
+        }
+        let mut order: Vec<u32> = (0..intervals.len() as u32).collect();
+        order.sort_by(|left, right| {
+            let left = &intervals[*left as usize];
+            let right = &intervals[*right as usize];
+            (left.start, &left.object_id).cmp(&(right.start, &right.object_id))
+        });
+        Court {
+            intervals,
+            order,
+            prs,
+            snapshot: self.snapshot,
+            sentinels: self.sentinels.clone(),
+            bots: self.bots.clone(),
+            sentinel_after_peers: self.sentinel_after_peers,
+        }
+    }
 }
 
 /// The reconstructed participant status after one event.
