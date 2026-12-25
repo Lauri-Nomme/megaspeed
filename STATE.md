@@ -75,6 +75,22 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.58.11 — `/api/sprints` under the route's band filter
+
+- **`/api/sprints` 0.479 → 0.156 s.** It was still building the portfolio in
+  Python (352 ms) while the digest used the ported one; the only blocker was
+  that the route filters bands to the window (`_sprint_bands_in_window`) and the
+  port reproduced the digest's unfiltered shape — a one-row difference I refused
+  to ship last round. The port now takes `bands_in_window`: the rule is applied
+  after the membership counters and before anything derived from the band set,
+  and the digest keeps the unfiltered default.
+- **Parity at three windows**: 103/103 rows at 1882, 3/3 at 28, 104/104 all-time,
+  bodies identical; `/api/digest/sprints` unchanged.
+- Sweep **75/75** (the all-time sprints case is now in it). Suite
+  **2,830 / 653**, scrape 126; port gates and court dump unchanged.
+- What is left in the route is the Python sprint lens (~105 ms) and the
+  envelope — the lens is its own port.
+
 ## v0.58.10 — the delivery page is Rust, cold path included
 
 - **The one measured regression is gone.** `/api/delivery`'s first request after
