@@ -75,6 +75,23 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.58.6 — the queue series from the port
+
+- **`ballcourt.queue_series` (+ `response_times`) is Rust**: buckets, the
+  time-ordered interval fold, abandoned hours, person/queue streams, arrivals
+  and completions, the response table with the precedence-aware sentinel clock
+  and the benchmark contrast. One substrate per call; scoped-court reuse.
+- **Measured**: queue level 263.7 → **29.3 ms**, person level 375.1 →
+  **43.3 ms**; `/api/queues?level=queue` 0.327 → **0.093 s**,
+  `?level=person` 0.573 → **0.250 s**, `/api/digest/people` 0.584 → **0.248 s**.
+  All page bodies byte-identical flag-off vs flag-on at 1882 and 28.
+- Three exactness traps the first prototype hit, all caught by parity: the fold
+  must use Python's time order (a one-decimal `solo_hours` shifted by 1e-14),
+  `abandoned_hours` is an integer `0` when empty, `bots_excluded` is sorted.
+- Suite **2,809 / 638 subtests**, scrape 126; port gates and court dump unchanged.
+- What still runs Python in `people`: the delivery list, the aging payload and
+  the view itself — the next unit.
+
 ## v0.58.5 — the stability strip from the port
 
 - **`stability.payload` is Rust.** Direct port: weekly/sprint buckets, WIP,
