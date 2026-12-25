@@ -75,6 +75,27 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.58.9 — the deletion gate is complete and green
+
+- **`tools/parity_sweep.py` now covers the whole surface**, and I ran it myself:
+  **106 cases, 0 failed** — 74 read cases, 24 catalog projections, 6 query
+  documents (all five shapes: aggregate with group_by and with filters, series,
+  compare, rows, point), the cache-invalidation case, and the plugin bench
+  (25 tool answers compared, 0 differences).
+- **Cold starts are measured, and the one regression is named.** The first
+  request after a restart: `/api/insights` 2090 → **1444 ms**,
+  `/api/digest/sprints` 1586 → **1503 ms**, but `/api/delivery` 1259 →
+  **1626 ms** — because the route still builds the Python bundle for
+  `done_open`/thread counts while the handle opens its own court. Warm is
+  106 → **51 ms**. Fixing the delivery cold build is the last place Rust is
+  worse.
+- **Invalidation proves no stale court**: touching the store and calendar mtimes
+  makes both sides re-pay their load (first ≫ warm), both return the identical
+  body, and the timestamps are restored exactly (verified by `stat`).
+- Suite **2,826 / 648**, scrape 126. Deletion ledger still **0** — the gate is
+  green, but the loaders' remaining consumers (ticket/epic pages, the query
+  API, `simulation.py`, the sprint lens) still read the graph.
+
 ## v0.58.8 — the sprint portfolio from the port
 
 - **`/api/digest/sprints` is 9× faster.** The profile said the cost was the
