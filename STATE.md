@@ -73,6 +73,23 @@ write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
 
+## v0.58.2 — no fallback left for a request the route accepts
+
+- **Repo scopes and PR-size caps now come from the Rust path.** The extension
+  takes `repo` and the requested caps; a scoped court and ticket layer are built
+  once per repo (16.8 ms + 7.0 ms) and cached, and an unknown repo raises the
+  same 400 message the Python does. Live parity: unscoped, repo-scoped
+  (1882/28 × team/person), caps 5/200 and caps at the maximum — all bodies equal
+  to the Python path, no fallback logged.
+- **Measured live, warm:** unscoped 1882 ~0.20 s; repo-scoped 1882 **0.17 s**,
+  28 **0.09 s**; caps 5/200 **0.20 s**; unknown repo 400 in 0.9 ms — against
+  0.66–0.87 s for the Python path.
+- **Still falls back, by design:** a missing extension, and a cold window whose
+  policy-lab artefact Python has not computed yet (it computes and persists it,
+  then the extension serves it).
+- Tests 2,795 / 626 subtests, scrape 126; the seven scoped/capped parity cases
+  are in `tests/test_rust_compute.py`.
+
 ## v0.58.1 — the port's source is in the repo
 
 - **PR #1 is merged**; `rust/msp-insights` (the port) and `rust/msp-insights-py`
