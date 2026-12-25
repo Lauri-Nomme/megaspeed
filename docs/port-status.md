@@ -145,6 +145,21 @@ surface. The sweep, run before the first module is removed:
 Only after that matrix is green does a module get deleted, and each deletion
 gets its own smaller re-run. The ledger below stays at 0 until then.
 
+**The harness exists**: `tools/parity_sweep.py` starts from two base URLs (flag
+off and on), walks the matrix and compares status, parsed bodies
+(`generated_at` dropped) and error bodies. First full run at v0.58.7:
+**63 cases, 63 matched, 0 failed** — insights (levels, caps, repo, unknown repo,
+bad level), the eight digests, verdict, trend, forecast, blocking, pr-size,
+delivery (default and `waits`), aging (story/pr × stage × only × mode × bad
+kind), queues (levels, `bucket_hours`), and the 400/404 paths.
+
+Not yet in the matrix, and required before deletion: the **query API**
+(`/api/query`, `/api/query/catalog` — POST bodies), the **cold-process**
+comparison (first request after a restart on both sides), the
+**cache-invalidation** case (touch the store or calendar; both must rebuild),
+and the plugin's bench (`deploy/opencode-plugin`) as an end-to-end consumer.
+Every porting unit adds its new parameters to the matrix.
+
 ## 6. Unit log
 
 | unit | commit | what changed | measured |
