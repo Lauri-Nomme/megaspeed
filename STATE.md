@@ -75,6 +75,23 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.58.8 — the sprint portfolio from the port
+
+- **`/api/digest/sprints` is 9× faster.** The profile said the cost was the
+  analysis, not the view: `jira.sprints` 105 ms and the portfolio's two
+  `trend` passes 287 + 166 ms (each recomputing `cycle_time` for 136 sprint
+  buckets), against 0.4 ms for the digest envelope. Ported: the sprint lens'
+  membership/outcome/scope facts and the portfolio rows with **one cycle fold per
+  sprint** instead of two. Portfolio 433 → **27 ms**; the route 0.462 → **0.051 s**.
+- **The parity sweep grew with it** and now discovers a real sprint id and epic
+  key from the server, so the sprint/epic surface travels with the matrix:
+  **74 cases, 74 matched, 0 failed** (was 63).
+- Suite **2,817 / 648 subtests**, scrape 126; port gates and court dump unchanged.
+- Still Python: the sprint lens for `/api/sprints` and the sprint detail page
+  (105 ms there), the epics/ticket pages, the query API, and `simulation.py`.
+- Deletion ledger still **0**; `docs/port-status.md` §5b lists what the sweep
+  still needs (query API, cold process, cache invalidation, plugin bench).
+
 ## v0.58.7 — the delivery and aging payloads from the port
 
 - **`delivery_list` with the prd/102 filter** (person/direction narrow the rows
