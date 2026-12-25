@@ -20,6 +20,7 @@ mod load;
 mod metrics;
 mod model;
 mod payload;
+mod prpass;
 mod rowpipe;
 mod rules;
 mod sentinels;

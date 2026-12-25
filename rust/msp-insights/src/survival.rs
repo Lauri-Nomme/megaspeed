@@ -195,7 +195,7 @@ struct SurvSource<'a> {
     over: bool,
 }
 
-struct SurvFold<'a> {
+pub(crate) struct SurvFold<'a> {
     observations: Vec<Observation>,
     merged: Vec<f64>,
     open_ages: Vec<f64>,
@@ -203,6 +203,79 @@ struct SurvFold<'a> {
     declined: i64,
     cohort: i64,
     sources: Vec<SurvSource<'a>>,
+}
+
+impl<'a> SurvFold<'a> {
+    pub(crate) fn new() -> SurvFold<'a> {
+        SurvFold {
+            observations: Vec::new(),
+            merged: Vec::new(),
+            open_ages: Vec::new(),
+            open_excess: 0.0,
+            declined: 0,
+            cohort: 0,
+            sources: Vec::new(),
+        }
+    }
+
+    pub(crate) fn set_cohort(&mut self, cohort: i64) {
+        self.cohort = cohort;
+    }
+
+    pub(crate) fn feed(&mut self, state: &'a crate::model::PrState, facts: &PrFacts) {
+        let pr = &state.pr;
+        if pr.closed_ts.is_none() {
+            let hours = facts.age_hours.unwrap_or(0.0);
+            self.open_ages.push(hours);
+            self.open_excess += (hours - TARGET_CYCLE_HOURS).max(0.0);
+            self.observations.push(Observation {
+                time: hours,
+                event: false,
+            });
+            self.sources.push(SurvSource {
+                pr,
+                hours,
+                event: false,
+                censored: true,
+                declined: false,
+                over: hours > TARGET_CYCLE_HOURS,
+            });
+            return;
+        }
+        let hours = match facts.closed_hours {
+            Some(hours) => hours,
+            None => return,
+        };
+        if pr.state == "merged" {
+            self.merged.push(hours);
+            self.observations.push(Observation {
+                time: hours,
+                event: true,
+            });
+            self.sources.push(SurvSource {
+                pr,
+                hours,
+                event: true,
+                censored: false,
+                declined: false,
+                over: hours > TARGET_CYCLE_HOURS,
+            });
+        } else {
+            self.declined += 1;
+            self.observations.push(Observation {
+                time: hours,
+                event: false,
+            });
+            self.sources.push(SurvSource {
+                pr,
+                hours,
+                event: false,
+                censored: true,
+                declined: true,
+                over: false,
+            });
+        }
+    }
 }
 
 /// analysis.rules.time_to_merge: the cohort pass and its Kaplan-Meier inputs.
@@ -213,79 +286,15 @@ fn fold<'a>(
     window: (i64, i64),
 ) -> SurvFold<'a> {
     let states = metrics::cohort(court, window);
-    let mut observations: Vec<Observation> = Vec::new();
-    let mut merged: Vec<f64> = Vec::new();
-    let mut open_ages: Vec<f64> = Vec::new();
-    let mut open_excess = 0.0;
-    let mut declined = 0i64;
-    let mut sources: Vec<SurvSource<'a>> = Vec::new();
+    let all_facts = sub.facts_for(court, calendar);
+    let mut fold = SurvFold::new();
     for state in &states {
-        let pr = &state.pr;
-        let facts: &PrFacts = match sub.facts_for(court, calendar).get(pr.object_id.as_str()) {
-            Some(facts) => facts,
-            None => continue,
-        };
-        if pr.closed_ts.is_none() {
-            let hours = facts.age_hours.unwrap_or(0.0);
-            open_ages.push(hours);
-            open_excess += (hours - TARGET_CYCLE_HOURS).max(0.0);
-            observations.push(Observation {
-                time: hours,
-                event: false,
-            });
-            sources.push(SurvSource {
-                pr,
-                hours,
-                event: false,
-                censored: true,
-                declined: false,
-                over: hours > TARGET_CYCLE_HOURS,
-            });
-            continue;
-        }
-        let hours = match facts.closed_hours {
-            Some(hours) => hours,
-            None => continue,
-        };
-        if pr.state == "merged" {
-            merged.push(hours);
-            observations.push(Observation {
-                time: hours,
-                event: true,
-            });
-            sources.push(SurvSource {
-                pr,
-                hours,
-                event: true,
-                censored: false,
-                declined: false,
-                over: hours > TARGET_CYCLE_HOURS,
-            });
-        } else {
-            declined += 1;
-            observations.push(Observation {
-                time: hours,
-                event: false,
-            });
-            sources.push(SurvSource {
-                pr,
-                hours,
-                event: false,
-                censored: true,
-                declined: true,
-                over: false,
-            });
+        if let Some(facts) = all_facts.get(state.pr.object_id.as_str()) {
+            fold.feed(state, facts);
         }
     }
-    SurvFold {
-        observations,
-        merged,
-        open_ages,
-        open_excess,
-        declined,
-        cohort: states.len() as i64,
-        sources,
-    }
+    fold.set_cohort(states.len() as i64);
+    fold
 }
 
 /// The block's own numbers, everything except the drill rows.
@@ -427,14 +436,11 @@ pub fn time_to_merge(
 }
 
 /// The push producer: one typed PR item per survival row.
-pub fn time_to_merge_streamed(
-    court: &Court,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-    window: (i64, i64),
+
+pub(crate) fn time_to_merge_emit(
+    fold: SurvFold<'_>,
     cap: usize,
 ) -> (Json, rowpipe::RowSet) {
-    let fold = fold(court, sub, calendar, window);
     let out = block(&fold);
     let mut rows = rowpipe::RowSet::new(cap);
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(5);

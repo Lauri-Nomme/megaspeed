@@ -1,10 +1,9 @@
 //! Rule blocks, ported one at a time and emitted in the Python's order.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::calendar::Calendar;
 use crate::json::*;
-use crate::load;
 use crate::metrics::{self, hours_of, pyr};
 use crate::substrate::Substrate;
 use crate::model::{Court, Event, Interval, Pr, PrState};
@@ -129,16 +128,6 @@ pub fn rows_json(rows: Vec<Vec<(String, Json)>>) -> Json {
     )
 }
 
-/// analysis.rules._first_review_candidate: the earliest non-author
-/// review-shaped event, whatever its verdict (used only for attribution).
-fn first_review_candidate(state: &PrState) -> Option<&Event> {
-    state.events.iter().find(|event| {
-        event.ts >= state.pr.created_ts
-            && REVIEW_ACTIONS.contains(&event.activity)
-            && event.actor != state.pr.actor
-    })
-}
-
 /// One PR's first-review row source.
 struct TfrSource<'a> {
     pr: &'a Pr,
@@ -148,7 +137,7 @@ struct TfrSource<'a> {
     missing: bool,
 }
 
-struct Tfr<'a> {
+pub(crate) struct Tfr<'a> {
     samples: Vec<f64>,
     by_reviewer: BTreeMap<String, Vec<f64>>,
     missing: i64,
@@ -157,58 +146,69 @@ struct Tfr<'a> {
     sources: Vec<TfrSource<'a>>,
 }
 
-/// analysis.rules.time_to_first_review: the cohort pass and its aggregates.
-fn fold_time_to_first_review<'a>(
-    court: &'a Court,
-    calendar: Option<&Calendar>,
-    window: (i64, i64),
-) -> Tfr<'a> {
-    let mut samples: Vec<f64> = Vec::new();
-    let mut by_reviewer: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-    let mut missing = 0i64;
-    let mut bots_skipped = 0i64;
-    let mut unlabeled_skipped = 0i64;
-    let mut sources: Vec<TfrSource<'a>> = Vec::new();
-    for state in metrics::cohort(court, window) {
+impl<'a> Tfr<'a> {
+    pub(crate) fn new() -> Tfr<'a> {
+        Tfr {
+            samples: Vec::new(),
+            by_reviewer: BTreeMap::new(),
+            missing: 0,
+            bots_skipped: 0,
+            unlabeled_skipped: 0,
+            sources: Vec::new(),
+        }
+    }
+
+    /// One cohort PR, fed by the shared event scan in `prpass`: `first` and
+    /// `candidate` are the two earliest matching events, in the same order the
+    /// two separate `find`s would have returned them.
+    pub(crate) fn feed(
+        &mut self,
+        state: &'a PrState,
+        bots: &HashSet<String>,
+        calendar: Option<&Calendar>,
+        first: Option<&'a Event>,
+        candidate: Option<&'a Event>,
+    ) {
         let pr = &state.pr;
-        let first = load::first_review(state, &court.bots);
-        let candidate = first_review_candidate(state);
         if let Some(candidate) = candidate {
             let is_first = match first {
                 Some(first) => std::ptr::eq(first, candidate),
                 None => false,
             };
             if !is_first {
-                if court.bots.contains(candidate.actor) {
-                    bots_skipped += 1;
+                if bots.contains(candidate.actor) {
+                    self.bots_skipped += 1;
                 } else if candidate.activity == "comment_added"
                     && candidate.comment_kind.is_none()
                 {
-                    unlabeled_skipped += 1;
+                    self.unlabeled_skipped += 1;
                 }
             }
         }
         let first = match first {
             Some(first) => first,
             None => {
-                missing += 1;
-                sources.push(TfrSource {
+                self.missing += 1;
+                self.sources.push(TfrSource {
                     pr,
                     reviewer: None,
                     hours: None,
                     over: false,
                     missing: true,
                 });
-                continue;
+                return;
             }
         };
         let hours = span_hours(calendar, Some(&first.actor), pr.created_ts, first.ts);
-        samples.push(hours);
-        if !court.bots.contains(first.actor) {
-            by_reviewer.entry(first.actor.to_string()).or_default().push(hours);
+        self.samples.push(hours);
+        if !bots.contains(first.actor) {
+            self.by_reviewer
+                .entry(first.actor.to_string())
+                .or_default()
+                .push(hours);
         }
         let over = hours > TARGET_FIRST_REVIEW_HOURS;
-        sources.push(TfrSource {
+        self.sources.push(TfrSource {
             pr,
             reviewer: Some(&first.actor),
             hours: Some(hours),
@@ -216,14 +216,20 @@ fn fold_time_to_first_review<'a>(
             missing: false,
         });
     }
-    Tfr {
-        samples,
-        by_reviewer,
-        missing,
-        bots_skipped,
-        unlabeled_skipped,
-        sources,
+}
+
+/// analysis.rules.time_to_first_review: the cohort pass and its aggregates.
+fn fold_time_to_first_review<'a>(
+    court: &'a Court,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+) -> Tfr<'a> {
+    let mut fold = Tfr::new();
+    for state in metrics::cohort(court, window) {
+        let scan = crate::prpass::scan_events(state, &court.bots, &[]);
+        fold.feed(state, &court.bots, calendar, scan.first, scan.candidate);
     }
+    fold
 }
 
 /// The block's own numbers, everything except the drill rows.
@@ -302,13 +308,12 @@ pub fn time_to_first_review(
 }
 
 /// The push producer: the same fold and numbers, one typed PR item per row.
-pub fn time_to_first_review_streamed(
+
+pub(crate) fn time_to_first_review_emit(
     court: &Court,
-    calendar: Option<&Calendar>,
-    window: (i64, i64),
+    fold: Tfr<'_>,
     cap: usize,
 ) -> (Json, rowpipe::RowSet) {
-    let fold = fold_time_to_first_review(court, calendar, window);
     let out = tfr_block(court, &fold);
     let mut rows = rowpipe::RowSet::new(cap);
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(4);
@@ -668,16 +673,24 @@ pub const TOUCH_HOURS: f64 = 0.5;
 pub const TARGET_FLOW_EFFICIENCY: f64 = 0.25;
 pub const CRITICAL_FLOW_EFFICIENCY: f64 = 0.10;
 const ACTIVE_PHASES: [&str; 2] = ["active", "rebasing"];
-const TOUCH_ACTIVITIES: [&str; 8] = [
+pub(crate) const TOUCH_ACTIVITIES: [&str; 8] = [
     "comment_added", "pr_approved", "pr_needs_work", "pr_unapproved",
     "pr_pushed", "rebased", "question_raised", "question_answered",
 ];
 
+/// A touch-shaped event on or after the PR opened.
+pub(crate) fn is_touch(event: &Event, created: i64) -> bool {
+    TOUCH_ACTIVITIES.contains(&event.activity) && event.ts >= created
+}
+
 /// analysis.rules._within: a stamp inside one of the spans (inclusive).
-fn within(stamp: i64, spans: &[(i64, i64)]) -> bool {
-    spans
-        .iter()
-        .any(|(start, end)| *start <= stamp && stamp <= *end)
+///
+/// The spans handed in are the pairwise disjoint union of the PR's active
+/// intervals, in start order (`flow_pr`), so the last span that starts at or
+/// before the stamp decides it: membership there is membership anywhere.
+pub(crate) fn within(stamp: i64, spans: &[(i64, i64)]) -> bool {
+    let index = spans.partition_point(|(start, _end)| *start <= stamp);
+    index > 0 && stamp <= spans[index - 1].1
 }
 
 /// One PR's flow-efficiency row source.
@@ -697,7 +710,7 @@ struct FlowSource<'a> {
     affected: bool,
 }
 
-struct Flow<'a> {
+pub(crate) struct Flow<'a> {
     active_intervals: i64,
     efficiencies: Vec<f64>,
     measured: Vec<f64>,
@@ -718,98 +731,141 @@ struct Flow<'a> {
     sources: Vec<FlowSource<'a>>,
 }
 
-fn fold_flow_efficiency<'a>(
-    court: &'a Court,
+/// One PR's interval side of the flow fold, plus the active spans the touch
+/// scan needs. The spans are merged into disjoint ranges, in start order.
+pub(crate) struct FlowPr<'a> {
+    pr: &'a Pr,
+    elapsed: f64,
+    active: f64,
+    rework: f64,
+    active_intervals: i64,
+    waiting: Vec<(&'static str, f64)>,
+    pub(crate) spans: Vec<(i64, i64)>,
+    pub(crate) touches: i64,
+    pub(crate) credited: i64,
+    commits: i64,
+}
+
+pub(crate) fn flow_pr<'a>(
+    state: &'a PrState,
     sub: &Substrate,
     calendar: Option<&Calendar>,
-    window: (i64, i64),
-) -> Flow<'a> {
-    let states = metrics::cohort(court, window);
-    let mut efficiencies: Vec<f64> = Vec::new();
-    let mut measured: Vec<f64> = Vec::new();
-    let mut elapsed_all: Vec<f64> = Vec::new();
-    let mut active_all: Vec<f64> = Vec::new();
-    let mut waiting_all: Vec<f64> = Vec::new();
-    let mut elapsed_total = 0.0;
-    let mut active_total = 0.0;
-    let mut touch_total = 0.0;
-    let mut working_total = 0.0;
-    let mut waiting_total_acc = 0.0;
-    let mut rework_total = 0.0;
-    let mut waiting_by_phase: BTreeMap<String, f64> = BTreeMap::new();
-    let mut by_state: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-    let mut touches_total = 0i64;
-    let mut credited_total = 0i64;
-    let mut clamped = 0i64;
+    court: &Court,
+) -> FlowPr<'a> {
+    let pr = &state.pr;
+    let empty: Vec<&Interval> = Vec::new();
+    let intervals = sub.by_pr.get(pr.object_id.as_str()).unwrap_or(&empty);
+    let mut elapsed: f64 = metrics::py_sum(intervals.iter().map(|interval| interval.hours()));
+    if intervals.is_empty() {
+        elapsed = span_hours(
+            calendar,
+            None,
+            pr.created_ts,
+            pr.closed_ts.unwrap_or(court.snapshot),
+        );
+    }
+    let mut active = 0.0;
+    let mut rework = 0.0;
     let mut active_intervals = 0i64;
-    let mut sources: Vec<FlowSource<'a>> = Vec::new();
-
-    for state in &states {
-        let pr = &state.pr;
-        let empty: Vec<&Interval> = Vec::new();
-        let intervals = sub.by_pr.get(pr.object_id.as_str()).unwrap_or(&empty);
-        let mut elapsed: f64 =
-            metrics::py_sum(intervals.iter().map(|interval| interval.hours()));
-        if intervals.is_empty() {
-            elapsed = span_hours(
-                calendar,
-                None,
-                pr.created_ts,
-                pr.closed_ts.unwrap_or(court.snapshot),
-            );
-        }
-        let mut active = 0.0;
-        let mut rework = 0.0;
-        let mut spans: Vec<(i64, i64)> = Vec::new();
-        for interval in intervals {
-            let hours = interval.hours();
-            if ACTIVE_PHASES.contains(&interval.phase) {
-                active += hours;
-                active_intervals += 1;
-                spans.push((interval.start, interval.end));
-                if interval.phase == "rebasing" {
-                    rework += hours;
+    let mut waiting: Vec<(&'static str, f64)> = Vec::new();
+    let mut spans: Vec<(i64, i64)> = Vec::new();
+    for interval in intervals {
+        let hours = interval.hours();
+        if ACTIVE_PHASES.contains(&interval.phase) {
+            active += hours;
+            active_intervals += 1;
+            // The intervals arrive in start order; fold overlapping active
+            // intervals into one disjoint span (membership is the union).
+            match spans.last_mut() {
+                Some(last) if interval.start <= last.1 => {
+                    if interval.end > last.1 {
+                        last.1 = interval.end;
+                    }
                 }
-            } else {
-                *waiting_by_phase.entry(interval.phase.to_string()).or_insert(0.0) += hours;
+                _ => spans.push((interval.start, interval.end)),
             }
+            if interval.phase == "rebasing" {
+                rework += hours;
+            }
+        } else {
+            waiting.push((interval.phase, hours));
         }
-        let touches: Vec<&Event> = state
-            .events
-            .iter()
-            .filter(|event| TOUCH_ACTIVITIES.contains(&event.activity))
-            .filter(|event| event.ts >= pr.created_ts)
-            .collect();
-        let credited: Vec<&&Event> = touches
-            .iter()
-            .filter(|event| !within(event.ts, &spans))
-            .collect();
-        let touch_hours = credited.len() as f64 * TOUCH_HOURS;
-        let mut working = active + touch_hours;
-        if working > elapsed {
-            working = elapsed;
-            clamped += 1;
+    }
+    FlowPr {
+        pr,
+        elapsed,
+        active,
+        rework,
+        active_intervals,
+        waiting,
+        spans,
+        touches: 0,
+        credited: 0,
+        commits: state.commits.len() as i64,
+    }
+}
+
+impl<'a> Flow<'a> {
+    pub(crate) fn new() -> Flow<'a> {
+        Flow {
+            active_intervals: 0,
+            efficiencies: Vec::new(),
+            measured: Vec::new(),
+            elapsed_total: 0.0,
+            active_total: 0.0,
+            rework_total: 0.0,
+            touch_total: 0.0,
+            working_total: 0.0,
+            waiting_total: 0.0,
+            elapsed_all: Vec::new(),
+            active_all: Vec::new(),
+            waiting_all: Vec::new(),
+            waiting_by_phase: BTreeMap::new(),
+            by_state: BTreeMap::new(),
+            touches_total: 0,
+            credited_total: 0,
+            clamped: 0,
+            sources: Vec::new(),
         }
-        let waiting = (elapsed - active).max(0.0);
-        let efficiency = if elapsed > 0.0 {
-            Some(pyr(working / elapsed, 4))
+    }
+
+    /// One cohort PR. `scan.touches` and `scan.credited` are filled by the
+    /// shared event scan (`prpass`), against the same active spans.
+    pub(crate) fn feed(&mut self, scan: FlowPr<'a>) {
+        let pr = scan.pr;
+        self.active_intervals += scan.active_intervals;
+        for (phase, hours) in scan.waiting {
+            *self.waiting_by_phase.entry(phase.to_string()).or_insert(0.0) += hours;
+        }
+        let touch_hours = scan.credited as f64 * TOUCH_HOURS;
+        let mut working = scan.active + touch_hours;
+        if working > scan.elapsed {
+            working = scan.elapsed;
+            self.clamped += 1;
+        }
+        let waiting = (scan.elapsed - scan.active).max(0.0);
+        let efficiency = if scan.elapsed > 0.0 {
+            Some(pyr(working / scan.elapsed, 4))
         } else {
             None
         };
-        elapsed_total += elapsed;
-        active_total += active;
-        touch_total += touch_hours;
-        working_total += working;
-        waiting_total_acc += waiting;
-        rework_total += rework;
-        touches_total += touches.len() as i64;
-        credited_total += credited.len() as i64;
-        if elapsed > 0.0 && efficiency.is_some() {
-            efficiencies.push(efficiency.unwrap());
-            measured.push(pyr(active / elapsed, 4));
-            elapsed_all.push(elapsed);
-            active_all.push(active);
-            waiting_all.push(waiting);
+        self.elapsed_total += scan.elapsed;
+        self.active_total += scan.active;
+        self.touch_total += touch_hours;
+        self.working_total += working;
+        self.waiting_total += waiting;
+        self.rework_total += scan.rework;
+        self.touches_total += scan.touches;
+        self.credited_total += scan.credited;
+        if scan.elapsed > 0.0 {
+            let measured = pyr(scan.active / scan.elapsed, 4);
+            if let Some(value) = efficiency {
+                self.efficiencies.push(value);
+                self.measured.push(measured);
+                self.elapsed_all.push(scan.elapsed);
+                self.active_all.push(scan.active);
+                self.waiting_all.push(waiting);
+            }
         }
         if let Some(value) = efficiency {
             let state_name = if pr.closed_ts.is_some() {
@@ -817,45 +873,42 @@ fn fold_flow_efficiency<'a>(
             } else {
                 String::from("open")
             };
-            by_state.entry(state_name).or_default().push(value);
+            self.by_state.entry(state_name).or_default().push(value);
         }
-        sources.push(FlowSource {
+        self.sources.push(FlowSource {
             pr,
-            elapsed,
-            active,
-            rework,
+            elapsed: scan.elapsed,
+            active: scan.active,
+            rework: scan.rework,
             touch_hours,
             working,
             waiting,
             efficiency,
-            measured: Some(pyr(active / elapsed, 4)).filter(|_| elapsed > 0.0),
-            touches: touches.len() as i64,
-            credited: credited.len() as i64,
-            commits: state.commits.len() as i64,
-            affected: elapsed > 0.0
-                && waiting > elapsed * (1.0 - TARGET_FLOW_EFFICIENCY),
+            measured: Some(pyr(scan.active / scan.elapsed, 4)).filter(|_| scan.elapsed > 0.0),
+            touches: scan.touches,
+            credited: scan.credited,
+            commits: scan.commits,
+            affected: scan.elapsed > 0.0
+                && waiting > scan.elapsed * (1.0 - TARGET_FLOW_EFFICIENCY),
         });
     }
-    Flow {
-        active_intervals,
-        efficiencies,
-        measured,
-        elapsed_total,
-        active_total,
-        rework_total,
-        touch_total,
-        working_total,
-        waiting_total: waiting_total_acc,
-        elapsed_all,
-        active_all,
-        waiting_all,
-        waiting_by_phase,
-        by_state,
-        touches_total,
-        credited_total,
-        clamped,
-        sources,
+}
+
+fn fold_flow_efficiency<'a>(
+    court: &'a Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+) -> Flow<'a> {
+    let mut fold = Flow::new();
+    for state in metrics::cohort(court, window) {
+        let mut scan = flow_pr(state, sub, calendar, court);
+        let events = crate::prpass::scan_events(state, &court.bots, &scan.spans);
+        scan.touches = events.touches;
+        scan.credited = events.credited;
+        fold.feed(scan);
     }
+    fold
 }
 
 /// The block's own numbers, everything except the rows.
@@ -1066,14 +1119,11 @@ pub fn flow_efficiency(
     out
 }
 
-pub fn flow_efficiency_streamed(
-    court: &Court,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-    window: (i64, i64),
+
+pub(crate) fn flow_efficiency_emit(
+    fold: Flow<'_>,
     cap: usize,
 ) -> (Json, rowpipe::RowSet) {
-    let fold = fold_flow_efficiency(court, sub, calendar, window);
     let out = flow_block(&fold);
     let mut rows = rowpipe::RowSet::prs(cap);
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(12);

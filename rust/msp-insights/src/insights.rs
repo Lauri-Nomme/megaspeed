@@ -16,6 +16,7 @@ use crate::jira::{self, JiraData};
 use crate::json::*;
 use crate::metrics::{self, pyr};
 use crate::model::Court;
+use crate::prpass;
 use crate::rowpipe;
 use crate::rules;
 use crate::sentinels;
@@ -152,56 +153,60 @@ fn metrics(
     );
     row_sets.insert(String::from("comment_tax"), comment_tax_rows);
 
-    // The PR-row family: one typed PR item per row, a team heap plus counts.
-    let (time_to_first_review, time_to_first_review_rows) = timed!(
-        "time_to_first_review",
-        blocks::time_to_first_review_streamed(court, calendar, window, DRILL_CAP)
-    );
-    row_sets.insert(
-        String::from("time_to_first_review"),
-        time_to_first_review_rows,
-    );
-    let (cycle_time, cycle_time_rows) = timed!(
-        "cycle_time",
-        rules::cycle_time_streamed(court, sub, calendar, window, DRILL_CAP)
-    );
-    row_sets.insert(String::from("cycle_time"), cycle_time_rows);
-    let (flow_efficiency, flow_efficiency_rows) = timed!(
-        "flow_efficiency",
-        blocks::flow_efficiency_streamed(court, sub, calendar, window, DRILL_CAP)
-    );
-    row_sets.insert(String::from("flow_efficiency"), flow_efficiency_rows);
-    let (survival_block, survival_rows) = timed!(
-        "survival",
-        survival::time_to_merge_streamed(court, sub, calendar, window, DRILL_CAP)
-    );
-    row_sets.insert(String::from("survival"), survival_rows);
-    let (rework_loops, rework_loops_rows) = timed!(
-        "rework_loops",
-        rules::rework_loops_streamed(court, sub, calendar, window, DRILL_CAP)
-    );
-    row_sets.insert(String::from("rework_loops"), rework_loops_rows);
-    let (pr_size, pr_size_rows) = timed!(
-        "pr_size",
-        rules::pr_size_streamed(
+    // The PR-row family: one cohort walk feeds all eight folds, then each
+    // metric finishes (block numbers + its bounded row set) in body order.
+    let peers = timed!(
+        "pr pass (8 metrics)",
+        prpass::run(
             court,
             sub,
             calendar,
             window,
             sizes,
             (Some(caps.0), Some(caps.1)),
-            DRILL_CAP,
         )
+    );
+    let (time_to_first_review, time_to_first_review_rows) = timed!(
+        "time_to_first_review (finish)",
+        blocks::time_to_first_review_emit(court, peers.tfr, DRILL_CAP)
+    );
+    row_sets.insert(
+        String::from("time_to_first_review"),
+        time_to_first_review_rows,
+    );
+    let (cycle_time, cycle_time_rows) = timed!(
+        "cycle_time (finish)",
+        rules::cycle_time_emit(court, sub, calendar, peers.cycle, DRILL_CAP)
+    );
+    row_sets.insert(String::from("cycle_time"), cycle_time_rows);
+    let (flow_efficiency, flow_efficiency_rows) = timed!(
+        "flow_efficiency (finish)",
+        blocks::flow_efficiency_emit(peers.flow, DRILL_CAP)
+    );
+    row_sets.insert(String::from("flow_efficiency"), flow_efficiency_rows);
+    let (survival_block, survival_rows) = timed!(
+        "survival (finish)",
+        survival::time_to_merge_emit(peers.survival, DRILL_CAP)
+    );
+    row_sets.insert(String::from("survival"), survival_rows);
+    let (rework_loops, rework_loops_rows) = timed!(
+        "rework_loops (finish)",
+        rules::rework_loops_emit(peers.rework, DRILL_CAP)
+    );
+    row_sets.insert(String::from("rework_loops"), rework_loops_rows);
+    let (pr_size, pr_size_rows) = timed!(
+        "pr_size (finish)",
+        rules::pr_size_emit(peers.size, DRILL_CAP)
     );
     row_sets.insert(String::from("pr_size"), pr_size_rows);
     let (rebase_waste, rebase_waste_rows) = timed!(
-        "rebase_waste",
-        rules::rebase_waste_streamed(court, window, DRILL_CAP)
+        "rebase_waste (finish)",
+        rules::rebase_waste_emit(peers.rebase, DRILL_CAP)
     );
     row_sets.insert(String::from("rebase_waste"), rebase_waste_rows);
     let (conformance, conformance_rows) = timed!(
-        "conformance",
-        rules::conformance_streamed(court, sub, calendar, window, DRILL_CAP)
+        "conformance (finish)",
+        rules::conformance_emit(peers.conform, DRILL_CAP)
     );
     row_sets.insert(String::from("conformance"), conformance_rows);
 

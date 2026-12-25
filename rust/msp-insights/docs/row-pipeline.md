@@ -231,6 +231,34 @@ After step 5 no row list is materialised at all, and
 the peak is the court itself (~300 MB of the 349). The rows are no longer where
 the memory is; the substrate is — see `docs/court-and-folds.md`.
 
+## The fused PR pass
+
+The eight PR-row metrics (`time_to_first_review`, `cycle_time`,
+`flow_efficiency`, `survival`, `rework_loops`, `pr_size`, `rebase_waste`,
+`conformance`) now share one `metrics::cohort` walk in `src/prpass.rs`. Each
+metric keeps its own accumulator state, selection key and emitted fields; the
+shared walk owns only the traversal and one event scan per PR (the first review,
+the attribution candidate, the flow touch counts against the PR's active spans,
+and the rebase lost-approval causes). The finish step (`*_emit`) builds the
+block numbers and the bounded row set in the same body order as before, and the
+per-metric `--block` path still runs its own loop over the same fold.
+
+Measured on the store at days=1882 (medians of three, `MSP_BUILD_TIMING=1`):
+
+| | before | after |
+|---|---:|---:|
+| sum of the eight timers | 23.6 ms | 22.4 ms (pass 15.7 + finishes 6.6) |
+| whole body build | 0.138 s | 0.138 s |
+
+The fusion is a real but small win on the eight's own work (~1.2 ms, 5 %),
+almost all of it one event pass where there used to be two and the two
+`Vec<&Event>` touch collects that are now counts. It is not visible in the whole
+body: the eight are about 16 % of 139 ms and run-to-run noise is ±4 ms. An
+instrumented pass shows where the rest is: `flow_pr`'s interval scan is 6.0 ms
+of the 16.1 ms pass — 34,721 `Interval::hours()` calls, each a format-and-parse
+`pyr`. Caching the rounded hours on the interval is the next lever, and it is a
+model change, not a metric one.
+
 ## Step 1, measured (`reviewer_responsiveness`, commit `fe65c57`)
 
 | | before | after |

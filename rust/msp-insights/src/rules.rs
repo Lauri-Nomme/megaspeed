@@ -46,7 +46,7 @@ struct ReworkSource<'a> {
     affected: bool,
 }
 
-struct Rework<'a> {
+pub(crate) struct Rework<'a> {
     rounds: Vec<i64>,
     merged_rounds: Vec<i64>,
     pairs: Vec<(f64, f64)>,
@@ -58,52 +58,50 @@ struct Rework<'a> {
     sources: Vec<ReworkSource<'a>>,
 }
 
-fn fold_rework_loops<'a>(
-    court: &'a Court,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-    window: (i64, i64),
-) -> Rework<'a> {
-    let all_facts = sub.facts_for(court, calendar);
-    let mut rounds: Vec<i64> = Vec::new();
-    let mut by_class: BTreeMap<String, (i64, BTreeSet<String>)> = BTreeMap::new();
-    let mut sources: Vec<ReworkSource<'a>> = Vec::new();
-    let mut excluded_pure_rebase = 0i64;
-    let mut excluded_push_unapprovals = 0i64;
-    let mut excluded_pre_first_review = 0i64;
-    let mut pairs: Vec<(f64, f64)> = Vec::new();
-    let mut cycle_by_rounds: BTreeMap<i64, Vec<f64>> = BTreeMap::new();
-    let mut merged_rounds: Vec<i64> = Vec::new();
-    for state in metrics::cohort(court, window) {
-        let facts: &PrFacts = match all_facts.get(state.pr.object_id.as_str()) {
-            Some(facts) => facts,
-            None => continue,
-        };
+impl<'a> Rework<'a> {
+    pub(crate) fn new() -> Rework<'a> {
+        Rework {
+            rounds: Vec::new(),
+            merged_rounds: Vec::new(),
+            pairs: Vec::new(),
+            cycle_by_rounds: BTreeMap::new(),
+            by_class: BTreeMap::new(),
+            excluded_pure_rebase: 0,
+            excluded_push_unapprovals: 0,
+            excluded_pre_first_review: 0,
+            sources: Vec::new(),
+        }
+    }
+
+    pub(crate) fn feed(&mut self, state: &'a crate::model::PrState, facts: &PrFacts) {
         let count = facts.rounds;
-        rounds.push(count);
+        self.rounds.push(count);
         if state.pr.state == "merged" && state.pr.closed_ts.is_some() {
-            merged_rounds.push(count);
+            self.merged_rounds.push(count);
             if let Some(cycle) = facts.closed_hours {
-                pairs.push((count as f64, cycle));
-                cycle_by_rounds.entry(count).or_default().push(cycle);
+                self.pairs.push((count as f64, cycle));
+                self.cycle_by_rounds.entry(count).or_default().push(cycle);
             }
         }
-        excluded_pre_first_review += facts.pre_first_review;
-        excluded_pure_rebase += facts.pure_rebase;
-        excluded_push_unapprovals += facts.push_unapprovals;
+        self.excluded_pre_first_review += facts.pre_first_review;
+        self.excluded_pure_rebase += facts.pure_rebase;
+        self.excluded_push_unapprovals += facts.push_unapprovals;
         let mut classes: BTreeSet<String> = BTreeSet::new();
         for class in &facts.push_classes {
-            by_class.entry(class.clone()).or_insert((0, BTreeSet::new())).0 += 1;
+            self.by_class
+                .entry(class.clone())
+                .or_insert((0, BTreeSet::new()))
+                .0 += 1;
             classes.insert(class.clone());
         }
         for class in &classes {
-            by_class
+            self.by_class
                 .entry(class.clone())
                 .or_insert((0, BTreeSet::new()))
                 .1
                 .insert(state.pr.object_id.clone());
         }
-        sources.push(ReworkSource {
+        self.sources.push(ReworkSource {
             pr: &state.pr,
             rounds: count,
             pushes: facts.push_classes.len() as i64,
@@ -113,17 +111,22 @@ fn fold_rework_loops<'a>(
             affected: count > REVIEW_ROUND_CAP_TARGET,
         });
     }
-    Rework {
-        rounds,
-        merged_rounds,
-        pairs,
-        cycle_by_rounds,
-        by_class,
-        excluded_pure_rebase,
-        excluded_push_unapprovals,
-        excluded_pre_first_review,
-        sources,
+}
+
+fn fold_rework_loops<'a>(
+    court: &'a Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+) -> Rework<'a> {
+    let all_facts = sub.facts_for(court, calendar);
+    let mut fold = Rework::new();
+    for state in metrics::cohort(court, window) {
+        if let Some(facts) = all_facts.get(state.pr.object_id.as_str()) {
+            fold.feed(state, facts);
+        }
     }
+    fold
 }
 
 fn rework_block(fold: &Rework<'_>) -> Json {
@@ -254,14 +257,11 @@ pub fn rework_loops(court: &Court, sub: &Substrate, calendar: Option<&Calendar>,
     out
 }
 
-pub fn rework_loops_streamed(
-    court: &Court,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-    window: (i64, i64),
+
+pub(crate) fn rework_loops_emit(
+    fold: Rework<'_>,
     cap: usize,
 ) -> (Json, rowpipe::RowSet) {
-    let fold = fold_rework_loops(court, sub, calendar, window);
     let out = rework_block(&fold);
     let mut rows = rowpipe::RowSet::new(cap);
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(5);
@@ -316,7 +316,7 @@ struct RebaseSource<'a> {
     lost_on_pure_rebase: i64,
 }
 
-struct Rebase<'a> {
+pub(crate) struct Rebase<'a> {
     lost: BTreeMap<String, i64>,
     prs: BTreeSet<String>,
     unapprovals: i64,
@@ -324,39 +324,36 @@ struct Rebase<'a> {
     sources: Vec<RebaseSource<'a>>,
 }
 
-fn fold_rebase_waste<'a>(court: &'a Court, window: (i64, i64)) -> Rebase<'a> {
-    let states = metrics::cohort(court, window);
-    let mut lost: BTreeMap<String, i64> = BTreeMap::new();
-    let mut prs: BTreeSet<String> = BTreeSet::new();
-    let mut unapprovals = 0i64;
-    let mut sources: Vec<RebaseSource<'a>> = Vec::new();
-    for state in &states {
-        let mut last_push_class: Option<String> = None;
-        let mut lost_here: BTreeMap<String, i64> = BTreeMap::new();
-        for event in &state.events {
-            if event.activity == "pr_pushed" {
-                last_push_class = Some(facts::push_class(event));
-            } else if event.activity == "pr_unapproved" {
-                unapprovals += 1;
-                prs.insert(state.pr.object_id.clone());
-                let cause = if event.attr_str("cause") == Some("manual") {
-                    String::from("manual")
-                } else {
-                    last_push_class
-                        .clone()
-                        .unwrap_or_else(|| String::from("other"))
-                };
-                *lost.entry(cause.clone()).or_insert(0) += 1;
-                *lost_here.entry(cause).or_insert(0) += 1;
-            }
+impl<'a> Rebase<'a> {
+    pub(crate) fn new() -> Rebase<'a> {
+        Rebase {
+            lost: BTreeMap::new(),
+            prs: BTreeSet::new(),
+            unapprovals: 0,
+            cohort: 0,
+            sources: Vec::new(),
         }
+    }
+
+    pub(crate) fn set_cohort(&mut self, cohort: i64) {
+        self.cohort = cohort;
+    }
+
+    /// One cohort PR and its unapprovals by cause, in event order (the shared
+    /// scan in `prpass` builds the map).
+    pub(crate) fn feed(&mut self, state: &'a crate::model::PrState, lost_here: BTreeMap<String, i64>) {
         if !lost_here.is_empty() {
             let total: i64 = lost_here.values().sum();
+            self.unapprovals += total;
+            self.prs.insert(state.pr.object_id.clone());
+            for (cause, count) in &lost_here {
+                *self.lost.entry(cause.clone()).or_insert(0) += count;
+            }
             let mut lost_json = jobject();
             for (cause, count) in &lost_here {
                 lost_json.set(cause, Json::from(*count));
             }
-            sources.push(RebaseSource {
+            self.sources.push(RebaseSource {
                 pr: &state.pr,
                 unapprovals: total,
                 lost: lost_json,
@@ -364,13 +361,17 @@ fn fold_rebase_waste<'a>(court: &'a Court, window: (i64, i64)) -> Rebase<'a> {
             });
         }
     }
-    Rebase {
-        lost,
-        prs,
-        unapprovals,
-        cohort: states.len() as i64,
-        sources,
+}
+
+fn fold_rebase_waste<'a>(court: &'a Court, window: (i64, i64)) -> Rebase<'a> {
+    let states = metrics::cohort(court, window);
+    let mut fold = Rebase::new();
+    for state in &states {
+        let scan = crate::prpass::scan_events(state, &court.bots, &[]);
+        fold.feed(state, scan.lost);
     }
+    fold.set_cohort(states.len() as i64);
+    fold
 }
 
 fn rebase_block(fold: &Rebase<'_>) -> Json {
@@ -432,12 +433,11 @@ pub fn rebase_waste(court: &Court, window: (i64, i64)) -> Json {
     out
 }
 
-pub fn rebase_waste_streamed(
-    court: &Court,
-    window: (i64, i64),
+
+pub(crate) fn rebase_waste_emit(
+    fold: Rebase<'_>,
     cap: usize,
 ) -> (Json, rowpipe::RowSet) {
-    let fold = fold_rebase_waste(court, window);
     let out = rebase_block(&fold);
     let mut rows = rowpipe::RowSet::new(cap);
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(3);
@@ -486,12 +486,54 @@ struct ConformSource<'a> {
     over_max: bool,
 }
 
-struct Conform<'a> {
+pub(crate) struct Conform<'a> {
     merged: i64,
     without_approval: Vec<String>,
     over_rounds: Vec<(String, i64)>,
     cohort: i64,
     sources: Vec<ConformSource<'a>>,
+}
+
+impl<'a> Conform<'a> {
+    pub(crate) fn new() -> Conform<'a> {
+        Conform {
+            merged: 0,
+            without_approval: Vec::new(),
+            over_rounds: Vec::new(),
+            cohort: 0,
+            sources: Vec::new(),
+        }
+    }
+
+    pub(crate) fn set_cohort(&mut self, cohort: i64) {
+        self.cohort = cohort;
+    }
+
+    pub(crate) fn feed(&mut self, state: &'a crate::model::PrState, facts: &PrFacts) {
+        let approvals = facts.approvals;
+        let rounds = facts.rounds;
+        let unapproved = state.pr.state == "merged" && approvals == 0;
+        if state.pr.state == "merged" {
+            self.merged += 1;
+            if unapproved {
+                self.without_approval.push(state.pr.object_id.clone());
+            }
+        }
+        if rounds > MAX_REVIEW_ROUNDS {
+            self.over_rounds
+                .push((state.pr.object_id.clone(), rounds));
+        }
+        if unapproved || rounds > MAX_REVIEW_ROUNDS {
+            self.sources.push(ConformSource {
+                pr: &state.pr,
+                merged: state.pr.state == "merged",
+                approvals,
+                rounds,
+                unapproved,
+                over_max: rounds > MAX_REVIEW_ROUNDS,
+            });
+        }
+    }
 }
 
 fn fold_conformance<'a>(
@@ -502,45 +544,14 @@ fn fold_conformance<'a>(
 ) -> Conform<'a> {
     let all_facts = sub.facts_for(court, calendar);
     let states = metrics::cohort(court, window);
-    let mut merged = 0i64;
-    let mut without_approval: Vec<String> = Vec::new();
-    let mut over_rounds: Vec<(String, i64)> = Vec::new();
-    let mut sources: Vec<ConformSource<'a>> = Vec::new();
+    let mut fold = Conform::new();
     for state in &states {
-        let facts: &PrFacts = match all_facts.get(state.pr.object_id.as_str()) {
-            Some(facts) => facts,
-            None => continue,
-        };
-        let approvals = facts.approvals;
-        let rounds = facts.rounds;
-        let unapproved = state.pr.state == "merged" && approvals == 0;
-        if state.pr.state == "merged" {
-            merged += 1;
-            if unapproved {
-                without_approval.push(state.pr.object_id.clone());
-            }
-        }
-        if rounds > MAX_REVIEW_ROUNDS {
-            over_rounds.push((state.pr.object_id.clone(), rounds));
-        }
-        if unapproved || rounds > MAX_REVIEW_ROUNDS {
-            sources.push(ConformSource {
-                pr: &state.pr,
-                merged: state.pr.state == "merged",
-                approvals,
-                rounds,
-                unapproved,
-                over_max: rounds > MAX_REVIEW_ROUNDS,
-            });
+        if let Some(facts) = all_facts.get(state.pr.object_id.as_str()) {
+            fold.feed(state, facts);
         }
     }
-    Conform {
-        merged,
-        without_approval,
-        over_rounds,
-        cohort: states.len() as i64,
-        sources,
-    }
+    fold.set_cohort(states.len() as i64);
+    fold
 }
 
 fn conform_block(fold: &Conform<'_>) -> Json {
@@ -600,14 +611,11 @@ pub fn conformance(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, 
     out
 }
 
-pub fn conformance_streamed(
-    court: &Court,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-    window: (i64, i64),
+
+pub(crate) fn conformance_emit(
+    fold: Conform<'_>,
     cap: usize,
 ) -> (Json, rowpipe::RowSet) {
-    let fold = fold_conformance(court, sub, calendar, window);
     let out = conform_block(&fold);
     let mut rows = rowpipe::RowSet::new(cap);
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(5);
@@ -745,12 +753,70 @@ struct CycleSource<'a> {
     over: bool,
 }
 
-struct Cycle<'a> {
+pub(crate) struct Cycle<'a> {
     samples: Vec<f64>,
     open_ages: Vec<f64>,
     declined: i64,
     cohort: i64,
     sources: Vec<CycleSource<'a>>,
+}
+
+impl<'a> Cycle<'a> {
+    pub(crate) fn new() -> Cycle<'a> {
+        Cycle {
+            samples: Vec::new(),
+            open_ages: Vec::new(),
+            declined: 0,
+            cohort: 0,
+            sources: Vec::new(),
+        }
+    }
+
+    pub(crate) fn set_cohort(&mut self, cohort: i64) {
+        self.cohort = cohort;
+    }
+
+    pub(crate) fn feed(&mut self, state: &'a crate::model::PrState, facts: &PrFacts) {
+        let pr = &state.pr;
+        if pr.closed_ts.is_none() {
+            let hours = facts.age_hours.unwrap_or(0.0);
+            self.open_ages.push(hours);
+            self.sources.push(CycleSource {
+                pr,
+                hours,
+                censored: true,
+                declined: false,
+                merged: false,
+                over: hours > TARGET_CYCLE_HOURS,
+            });
+            return;
+        }
+        let hours = match facts.closed_hours {
+            Some(hours) => hours,
+            None => return,
+        };
+        if pr.state != "merged" {
+            self.declined += 1;
+            self.sources.push(CycleSource {
+                pr,
+                hours,
+                censored: true,
+                declined: true,
+                merged: false,
+                over: false,
+            });
+            return;
+        }
+        self.samples.push(hours);
+        self.sources.push(CycleSource {
+            pr,
+            hours,
+            censored: false,
+            declined: false,
+            merged: true,
+            over: hours > TARGET_CYCLE_HOURS,
+        });
+    }
 }
 
 fn fold_cycle_time<'a>(
@@ -761,62 +827,14 @@ fn fold_cycle_time<'a>(
 ) -> Cycle<'a> {
     let all_facts = sub.facts_for(court, calendar);
     let states = metrics::cohort(court, window);
-    let mut samples: Vec<f64> = Vec::new();
-    let mut open_ages: Vec<f64> = Vec::new();
-    let mut declined = 0i64;
-    let mut sources: Vec<CycleSource<'a>> = Vec::new();
+    let mut fold = Cycle::new();
     for state in &states {
-        let pr = &state.pr;
-        let facts: &PrFacts = match all_facts.get(pr.object_id.as_str()) {
-            Some(facts) => facts,
-            None => continue,
-        };
-        if pr.closed_ts.is_none() {
-            let hours = facts.age_hours.unwrap_or(0.0);
-            open_ages.push(hours);
-            sources.push(CycleSource {
-                pr,
-                hours,
-                censored: true,
-                declined: false,
-                merged: false,
-                over: hours > TARGET_CYCLE_HOURS,
-            });
-            continue;
+        if let Some(facts) = all_facts.get(state.pr.object_id.as_str()) {
+            fold.feed(state, facts);
         }
-        let hours = match facts.closed_hours {
-            Some(hours) => hours,
-            None => continue,
-        };
-        if pr.state != "merged" {
-            declined += 1;
-            sources.push(CycleSource {
-                pr,
-                hours,
-                censored: true,
-                declined: true,
-                merged: false,
-                over: false,
-            });
-            continue;
-        }
-        samples.push(hours);
-        sources.push(CycleSource {
-            pr,
-            hours,
-            censored: false,
-            declined: false,
-            merged: true,
-            over: hours > TARGET_CYCLE_HOURS,
-        });
     }
-    Cycle {
-        samples,
-        open_ages,
-        declined,
-        cohort: states.len() as i64,
-        sources,
-    }
+    fold.set_cohort(states.len() as i64);
+    fold
 }
 
 fn cycle_block(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, fold: &Cycle<'_>) -> Json {
@@ -896,14 +914,14 @@ pub fn cycle_time(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, w
     out
 }
 
-pub fn cycle_time_streamed(
+
+pub(crate) fn cycle_time_emit(
     court: &Court,
     sub: &Substrate,
     calendar: Option<&Calendar>,
-    window: (i64, i64),
+    fold: Cycle<'_>,
     cap: usize,
 ) -> (Json, rowpipe::RowSet) {
-    let fold = fold_cycle_time(court, sub, calendar, window);
     let out = cycle_block(court, sub, calendar, &fold);
     let mut rows = rowpipe::RowSet::new(cap);
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(6);
@@ -1009,7 +1027,7 @@ struct SizeSource<'a> {
     rounds: i64,
 }
 
-struct Size<'a> {
+pub(crate) struct Size<'a> {
     sources: Vec<SizeSource<'a>>,
     commit_cap: i64,
     line_cap: i64,
@@ -1025,61 +1043,62 @@ struct Size<'a> {
     over_lines_cap: i64,
 }
 
-fn fold_pr_size<'a>(
-    court: &'a Court,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-    window: (i64, i64),
-    sizes: &HashMap<String, SizeInfo>,
-    caps: (Option<i64>, Option<i64>),
-) -> Size<'a> {
-    let (commit_cap, line_cap) = size_caps(caps.0, caps.1);
-    let all_facts = sub.facts_for(court, calendar);
-    let mut sources: Vec<SizeSource<'a>> = Vec::new();
-    let mut commits_values: Vec<f64> = Vec::new();
-    let mut diff_sizes: Vec<f64> = Vec::new();
-    let mut large = 0i64;
-    let mut small = 0i64;
-    let mut large_rounds: Vec<f64> = Vec::new();
-    let mut small_rounds: Vec<f64> = Vec::new();
-    let mut large_latency: Vec<f64> = Vec::new();
-    let mut small_latency: Vec<f64> = Vec::new();
-    let mut over_commits_cap = 0i64;
-    let mut over_lines_cap = 0i64;
-    for state in metrics::cohort(court, window) {
+impl<'a> Size<'a> {
+    pub(crate) fn new(caps: (Option<i64>, Option<i64>)) -> Size<'a> {
+        let (commit_cap, line_cap) = size_caps(caps.0, caps.1);
+        Size {
+            sources: Vec::new(),
+            commit_cap,
+            line_cap,
+            commits: Vec::new(),
+            diff_sizes: Vec::new(),
+            large: 0,
+            small: 0,
+            large_rounds: Vec::new(),
+            small_rounds: Vec::new(),
+            large_latency: Vec::new(),
+            small_latency: Vec::new(),
+            over_commits_cap: 0,
+            over_lines_cap: 0,
+        }
+    }
+
+    pub(crate) fn feed(
+        &mut self,
+        state: &'a crate::model::PrState,
+        facts: &PrFacts,
+        sizes: &HashMap<String, SizeInfo>,
+    ) {
         let pr = &state.pr;
-        let facts: &PrFacts = match all_facts.get(pr.object_id.as_str()) {
-            Some(facts) => facts,
-            None => continue,
-        };
         let info = sizes.get(&pr.object_id);
         let size = info.and_then(|info| info.diff_size);
         let commits = state.commits.len() as i64;
-        let is_large = commits > commit_cap || matches!(size, Some(size) if size > line_cap);
-        commits_values.push(commits as f64);
+        let is_large =
+            commits > self.commit_cap || matches!(size, Some(size) if size > self.line_cap);
+        self.commits.push(commits as f64);
         if let Some(size) = size {
-            diff_sizes.push(size as f64);
+            self.diff_sizes.push(size as f64);
         }
-        if commits > commit_cap {
-            over_commits_cap += 1;
+        if commits > self.commit_cap {
+            self.over_commits_cap += 1;
         }
-        if matches!(size, Some(size) if size > line_cap) {
-            over_lines_cap += 1;
+        if matches!(size, Some(size) if size > self.line_cap) {
+            self.over_lines_cap += 1;
         }
         if is_large {
-            large += 1;
-            large_rounds.push(facts.rounds as f64);
+            self.large += 1;
+            self.large_rounds.push(facts.rounds as f64);
             if let Some(hours) = facts.first_review_hours {
-                large_latency.push(hours);
+                self.large_latency.push(hours);
             }
         } else {
-            small += 1;
-            small_rounds.push(facts.rounds as f64);
+            self.small += 1;
+            self.small_rounds.push(facts.rounds as f64);
             if let Some(hours) = facts.first_review_hours {
-                small_latency.push(hours);
+                self.small_latency.push(hours);
             }
         }
-        sources.push(SizeSource {
+        self.sources.push(SizeSource {
             pr,
             commits,
             diff_size: size,
@@ -1088,21 +1107,24 @@ fn fold_pr_size<'a>(
             rounds: facts.rounds,
         });
     }
-    Size {
-        sources,
-        commit_cap,
-        line_cap,
-        commits: commits_values,
-        diff_sizes,
-        large,
-        small,
-        large_rounds,
-        small_rounds,
-        large_latency,
-        small_latency,
-        over_commits_cap,
-        over_lines_cap,
+}
+
+fn fold_pr_size<'a>(
+    court: &'a Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+    sizes: &HashMap<String, SizeInfo>,
+    caps: (Option<i64>, Option<i64>),
+) -> Size<'a> {
+    let all_facts = sub.facts_for(court, calendar);
+    let mut fold = Size::new(caps);
+    for state in metrics::cohort(court, window) {
+        if let Some(facts) = all_facts.get(state.pr.object_id.as_str()) {
+            fold.feed(state, facts, sizes);
+        }
     }
+    fold
 }
 
 fn pr_size_block(fold: &Size<'_>) -> Json {
@@ -1232,16 +1254,11 @@ pub fn pr_size(
     out
 }
 
-pub fn pr_size_streamed(
-    court: &Court,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-    window: (i64, i64),
-    sizes: &HashMap<String, SizeInfo>,
-    caps: (Option<i64>, Option<i64>),
+
+pub(crate) fn pr_size_emit(
+    fold: Size<'_>,
     cap: usize,
 ) -> (Json, rowpipe::RowSet) {
-    let fold = fold_pr_size(court, sub, calendar, window, sizes, caps);
     let out = pr_size_block(&fold);
     let mut rows = rowpipe::RowSet::new(cap);
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(5);
