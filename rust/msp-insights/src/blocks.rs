@@ -672,7 +672,7 @@ pub fn reviewer_responsiveness_streamed(
 pub const TOUCH_HOURS: f64 = 0.5;
 pub const TARGET_FLOW_EFFICIENCY: f64 = 0.25;
 pub const CRITICAL_FLOW_EFFICIENCY: f64 = 0.10;
-const ACTIVE_PHASES: [&str; 2] = ["active", "rebasing"];
+pub(crate) const ACTIVE_PHASES: [&str; 2] = ["active", "rebasing"];
 pub(crate) const TOUCH_ACTIVITIES: [&str; 8] = [
     "comment_added", "pr_approved", "pr_needs_work", "pr_unapproved",
     "pr_pushed", "rebased", "question_raised", "question_answered",
