@@ -259,6 +259,25 @@ of the 16.1 ms pass — 34,721 `Interval::hours()` calls, each a format-and-pars
 `pyr`. Caching the rounded hours on the interval is the next lever, and it is a
 model change, not a metric one.
 
+## One producer for the eight PR-row metrics (`8ac9cfa`)
+
+The eight PR-row metrics now share one cohort walk (`src/prpass.rs`): per PR it
+does the shared work once — one facts lookup, one interval scan, one event scan
+answering first-review, flow touches and rebase causes — then feeds each
+metric's own fold. Each keeps its selection key, counters and fields; nothing
+else joined.
+
+Measured honestly: the eight metrics' own timers go 22.8 → 22.4 ms, and the whole
+body stays at 0.138 s — below the body measurement's ±4 ms noise. The duplications
+the fusion removed (cohort collection, two `Vec<&Event>` collects, one of three
+event passes) were simply not where the time was.
+
+It was kept for the shape, not the speed: the eight metric modules no longer
+carry a cohort loop and the per-PR predicates have one implementation. Its real
+value was diagnostic — the instrumented pass showed that 6.0 of its 16.1 ms is
+34,721 `Interval::hours()` calls, each a `pyr` format-and-parse, which is what the
+next unit caches at load.
+
 ## Step 1, measured (`reviewer_responsiveness`, commit `fe65c57`)
 
 | | before | after |
