@@ -106,6 +106,42 @@ exposed immediately; the row queries are the new piece.
 * The Rust already owns: court, jira load, calendar, 27 metrics, suggestions,
   legend, delivery rows, aging thresholds. The spike's job is the boundary.
 
+## 4b. Where a digest's time actually goes (v0.58.2, measured)
+
+The switch now lives in `_insights_payload`, so `/api/insights`,
+`/api/digest/overview` and `/api/verdict` all read the Rust body (verified equal
+on flag-off vs flag-on servers). Measured live:
+
+| route | python | rust | why |
+|---|---:|---:|---|
+| `/api/digest/overview` | 0.62 s | **0.18 s** | its content is the insights body |
+| `/api/digest/flow` | 0.53 s | 0.55 s | it calls analyses directly, not the body |
+
+`digest/flow`'s 0.53 s, measured component by component on the real store:
+
+| piece | ms | in the port? |
+|---|---:|---|
+| `stability.payload` | **214** | **no** |
+| `aging.in_flight` | **105** | **no** |
+| the metrics (wtd 56, flow 52, rework 30, cycle 15) | 152 | yes (but see below) |
+| the view itself (rows, kpis, gaps, envelope) | ~60 | — |
+
+Two conclusions that decide the next unit:
+
+1. **Moving the view would save ~60 ms of 560 (11 %).** The view is not the cost.
+2. **A per-metric Rust call is not a win**: each `metric(name)` rebuilds the
+   substrate (25–38 ms), so six calls (three metrics × two windows) measured
+   175 ms against Python's 152 ms. The extension needs a **batched** call —
+   `metrics(names, days, repo, caps)` over one substrate pass — before the
+   metrics can move at all.
+3. **The largest terms (319 ms, 57 %) are analyses the port has never done**:
+   stability (a trend/consistency strip over the whole history) and aging's
+   in-flight cohorts.
+
+So: **keep the views in Python** and give them data; port the analyses that
+dominate; batch the metric calls; only then judge a view. The views are cheap
+presentation; the cost is in the statistics behind them.
+
 ## 5. Costs and risks
 
 * **Boundary cost.** A PyO3 call is ~0.1–1 µs; 2,758 PR rows as 6 `f64`/`u64`
