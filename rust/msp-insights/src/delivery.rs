@@ -65,13 +65,13 @@ pub fn human_hours(hours: Option<f64>) -> String {
 /// `stats`, which calls `median`, which sorts the whole cohort — for each of
 /// the 56 rows and each of its phases. Sorting once per phase is the same
 /// answer for O(rows x phases) fewer sorts.
-pub struct Cohort {
+pub(crate) struct Cohort {
     n: usize,
     median: Option<f64>,
 }
 
 impl Cohort {
-    fn of(values: &[f64]) -> Cohort {
+    pub(crate) fn of(values: &[f64]) -> Cohort {
         let mut ordered: Vec<f64> = values.to_vec();
         ordered.sort_by(|left, right| left.partial_cmp(right).unwrap());
         let median = if ordered.is_empty() {
@@ -92,7 +92,7 @@ impl Cohort {
 }
 
 /// benchmark.stats: the cohort half of a contrast.
-fn bench_stats(cohort: &Cohort, basis: &str) -> Json {
+pub(crate) fn bench_stats(cohort: &Cohort, basis: &str) -> Json {
     let available =
         matches!(cohort.median, Some(value) if value > 0.0) && cohort.n >= BENCHMARK_MIN_N;
     let note = if available {
@@ -119,7 +119,12 @@ fn bench_stats(cohort: &Cohort, basis: &str) -> Json {
 }
 
 /// benchmark.contrast: one duration, its cohort, the multiple.
-fn bench_contrast(value: Option<f64>, cohort: &Cohort, basis: &str) -> Json {
+pub(crate) fn bench_contrast(
+    value: Option<f64>,
+    cohort: &Cohort,
+    basis: &str,
+    item_n: Option<usize>,
+) -> Json {
     let mut out = bench_stats(cohort, basis);
     out.set("value", jopt_float(value.map(|value| pyr(value, 2))))
         .set("multiple", Json::Null);
@@ -131,6 +136,19 @@ fn bench_contrast(value: Option<f64>, cohort: &Cohort, basis: &str) -> Json {
         }
     };
     let available = matches!(out.get("available"), Some(Json::Bool(true)));
+    if let Some(item_n) = item_n {
+        if item_n < BENCHMARK_MIN_N {
+            out.set(
+                "note",
+                jstr(format!(
+                    "this value is a median of {item_n} sample{} (N < {}) — no benchmark shown",
+                    if item_n == 1 { "" } else { "s" },
+                    BENCHMARK_MIN_N
+                )),
+            );
+            return out;
+        }
+    }
     if !available {
         return out;
     }
@@ -904,7 +922,7 @@ pub fn delivery_list(
         let wait = read_f64(row.get("waiting_hours"));
         row.set(
             "wait_benchmark",
-            bench_contrast(wait, &wait_cohort, WAIT_BENCHMARK_BASIS),
+            bench_contrast(wait, &wait_cohort, WAIT_BENCHMARK_BASIS, None),
         );
         let phase_hours = match row.get("phase_hours") {
             Some(Json::Object(map)) => map.clone(),
@@ -915,7 +933,7 @@ pub fn delivery_list(
             let cohort = phase_cohorts.get(phase).unwrap_or(&empty_cohort);
             benchmarks.set(
                 phase,
-                bench_contrast(hours.as_f64(), cohort, PHASE_BENCHMARK_BASIS),
+                bench_contrast(hours.as_f64(), cohort, PHASE_BENCHMARK_BASIS, None),
             );
         }
         row.set("phase_benchmarks", benchmarks);
