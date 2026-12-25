@@ -170,14 +170,19 @@ def sprint_portfolio(*, tenant: str, path: Path, window=None, days=None,
 
 def delivery(*, tenant: str, path: Path, window=None, days=None,
              repo: str | None = None, person: str | None = None,
-             direction: str = "owes", calendar=None, data_dir=None,
-             service_root=None) -> dict | None:
+             direction: str = "owes", page: bool = False, calendar=None,
+             data_dir=None, service_root=None) -> dict | None:
     """analysis.ballcourt.delivery_list, or ``None`` when Python must run it.
 
-    The wrapper returns the list only: the caller adds the ticket layer's
-    ``done_open``, the thread counts, the calendar identity and the repo field,
-    as before. A missing extension, the flag off, or any refusal returns
-    ``None`` and logs.
+    ``page=True`` returns `/api/delivery`'s whole body: the list plus the
+    ticket layer's ``done_open``, the per-row open-thread counts and the
+    calendar/repo identity. The route reads that and never builds the Python
+    bundle, which is what made a cold request load two courts. ``page=False``
+    stays the bare list (the semantic comparison with `delivery_list`).
+
+    An unaddressable person is a ``LookupError`` here: the wrapper falls back so
+    the Python path raises the 404 with its own body. A missing extension, the
+    flag off, or any other refusal returns ``None`` and logs.
     """
     if not enabled():
         return None
@@ -195,7 +200,12 @@ def delivery(*, tenant: str, path: Path, window=None, days=None,
             str(path), tenant, calendar, data_dir, service_root,
         )
         window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
-        return handle.delivery(window_us, days, repo, person, direction)
+        return handle.delivery(
+            window_us, days, repo, person, direction, page,
+        )
+    except LookupError:
+        _fallback("the delivery page does not know the person")
+        return None
     except ValueError:
         # The arguments the Python also refuses (an unknown repo): the route
         # owns the 400/404, so this is not a silent fallback.
