@@ -21,6 +21,8 @@
  * `MEGASPEED_EPIC` is unset; per-tool call counts make a missing tool obvious.
  */
 
+import { writeFileSync } from 'node:fs';
+
 import { catalog } from './lib/tools.js';
 import { DIGEST_CAP, RAW_CAP, byteLength } from './lib/client.js';
 import { WHAT_NEXT_CAP } from './lib/what_next.js';
@@ -326,6 +328,32 @@ async function main() {
   } else {
     console.log(`ticket resolution FAILED: ${resolution.error}`);
   }
+  // The parity sweep runs this bench against the flag-off and flag-on servers
+  // and diffs the tool answers; timings are excluded (they are the point of
+  // the sweep's own cold mode, not of an answer comparison).
+  const dumpPath = process.env.MEGASPEED_BENCH_JSON;
+  if (dumpPath) {
+    writeFileSync(dumpPath, JSON.stringify({
+      url,
+      tenant: tenant || null,
+      ticket: resolution.key || null,
+      rows: rows.map((row) => ({
+        n: row.n,
+        question: row.question,
+        tool: row.tool,
+        args: row.args,
+        skipped: Boolean(row.skipped),
+        ok: Boolean(row.ok),
+        semantic: Boolean(row.semantic),
+        over: Boolean(row.over),
+        gaps: row.gaps,
+        path: row.path,
+        answer: row.answer,
+        body: row.body === undefined ? null : row.body,
+      })),
+    }));
+  }
+
   const ticketCalled = (counts.ticket || 0) >= 1;
   if (!ticketCalled) console.log('FAIL: ticket was never called');
   process.exitCode = failed.length || overBudget.length || !ticketCalled ? 1 : 0;

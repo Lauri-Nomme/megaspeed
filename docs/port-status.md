@@ -148,24 +148,55 @@ surface. The sweep, run before the first module is removed:
 Only after that matrix is green does a module get deleted, and each deletion
 gets its own smaller re-run. The ledger below stays at 0 until then.
 
-**The harness exists**: `tools/parity_sweep.py` starts from two base URLs (flag
-off and on), walks the matrix and compares status, parsed bodies
-(`generated_at` dropped) and error bodies. It reads a real sprint id and epic key
-off the server under test, so the sprint and epic surfaces travel with the
-matrix instead of carrying one store's ids. Run at v0.58.7 (the sprint
-portfolio): **74 cases, 74 matched, 0 failed** — insights (levels, caps, repo,
-unknown repo, bad level), the eight digests, `/api/sprints`, `/api/epics`,
-`/api/sprint/{id|active|latest}`, `/api/digest/sprint/{id|active|latest}`,
-`/api/epic/{key}`, verdict, trend, forecast, blocking, pr-size, delivery
-(default and `waits`), aging (story/pr × stage × only × mode × bad kind), queues
-(levels, `bucket_hours`), and the 400/404 paths.
+**The harness exists**: `tools/parity_sweep.py` takes two base URLs (flag off
+and on) or `--cold` starts both servers itself — same environment, the flags
+differing, one port each, waiting for health — so it never depends on a server
+someone else left running. It compares status, parsed bodies (`generated_at`
+dropped; a query answer's `query_id`/`server_ms`/`bytes` too) and error bodies,
+and reads a real sprint id and epic key off the server under test so the sprint
+and epic surfaces travel with the matrix instead of carrying one store's ids.
+Run at v0.58.8, self-owned servers, with `--repo`/`--person`:
+**106 matched, 0 failed** — 74 read cases + 24 catalog projections + 6 query
+documents + cache invalidation + the plugin bench.
 
-Not yet in the matrix, and required before deletion: the **query API**
-(`/api/query`, `/api/query/catalog` — POST bodies), the **cold-process**
-comparison (first request after a restart on both sides), the
-**cache-invalidation** case (touch the store or calendar; both must rebuild),
-and the plugin's bench (`deploy/opencode-plugin`) as an end-to-end consumer.
-Every porting unit adds its new parameters to the matrix.
+- **the read matrix, 74 cases**: insights (levels, caps, repo, unknown repo,
+  bad level), the eight digests, `/api/sprints`, `/api/epics`,
+  `/api/sprint/{id|active|latest}`, `/api/digest/sprint/{id|active|latest}`,
+  `/api/epic/{key}`, verdict, trend, forecast, blocking, pr-size, delivery
+  (default, `waits`, a person), aging (story/pr × stage × only × mode × bad
+  kind), queues (levels, `bucket_hours`), and the 400/404 paths.
+- **the query API, 24 catalog projections + 6 documents**: the catalog is read
+  from the server and every projection it offers is compared (index, each
+  metric, each entity, each value set); then six documents built from that
+  catalog cover all five shapes — aggregate with `group_by: repo`, aggregate
+  with `filters: {state: merged}`, series (week, 90 days), compare
+  (`mode: previous`), rows (`entity: pr`), point (`entity: holder`) — POSTed to
+  both and compared.
+- **cold process**: `--cold` starts a fresh pair per measured route and records
+  the first request after health against the warm time. v0.58.8:
+  `/api/delivery` first 1233 → 1629 ms and warm 108 → 53 ms — the Rust path is
+  **still slower cold** (the route builds the Python bundle for
+  `done_open`/threads while the handle opens its own court); `/api/digest/sprints`
+  first 1564 → 1488 ms, warm 492 → 48 ms; `/api/insights` first 2073 → 1433 ms,
+  warm 695 → 262 ms.
+- **cache invalidation**: `--invalidate` moves the store's and the calendar's
+  mtime (content never written; `touched()` restores the exact atime/mtime and
+  re-checks the size on exit) and asserts both sides paid a rebuild (first
+  request > 2× warm) and answered the byte-identical body before and after:
+  `/api/delivery` 1489/1820 ms first vs 111/56 ms warm, bodies unchanged, sides
+  equal, warm stable. The store and calendar mtimes were verified back to
+  `1798117813` / `1794784882` and the sizes to 77,344,768 / 2,130 bytes.
+- **the plugin bench**: `--bench` runs `deploy/opencode-plugin/bench.mjs` with
+  `MEGASPEED_BENCH_JSON` against both servers (24 PRD questions + `raw`, with
+  `MEGASPEED_EPIC` discovered from the store) and diffs every tool answer:
+  **25 answers, 0 differences** (ok/semantic/gaps/path/answer and the payload;
+  timings excluded), 24/24 PRD questions answered on both.
+
+Still outside the matrix, and deliberately so: the query API's `403 bad_origin`
+and `429 busy` (a foreign Host and concurrent load; the sweep is loopback-only
+and serial), non-default tenants (the run uses the environment's), and the
+annotations write path (the product is read-only here, not a port target). Every
+porting unit adds its new parameters to the matrix.
 
 ## 6. Unit log
 
@@ -185,6 +216,7 @@ Every porting unit adds its new parameters to the matrix.
 | queue series | `1b55c9b` | `queue_series` + response_times | 263.7 → 29.3 ms (queue) / 375.1 → 43.3 ms (person); `/api/queues` 566 → 248 ms; people 569 → 249 ms |
 | delivery list + aging page | `34aad4c` | `delivery_list` (with the person filter) + `aging.payload` | list 80.6 → 27.2 ms (1882) / 82.7 → 10.9 ms (28); aging 99.1 → 27.7 ms (story) and 130.1 → 34.3 ms (pr); `/api/delivery` 108 → 55 ms; people 583 → 138 ms; hygiene 235 → 142 ms |
 | sprint portfolio | `6c4cd19` | sprint lens scope/outcome + sprint cycle buckets + portfolio rows | portfolio 433 → 27 ms (1882), 107 → 14 ms (28); `/api/digest/sprints` 462 → 50 ms (1882), 138 → 30 ms (28); sweep 74/74 |
+| parity sweep gate | `d273527` | query API, cold process, invalidation, plugin bench | 106 matched / 0 failed (74 read + 24 catalog + 6 query documents + invalidation + bench); cold `/api/delivery` 1233 → 1629 ms (rust) vs warm 108 → 53 ms; invalidation 1489/1820 ms first, bodies identical, timestamps restored; bench 25/25 answers equal |
 
 ## 7. Keeping this current
 
