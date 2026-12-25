@@ -134,7 +134,8 @@ def _handle(store: str, tenant: str, calendar, data_dir, service_root):
 
 
 def sprint_portfolio(*, tenant: str, path: Path, window=None, days=None,
-                     repo: str | None = None, calendar=None, data_dir=None,
+                     repo: str | None = None, bands_in_window: bool = False,
+                     calendar=None, data_dir=None,
                      service_root=None) -> dict | None:
     """analysis.jira.sprints' per-sprint facts + the sprint portfolio.
 
@@ -159,7 +160,9 @@ def sprint_portfolio(*, tenant: str, path: Path, window=None, days=None,
             str(path), tenant, calendar, data_dir, service_root,
         )
         window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
-        return handle.sprint_portfolio(window_us, days, repo)
+        return handle.sprint_portfolio(
+            window_us, days, repo, bands_in_window,
+        )
     except ValueError:
         # An unknown repo is the argument the Python also refuses.
         raise

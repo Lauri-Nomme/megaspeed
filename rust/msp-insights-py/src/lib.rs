@@ -584,14 +584,16 @@ impl Handle {
     /// portfolio: one row per sprint in the window.
     ///
     /// `window=(start_us, end_us)` or `days=` (the route's `rules.window_for`);
-    /// `repo` scopes the court and the ticket layer.
-    #[pyo3(signature = (window=None, days=None, repo=None))]
+    /// `repo` scopes the court and the ticket layer; `bands_in_window` applies
+    /// the `/api/sprints` route's own band filter (the digest leaves it off).
+    #[pyo3(signature = (window=None, days=None, repo=None, bands_in_window=false))]
     fn sprint_portfolio(
         &self,
         py: Python<'_>,
         window: Option<(i64, i64)>,
         days: Option<f64>,
         repo: Option<String>,
+        bands_in_window: bool,
     ) -> PyResult<Py<PyAny>> {
         if let Some(repo) = repo.as_deref() {
             let repos = self.court.repos();
@@ -641,6 +643,7 @@ impl Handle {
                     self.calendar.as_ref(),
                     data,
                     window,
+                    bands_in_window,
                 ))
             })
             .map_err(runtime)?;

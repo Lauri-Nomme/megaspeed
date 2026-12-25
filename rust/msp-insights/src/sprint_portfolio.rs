@@ -402,12 +402,18 @@ fn sprint_cohorts(state: &str) -> Json {
 }
 
 /// server/app._sprint_portfolio: the comparison rows, one per sprint.
+///
+/// `bands_in_window` applies server/app._sprint_bands_in_window: the route that
+/// filters its lens to the requested window passes the same set here, so the
+/// rows, `rows_total` and the active band describe the bands the caller kept.
+/// The digest sends the whole store and leaves it off.
 pub fn portfolio(
     court: &Court,
     sub: &Substrate,
     calendar: Option<&Calendar>,
     data: &JiraData,
     window: (i64, i64),
+    bands_in_window: bool,
 ) -> Json {
     let snapshot = court.snapshot;
     let (start, end) = window;
@@ -529,6 +535,30 @@ pub fn portfolio(
             band.band_start = None;
             band.band_end = None;
         }
+    }
+
+    // server/app._sprint_bands_in_window, for the route that had already
+    // filtered its lens: a band belongs when it had started by the window's end
+    // and had not ended before its start. A dateless band belongs to no window,
+    // and a future sprint with no stories never ran in one.
+    if bands_in_window {
+        bands.retain(|_id, band| {
+            let began = match band.start {
+                Some(began) => began,
+                None => return false,
+            };
+            if band.state.as_deref() == Some("future") && band.stories == 0 {
+                return false;
+            }
+            if began > window.1 {
+                return false;
+            }
+            match band.band_end {
+                Some(finished) if finished < window.0 => false,
+                _ => true,
+            }
+        });
+        band_order.retain(|id| bands.contains_key(id));
     }
 
     // The delivered population, split by the store's own issue type.

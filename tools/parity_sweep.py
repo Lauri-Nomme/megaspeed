@@ -187,6 +187,9 @@ def cases(base: dict, repo: str | None, person: str | None,
         yield f"/api/sprint/{base['sprint']}", {}
     if base.get("epic"):
         yield f"/api/epic/{base['epic']}", {}
+    # the sprint page's all-time answer takes a different path: no `days`, so
+    # the bands are unfiltered and the portfolio has no window to apply
+    yield "/api/sprints", {}
     yield "/api/ticket/unknown-key", {}
     yield "/api/insights", {"days": 1882, "level": "bogus"}
     yield "/api/delivery", {"days": 1882, "direction": "waits"}

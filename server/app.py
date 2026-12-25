@@ -3144,9 +3144,13 @@ def sprints(request: Request):
             )
     # prd/100 §4: the comparison rows, additive to prd/26's payload so the
     # sprint page (prd/85) keeps rendering from the same response.
-    payload["portfolio"] = _sprint_portfolio(
-        court, jira, window, bands,
+    portfolio = rust_compute.sprint_portfolio(
+        window=window, bands_in_window=days is not None,
+        tenant=tenant, path=path,
     )
+    if portfolio is None:
+        portfolio = _sprint_portfolio(court, jira, window, bands)
+    payload["portfolio"] = portfolio
     payload.update({
         "ok": True,
         "tenant": tenant,
