@@ -200,6 +200,7 @@ from ingest import taxonomy  # noqa: E402  (closed vocabularies, read-only)
 from server import digest as digest_view  # noqa: E402  (prd/95 tool digests)
 from server import query as query  # noqa: E402  (filters, paging, aggregation)
 from server import query_layer as query_layer  # noqa: E402  (prd/96 query protocol)
+from server import rust_compute  # noqa: E402  (prd/73: optional Rust insights)
 from server import tenants as tenantreg  # noqa: E402  (tenant = data/<name>.duckdb)
 from server import version as build  # noqa: E402  (prd/32: tag + short SHA)
 from server import what_next as what_next_view  # noqa: E402  (prd/98 the brief)
@@ -2640,6 +2641,24 @@ def insights(request: Request):
         tenant, path = _tenant_of(request)
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
+    # prd/73: the Rust port is opt-in. It answers the default scope (no repo,
+    # the v1 size caps, the persisted policy-lab artefact) and refuses the rest
+    # with a logged fallback to _insights_payload, which is still the whole
+    # service when the extension is absent or the flag is unset.
+    if rust_compute.enabled():
+        body = rust_compute.insights(
+            days=days,
+            level=level,
+            tenant=tenant,
+            path=path,
+            repo=(request.query_params.get("repo") or "").strip() or None,
+            caps=caps,
+            calendar=CALENDAR_CONFIG,
+            data_dir=TENANTS_DIR,
+            service_root=REPO_ROOT,
+        )
+        if body is not None:
+            return body
     try:
         with store_conn(path) as con:
             try:
