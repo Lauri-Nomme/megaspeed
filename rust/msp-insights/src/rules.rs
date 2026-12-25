@@ -837,6 +837,23 @@ fn fold_cycle_time<'a>(
     fold
 }
 
+/// analysis.rules.cycle_time's two trend columns, one fold per bucket: the
+/// median, the p85 and the cohort size (`n`), without the block, the drill rows
+/// or the Kaplan–Meier fit the payload does not read.
+pub(crate) fn cycle_summary(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+) -> (Option<f64>, Option<f64>, i64) {
+    let fold = fold_cycle_time(court, sub, calendar, window);
+    (
+        metrics::median(&fold.samples),
+        metrics::percentile(&fold.samples, 0.85),
+        fold.samples.len() as i64,
+    )
+}
+
 fn cycle_block(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, fold: &Cycle<'_>) -> Json {
     let samples = &fold.samples;
     let open_ages = &fold.open_ages;
