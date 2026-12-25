@@ -580,6 +580,71 @@ impl Handle {
         Ok(pythonize::pythonize(py, &block)?.unbind())
     }
 
+    /// analysis.jira.sprints: the sprint lens — bands, scope and carry-over,
+    /// plus the active sprint's at-risk forecast.
+    ///
+    /// `window=(start_us, end_us)` or `days=` (the routes' `rules.window_for`);
+    /// `repo` scopes the court and the ticket layer.
+    #[pyo3(signature = (window=None, days=None, repo=None))]
+    fn sprints(
+        &self,
+        py: Python<'_>,
+        window: Option<(i64, i64)>,
+        days: Option<f64>,
+        repo: Option<String>,
+    ) -> PyResult<Py<PyAny>> {
+        if let Some(repo) = repo.as_deref() {
+            let repos = self.court.repos();
+            if !repos.iter().any(|known| *known == repo) {
+                let list = if repos.is_empty() {
+                    String::from("(none in this store)")
+                } else {
+                    repos.join(", ")
+                };
+                return Err(PyValueError::new_err(format!(
+                    "unknown repo {repo}: repo must be one of {list}"
+                )));
+            }
+        }
+        let block = py
+            .detach(|| -> Result<serde_json::Value, String> {
+                let tickets = self.jira()?;
+                let scoped = repo.as_deref().map(|repo| {
+                    (
+                        self.scoped_court(repo),
+                        self.scoped_jira(repo, &tickets),
+                    )
+                });
+                let court: &PortCourt = match &scoped {
+                    Some((court, _data)) => court,
+                    None => &self.court,
+                };
+                let data: &port::jira::JiraData = match &scoped {
+                    Some((_court, data)) => data,
+                    None => &tickets,
+                };
+                let window = match window {
+                    Some(window) => window,
+                    None => {
+                        let first = data
+                            .stories
+                            .iter()
+                            .filter_map(|story| story.start())
+                            .min();
+                        port::metrics::window_for(court, days, first)
+                    }
+                };
+                Ok(port::sprint_lens::payload(
+                    court,
+                    self.calendar.as_ref(),
+                    data,
+                    window,
+                ))
+            })
+            .map_err(runtime)?;
+        Ok(pythonize::pythonize(py, &block)?.unbind())
+    }
+
     /// analysis.jira.sprints' per-sprint facts + the digest's sprint
     /// portfolio: one row per sprint in the window.
     ///

@@ -20,6 +20,12 @@ use crate::model::Court;
 #[derive(Clone, Debug, Default)]
 pub struct Membership {
     pub sprints: Vec<i64>,
+    /// analysis.jira._membership's `current_sprint`: the last add not removed
+    /// afterwards.
+    pub current: Option<i64>,
+    pub first_add: Option<i64>,
+    pub last_remove: Option<i64>,
+    pub at_start: bool,
     pub adds: usize,
 }
 
@@ -62,14 +68,32 @@ pub fn membership(story: &Story) -> Membership {
             adds.push((event.ts, sid, at_start(event)));
         }
     }
+    let mut removes: HashMap<i64, i64> = HashMap::new();
+    for event in story.of("sprint_removed") {
+        if let Some(sid) = event_sprint_id(event) {
+            let entry = removes.entry(sid).or_insert(event.ts);
+            *entry = (*entry).max(event.ts);
+        }
+    }
     let mut sprints: Vec<i64> = Vec::new();
     for (_ts, sid, _flag) in &adds {
         if !sprints.contains(sid) {
             sprints.push(*sid);
         }
     }
+    let mut current: Option<i64> = None;
+    for (ts, sid, _flag) in &adds {
+        if matches!(removes.get(sid), Some(removed) if *removed > *ts) {
+            continue;
+        }
+        current = Some(*sid);
+    }
     Membership {
         sprints,
+        current,
+        first_add: adds.first().map(|(ts, _sid, _flag)| *ts),
+        last_remove: removes.values().copied().max(),
+        at_start: adds.iter().any(|(_ts, _sid, flag)| *flag),
         adds: adds.len(),
     }
 }
@@ -227,7 +251,7 @@ fn sprint_datetime(text: Option<&str>) -> Option<i64> {
 }
 
 /// analysis.jira._added_at_start: in the sprint when it started?
-fn added_at_start(story: &Story, sid: i64, facts: &SprintFacts) -> bool {
+pub(crate) fn added_at_start(story: &Story, sid: i64, facts: &SprintFacts) -> bool {
     let start = facts.index.get(&sid).and_then(|sprint| sprint.start);
     for event in story.of("sprint_added") {
         if event_sprint_id(event) != Some(sid) {

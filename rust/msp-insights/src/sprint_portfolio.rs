@@ -26,114 +26,6 @@ use crate::substrate::Substrate;
 const CYCLE_DEFINITION: &str = "median PR open → merged hours over the PRs \
 opened in the bucket — the same cycle time as the headline";
 
-/// analysis.trend.sprint_bounds: a sprint's measured band, active → snapshot.
-struct Band {
-    sprint_id: i64,
-    sprint_no: Option<i64>,
-    state: Option<String>,
-    start: Option<i64>,
-    end: Option<i64>,
-    planned_end: Option<String>,
-    band_start: Option<i64>,
-    band_end: Option<i64>,
-    open: bool,
-    closed: bool,
-    stories: i64,
-    current_stories: i64,
-    committed: i64,
-    adopted: i64,
-    done_by_end: i64,
-    done_points: i64,
-    carried_in: i64,
-    carried_out: i64,
-}
-
-impl Band {
-    /// analysis.jira._empty_sprint_row, the fields the portfolio reads.
-    fn from_row(row: &SprintRow, snapshot: i64) -> Option<Band> {
-        let sprint_id = row.id?;
-        let start = row.start;
-        let end = row.end;
-        let future = row.state.as_deref() == Some("future")
-            || start.map(|start| start > snapshot).unwrap_or(false);
-        let band_end = match start {
-            None => None,
-            Some(start) => match end {
-                Some(end) => Some(end),
-                // prd/68 F-02: a future sprint's band is its plan, never
-                // start → snapshot.
-                None if future => parse_planned(row.planned_end.as_deref())
-                    .filter(|planned| *planned > start),
-                None => Some(snapshot),
-            },
-        };
-        Some(Band {
-            sprint_id,
-            sprint_no: row.sprint_no,
-            state: row.state.clone(),
-            start,
-            end,
-            planned_end: row.planned_end.clone(),
-            band_start: start,
-            band_end,
-            open: end.is_none() && row.state.as_deref() != Some("future"),
-            closed: false,
-            stories: 0,
-            current_stories: 0,
-            committed: 0,
-            adopted: 0,
-            done_by_end: 0,
-            done_points: 0,
-            carried_in: 0,
-            carried_out: 0,
-        })
-    }
-}
-
-/// analysis.jira._sprint_id: `SPRINT:PROJ#3` -> `3`.
-fn sprint_id_of(object_id: &str) -> Option<i64> {
-    object_id
-        .split_once('#')
-        .and_then(|(_head, rest)| rest.parse::<i64>().ok())
-}
-
-/// analysis.jira.event_sprint_id: the attribute, else the SPRINT object link.
-fn event_sprint_id(event: &StoryEvent) -> Option<i64> {
-    if let Some(sid) = event.attr_i64("sprint_id") {
-        return Some(sid);
-    }
-    for linked in &event.sprints {
-        if let Some(found) = sprint_id_of(linked) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-/// analysis.jira._sprint_datetime: an ISO instant, or a date-only plan at
-/// 16:00 (the store's convention for a sprint's planned end).
-fn parse_planned(text: Option<&str>) -> Option<i64> {
-    let text = text?.trim();
-    if text.is_empty() {
-        return None;
-    }
-    if text.len() == 10 {
-        if let Ok(date) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
-            return Some(date.and_hms_opt(16, 0, 0)?.and_utc().timestamp_micros());
-        }
-    }
-    let normalised = text.replace('Z', "+00:00");
-    if let Ok(parsed) = DateTime::parse_from_rfc3339(&normalised) {
-        return Some(parsed.naive_local().and_utc().timestamp_micros());
-    }
-    for format in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S"] {
-        if let Ok(parsed) = chrono::NaiveDateTime::parse_from_str(text, format) {
-            return Some(parsed.and_utc().timestamp_micros());
-        }
-    }
-    None
-}
-
 /// analysis.digest.sprint_stamp: an ISO instant, a date-only plan at 00:00.
 /// The sprint lens's own `_sprint_datetime` puts a date-only plan at 16:00; the
 /// digest's window helper does not, and the two numbers travel separately.
@@ -143,12 +35,12 @@ fn parse_stamp(text: Option<&str>) -> Option<i64> {
         return None;
     }
     if text.len() == 10 {
-        if let Ok(date) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+        if let Ok(date) = chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d") {
             return Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp_micros());
         }
     }
     let normalised = text.replace('Z', "+00:00");
-    if let Ok(parsed) = DateTime::parse_from_rfc3339(&normalised) {
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(&normalised) {
         return Some(parsed.naive_local().and_utc().timestamp_micros());
     }
     for format in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S"] {
@@ -165,107 +57,8 @@ fn utc_date(micros: i64) -> NaiveDate {
         .unwrap_or_default()
 }
 
-/// analysis.jira._membership: the sprints a story was committed to, and the one
-/// it is attached to now.
-struct Membership {
-    sprints: Vec<i64>,
-    current: Option<i64>,
-}
-
-fn membership(story: &Story) -> Membership {
-    let mut adds: Vec<(i64, i64)> = Vec::new();
-    let mut removes: HashMap<i64, i64> = HashMap::new();
-    for event in story
-        .events
-        .iter()
-        .filter(|event| event.activity == "sprint_added")
-    {
-        if let Some(sid) = event_sprint_id(event) {
-            adds.push((event.ts, sid));
-        }
-    }
-    for event in story
-        .events
-        .iter()
-        .filter(|event| event.activity == "sprint_removed")
-    {
-        if let Some(sid) = event_sprint_id(event) {
-            let entry = removes.entry(sid).or_insert(event.ts);
-            *entry = (*entry).max(event.ts);
-        }
-    }
-    let mut sprints: Vec<i64> = Vec::new();
-    for (_ts, sid) in &adds {
-        if !sprints.contains(sid) {
-            sprints.push(*sid);
-        }
-    }
-    let mut current: Option<i64> = None;
-    for (ts, sid) in &adds {
-        if let Some(removed) = removes.get(sid) {
-            if *removed > *ts {
-                continue;
-            }
-        }
-        current = Some(*sid);
-    }
-    Membership { sprints, current }
-}
-
-/// analysis.jira._added_at_start: `at_start`, or an add on the start day.
-fn added_at_start(story: &Story, sid: i64, starts: &HashMap<i64, Option<i64>>) -> bool {
-    let start = starts.get(&sid).copied().flatten();
-    for event in story
-        .events
-        .iter()
-        .filter(|event| event.activity == "sprint_added")
-    {
-        if event_sprint_id(event) != Some(sid) {
-            continue;
-        }
-        if event.attributes.at_start.unwrap_or(false) {
-            return true;
-        }
-        return match start {
-            Some(start) => utc_date(event.ts) <= utc_date(start),
-            None => false,
-        };
-    }
-    false
-}
-
-/// analysis.jira._done_at: the first done status, else a done object's close.
-fn done_at(story: &Story) -> Option<i64> {
-    jira::first_status(story, "done").or_else(|| {
-        if story.state.as_deref() == Some("done") {
-            story.closed
-        } else {
-            None
-        }
-    })
-}
-
-/// analysis.jira.story_unmerged_prs: the story has a PR still open.
-fn has_open_pr(court: &Court, story: &Story) -> bool {
-    story
-        .prs
-        .iter()
-        .any(|index| court.prs[*index].pr.closed_ts.is_none())
-}
-
-/// One story's sprint facts, derived once for the scope counts and the
-/// delivered population.
-struct StoryFacts<'a> {
-    story: &'a Story,
-    sprints: Vec<i64>,
-    current: Option<i64>,
-    done_at: Option<i64>,
-    delivered: bool,
-    per: Vec<(i64, &'static str)>,
-}
-
 /// analysis.digest.sprint_state.
-fn sprint_state(band: &Band, snapshot: i64) -> &'static str {
+fn sprint_state(band: &crate::sprint_lens::Band, snapshot: i64) -> &'static str {
     let raw = band.state.as_deref().unwrap_or("").to_lowercase();
     match raw.as_str() {
         "future" => return "future",
@@ -300,7 +93,7 @@ struct Length {
 
 fn sprint_window(
     calendar: Option<&Calendar>,
-    band: &Band,
+    band: &crate::sprint_lens::Band,
     state: &str,
 ) -> Length {
     let start = band.start;
@@ -334,14 +127,6 @@ fn sprint_window(
         },
         calendar_days: length_days,
         business_days,
-    }
-}
-
-/// analysis.jira.sprint_label, from the number the store parsed.
-fn sprint_label(sprint_no: Option<i64>, sprint_id: i64) -> String {
-    match sprint_no {
-        Some(number) if number >= 0 => format!("S{number}"),
-        _ => format!("S{sprint_id}"),
     }
 }
 
@@ -418,163 +203,52 @@ pub fn portfolio(
     let snapshot = court.snapshot;
     let (start, end) = window;
 
-    // Sprint objects and their outcome boundaries.
-    let mut starts: HashMap<i64, Option<i64>> = HashMap::new();
-    let mut boundaries: HashMap<i64, (Option<i64>, bool)> = HashMap::new();
-    let mut bands: HashMap<i64, Band> = HashMap::new();
-    let mut band_order: Vec<i64> = Vec::new();
-    for row in &data.sprint_rows {
-        if let Some(id) = row.id {
-            starts.insert(id, row.start);
-            let boundary = row.end.or(Some(snapshot));
-            boundaries.insert(id, (boundary, row.end.is_some() || row.state.as_deref() == Some("closed")));
-            if let Some(band) = Band::from_row(row, snapshot) {
-                bands.insert(id, band);
-                band_order.push(id);
-            }
-        }
-    }
-    for band in bands.values_mut() {
-        if let Some((_boundary, closed)) = boundaries.get(&band.sprint_id) {
-            band.closed = *closed;
-        }
-    }
-
-    // One pass over the stories: membership, done, delivered.
-    let mut stories: Vec<StoryFacts<'_>> = Vec::with_capacity(data.stories.len());
-    for story in &data.stories {
-        let membership = membership(story);
-        let done = done_at(story);
-        let delivered = done.is_some() && !has_open_pr(court, story);
-        let mut per: Vec<(i64, &'static str)> = Vec::with_capacity(membership.sprints.len());
-        for sid in &membership.sprints {
-            let verdict = match boundaries.get(sid) {
-                Some((None, _)) => "unknown",
-                Some((Some(boundary), _)) => match done {
-                    None => "never",
-                    Some(done) if done <= *boundary => "by_end",
-                    Some(_) => "late",
-                },
-                None => "unknown",
-            };
-            per.push((*sid, verdict));
-        }
-        stories.push(StoryFacts {
-            story,
-            current: membership.current,
-            sprints: membership.sprints,
-            done_at: done,
-            delivered,
-            per,
-        });
-    }
-
-    // The lens' per-sprint scope and outcome counts.
-    for facts in &stories {
-        let points = facts.story.points.unwrap_or(0);
-        for (index, sid) in facts.sprints.iter().enumerate() {
-            let row = match bands.get_mut(sid) {
-                Some(row) => row,
-                None => continue,
-            };
-            row.stories += 1;
-            if facts.current == Some(*sid) {
-                row.current_stories += 1;
-            }
-            if added_at_start(facts.story, *sid, &starts) {
-                row.committed += 1;
-            } else {
-                row.adopted += 1;
-            }
-            let verdict = facts
-                .per
-                .iter()
-                .find(|(id, _verdict)| id == sid)
-                .map(|(_id, verdict)| *verdict)
-                .unwrap_or("unknown");
-            let closed = boundaries.get(sid).map(|(_, closed)| *closed).unwrap_or(false);
-            match verdict {
-                "by_end" if !facts.delivered => {}
-                "by_end" => {
-                    row.done_by_end += 1;
-                    row.done_points += points;
-                }
-                "late" | "never" => {
-                    if closed {
-                        row.carried_out += 1;
-                    }
-                }
-                _ => {}
-            }
-            if index > 0 {
-                let previous = facts.sprints[index - 1];
-                let previous_closed = boundaries
-                    .get(&previous)
-                    .map(|(_, closed)| *closed)
-                    .unwrap_or(false);
-                let previous_verdict = facts
-                    .per
-                    .iter()
-                    .find(|(id, _verdict)| *id == previous)
-                    .map(|(_id, verdict)| *verdict)
-                    .unwrap_or("unknown");
-                if previous_closed
-                    && (previous_verdict == "late" || previous_verdict == "never")
-                {
-                    row.carried_in += 1;
-                }
-            }
-        }
-    }
-
-    // prd/68 F-02: a future placeholder with no stories is not a band. It stays
-    // in the lens (its id is real) but must not paint the canvas — nor count a
-    // delivered population inside a window it never ran.
-    for band in bands.values_mut() {
-        if band.state.as_deref() == Some("future") && band.stories == 0 {
-            band.band_start = None;
-            band.band_end = None;
-        }
-    }
-
+    // One derivation, two payloads: the lens builds the bands (membership,
+    // scope, outcomes, length outliers); the portfolio reads them.
+    let facts = crate::sprint::SprintFacts::build(data, court);
+    let mut bands: Vec<crate::sprint_lens::Band> =
+        crate::sprint_lens::bands(court, calendar, data, &facts);
     // server/app._sprint_bands_in_window, for the route that had already
     // filtered its lens: a band belongs when it had started by the window's end
     // and had not ended before its start. A dateless band belongs to no window,
     // and a future sprint with no stories never ran in one.
     if bands_in_window {
-        bands.retain(|_id, band| {
+        let (low, high) = window;
+        bands.retain(|band| {
             let began = match band.start {
                 Some(began) => began,
                 None => return false,
             };
-            if band.state.as_deref() == Some("future") && band.stories == 0 {
+            if band.state.as_deref() == Some("future") && band.story_count == 0 {
                 return false;
             }
-            if began > window.1 {
+            if began > high {
                 return false;
             }
             match band.band_end {
-                Some(finished) if finished < window.0 => false,
+                Some(finished) if finished < low => false,
                 _ => true,
             }
         });
-        band_order.retain(|id| bands.contains_key(id));
     }
 
     // The delivered population, split by the store's own issue type.
     let mut delivered: HashMap<i64, BTreeMap<String, i64>> = HashMap::new();
-    for facts in &stories {
-        let done = match facts.done_at {
-            Some(done) if facts.delivered => done,
+    for story in &data.stories {
+        let outcome = match facts.outcomes.get(&story.key) {
+            Some(outcome) => outcome,
+            None => continue,
+        };
+        let done = match outcome.done_at {
+            Some(done) if outcome.delivered => done,
             _ => continue,
         };
-        let kind = facts
-            .story
+        let kind = story
             .issue_type
             .as_deref()
             .unwrap_or("unknown")
             .to_lowercase();
-        for band in bands.values() {
+        for band in &bands {
             let (low, high) = match (band.band_start, band.band_end) {
                 (Some(low), Some(high)) => (low, high),
                 _ => continue,
@@ -617,16 +291,9 @@ pub fn portfolio(
         cycle_p85.insert(id, (p85, n));
     }
 
-    // The lens order: by start, then id. An object-less membership row has no
-    // start and sorts last; the portfolio skips it (no score), so it is absent.
-    band_order.sort_by_key(|id| {
-        let band = &bands[id];
-        (
-            band.start.map(metrics::iso).unwrap_or_else(|| String::from("9999")),
-            *id,
-        )
-    });
-    let ordered: Vec<&Band> = band_order.iter().map(|id| &bands[id]).collect();
+    // The lens order: by start, then id (an object-less band sorts last; the
+    // rows skip it, having no score).
+    let ordered: Vec<&crate::sprint_lens::Band> = bands.iter().collect();
 
     // prd/100 §4: the sprint in flight is the active band, or (a store whose
     // scrape lost the state) the state-less open one that started by now.
@@ -674,7 +341,7 @@ pub fn portfolio(
         let p85 = cycle_p85.get(&band.sprint_id).copied();
         let mut row = jobject();
         row.set("sprint_id", Json::from(band.sprint_id))
-            .set("label", jstr(sprint_label(band.sprint_no, band.sprint_id)))
+            .set("label", jstr(&band.label))
             .set("sprint_no", jopt_int(band.sprint_no))
             .set("state", jstr(state))
             .set("current", Json::from(Some(band.sprint_id) == active))
@@ -683,17 +350,17 @@ pub fn portfolio(
             .set("closed_on", jopt_str(length.closed_on.map(metrics::iso)))
             .set("calendar_days", jopt_int(length.calendar_days))
             .set("business_days", jopt_int(length.business_days))
-            .set("in_sprint", Json::from(band.stories))
-            .set("in_sprint_now", Json::from(band.current_stories))
+            .set("in_sprint", Json::from(band.story_count))
+            .set("in_sprint_now", Json::from(band.current_count))
             .set("committed", Json::from(band.committed))
             .set("adopted", Json::from(band.adopted))
             .set("done", Json::from(band.done_by_end))
             .set("done_points", Json::from(band.done_points))
-            .set("carry_in", Json::from(band.carried_in))
+            .set("carry_in", Json::from(band.carried_in.len() as i64))
             .set(
                 "carry_out",
                 if closed {
-                    Json::from(band.carried_out)
+                    Json::from(band.carried_out.len() as i64)
                 } else {
                     Json::Null
                 },
