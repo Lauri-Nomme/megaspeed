@@ -4,6 +4,7 @@
 //! court, the blocks and the body are compiled once.
 
 pub mod aging;
+pub mod batch;
 pub mod blocks;
 pub mod calendar;
 pub mod cycle;

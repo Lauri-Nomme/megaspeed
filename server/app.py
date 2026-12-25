@@ -201,6 +201,9 @@ from server import digest as digest_view  # noqa: E402  (prd/95 tool digests)
 from server import query as query  # noqa: E402  (filters, paging, aggregation)
 from server import query_layer as query_layer  # noqa: E402  (prd/96 query protocol)
 from server import rust_compute  # noqa: E402  (prd/73: optional Rust insights)
+rust_compute.configure(
+    calendar=CALENDAR_CONFIG, data_dir=TENANTS_DIR, service_root=REPO_ROOT,
+)
 from server import tenants as tenantreg  # noqa: E402  (tenant = data/<name>.duckdb)
 from server import version as build  # noqa: E402  (prd/32: tag + short SHA)
 from server import what_next as what_next_view  # noqa: E402  (prd/98 the brief)
@@ -1405,7 +1408,7 @@ def digest_flow(request: Request):
             previous = (window[0] - span, window[0])
             payload = digest_view.flow(
                 tenant=tenant, court=court, jira=jira, window=window,
-                previous_window=previous, days=effective,
+                previous_window=previous, days=effective, path=path,
             )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -1684,7 +1687,7 @@ def digest_reviews(request: Request):
             window = insights_rules.window_for(court, _days(days), jira)
             digest = digest_view.reviews(
                 tenant=tenant, court=court, jira=jira, sizes=bundle.sizes(con),
-                window=window, days=days,
+                window=window, days=days, path=path,
             )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -1712,6 +1715,7 @@ def digest_worklog(request: Request):
             window = insights_rules.window_for(court, _days(days), jira)
             digest = digest_view.worklog(
                 tenant=tenant, court=court, jira=jira, window=window, days=days,
+                path=path,
             )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -1741,7 +1745,7 @@ def digest_hygiene(request: Request):
             digest = digest_view.hygiene(
                 tenant=tenant, court=court, jira=jira,
                 threads=bundle.threads(con), delivery=delivery, window=window,
-                days=days,
+                days=days, path=path,
             )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)

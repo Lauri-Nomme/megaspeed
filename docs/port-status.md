@@ -4,8 +4,10 @@ The living map of the Python → Rust migration. Every unit that changes what is
 ported or who consumes it updates this file, so `git log docs/port-status.md`
 is the progress record.
 
-State: **v0.58.3**. Python suite **2,799 passed / 26 skipped / 626 subtests**,
-scrape **126**, `cargo test --release` **45**.
+State: **v0.58.3 + batched metrics**. Python suite **2,802 passed / 26 skipped /
+630 subtests** with this tree in place (**2,781 / 47 / 630** in a bare
+worktree, where the untracked evidence store is absent), scrape **126**,
+`cargo test --release` **45**.
 
 ## 1. At a glance
 
@@ -13,8 +15,9 @@ scrape **126**, `cargo test --release` **45**.
 |---|---:|
 | routes in `server/app.py` | **45** |
 | routes served by Rust | **3** (`/api/insights`, `/api/digest/overview`, `/api/verdict`) |
+| routes with Rust metric reads (partial) | **4** (`/api/digest/{flow,reviews,worklog,hygiene}`) |
 | ported metric blocks + top-level keys | **31** |
-| extension queries | **11** |
+| extension queries | **12** (adds the batched `metrics`) |
 | Python deletable today | **0** |
 
 ## 2. Consumers — route → Python code → where its data comes from
@@ -28,7 +31,8 @@ from the extension for the whole request.
 | `/api/insights` | `_insights_payload` → fallback only | Rust `insights()` | **yes** |
 | `/api/digest/overview` | `server/digest.py` (`overview`) | Rust `insights()` + views | **yes** |
 | `/api/verdict` | `analysis/verdict.py` | Rust `insights()` + Python view | **yes** |
-| `/api/digest/{flow,people,person,reviews,worklog,hygiene,ticket,sprint,sprints,epics,epic}` | `server/digest.py` | court object + `rules`/`jira`/`tickets` metrics | no |
+| `/api/digest/{flow,reviews,worklog,hygiene}` | `server/digest.py` | Rust `metrics()` for the metric blocks; court object for the view, the stability strip and the delivery lists | partial |
+| `/api/digest/{people,person,ticket,sprint,sprints,epics,epic}` | `server/digest.py` | court object + ticket/sprint/delivery payloads | no |
 | `/api/ticket/{key}`, `/api/epic/{key}`, `/api/epics`, `/api/sprints`, `/api/sprint/{id}` | `analysis/tickets.py` | court object + ticket layer | no |
 | `/api/query`, `/api/query/catalog` | `server/query_layer.py` + `analysis/query_facts.py` | court object via its own registry | no |
 | `/api/aging` | `analysis/aging.py` | court object (`in_flight`) | no |
@@ -58,11 +62,13 @@ worklog, hygiene, raw, what_next, describe, query`.
 | `story_rows`, `sprint_rows` | all fields, links, membership, story→PR join equal |
 | `business_hours` | 20,000 random spans, worst 5.7e-14 |
 | a view from queries alone | `rework_loops` reproduces all 18 numbers + per-PR rounds |
+| batched `metrics()` | 4 blocks equal; 90 ms vs 151 ms for the four Python calls at 1882; 9 digest bodies equal at 1882/28 |
 
 Extension API: `open(store, tenant, calendar=None, data_dir=None,
 service_root=None)` → `prs`, `intervals`, `repos`, `snapshot`, `bots`,
 `pr_rows`, `interval_rows`, `event_rows`, `holder_rows`, `story_rows`,
-`sprint_rows`, `business_hours`, `metric`, `insights`.
+`sprint_rows`, `business_hours`, `metric`, `metrics` (batched, one
+substrate), `insights`.
 
 ## 4. Python-only, named
 
@@ -75,8 +81,8 @@ service_root=None)` → `prs`, `intervals`, `repos`, `snapshot`, `bots`,
 | `analysis/simulation.py` | 2,398 | the policy lab (a side effect the Rust reads) |
 | `analysis/query_facts.py` + `server/query_layer.py` | 2,229 + 3,913 | the generic query API and its registry |
 | `analysis/trend.py` | 828 | trend statistics over the whole history |
-| `analysis/stability.py` | 367 | the consistency strip (214 ms of a digest) |
-| `analysis/aging.py` | 1,131 | in-flight cohorts (105 ms of a digest) |
+| `analysis/stability.py` | 367 | the consistency strip is the full Stability view payload (212 ms current + 132 ms previous in `/api/digest/flow`); the ported `stability` block only feeds the insights body |
+| `analysis/aging.py` | 1,131 | `/api/aging`'s in-flight cohorts (105 ms); the digest thresholds now come from the Rust body |
 | `analysis/verdict.py`, `forecast.py`, `before_after.py`, `advice.py`, `annotations.py` | 1,028 + 892 + 612 + 427 + 333 | their own views/statistics |
 | `server/digest.py`, `server/what_next.py` | 2,681 + 1,047 | the page views over all of the above |
 
@@ -97,8 +103,10 @@ and the other routes both still need the analysis package.**
   the extension reads the lab's artefact but cannot compute it.
 - The first deletion will be **a view**, not a module: the one whose data access
   is switched onto the queries and whose numbers are proven. Candidates by
-  measured cost: `stability.payload` (214 ms), `aging.in_flight` (105 ms), the
-  digest metric reads (~152 ms).
+  measured cost: `stability.payload` (212 + 132 ms in `/api/digest/flow`),
+  `aging.in_flight` (105 ms). The digest metric reads (formerly ~152 ms) are now
+  the batched Rust call (90 ms), but their views still walk the court for the
+  tail/rows, so the deletion count is unchanged.
 
 ## 6. Unit log
 
@@ -113,6 +121,7 @@ and the other routes both still need the analysis package.**
 | repo scopes + caps | `ff6c072`, `451ce1d` | no fallback left | scoped 0.17 s, caps 0.21 s |
 | switch in `_insights_payload` | `824fd3a` | digests/verdict take the body | overview 0.62 → 0.18 s |
 | data surface | `9b928d2` … `f0a4ec4` | events, holders, stories, sprints, hours | all proven equal |
+| batched metrics | `905e5ab` | one substrate; digest metric reads | 4 blocks 90 vs 151 ms; flow 532→492, reviews 106→60, worklog 44→33 ms; 9 bodies equal |
 
 ## 7. Keeping this current
 
