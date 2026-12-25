@@ -75,6 +75,23 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.58.10 — the delivery page is Rust, cold path included
+
+- **The one measured regression is gone.** `/api/delivery`'s first request after
+  a restart was 1259 → 1626 ms because the route built the Python bundle for
+  `done_open`/thread counts while the handle opened its own court. Both extras
+  are now in the extension (`done_open` ported from `tickets.done_but_open`, the
+  open-thread counts cached per store, the identity fields, and `store_actors`
+  for the unknown-person 404), and `_delivery_payload` returns the Rust page
+  before touching the bundle. Cold **1203 → 557 ms**, warm 106 → **48 ms**;
+  the bundle is now fallback-only.
+- **No route is slower than Python** now, cold or warm: insights 2098 → 1408 ms,
+  sprints 1560 → 1436 ms first request; the rest were already faster.
+- A real bug the gate caught: `PersonAddressError` subclasses `ValueError`, so
+  an unknown person briefly became a 400 on the Rust path; the route now
+  re-raises it as the 404 the Python path returns.
+- Suite **2,829 / 650**, scrape 126; sweep read matrix 74/74.
+
 ## v0.58.9 — the deletion gate is complete and green
 
 - **`tools/parity_sweep.py` now covers the whole surface**, and I ran it myself:
