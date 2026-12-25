@@ -75,6 +75,24 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.58.4 — one substrate for the digest metric reads
+
+- **A batched `metrics(names, window, days, repo, caps)`** in the extension builds
+  one substrate for every requested block (and the story cycles only when a
+  requested name reads them). Measured: cycle+flow+wtd+rework **90 ms against
+  151 ms** for the same four Python calls at 1882.
+- **The digest reads are switched**: `flow` (four blocks, current and previous
+  window), `reviews`, `worklog`, `hygiene`. The view logic stayed Python.
+  Two real servers, flag off vs on: **14/14 digest bodies identical** (7 routes ×
+  1882/28), no fallbacks. Live, warm: overview 0.61 → **0.18 s**, flow
+  0.54 → **0.49 s**, reviews 0.11 → **0.07 s**, worklog 0.044 → 0.039 s.
+- **What still dominates `flow`**: the full `stability.payload` view, 343 ms
+  across the two windows, still Python — the next unit.
+- **Deletion ledger unchanged**: nothing can go yet; the fallback and the other
+  routes still need the loaders. `docs/port-status.md` carries the map.
+- Suite **2,802 / 630 subtests**, scrape 126; port gates and the court dump
+  unchanged.
+
 ## v0.58.3 — the data surface: events, holders, stories, sprints, hours
 
 - **The extension can now feed the views, not just the body.** Five coarse
