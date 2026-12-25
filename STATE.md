@@ -73,6 +73,21 @@ write is atomic and best-effort, and the memory cache still fronts it. Tests:
 second process reads the disk, window/store changes are new keys, corrupt files
 are ignored, an unavailable report is not written.
 
+## v0.58.1 — the port's source is in the repo
+
+- **PR #1 is merged**; `rust/msp-insights` (the port) and `rust/msp-insights-py`
+  (the PyO3 extension + `build.sh`) live in `main`, so the `.so` the service
+  loads can be rebuilt from the shipped source rather than from a branch.
+- **The first merge took the pre-amend branch head**, whose tree still carried
+  the tenant name in `spike.py` and the seam doc. The repo's own guard
+  (`tests/test_no_production_identifiers.py`) failed on it, the merge was reset,
+  and the amended branch was merged instead (`e60346a`). The two historical
+  commits the guard accepts (`805f923`, `9f111f7`) are untouched — purging them
+  is the owner's call and was explicitly deferred.
+- **Verified after the rewrite**: suite 2,793 / 615 subtests, scrape 126,
+  extension rebuilt from `main`, live body 0 differences at four configurations,
+  no fallbacks; `git log --all -S` shows only the two accepted SHAs.
+
 ## v0.58.0 — the insights compute can come from Rust
 
 - **The route can be served by the port**, behind `MEGASPEED_RUST_INSIGHTS=1`
