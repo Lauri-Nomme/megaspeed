@@ -75,6 +75,22 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.58.5 — the stability strip from the port
+
+- **`stability.payload` is Rust.** Direct port: weekly/sprint buckets, WIP,
+  throughput, arrivals, Theil–Sen, Little's Law over the ported Kaplan–Meier,
+  the settled/leading-empty rules and the `available:false` payload. The
+  `aging.in_flight` story path it needs is reduced to what the payload quotes.
+- **Measured**: current window 215.6 → **24.2 ms**, previous 134.4 → **2.3 ms**,
+  sprint buckets 117.2 → 21.8 ms. `/api/digest/flow` **0.53 → 0.16 s** (3.3×);
+  the four enclosing views (`flow`, `sprints`, `sprint`, `trend`, `forecast`)
+  are byte-identical flag-off vs flag-on at 1882 and 28.
+- **A wrapper bug found on the way**: the `datetime → micros` helper added the
+  microseconds twice, moving snapshot-edged windows by up to a second.
+- Suite **2,806 / 634 subtests**, scrape 126; port gates and court dump unchanged.
+- `docs/port-status.md` updated: 13 extension queries, the strip proof, and the
+  deletion ledger still at 0 — the fallback and the other routes need the loaders.
+
 ## v0.58.4 — one substrate for the digest metric reads
 
 - **A batched `metrics(names, window, days, repo, caps)`** in the extension builds
