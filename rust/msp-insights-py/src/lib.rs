@@ -613,6 +613,19 @@ impl Handle {
         Ok(pythonize::pythonize(py, &block)?.unbind())
     }
 
+    /// The earliest measured instant (`query_layer._store_floor`): the first PR
+    /// or story, so a sample-only query can still name an all-time window.
+    fn store_floor(&self) -> PyResult<Option<i64>> {
+        let data = self.jira().map_err(runtime)?;
+        let first_pr = self.court.prs.iter().map(|state| state.pr.created_ts).min();
+        let first_story = data
+            .stories
+            .iter()
+            .filter_map(|story| story.start())
+            .min();
+        Ok([first_pr, first_story].into_iter().flatten().min())
+    }
+
     /// The store's sentinel pseudonyms, sorted: the one court identity the
     /// remaining consumers (the lab, the query layer) still read directly.
     fn sentinels(&self) -> Vec<String> {

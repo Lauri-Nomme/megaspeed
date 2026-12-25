@@ -337,6 +337,24 @@ def query_documents(catalog: dict, person: str | None) -> list[tuple[str, dict]]
                 "window": {"days": 1882},
             },
         ))
+    if "rounds" in metrics:
+        documents.append((
+            "aggregate rounds (fallback)",
+            {
+                "shape": "aggregate",
+                "metrics": [{"name": "rounds", "aggs": ["count", "p50"]}],
+                "window": {"days": 1882},
+            },
+        ))
+    if "first_review" in metrics:
+        documents.append((
+            "aggregate first_review (fallback)",
+            {
+                "shape": "aggregate",
+                "metrics": [{"name": "first_review", "aggs": ["count", "p50"]}],
+                "window": {"days": 1882},
+            },
+        ))
     if "pr" in entities:
         documents.append((
             "rows pr",
@@ -459,6 +477,24 @@ def two_servers(ports: tuple[int, int], timeout: float, log_dir: Path):
                 process.kill()
 
 
+#: Routes whose first request is a POST body (the cold measurement needs a
+#: document, not a query string).
+COLD_DOCUMENTS: dict[str, dict] = {
+    "/api/query": {
+        "shape": "aggregate",
+        "metrics": [{"name": "wip", "aggs": ["count", "mean"]}],
+        "window": {"days": 1882},
+    },
+}
+
+
+def cold_fetch(base: str, route: str, params: dict, timeout: float) -> tuple[int, Any]:
+    document = COLD_DOCUMENTS.get(route)
+    if document is None:
+        return fetch(base, route, params, timeout)
+    return post_json(base, route, params, document, timeout)
+
+
 def cold_report(routes: list[str], ports: tuple[int, int], params: dict,
                 timeout: float, log_dir: Path) -> None:
     """A fresh pair of servers per route: first request vs warm, side by side."""
@@ -468,20 +504,21 @@ def cold_report(routes: list[str], ports: tuple[int, int], params: dict,
             row = []
             for base in (python, rust):
                 started = time.perf_counter()
-                status, body = fetch(base, route, params, timeout)
+                status, body = cold_fetch(base, route, params, timeout)
                 first = (time.perf_counter() - started) * 1000.0
                 warm = []
                 for _ in range(3):
                     tick = time.perf_counter()
-                    warm_status, warm_body = fetch(base, route, params, timeout)
+                    warm_status, warm_body = cold_fetch(base, route, params, timeout)
                     warm.append((time.perf_counter() - tick) * 1000.0)
                     if warm_status != status or canon(warm_body) != canon(body):
                         warm.append(float("nan"))
                 row.append((first, min(warm), status, body))
             (py_first, py_warm, py_status, py_body) = row[0]
             (rs_first, rs_warm, rs_status, rs_body) = row[1]
-            same = py_status == rs_status and canon(drop_clock(py_body)) == \
-                canon(drop_clock(rs_body))
+            # a POST body carries the run's own query id and timing
+            same = py_status == rs_status and canon(drop_query(py_body)) == \
+                canon(drop_query(rs_body))
             print(
                 f"  {route:24} first  python {py_first:8.1f} ms  rust {rs_first:8.1f} ms"
                 f"   warm  python {py_warm:6.1f} ms  rust {rs_warm:6.1f} ms"
@@ -642,7 +679,10 @@ def main() -> int:
     ap.add_argument("--cold", action="store_true",
                     help="start both servers here and measure first-request vs warm")
     ap.add_argument("--cold-ports", default="8795,8796")
-    ap.add_argument("--cold-routes", default="/api/delivery,/api/digest/sprints,/api/insights")
+    ap.add_argument(
+        "--cold-routes",
+        default="/api/delivery,/api/query,/api/digest/sprints,/api/insights",
+    )
     ap.add_argument("--cold-params", default="days=1882")
     ap.add_argument("--query", action="store_true",
                     help="POST real query documents (built from the catalog)")
