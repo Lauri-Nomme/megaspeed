@@ -16,9 +16,9 @@ earlier 2.1x on the load was against the pre-optimisation loader and is gone.
 |---|---|---|---|
 | court reconstruction (the load) | 0.68 s | 0.33 s | 2.0x |
 | court + jira load | 0.94 s | 0.45 s | 2.1x |
-| **body build, warm, the whole payload (1882)** | **0.574 s** | **0.139 s** | **4.1x** |
-| cold /api/insights, compute (1882) | 1.92 s | 0.63 s | 3.0x |
-| peak RSS, full request | 400 MB | 207 MB | 1.9x |
+| **body build, warm, the whole payload (1882)** | **0.574 s** | **0.127 s** | **4.5x** |
+| cold /api/insights, compute (1882) | 1.92 s | 0.60 s | 3.2x |
+| peak RSS, full request | 400 MB | 202 MB | 2.0x |
 
 The load port does not move the warm request: the bundle is cached per store
 version, so the warm path never pays for it. What it buys is 0.35 s of the cold
@@ -27,8 +27,8 @@ of it: `--json` emits the whole body (22 top-level keys, 27 metric keys, the
 ranked suggestions, the at-stake attribution, the legend), so the 3.8x is the
 whole compute path.
 
-The numbers moved a long way during the row and court work: peak RSS 444 -> 207 MB
-and the warm body 0.330 -> 0.139 s, with the payload semantically identical at
+The numbers moved a long way during the row and court work: peak RSS 444 -> 202 MB
+and the warm body 0.330 -> 0.127 s, with the payload semantically identical at
 every step (31 blocks x 2 windows, four body configurations, all 0).
 
 The warm numbers are `server.app._insights_payload` against
@@ -117,10 +117,10 @@ Peak RSS for the same work, fresh process, `ru_maxrss` cross-checked against
 | interpreter / runtime only | 67 MB | ~10 MB |
 | after court load | 269 MB | 179 MB |
 | after Jira load | 348 MB | — |
-| whole body | 400 MB | **207 MB** |
+| whole body | 400 MB | **202 MB** |
 
 The port started this work at 445 MB for the body; the row pipeline took it to
-349 MB and the court work to 207 MB. The levers, in the order they were measured:
+349 MB and the court work to 202 MB. The levers, in the order they were measured:
 typed rows with a bounded prefix selection instead of 41,028 uncapped JSON rows
 (-95 MB), one owner for the intervals instead of a full copy (-55 MB), event
 attributes projected to the keys the analysis reads (-38 MB), interned interval
@@ -416,19 +416,19 @@ on this branch (a 1.2 MB document across pyo3 and across a pipe: 0.02 s and
 
 | shape | per request | note |
 |---|---|---|
-| pyo3, court resident in the extension | 0.16 s | 0.139 warm body + 0.02 marshal; the court never crosses as a Python object — it is an opaque handle the extension owns, and only the body crosses |
+| pyo3, court resident in the extension | 0.15 s | 0.127 warm body + 0.02 marshal; the court never crosses as a Python object — it is an opaque handle the extension owns, and only the body crosses |
 | pyo3, court rebuilt per call | 0.50 s | the 0.33 s load per request, plus the 0.152 s body and the marshal |
 | sidecar, fresh process per call | 0.50 s | rebuild + start + JSON out; now close to the 0.574 s Python it replaces, still not a win |
 | sidecar, long-lived (court resident) | 0.17 s | same as pyo3 with 0.01 more for the pipe |
 | batch mode, N windows one process | 0.22 / 0.17 / 0.15 s at 4 / 10 / 50 | amortises the store-scoped load; for a dashboard that wants several windows at once, not for one page |
 
 The crossover: the bridge costs 0.02 s (pyo3) or 0.03 s (JSON) per request,
-which is 14 % / 22 % of the warm 0.139 s and 3.2 % / 4.8 % of the cold 0.63 s.
+which is 16 % / 24 % of the warm 0.127 s and 3.3 % / 5.0 % of the cold 0.60 s.
 The port covers the whole request, so the bridge is paid by all of it — but at
 this speed the bridge is a larger share than it was, which is the honest tension
 of a faster backend.
 
-I would pick **pyo3 with the court resident** (0.16 s). If the service must not
+I would pick **pyo3 with the court resident** (0.15 s). If the service must not
 link Rust, the long-lived sidecar is 0.01 s worse and keeps the boundary honest.
 The per-call sidecar is not worth building: it is slower than the Python it
 replaces.
