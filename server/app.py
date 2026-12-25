@@ -3201,7 +3201,11 @@ def _forecast_answer(con, tenant: str, path: Path, bundle, *, days, repo,
         cached = _forecast_series_cache.get(series_key)
     if cached is None:
         series = forecast_view.throughput(court, jira, series_window)
-        wip = stability_view.payload(court, jira, series_window)
+        wip = rust_compute.stability(
+            window=series_window, tenant=tenant, path=path, repo=repo,
+        )
+        if wip is None:
+            wip = stability_view.payload(court, jira, series_window)
         cached = (series, wip)
         with _forecast_lock:
             if len(_forecast_series_cache) >= FORECAST_SERIES_CACHE_SIZE:
@@ -3406,6 +3410,9 @@ def trend(request: Request):
             jira = bundle.jira(con)
             court, jira = _repo_scope(bundle.court, jira, repo)
             window = insights_rules.window_for(court, _days(days), jira)
+            wip = rust_compute.stability(
+                window=window, bucket=bucket, tenant=tenant, path=path, repo=repo,
+            )
             payload = trend_view.trend(
                 court, jira, window, metric=metric, bucket=bucket,
                 # prd/61: the team's dated changes and the calendar's own spans.
@@ -3413,6 +3420,7 @@ def trend(request: Request):
                 # invalidates this cached answer after a write.
                 annotations=annotation_view.load(con, repo),
                 spans=annotation_view.calendar_spans(court, window),
+                stability=wip,
             )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)

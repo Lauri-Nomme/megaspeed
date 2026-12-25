@@ -74,6 +74,15 @@ def size(payload: dict) -> int:
     return len(render(payload).encode("utf-8"))
 
 
+def _stability(path, tenant, court, jira, window):
+    """The stability strip from the extension, or the Python payload."""
+    if path is not None:
+        block = rust_compute.stability(window=window, tenant=tenant, path=path)
+        if block is not None:
+            return block
+    return stability_view.payload(court, jira, window)
+
+
 def _batched(path, tenant, names, window):
     """The ported metric blocks over one window, or None for the Python path."""
     if path is None:
@@ -645,7 +654,7 @@ def flow(*, tenant: str, court, jira, window, previous_window,
         flow_eff = current["flow_efficiency"]
         decomposition = current["waiting_time_decomposition"]
         rounds = current["rework_loops"]
-    wip = stability_view.payload(court, jira, window)
+    wip = _stability(path, tenant, court, jira, window)
     if previous_blocks is None:
         previous_cycle = insights_rules.cycle_time(court, previous_window)
         previous_eff = insights_rules.flow_efficiency(court, previous_window)
@@ -654,7 +663,7 @@ def flow(*, tenant: str, court, jira, window, previous_window,
         previous_cycle = previous_blocks["cycle_time"]
         previous_eff = previous_blocks["flow_efficiency"]
         previous_rounds = previous_blocks["rework_loops"]
-    previous_wip = stability_view.payload(court, jira, previous_window)
+    previous_wip = _stability(path, tenant, court, jira, previous_window)
 
     p85 = cycle.get("p85_hours")
     merged = [row for row in cycle.get("rows") or () if row.get("merged")]

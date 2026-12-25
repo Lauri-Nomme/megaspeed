@@ -93,12 +93,11 @@ def _micros(value) -> int:
         return value
     if isinstance(value, float):
         return int(value)
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
-    return int(
-        (value - datetime(1970, 1, 1)).total_seconds() * 1_000_000
-        + value.microsecond
-    )
+    # total_seconds() already carries the microseconds; adding .microsecond
+    # again would move a snapshot-edged window by up to a second.
+    return (value - datetime(1970, 1, 1)) // timedelta(microseconds=1)
 
 
 def _handle(store: str, tenant: str, calendar, data_dir, service_root):
@@ -132,6 +131,38 @@ def _handle(store: str, tenant: str, calendar, data_dir, service_root):
             _handles.clear()
         _handles[key] = handle
     return handle
+
+
+def stability(*, tenant: str, path: Path, window=None, days=None,
+              bucket: str = "week", repo: str | None = None,
+              calendar=None, data_dir=None, service_root=None) -> dict | None:
+    """The stability strip, or ``None`` when the Python path must run.
+
+    One call, one substrate: the weekly (or sprint) series, the Theil–Sen
+    slopes, Little's Law against the Kaplan–Meier median, and the in-flight
+    dead count when Little's Law reports dead WIP. A missing extension, the
+    flag off, or any refusal returns ``None`` and logs.
+    """
+    if not enabled():
+        return None
+    if _extension is None:
+        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
+        return None
+    calendar = calendar or _CONFIG["calendar"]
+    data_dir = data_dir or _CONFIG["data_dir"]
+    service_root = service_root or _CONFIG["service_root"]
+    if calendar is None or data_dir is None or service_root is None:
+        _fallback("the service paths are not configured for stability")
+        return None
+    try:
+        handle = _handle(
+            str(path), tenant, calendar, data_dir, service_root,
+        )
+        window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
+        return handle.stability(window_us, days, bucket, repo)
+    except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
+        _fallback(f"the stability call refused: {exc}")
+        return None
 
 
 def metrics(*, names, tenant: str, path: Path, window=None, days=None,

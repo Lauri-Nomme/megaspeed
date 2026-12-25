@@ -24,6 +24,7 @@ pub mod rowpipe;
 pub mod rules;
 pub mod sentinels;
 pub mod sprint;
+pub mod stability;
 pub mod stack;
 pub mod suggestions;
 pub mod substrate;
