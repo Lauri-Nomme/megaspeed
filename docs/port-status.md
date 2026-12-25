@@ -1,0 +1,123 @@
+# Port status: Rust, Python, and who consumes what
+
+The living map of the Python → Rust migration. Every unit that changes what is
+ported or who consumes it updates this file, so `git log docs/port-status.md`
+is the progress record.
+
+State: **v0.58.3**. Python suite **2,799 passed / 26 skipped / 626 subtests**,
+scrape **126**, `cargo test --release` **45**.
+
+## 1. At a glance
+
+| | |
+|---|---:|
+| routes in `server/app.py` | **45** |
+| routes served by Rust | **3** (`/api/insights`, `/api/digest/overview`, `/api/verdict`) |
+| ported metric blocks + top-level keys | **31** |
+| extension queries | **11** |
+| Python deletable today | **0** |
+
+## 2. Consumers — route → Python code → where its data comes from
+
+"Court object" means the in-memory graph (`ballcourt`/`jira`/`calendar`); "Rust"
+means the PyO3 extension. A route is *served by Rust* only if its data comes
+from the extension for the whole request.
+
+| route(s) | Python code | data today | served by Rust? |
+|---|---|---|---|
+| `/api/insights` | `_insights_payload` → fallback only | Rust `insights()` | **yes** |
+| `/api/digest/overview` | `server/digest.py` (`overview`) | Rust `insights()` + views | **yes** |
+| `/api/verdict` | `analysis/verdict.py` | Rust `insights()` + Python view | **yes** |
+| `/api/digest/{flow,people,person,reviews,worklog,hygiene,ticket,sprint,sprints,epics,epic}` | `server/digest.py` | court object + `rules`/`jira`/`tickets` metrics | no |
+| `/api/ticket/{key}`, `/api/epic/{key}`, `/api/epics`, `/api/sprints`, `/api/sprint/{id}` | `analysis/tickets.py` | court object + ticket layer | no |
+| `/api/query`, `/api/query/catalog` | `server/query_layer.py` + `analysis/query_facts.py` | court object via its own registry | no |
+| `/api/aging` | `analysis/aging.py` | court object (`in_flight`) | no |
+| `/api/delivery` | `ballcourt.delivery_list` + `rules` | court object | no |
+| `/api/blocking`, `/api/queues`, `/api/pr-size` | `analysis/stack.py` + `rules` | court object | no |
+| `/api/trend`, `/api/trend/compare` | `analysis/trend.py` | court object + `rules` metrics | no |
+| `/api/forecast`, `/api/simulate`, `/api/eval` | `analysis/forecast.py`, `analysis/simulation.py` | court object + own statistics | no |
+| `/api/calendar`, `/api/meta`, `/api/health`, `/api/tenants`, `/api/annotations`, `/api/events`, `/api/events/counts`, `/api/objects`, `/api/screenshot` | `server/app.py` + `analysis/annotations.py` | store or config | n/a |
+
+The OpenCode plugin (`deploy/opencode-plugin`) calls **only** the digest, entity,
+query, delivery and health routes — never `/api/insights`. Its tools are
+`overview, flow, epics, epic, sprint, sprints, ticket, people, person, reviews,
+worklog, hygiene, raw, what_next, describe, query`.
+
+## 3. What the report has (ported, with proof)
+
+| piece | proof |
+|---|---|
+| court reconstruction | `--court-dump` byte-identical (34,721 intervals) |
+| 31 blocks + the whole insights body | 31 × 28/1882 block diffs 0; body 0 at four configs (28/1882 × team/person) |
+| repo scopes, PR-size caps | bodies equal; unknown repo 400 identical |
+| sentinel path | populated on the store (2,787 approvals), body 0 |
+| `delivery_list` → `stale_prs` | one producer, two consumers, both 0 |
+| `pr_rows`, `interval_rows` | columns equal to the court; view values equal |
+| `event_rows` | 45,104 × 17, every row equal to `court.prs[i].events` |
+| `holder_rows` | 53,506 holders + 140,280 ordered set rows equal, order included |
+| `story_rows`, `sprint_rows` | all fields, links, membership, story→PR join equal |
+| `business_hours` | 20,000 random spans, worst 5.7e-14 |
+| a view from queries alone | `rework_loops` reproduces all 18 numbers + per-PR rounds |
+
+Extension API: `open(store, tenant, calendar=None, data_dir=None,
+service_root=None)` → `prs`, `intervals`, `repos`, `snapshot`, `bots`,
+`pr_rows`, `interval_rows`, `event_rows`, `holder_rows`, `story_rows`,
+`sprint_rows`, `business_hours`, `metric`, `insights`.
+
+## 4. Python-only, named
+
+| module | lines | why it is still Python |
+|---|---:|---|
+| `analysis/ballcourt.py` | 3,245 | the court object; every non-Rust route walks it |
+| `analysis/jira.py` | 4,318 | ticket layer + the Jira metric functions |
+| `analysis/calendar.py` | 1,024 | arbitrary spans; only `business_hours` is exposed |
+| `analysis/tickets.py` | 2,724 | ticket/sprint/epic pages |
+| `analysis/simulation.py` | 2,398 | the policy lab (a side effect the Rust reads) |
+| `analysis/query_facts.py` + `server/query_layer.py` | 2,229 + 3,913 | the generic query API and its registry |
+| `analysis/trend.py` | 828 | trend statistics over the whole history |
+| `analysis/stability.py` | 367 | the consistency strip (214 ms of a digest) |
+| `analysis/aging.py` | 1,131 | in-flight cohorts (105 ms of a digest) |
+| `analysis/verdict.py`, `forecast.py`, `before_after.py`, `advice.py`, `annotations.py` | 1,028 + 892 + 612 + 427 + 333 | their own views/statistics |
+| `server/digest.py`, `server/what_next.py` | 2,681 + 1,047 | the page views over all of the above |
+
+Data still only in the object graph: interval `by`/`kind`/`evidence`/
+`activity`/`author_open`/`ready`/`ci`/`abandoned`; event `people` links; epic
+objects and story `links_*`; `ignore_vacations`; the sentinel set; thread rows
+and classifier versions; annotations.
+
+## 5. Deletion ledger
+
+Nothing is deletable yet, and the reason is a single invariant: **the fallback
+and the other routes both still need the analysis package.**
+
+- `ballcourt.py` / `jira.py` / `calendar.py` go only when the **last** route
+  reading the graph moves. Today that is 42 of 45 routes.
+- `insights()` / `templates()` / `rank()` / `cap_drill_down()` stay until the
+  fallback can go — which needs the policy lab (`simulation.py`) ported, because
+  the extension reads the lab's artefact but cannot compute it.
+- The first deletion will be **a view**, not a module: the one whose data access
+  is switched onto the queries and whose numbers are proven. Candidates by
+  measured cost: `stability.payload` (214 ms), `aging.in_flight` (105 ms), the
+  digest metric reads (~152 ms).
+
+## 6. Unit log
+
+| unit | commit | what changed | measured |
+|---|---|---|---|
+| row pipeline (5 steps) | `fe65c57` … `98d3ae3` | typed items, sinks, cap at emit | peak 444 → 349 MB, body 0.330 → 0.207 s |
+| court (5 steps) | `7851893` … `35cfcb0` | one owner, attributes, interning, streams | peak 349 → 220 MB, load 0.419 → 0.326 s |
+| final levers | `ed0797f`, `32390d8` | compact events, open-PR delivery | peak 220 → 207 MB, body → 0.139 s |
+| fusion + hours | `8ac9cfa`, `8348089` | one cohort pass; hours cached | pass 16.2 → 11.0 ms, body → 0.127 s |
+| PyO3 spike | `92704b6` | one court, columns | open 0.36 s, columns 6–7 ms, call 28 ns |
+| integration | `5220f5e`, `e60346a` | wrapper, flag, tests | live 0.35 s warm, 0 fallbacks |
+| repo scopes + caps | `ff6c072`, `451ce1d` | no fallback left | scoped 0.17 s, caps 0.21 s |
+| switch in `_insights_payload` | `824fd3a` | digests/verdict take the body | overview 0.62 → 0.18 s |
+| data surface | `9b928d2` … `f0a4ec4` | events, holders, stories, sprints, hours | all proven equal |
+
+## 7. Keeping this current
+
+Any unit that changes what is ported, what a route consumes, or what can be
+deleted updates: the counts in §1, the consumer row in §2, the proof row in §3,
+the blocker in §4/§5, and adds a row to §6 with its commit and its measured
+effect. Numbers come from a command run against the store; identifiers are
+never written (the suite's guard enforces it).
