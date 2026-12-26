@@ -1,12 +1,14 @@
-//! analysis.query_facts' sample builders, for the six expensive emitters.
+//! analysis.query_facts' sample builders, for every emitter.
 //!
 //! One substrate per document: `wip` (the daily gauge), `in_flight_age`,
 //! `review_wait`/`author_wait` (episode runs plus the open charge), `throughput`
-//! and `segment_hours` (and `cycle`, which is a metrics call). The document API
-//! (validation, dims, filters, aggregations, catalog) stays Python; this
-//! returns the same `Sample` rows — value, window stamps, cohort and dims — as
-//! parallel columns, because 141k sample dicts cost more to cross the seam than
-//! the emitter they replace.
+//! and `segment_hours` (and `cycle`, which is a metrics call). The review-round
+//! and story-sample surfaces (`first_review`, `rounds`, `story_count`) read the
+//! PR events, the holders' calendars and the ticket layer directly. The
+//! document API (validation, dims, filters, aggregations, catalog) stays
+//! Python; this returns the same `Sample` rows — value, window stamps, cohort
+//! and dims — as parallel columns, because 141k sample dicts cost more to cross
+//! the seam than the emitter they replace.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,8 +17,10 @@ use crate::calendar::Calendar;
 use crate::cycle::raw_hours;
 use crate::jira::{self, JiraData};
 use crate::json::*;
+use crate::load;
 use crate::metrics::{self, pyr};
 use crate::model::Court;
+use crate::sprint;
 use crate::substrate::Substrate;
 
 const SYNTHETIC: [&str; 4] = [
@@ -141,6 +145,9 @@ const SEGMENT_DIMS: &[&str] = &[
 ];
 const STORY_DIMS: &[&str] = &[
     "person", "person_kind", "repo", "pr", "ticket", "state", "kind", "epic",
+];
+const STORY_COUNT_DIMS: &[&str] = &[
+    "person", "person_kind", "ticket", "state", "epic",
 ];
 const EPISODE_DIMS: &[&str] = &[
     "person", "person_kind", "role", "repo", "pr", "ticket", "tickets",
@@ -329,6 +336,9 @@ pub fn samples(
             "cycle" => emit_cycle(court, calendar, data),
             "segment_hours" => emit_segment_hours(court, built(), calendar, data),
             "throughput" => emit_throughput(court, built(), calendar, data, window),
+            "first_review" => emit_first_review(court, calendar, data),
+            "rounds" => emit_rounds(court, data),
+            "story_count" => emit_story_count(court, data, window),
             _ => continue,
         };
         for (key, item) in value
@@ -809,6 +819,155 @@ fn emit_throughput(
         return unavailable("throughput", "no PR or STORY objects in this store");
     }
     wrap("throughput", block(samples, true, None))
+}
+
+// --------------------------------------------------------------------------- //
+// first_review
+// --------------------------------------------------------------------------- //
+/// analysis.query_facts.emit_first_review: opened to the first human review
+/// remark (prd/81), priced on the reviewer's calendar; a PR with no review yet
+/// is right-censored at close (or the snapshot).
+fn emit_first_review(court: &Court, calendar: Option<&Calendar>, data: &JiraData) -> Json {
+    if court.prs.is_empty() {
+        return unavailable("first_review", "no PR objects in this store");
+    }
+    let (kinds, states) = jira::ticket_maps(data);
+    let mut samples: Vec<SampleRow> = Vec::new();
+    for state in &court.prs {
+        let pr = &state.pr;
+        let created = pr.created_ts;
+        match load::first_review(state, &court.bots) {
+            Some(first) => {
+                // the wait ends at the first human review: an open PR whose
+                // review already happened is a **completed** measurement for
+                // this metric. Censoring only applies to a PR with no review.
+                let hours = pyr(raw_hours(calendar, Some(first.actor), created, first.ts), 2);
+                let dims = pr_dims(
+                    court,
+                    pr,
+                    &kinds,
+                    &states,
+                    Some(first.actor),
+                    Some("reviewer"),
+                    None,
+                );
+                samples.push(row(
+                    pr.object_id.clone(),
+                    Some(hours),
+                    Some(created),
+                    Some(first.ts),
+                    Some(first.ts),
+                    "completed",
+                    dims,
+                    PR_DIMS,
+                ));
+            }
+            None => {
+                // no human review yet: right-censored at close (or the snapshot)
+                let end = pr.closed_ts.unwrap_or(court.snapshot);
+                let hours = pyr(raw_hours(calendar, None, created, end), 2);
+                let dims = pr_dims(
+                    court,
+                    pr,
+                    &kinds,
+                    &states,
+                    Some(&pr.actor),
+                    None,
+                    None,
+                );
+                samples.push(row(
+                    pr.object_id.clone(),
+                    Some(hours),
+                    Some(created),
+                    Some(end),
+                    Some(end),
+                    "open",
+                    dims,
+                    PR_DIMS,
+                ));
+            }
+        }
+    }
+    wrap("first_review", block(samples, true, None))
+}
+
+// --------------------------------------------------------------------------- //
+// rounds
+// --------------------------------------------------------------------------- //
+/// analysis.query_facts.emit_rounds: ballcourt.review_round_events per closed
+/// PR (the definition rules.rework_loops uses). The metric declares only a
+/// completed cohort, so an open PR has no completed round count to report.
+fn emit_rounds(court: &Court, data: &JiraData) -> Json {
+    if court.prs.is_empty() {
+        return unavailable("rounds", "no PR objects in this store");
+    }
+    let (kinds, states) = jira::ticket_maps(data);
+    let mut samples: Vec<SampleRow> = Vec::new();
+    for state in &court.prs {
+        let pr = &state.pr;
+        let closed = match pr.closed_ts {
+            Some(closed) => closed,
+            None => continue,
+        };
+        let (pushes, unapprovals) = load::review_round_events(state, &court.bots);
+        let dims = pr_dims(court, pr, &kinds, &states, Some(&pr.actor), None, None);
+        samples.push(row(
+            pr.object_id.clone(),
+            Some((pushes.len() + unapprovals.len()) as f64),
+            Some(pr.created_ts),
+            Some(closed),
+            Some(closed),
+            "completed",
+            dims,
+            PR_DIMS,
+        ));
+    }
+    wrap("rounds", block(samples, true, None))
+}
+
+// --------------------------------------------------------------------------- //
+// story_count
+// --------------------------------------------------------------------------- //
+/// analysis.query_facts.emit_story_count: one sample per story created in the
+/// window (jira.cohort), a current-state count gated by the window.
+fn emit_story_count(court: &Court, data: &JiraData, window: (i64, i64)) -> Json {
+    if data.stories.is_empty() {
+        return unavailable(
+            "story_count",
+            "no STORY objects in this store (Jira layer absent)",
+        );
+    }
+    let mut samples: Vec<SampleRow> = Vec::new();
+    for story in jira::cohort(data, window) {
+        let start = match story.start() {
+            Some(start) => start,
+            None => continue,
+        };
+        let done = sprint::done_at(story);
+        let open_story = story.state.as_deref() == Some("open") && done.is_none();
+        let state = match &story.state {
+            Some(state) if !state.is_empty() => state.clone(),
+            _ => String::from(if open_story { "open" } else { "completed" }),
+        };
+        samples.push(row(
+            story.key.clone(),
+            Some(1.0),
+            Some(start),
+            done,
+            Some(start),
+            if open_story { "open" } else { "completed" },
+            Dims {
+                person: person_or_none(court, story.actor.as_deref()),
+                person_kind: person_kind(court, story.actor.as_deref()),
+                ticket: Some(story.key.clone()),
+                state: Some(state),
+                epic: story.epic_key.clone(),
+                ..Dims::default()
+            },
+            STORY_COUNT_DIMS,
+        ));
+    }
+    wrap("story_count", block(samples, true, None))
 }
 
 fn parse_iso(text: Option<&str>) -> Option<i64> {

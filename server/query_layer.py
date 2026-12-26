@@ -3302,7 +3302,8 @@ def _page_equal(metric: MetricRequest, record: dict, doc: Document,
         rendered = ", ".join(sorted(allowed)) or "no plain aggregate"
         return False, (
             f"{metric.name} {', '.join(extra)} has no page equivalent: "
-            f"{record['computes']} renders {rendered} only"
+            f"{registry.PAGE_COMPUTES.get(metric.name, record['computes'])} "
+            f"renders {rendered} only"
         )
     return True, None
 

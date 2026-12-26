@@ -34,6 +34,7 @@ from analysis import aging, ballcourt, jira, query_facts, query_registry, rules
 from ingest.store import connect
 from tests.query_support import AS_OF, REPO, T0, Fixture
 from tests.support import court_fixture
+from tests.support import query_reference
 
 
 def rich_fixture() -> Fixture:
@@ -71,6 +72,15 @@ def rich_fixture() -> Fixture:
     return fx
 
 
+def emit_metric(name, court, data, window, kind=None):
+    """One metric's samples from the Python side: kept emitter or moved reference."""
+    record = query_registry.METRICS[name]
+    kind = kind or record["default_window_kind"]
+    if name in query_reference.EMITTERS:
+        return query_reference.emit(name, court, data, window, kind)
+    return query_facts.emit(name, court, data, window, kind)
+
+
 class EmitterCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -90,11 +100,8 @@ class EmitterCase(unittest.TestCase):
         cls.tmp.cleanup()
 
     def emit(self, name, cohort=None, window=None):
-        record = query_registry.METRICS[name]
-        result = query_facts.emit(
-            name, self.court, self.data, window or self.window,
-            record["default_window_kind"],
-        )
+        result = emit_metric(
+            name, self.court, self.data, window or self.window)
         self.assertTrue(result.available, result.reason)
         samples = result.samples
         if cohort is not None:
@@ -232,11 +239,11 @@ class EmitterCase(unittest.TestCase):
         empty_jira = jira.JiraData()
         for name in ("review_wait", "author_wait", "wip", "in_flight_age",
                      "cycle", "first_review", "rounds"):
-            result = query_facts.emit(name, empty, empty_jira, self.window)
+            result = emit_metric(name, empty, empty_jira, self.window)
             self.assertFalse(result.available, name)
             self.assertTrue(result.reason, name)
         for name in ("segment_hours", "story_count"):
-            result = query_facts.emit(name, self.court, empty_jira, self.window)
+            result = emit_metric(name, self.court, empty_jira, self.window)
             self.assertFalse(result.available, name)
             self.assertTrue(result.reason, name)
 
@@ -260,7 +267,7 @@ class LiveEmitterTests(unittest.TestCase):
 
     def test_every_metric_is_available_or_says_why(self):
         for name in query_registry.METRICS:
-            result = query_facts.emit(name, self.court, self.data, self.window)
+            result = emit_metric(name, self.court, self.data, self.window)
             if result.available:
                 ids = [sample.sample_id for sample in result.samples]
                 self.assertEqual(len(ids), len(set(ids)), name)
@@ -292,7 +299,7 @@ class LiveEmitterTests(unittest.TestCase):
 
     def test_first_review_completed_matches_the_page_cohort(self):
         page = rules.time_to_first_review(self.court, self.window)
-        result = query_facts.emit(
+        result = emit_metric(
             "first_review", self.court, self.data, self.window,
         )
         completed = [s for s in result.samples if s.cohort == "completed"]
