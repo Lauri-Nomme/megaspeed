@@ -75,6 +75,29 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.66.0 — the architecture roadmap: one row definition, derive schemas, one ticket loader
+
+- **One row definition per metric.** The value-path row builders/wrappers
+  (`*_rows` and their wrappers in 12 modules) and the `*_streamed`/`*_emit`
+  duplicates are gone; one row definition serves `/api/insights` (capped
+  stream, kept) and `batch::metrics`/`--block`/digests (collected, uncapped).
+- **Derive-based row schemas.** The row schemas are typed structs with
+  `#[derive(Serialize)]` in `rows.rs` (wire order preserved); the hand builder
+  stays for dynamic payloads and the streaming `Out` writer.
+- **Rowpipe collapsed** (`Item`/`KeptRow` merged, the unused
+  `Sink`/`Flow`/`wants_all` layer dropped); **one ticket loader**
+  (`jira_adapter` is a projection of `jira::load`, ~90–96 ms saved on mixed
+  routes); **one PyO3 preamble** (`check_repo` + context resolver, 11 copied
+  messages/7 scopes/6 windows folded); **one column-schema declaration**
+  (macro + schema test).
+- **Dead helpers removed and clippy 97 warnings + 1 error → 0** (all targets);
+  shared `stats.rs` (the five median/percentile/share helpers), `thresholds.rs`
+  and JSON accessors.
+- Net **−1,203 lines** (33,370 → 32,167), code **−1,505** (28,813 → 27,308,
+  −5.2%), tests +289 (Rust tests 52 → 58). Nine commits, one per improvement.
+- Suite **2,933 / 964**, scrape 126, cargo 58, gate 122 twice, court dump
+  identical, body diff 0.
+
 ## v0.65.0 — the closure verification's residuals closed
 
 - **The lab path no longer leaks driver text.** `_ensure_policy_lab` returns a
