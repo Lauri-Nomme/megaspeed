@@ -188,9 +188,9 @@ repo.
 | 4 | **The surface sweep is a tautology.** `tools/parity_sweep.py` starts two servers differing only in `MEGASPEED_RUST_INSIGHTS` (`:471`), a variable `server/app.py` never reads. It cannot see a Python/Rust difference and never could now. | Someone cites "sweep: all matched" as evidence for a port change. | **Medium-High.** Wasted CI time is minor; treating the output as parity evidence is not. |
 | 5 | **Build portability is a recipe, not a build.** `build.sh` defaults `MSP_SERVICE_ROOT=/vokk/home/lauri/dev/megaspeed` (`:14`) and probes `/tmp/opencode/perf73-rust/duckdb2` (`:18`) as a DuckDB location; `build.rs` defaults to `rust/msp-insights/duckdb` while `build.sh` probes `rust/duckdb`, so plain `cargo test` fails out of the box (verified) with a panic naming a path that does not exist. The installed `.so` carries `RUNPATH=/vokk/home/lauri/.local/lib/duckdb2` and the build machine's source paths. `fetch-duckdb.sh` downloads a tarball and extracts it with **no checksum**. | A second machine, a fresh clone, or a deploy where `/tmp` is cleaned (the unit sets `PrivateTmp=yes`). | **Medium.** Loud when it fails, which is the good kind — except the rpath, which fails only if the user directory moves. |
 | 6 | **`deploy/README.md` still describes the old install.** It says venv + unit + env file. It never mentions fetching DuckDB 2.0 or building the extension, both of which are now hard prerequisites, and the unit ships no `LD_LIBRARY_PATH` (the rpath is the only reason it works). | Anyone rebuilding the service from the docs. | **Medium**, and it is a one-paragraph fix. |
-| 7 | **`_CONFIG` module state.** 15 test sites patch it; `query_samples` reads it instead of taking arguments; importing `rust_compute` outside `server.app` leaves it `None` and every call silently refuses. | Any new call site, any test that imports the wrapper first. | **Fixed** (`pyo3-harden`): the dict is a frozen `rust_compute.Paths` argument with one `DEFAULT_PATHS`; `server.app.engine_paths()` reads its globals at call time, so the 15 `mock.patch.dict` sites are gone, `DEFAULT_PATHS` makes an import outside the app work, and `query_session` carries the paths for the sample hook. |
+| 7 | **`_CONFIG` module state.** 15 test sites patch it; `query_samples` reads it instead of taking arguments; importing `rust_compute` outside `server.app` leaves it `None` and every call silently refuses. | Any new call site, any test that imports the wrapper first. | **Fixed** (`pyo3-harden`, `6811973`): the dict is a frozen `rust_compute.Paths` argument with one `DEFAULT_PATHS`; `server.app.engine_paths()` reads its globals at call time, so the 15 `mock.patch.dict` sites are gone, `DEFAULT_PATHS` makes an import outside the app work, and `query_session` carries the paths for the sample hook. |
 | 8 | **The advice artefact coupling may break silently in the good direction.** If the two encoders of the filename drift, Rust simply finds no file and refuses — which looks exactly like "no artefact yet" and degrades to Python forever, at 40× the cost, with only a log line. | A key tuple gains an element, or `py_datetime` formatting changes for a leap second / negative timestamp. | **Medium.** No data corruption, but an invisible permanent 40× regression on the flagship route. |
-| 9 | **Dead column API** (`story_rows`, `sprint_rows`, `metric`). | They rot against the fixture, or someone wires one and finds its schema differs from `jira_adapter`. | **Fixed** (`pyo3-harden`): deleted with their column builders (`pyapi.rs`, ~170 lines) and their one test; `prove_data.py`/`spike.py` were trimmed onto the live surface. `jira_adapter` remains the only story shape. |
+| 9 | **Dead column API** (`story_rows`, `sprint_rows`, `metric`). | They rot against the fixture, or someone wires one and finds its schema differs from `jira_adapter`. | **Fixed** (`pyo3-harden`, `6811973`): deleted with their column builders (`pyapi.rs`, ~170 lines) and their one test; `prove_data.py`/`spike.py` were trimmed onto the live surface. `jira_adapter` remains the only story shape. |
 | 10 | **The 1,107-line fixture is the only detailed model of the loader.** It is now the definitive Python semantics, and it is test-support code that nothing type-checks against the Rust. | New behaviour must be implemented in Rust *and* added to the fixture to be testable. | **Low** (inherent), but it is why #2 will be expensive to undo. |
 
 One maintainability point deserves its own sentence: `rust_court.py:310` builds
@@ -285,8 +285,8 @@ because both are made much harder by having two engines.
 | Rust/Python divergence after a change to one engine | **High** | One route silently answers the old way | **Mitigated** (`pyo3-one-engine`, `bdddaca`): the block fallbacks are deleted, a refusal is a 503, and the one cross-engine oracle left is the tests' `court_fixture` reference plus the one-server baseline sweep. |
 | Ingest writes the store while the server runs | **Certain**, every ingest | **All analysis routes 503 with a non-retryable-looking body.** Verified: the read-only open fails (`Could not set lock on file …`) and every route answers `{"ok":false,"error":"store read failed","reason":"StoreUnavailable"}` with no `retryable`/`retry_after_ms`, unlike the old `StoreBusy` 503. The DuckDB message is logged in full, **including the store path, PID and username** — the exact leak `app.py`'s own docstring forbids. | Classify lock errors in `rust_compute` into a retryable 503 with the `StoreBusy` body, and scrub the DuckDB text before logging. Half a day. |
 | Missing/corrupt `.so`, or `libduckdb.so` moved | Medium | Service refuses to import: loud, correct | Already correct; the message names the build command. Add the DuckDB path to it. |
-| `libduckdb.so` present but a *different* version | Low-Medium | **Silent memory corruption**, not an error: `duck.rs` passes a hand-transcribed `duckdb_result` **by value** to `duckdb_fetch_chunk` and trusts every struct layout. `duckdb_library_version()` exists but is only called by the CLI (`main.rs:182`); `open` never checks it. | **Mitigated** (`pyo3-harden`): `duck::check_library_version()` refuses any library outside the `2.0` line at module import and at every `Duckdb::open_read_only`, with the corruption stated in the message. The predicate and the refusal message are unit-tested (`duck.rs`) without a second library; the linked one is asserted in `tests/test_rust_failure_modes.py`. |
-| Rust panic in a query | Low | `PanicException` is a `BaseException`, so `except Exception` in every wrapper does **not** catch it: no fallback, no 503 body, an unhandled ASGI error. No `catch_unwind` exists in the crate, and the library crate's `Cargo.toml` sets `panic = "abort"` — inert while the PyO3 crate is the build root, but a process-killing trap the day anyone builds the library as the root (or a workspace member with that profile). | **Mitigated** (`pyo3-harden`): every entry point (26 methods, `open`) runs its body through `guard`, which turns a panic into the `PyRuntimeError` a refusal uses; `panic = "abort"` is gone from the library profile. `guard::catch` is unit-tested (`cargo test`), the PyO3 shape is proved end to end by `msp_insights._panic_guard` and by the wrapper's `EngineUnavailable` (`tests/test_rust_failure_modes.py`). |
+| `libduckdb.so` present but a *different* version | Low-Medium | **Silent memory corruption**, not an error: `duck.rs` passes a hand-transcribed `duckdb_result` **by value** to `duckdb_fetch_chunk` and trusts every struct layout. `duckdb_library_version()` exists but is only called by the CLI (`main.rs:182`); `open` never checks it. | **Mitigated** (`pyo3-harden`, `6811973`): `duck::check_library_version()` refuses any library outside the `2.0` line at module import and at every `Duckdb::open_read_only`, with the corruption stated in the message. The predicate and the refusal message are unit-tested (`duck.rs`) without a second library; the linked one is asserted in `tests/test_rust_failure_modes.py`. |
+| Rust panic in a query | Low | `PanicException` is a `BaseException`, so `except Exception` in every wrapper does **not** catch it: no fallback, no 503 body, an unhandled ASGI error. No `catch_unwind` exists in the crate, and the library crate's `Cargo.toml` sets `panic = "abort"` — inert while the PyO3 crate is the build root, but a process-killing trap the day anyone builds the library as the root (or a workspace member with that profile). | **Mitigated** (`pyo3-harden`, `6811973`): every entry point (26 methods, `open`) runs its body through `guard`, which turns a panic into the `PyRuntimeError` a refusal uses; `panic = "abort"` is gone from the library profile. `guard::catch` is unit-tested (`cargo test`), the PyO3 shape is proved end to end by `msp_insights._panic_guard` and by the wrapper's `EngineUnavailable` (`tests/test_rust_failure_modes.py`). |
 | Store written by a newer DuckDB | Low | Open fails; the error text is DuckDB's, including the path | Same scrub as the lock case. |
 | Memory: court + Python graph, × tenants, × processes | Medium | 62→152 MB per store version at 3k PRs; ~2× that at the reference store's interval density; single uvicorn worker means one process, but `MAX_HANDLES=4` multiplies it | Add the tenant count to the cache key budget, or evict LRU instead of `clear()`. |
 | Deployment drift (a machine that cannot rebuild) | Medium | Cannot ship a fix | Check in a reproducible build (checksum the DuckDB tarball, pin the toolchain, install via a `pip install .`-style path) and put the build in `deploy/README.md`. |
@@ -312,7 +312,7 @@ Two notes on the "clear error" question the brief asks:
   33k lines of engine — percentiles, sprint boundaries, carry-over, multi-repo
   scoping, window edges — is made on that. The numbers in `docs/port-status.md`
   come from a larger store that is not in the repo, so they are not a regression
-  test and nobody can re-run them. **Fixed** (`pyo3-harden`): the 720-PR
+  test and nobody can re-run them. **Fixed** (`pyo3-harden`, `6811973`): the 720-PR
   generated store is in the repo as code and compared in CI (§6.6).
 * **The oracle shares the code under test** (`court_fixture.py:22-44`, §3 #3),
   and re-defines `_has_column` locally while importing it.
@@ -333,7 +333,7 @@ Two notes on the "clear error" question the brief asks:
   (the 503 shape, the log text), none for a mismatched `libduckdb`, none for a
   panic, none for a stale `.so`, and the only "refusal" test patches
   `store_inputs` to return `None` (`test_rust_routes.py:228`) rather than making
-  the extension fail. **Partly fixed** (`pyo3-harden`): a panic and the DuckDB
+  the extension fail. **Partly fixed** (`pyo3-harden`, `6811973`): a panic and the DuckDB
   library line have tests now (`tests/test_rust_failure_modes.py`), the stale
   `.so` has the identity check (`b590ff0`); the locked store and a real
   extension refusal still do not.
@@ -413,7 +413,7 @@ Two notes on the "clear error" question the brief asks:
    today 33k lines of Rust are validated on 2 PRs; the numbers everyone quotes
    come from a store nobody can re-run.
 
-   **Done** — `pyo3-harden`. `tests/support/large_store_fixture.py` (code, one
+   **Done** — `pyo3-harden`, commit `6811973`. `tests/support/large_store_fixture.py` (code, one
    seed, no clock) writes **720 PRs** across four repositories over a year, with
    400 stories, 26 sprints (carry-over included), 9.4k events, review threads
    with closed labels, CI builds, pushes that lose approvals, pure rebases,
@@ -432,7 +432,7 @@ Two notes on the "clear error" question the brief asks:
    keeping only as a determinism check against one server.
 
    **Done** — the sweep's second server went in `pyo3-one-engine` (`bdddaca`);
-   the three column queries went in `pyo3-harden` (~170 lines of `pyapi.rs` and
+   the three column queries went in `pyo3-harden` (`6811973`, ~170 lines of `pyapi.rs` and
    their bindings, plus the one test that read them). `pr_rows(all_prs)`,
    `metrics()`, `jira_adapter` and the rest of the surface are unchanged, and
    `prove_data.py`/`spike.py` now prove the live surface instead.
@@ -440,7 +440,7 @@ Two notes on the "clear error" question the brief asks:
    reach into the wrapper's internals 25 times, and it makes importing the wrapper
    outside `server.app` silently refuse.
 
-   **Done** — `pyo3-harden`. `rust_compute.Paths(calendar, data_dir,
+   **Done** — `pyo3-harden`, commit `6811973`. `rust_compute.Paths(calendar, data_dir,
    service_root)` is a frozen dataclass with one `DEFAULT_PATHS` (the repo's own
    layout), every wrapper takes `paths=None`, `server.app.engine_paths()` builds
    the service's `Paths` from its globals at call time (so an env override and a
