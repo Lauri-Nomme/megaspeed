@@ -75,6 +75,25 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.58.18 — one ticket layer, a stories-only adapter, no cold regression left
+
+- **The double Jira build is gone.** The handle kept two Jira caches (`metrics()`
+  built Jira+threads+sizes, `delivery()`/`aging()` built Jira again), so a route
+  reading both paid twice: first `delivery()` 189 → **42 ms**, first `aging()`
+  154 → **31 ms**. One `Arc<JiraData>` now serves both; the Jira build itself is
+  189–228 ms first, 20–41 ms cached.
+- **The four routes did not need the full Python `JiraData` at all** — they read
+  only gaps/done-keys/story floor. A stories-only adapter (no 37k event dicts)
+  costs **35 ms vs 302**, `done_keys` is ported (2,118 keys, equal), and aging
+  takes `rule_thresholds` from the ported block. A test makes the full layer
+  raise and the four still answer.
+- **Cold, all four now below flag-off**: reviews 1085 → **975 ms**, hygiene
+  1340 → **1112**, worklog 1101 → **947**, aging 1242 → **947**; the rest of the
+  chest also below (delivery 1221 → 925, query 1801 → 884, insights 2093 → 1439).
+  Warm: reviews 110 → **50**, hygiene 191 → **117**, aging 20 → **5**.
+- Bodies identical at 1882/28 and all-time; sweep **124 matched / 0 failed**.
+  Suite **2,853 / 702**, scrape 126; port gates unchanged.
+
 ## v0.58.17 — the digest and page routes off the bundle
 
 - **Twelve more routes read the adapters**, not `_analysis_bundle`: the eight
