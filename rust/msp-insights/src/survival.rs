@@ -14,6 +14,7 @@ use crate::json::*;
 use crate::metrics::{self, pyr};
 use crate::model::Court;
 use crate::rowpipe;
+use crate::rows;
 use crate::substrate::Substrate;
 use crate::stats;
 use crate::thresholds::TARGET_CYCLE_HOURS;
@@ -397,40 +398,33 @@ their close time",
 }
 
 fn survival_items(rows: &mut rowpipe::RowSet, fold: &SurvFold<'_>) {
-    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(5);
     for (seq, source) in fold.sources.iter().enumerate() {
-        let id = rowpipe::pr_label(source.pr);
-        fields.clear();
-        fields.push((
-            rowpipe::FieldId::Hours,
-            rowpipe::Scalar::F64(source.hours),
-        ));
-        fields.push((
-            rowpipe::FieldId::Event,
-            rowpipe::Scalar::Bool(source.event),
-        ));
-        fields.push((
-            rowpipe::FieldId::Censored,
-            rowpipe::Scalar::Bool(source.censored),
-        ));
-        fields.push((
-            rowpipe::FieldId::Declined,
-            rowpipe::Scalar::Bool(source.declined),
-        ));
-        fields.push((
-            rowpipe::FieldId::OverTarget,
-            rowpipe::Scalar::Bool(source.over),
-        ));
+        let pr = source.pr;
+        let id = rowpipe::pr_label(pr);
+        let row = rows::SurvivalRow {
+            kind: "pr",
+            object_id: pr.object_id.clone(),
+            repo: pr.repo.clone(),
+            number: pr.pr_id,
+            id: id.clone(),
+            tickets: pr.ticket_keys.clone(),
+            state: rows::pr_state(pr),
+            hours: source.hours,
+            event: source.event,
+            censored: source.censored,
+            declined: source.declined,
+            over_target: source.over,
+            affected: source.over,
+        };
         rowpipe::feed_pr(
             rows,
-            source.pr,
             &id,
             source.hours,
             source.hours,
             source.over,
             rowpipe::Order::Drill,
             0.0,
-            &fields,
+            rows::Row::Survival(row),
             seq as u64,
         );
     }

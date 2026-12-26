@@ -25,6 +25,7 @@ pub mod model;
 pub mod payload;
 pub mod prpass;
 pub mod rowpipe;
+pub mod rows;
 pub mod rules;
 pub mod sentinels;
 pub mod sprint;

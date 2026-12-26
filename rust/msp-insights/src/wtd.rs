@@ -12,6 +12,7 @@ use crate::jira::{self, first_status, JiraData};
 use crate::json::*;
 use crate::metrics::{self, pyr};
 use crate::rowpipe;
+use crate::rows;
 use crate::model::Court;
 use crate::substrate::Substrate;
 use crate::stats;
@@ -527,34 +528,14 @@ hours of the story assignee's calendar",
 fn wtd_items(rows: &mut rowpipe::RowSet, fold: &Wtd<'_>) {
     let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(1);
     for (seq, source) in fold.sources.iter().enumerate() {
-        let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = vec![
-            (rowpipe::FieldId::Key, rowpipe::Scalar::Str(source.key)),
-            (
-                rowpipe::FieldId::CycleHours,
-                rowpipe::Scalar::F64(source.cycle_hours),
-            ),
-            (
-                rowpipe::FieldId::Segments,
-                rowpipe::Scalar::Value(&source.segments),
-            ),
-        ];
-        if let Some(no_pr_open) = &source.no_pr_open {
-            fields.push((
-                rowpipe::FieldId::NoPrOpen,
-                rowpipe::Scalar::Value(no_pr_open),
-            ));
-        }
-        fields.push((
-            rowpipe::FieldId::LargestHours,
-            match source.largest_hours {
-                Some(hours) => rowpipe::Scalar::F64(hours),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::Affected,
-            rowpipe::Scalar::Bool(source.affected),
-        ));
+        let row = rows::WtdRow {
+            key: source.key.to_string(),
+            cycle_hours: source.cycle_hours,
+            segments: source.segments.clone(),
+            no_pr_open: source.no_pr_open.clone(),
+            largest_hours: source.largest_hours,
+            affected: source.affected,
+        };
         wire.clear();
         wire.push(rowpipe::SortTerm::I64(seq as i64));
         rowpipe::feed_fields(
@@ -564,7 +545,7 @@ fn wtd_items(rows: &mut rowpipe::RowSet, fold: &Wtd<'_>) {
             source.affected,
             rowpipe::Scope::Team,
             &wire,
-            &fields,
+            rows::Row::Wtd(row),
             seq as u64,
         );
     }

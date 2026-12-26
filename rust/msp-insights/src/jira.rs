@@ -9,6 +9,7 @@ use crate::calendar::Calendar;
 use crate::duck::{Col, Duckdb};
 use crate::json::*;
 use crate::rowpipe;
+use crate::rows;
 use crate::metrics::{self, pyr};
 use crate::model::{Court, PrState};
 use crate::stats;
@@ -528,51 +529,21 @@ fn churn_block(data: &JiraData, fold: &Churn<'_>) -> Json {
 }
 
 fn churn_items(rows: &mut rowpipe::RowSet, fold: &Churn<'_>) {
-    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(10);
     let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(1);
     for (seq, source) in fold.sources.iter().enumerate() {
         let story = source.story;
-        fields.clear();
-        fields.push((rowpipe::FieldId::Kind, rowpipe::Scalar::Str("story")));
-        fields.push((
-            rowpipe::FieldId::ObjectId,
-            rowpipe::Scalar::Str(&story.object_id),
-        ));
-        fields.push((rowpipe::FieldId::Key, rowpipe::Scalar::Str(&story.key)));
-        fields.push((
-            rowpipe::FieldId::Tickets,
-            rowpipe::Scalar::StrArray(std::slice::from_ref(&story.key)),
-        ));
-        fields.push((
-            rowpipe::FieldId::Events,
-            rowpipe::Scalar::I64(source.events),
-        ));
-        fields.push((
-            rowpipe::FieldId::Started,
-            rowpipe::Scalar::Str(&source.started),
-        ));
-        fields.push((
-            rowpipe::FieldId::LastPointed,
-            rowpipe::Scalar::Str(&source.last),
-        ));
-        fields.push((
-            rowpipe::FieldId::Points,
-            match source.points {
-                Some(points) => rowpipe::Scalar::I64(points),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::ObjectPoints,
-            match source.object_points {
-                Some(points) => rowpipe::Scalar::I64(points),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::Affected,
-            rowpipe::Scalar::Bool(true),
-        ));
+        let row = rows::PointChurnRow {
+            kind: "story",
+            object_id: story.object_id.clone(),
+            key: story.key.clone(),
+            tickets: vec![story.key.clone()],
+            events: source.events,
+            started: source.started.clone(),
+            last_pointed: source.last.clone(),
+            points: source.points,
+            object_points: source.object_points,
+            affected: true,
+        };
         wire.clear();
         wire.push(rowpipe::SortTerm::I64(seq as i64));
         rowpipe::feed_fields(
@@ -582,7 +553,7 @@ fn churn_items(rows: &mut rowpipe::RowSet, fold: &Churn<'_>) {
             true,
             rowpipe::Scope::Team,
             &wire,
-            &fields,
+            rows::Row::PointChurn(row),
             seq as u64,
         );
     }

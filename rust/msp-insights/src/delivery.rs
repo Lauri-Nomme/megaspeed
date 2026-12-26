@@ -12,7 +12,8 @@ use crate::jira::JiraData;
 use crate::json::*;
 use crate::metrics::{self, hours_of, pyr};
 use crate::model::{is_synthetic, Court, Interval, Pr, BUSINESS_HOURS_PER_DAY, REVIEW, SNAPSHOT_PHASE};
-use crate::rowpipe::{feed_fields, FieldId, RowSet, Scalar, Scope, SortTerm};
+use crate::rowpipe::{feed_fields, RowSet, Scope, SortTerm};
+use crate::rows;
 use crate::substrate::Substrate;
 use crate::thresholds::{PARENT_KEY_MIN_PRS, PARENT_KEY_SHARE, WAITING_WEEK_HOURS};
 
@@ -1340,56 +1341,23 @@ struct StaleSink<'a> {
 impl DeliveryConsumer for StaleSink<'_> {
     fn consume(&mut self, _pr: &Pr, row: &Json) {
         let info = stale_info(row, self.limit_hours, self.limit_days);
-        let fields: Vec<(FieldId, Scalar<'_>)> = vec![
-            (FieldId::Kind, Scalar::Str("pr")),
-            (FieldId::ObjectId, Scalar::Str(&info.object_id)),
-            (
-                FieldId::Repo,
-                match info.repo.as_deref() {
-                    Some(repo) => Scalar::Str(repo),
-                    None => Scalar::Null,
-                },
-            ),
-            (
-                FieldId::Number,
-                match info.number {
-                    Some(number) => Scalar::I64(number),
-                    None => Scalar::Null,
-                },
-            ),
-            (
-                FieldId::Id,
-                match info.id.as_deref() {
-                    Some(id) => Scalar::Str(id),
-                    None => Scalar::Null,
-                },
-            ),
-            (FieldId::Tickets, Scalar::StrArray(&info.tickets)),
-            (
-                FieldId::State,
-                match info.state.as_deref() {
-                    Some(state) => Scalar::Str(state),
-                    None => Scalar::Null,
-                },
-            ),
-            (FieldId::Hours, Scalar::F64(info.hours)),
-            (FieldId::AgeHours, Scalar::F64(pyr(info.age_hours, 2))),
-            (
-                FieldId::AgeBusinessDays,
-                match info.age_business_days {
-                    Some(days) => Scalar::F64(days),
-                    None => Scalar::Null,
-                },
-            ),
-            (
-                FieldId::WaitingHours,
-                Scalar::F64(pyr(info.waiting_hours, 2)),
-            ),
-            (FieldId::LimitDays, Scalar::F64(info.limit_days)),
-            (FieldId::TicketDone, Scalar::Bool(info.ticket_done)),
-            (FieldId::Reasons, Scalar::StrArray(&info.reasons)),
-            (FieldId::Affected, Scalar::Bool(info.affected)),
-        ];
+        let body = rows::StaleRow {
+            kind: "pr",
+            object_id: info.object_id.clone(),
+            repo: info.repo.clone(),
+            number: info.number,
+            id: info.id.clone(),
+            tickets: info.tickets.clone(),
+            state: info.state.clone(),
+            hours: info.hours,
+            age_hours: pyr(info.age_hours, 2),
+            age_business_days: info.age_business_days,
+            waiting_hours: pyr(info.waiting_hours, 2),
+            limit_days: info.limit_days,
+            ticket_done: info.ticket_done,
+            reasons: info.reasons.clone(),
+            affected: info.affected,
+        };
         let id = info.id.clone().unwrap_or_else(|| info.object_id.clone());
         // The reference's wire order for this metric: (-hours, affected, id,
         // person, sequence).
@@ -1407,7 +1375,7 @@ impl DeliveryConsumer for StaleSink<'_> {
             info.affected,
             Scope::Team,
             &wire,
-            &fields,
+            rows::Row::Stale(body),
             self.seq,
         );
         let created = self.created.get(info.object_id.as_str()).copied();
@@ -1858,7 +1826,7 @@ mod tests {
     fn delivery_row(id: &str, stale: bool, age: f64, waiting: f64) -> Json {
         let number: i64 = id.rsplit('#').next().unwrap().parse().unwrap();
         let mut row = jobject();
-        row.set("object_id", jstr(&format!("PR:{id}")))
+        row.set("object_id", jstr(format!("PR:{id}")))
             .set("repo", jstr("demo/widget"))
             .set("number", Json::from(number))
             .set("id", jstr(id))

@@ -14,6 +14,7 @@ use crate::metrics::{self, py_sum, pyr};
 use crate::model::{Court, Pr, PrState};
 use crate::stats;
 use crate::thresholds::MAX_STACK_DEPTH;
+use crate::rows;
 
 /// A lower-PR update that moves the branches above it.
 pub const REBASE_CLASSES: [&str; 2] = ["pure_rebase", "rebase_conflict"];
@@ -714,35 +715,30 @@ fn compute<'a>(
 }
 
 fn stack_items(rows: &mut crate::rowpipe::RowSet, sources: &[StackSource<'_>]) {
-    let mut fields: Vec<(crate::rowpipe::FieldId, crate::rowpipe::Scalar<'_>)> =
-        Vec::with_capacity(4);
     let mut wire: Vec<crate::rowpipe::SortTerm<'_>> = Vec::with_capacity(3);
     for (seq, source) in sources.iter().enumerate() {
-        let id = crate::rowpipe::pr_label(source.pr);
-        fields.clear();
-        fields.push((
-            crate::rowpipe::FieldId::Depth,
-            crate::rowpipe::Scalar::I64(source.depth),
-        ));
-        fields.push((
-            crate::rowpipe::FieldId::ReReviewHours,
-            crate::rowpipe::Scalar::F64(source.re_review),
-        ));
-        fields.push((
-            crate::rowpipe::FieldId::Rebases,
-            crate::rowpipe::Scalar::I64(source.rebases),
-        ));
-        fields.push((
-            crate::rowpipe::FieldId::Hours,
-            crate::rowpipe::Scalar::F64(source.hours),
-        ));
+        let pr = source.pr;
+        let id = crate::rowpipe::pr_label(pr);
+        let row = rows::StackRow {
+            kind: "pr",
+            object_id: pr.object_id.clone(),
+            repo: pr.repo.clone(),
+            number: pr.pr_id,
+            id: id.clone(),
+            tickets: pr.ticket_keys.clone(),
+            state: rows::pr_state(pr),
+            depth: source.depth,
+            re_review_hours: source.re_review,
+            rebases: source.rebases,
+            hours: source.hours,
+            affected: source.affected,
+        };
         wire.clear();
         wire.push(crate::rowpipe::SortTerm::F64(-source.order_hours));
         wire.push(crate::rowpipe::SortTerm::I64(-source.depth));
-        wire.push(crate::rowpipe::SortTerm::Str(&source.pr.object_id));
+        wire.push(crate::rowpipe::SortTerm::Str(&pr.object_id));
         crate::rowpipe::feed_pr_ordered(
             rows,
-            source.pr,
             &id,
             source.hours,
             source.re_review,
@@ -750,7 +746,7 @@ fn stack_items(rows: &mut crate::rowpipe::RowSet, sources: &[StackSource<'_>]) {
             crate::rowpipe::Order::Tuple,
             0.0,
             &wire,
-            &fields,
+            rows::Row::Stack(row),
             seq as u64,
         );
     }

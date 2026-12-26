@@ -14,6 +14,7 @@ use crate::cycle::raw_hours;
 use crate::jira::{first_status, JiraData, Story, SprintRow};
 use crate::json::*;
 use crate::rowpipe;
+use crate::rows;
 use crate::metrics::{self, pyr};
 use crate::model::Court;
 use crate::stats;
@@ -710,68 +711,28 @@ fn delivery_block(fold: &Delivery<'_>) -> Json {
 }
 
 fn delivery_items(rows: &mut rowpipe::RowSet, fold: &Delivery<'_>) {
-    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(11);
     let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(3);
     for (seq, source) in fold.sources.iter().enumerate() {
         let story = source.story;
         let sid_text = source.sid.to_string();
-        fields.clear();
-        fields.push((rowpipe::FieldId::Kind, rowpipe::Scalar::Str("story")));
-        fields.push((
-            rowpipe::FieldId::ObjectId,
-            rowpipe::Scalar::Str(&story.object_id),
-        ));
-        fields.push((rowpipe::FieldId::Key, rowpipe::Scalar::Str(&story.key)));
-        fields.push((
-            rowpipe::FieldId::Tickets,
-            rowpipe::Scalar::StrArray(std::slice::from_ref(&story.key)),
-        ));
-        fields.push((
-            rowpipe::FieldId::SprintId,
-            rowpipe::Scalar::I64(source.sid),
-        ));
-        fields.push((
-            rowpipe::FieldId::SprintNo,
-            match source.sprint_no {
-                Some(number) => rowpipe::Scalar::I64(number),
-                None => rowpipe::Scalar::Null,
+        let row = rows::SprintDeliveryRow {
+            kind: "story",
+            object_id: story.object_id.clone(),
+            key: story.key.clone(),
+            tickets: vec![story.key.clone()],
+            sprint_id: source.sid,
+            sprint_no: source.sprint_no,
+            status: source.status.to_string(),
+            points: source.points,
+            slip_hours: source.slip,
+            done_at: source.done_at.clone(),
+            unmerged_prs: if source.unmerged {
+                Some(source.unmerged_prs.clone())
+            } else {
+                None
             },
-        ));
-        fields.push((
-            rowpipe::FieldId::Status,
-            rowpipe::Scalar::Str(source.status),
-        ));
-        fields.push((
-            rowpipe::FieldId::Points,
-            match source.points {
-                Some(points) => rowpipe::Scalar::I64(points),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::SlipHours,
-            match source.slip {
-                Some(slip) => rowpipe::Scalar::F64(slip),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::DoneAt,
-            match &source.done_at {
-                Some(done) => rowpipe::Scalar::Str(done),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        if source.unmerged {
-            fields.push((
-                rowpipe::FieldId::UnmergedPrs,
-                rowpipe::Scalar::StrArray(&source.unmerged_prs),
-            ));
-        }
-        fields.push((
-            rowpipe::FieldId::Affected,
-            rowpipe::Scalar::Bool(true),
-        ));
+            affected: true,
+        };
         wire.clear();
         wire.push(rowpipe::SortTerm::F64(-source.slip.unwrap_or(0.0)));
         wire.push(rowpipe::SortTerm::Str(&story.key));
@@ -783,7 +744,7 @@ fn delivery_items(rows: &mut rowpipe::RowSet, fold: &Delivery<'_>) {
             true,
             rowpipe::Scope::Sprint(&sid_text),
             &wire,
-            &fields,
+            rows::Row::SprintDelivery(row),
             seq as u64,
         );
     }
@@ -1099,81 +1060,27 @@ fn carry_block(
 }
 
 fn carry_items(rows: &mut rowpipe::RowSet, fold: &Carry<'_>) {
-    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(15);
     let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(2);
     for (seq, source) in fold.sources.iter().enumerate() {
         let story = source.story;
-        fields.clear();
-        fields.push((rowpipe::FieldId::Kind, rowpipe::Scalar::Str("story")));
-        fields.push((
-            rowpipe::FieldId::ObjectId,
-            rowpipe::Scalar::Str(&story.object_id),
-        ));
-        fields.push((rowpipe::FieldId::Key, rowpipe::Scalar::Str(&story.key)));
-        fields.push((
-            rowpipe::FieldId::Tickets,
-            rowpipe::Scalar::StrArray(std::slice::from_ref(&story.key)),
-        ));
-        fields.push((
-            rowpipe::FieldId::Sprints,
-            rowpipe::Scalar::I64Array(&source.sprints),
-        ));
-        fields.push((
-            rowpipe::FieldId::SprintNos,
-            rowpipe::Scalar::Value(&source.sprint_nos),
-        ));
-        fields.push((
-            rowpipe::FieldId::MissedSprints,
-            rowpipe::Scalar::I64Array(&source.missed),
-        ));
-        fields.push((
-            rowpipe::FieldId::Status,
-            rowpipe::Scalar::Str(source.status),
-        ));
-        fields.push((
-            rowpipe::FieldId::DoneAt,
-            match &source.done_at {
-                Some(text) => rowpipe::Scalar::Str(text),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::AddedEvents,
-            rowpipe::Scalar::I64(source.added_events),
-        ));
-        fields.push((
-            rowpipe::FieldId::FirstAdded,
-            match &source.first_added {
-                Some(text) => rowpipe::Scalar::Str(text),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::Started,
-            match &source.started {
-                Some(text) => rowpipe::Scalar::Str(text),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::WaitHours,
-            rowpipe::Scalar::F64(source.wait),
-        ));
-        fields.push((
-            rowpipe::FieldId::SlipHours,
-            rowpipe::Scalar::F64(source.wait),
-        ));
-        fields.push((
-            rowpipe::FieldId::Points,
-            match source.points {
-                Some(points) => rowpipe::Scalar::I64(points),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::Affected,
-            rowpipe::Scalar::Bool(true),
-        ));
+        let row = rows::CarryRow {
+            kind: "story",
+            object_id: story.object_id.clone(),
+            key: story.key.clone(),
+            tickets: vec![story.key.clone()],
+            sprints: source.sprints.clone(),
+            sprint_nos: source.sprint_nos.clone(),
+            missed_sprints: source.missed.clone(),
+            status: source.status.to_string(),
+            done_at: source.done_at.clone(),
+            added_events: source.added_events,
+            first_added: source.first_added.clone(),
+            started: source.started.clone(),
+            wait_hours: source.wait,
+            slip_hours: source.wait,
+            points: source.points,
+            affected: true,
+        };
         wire.clear();
         wire.push(rowpipe::SortTerm::F64(-source.wait));
         wire.push(rowpipe::SortTerm::Str(&story.key));
@@ -1184,7 +1091,7 @@ fn carry_items(rows: &mut rowpipe::RowSet, fold: &Carry<'_>) {
             true,
             rowpipe::Scope::Team,
             &wire,
-            &fields,
+            rows::Row::Carry(row),
             seq as u64,
         );
     }
@@ -1426,11 +1333,10 @@ fn conform_block(fold: &Conform<'_>, data: &JiraData) -> Json {
 }
 
 fn conform_items(rows: &mut rowpipe::RowSet, fold: &Conform<'_>) {
-    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(10);
     let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(1);
     for (seq, row) in fold.rows.iter().enumerate() {
-        fields.clear();
         let id: String;
+        let body: rows::Row;
         match row {
             ConformRow::Story {
                 story,
@@ -1440,48 +1346,19 @@ fn conform_items(rows: &mut rowpipe::RowSet, fold: &Conform<'_>) {
                 violations,
             } => {
                 id = story.key.clone();
-                fields.push((rowpipe::FieldId::Kind, rowpipe::Scalar::Str("story")));
-                fields.push((
-                    rowpipe::FieldId::ObjectId,
-                    rowpipe::Scalar::Str(&story.object_id),
-                ));
-                fields.push((rowpipe::FieldId::Key, rowpipe::Scalar::Str(&story.key)));
-                fields.push((
-                    rowpipe::FieldId::Tickets,
-                    rowpipe::Scalar::StrArray(std::slice::from_ref(&story.key)),
-                ));
-                fields.push((
-                    rowpipe::FieldId::State,
-                    match story.state.as_deref() {
-                        Some(state) => rowpipe::Scalar::Str(state),
-                        None => rowpipe::Scalar::Null,
-                    },
-                ));
-                fields.push((
-                    rowpipe::FieldId::Points,
-                    match story.points {
-                        Some(points) => rowpipe::Scalar::I64(points),
-                        None => rowpipe::Scalar::Null,
-                    },
-                ));
-                fields.push((
-                    rowpipe::FieldId::Started,
-                    match started {
-                        Some(text) => rowpipe::Scalar::Str(text),
-                        None => rowpipe::Scalar::Null,
-                    },
-                ));
-                if let Some(text) = in_review {
-                    fields.push((rowpipe::FieldId::InReview, rowpipe::Scalar::Str(text)));
-                }
-                if let Some(text) = refined {
-                    fields.push((rowpipe::FieldId::Refined, rowpipe::Scalar::Str(text)));
-                }
-                fields.push((
-                    rowpipe::FieldId::Violations,
-                    rowpipe::Scalar::StrRefs(violations),
-                ));
-                fields.push((rowpipe::FieldId::Affected, rowpipe::Scalar::Bool(true)));
+                body = rows::Row::ConformStory(rows::ConformStoryRow {
+                    kind: "story",
+                    object_id: story.object_id.clone(),
+                    key: story.key.clone(),
+                    tickets: vec![story.key.clone()],
+                    state: story.state.clone(),
+                    points: story.points,
+                    started: started.clone(),
+                    in_review: in_review.clone(),
+                    refined: refined.clone(),
+                    violations: violations.iter().map(|text| text.to_string()).collect(),
+                    affected: true,
+                });
             }
             ConformRow::Churn {
                 key,
@@ -1491,36 +1368,17 @@ fn conform_items(rows: &mut rowpipe::RowSet, fold: &Conform<'_>) {
                 refined,
             } => {
                 id = key.clone();
-                fields.push((rowpipe::FieldId::Kind, rowpipe::Scalar::Str("story")));
-                fields.push((rowpipe::FieldId::Key, rowpipe::Scalar::Str(key)));
-                fields.push((
-                    rowpipe::FieldId::Tickets,
-                    rowpipe::Scalar::StrArray(std::slice::from_ref(key)),
-                ));
-                fields.push((
-                    rowpipe::FieldId::ObjectId,
-                    rowpipe::Scalar::Str(object_id),
-                ));
-                fields.push((
-                    rowpipe::FieldId::Points,
-                    match points {
-                        Some(points) => rowpipe::Scalar::I64(*points),
-                        None => rowpipe::Scalar::Null,
-                    },
-                ));
-                fields.push((
-                    rowpipe::FieldId::Started,
-                    rowpipe::Scalar::Str(started),
-                ));
-                fields.push((
-                    rowpipe::FieldId::Refined,
-                    rowpipe::Scalar::Str(refined),
-                ));
-                fields.push((
-                    rowpipe::FieldId::Violations,
-                    rowpipe::Scalar::StrRefs(&["re_pointed_after_start"]),
-                ));
-                fields.push((rowpipe::FieldId::Affected, rowpipe::Scalar::Bool(true)));
+                body = rows::Row::ConformChurn(rows::ConformChurnRow {
+                    kind: "story",
+                    key: key.clone(),
+                    tickets: vec![key.clone()],
+                    object_id: object_id.clone(),
+                    points: *points,
+                    started: started.clone(),
+                    refined: refined.clone(),
+                    violations: vec![String::from("re_pointed_after_start")],
+                    affected: true,
+                });
             }
             ConformRow::Carry {
                 key,
@@ -1529,32 +1387,16 @@ fn conform_items(rows: &mut rowpipe::RowSet, fold: &Conform<'_>) {
                 sprints,
             } => {
                 id = key.clone();
-                fields.push((rowpipe::FieldId::Kind, rowpipe::Scalar::Str("story")));
-                fields.push((rowpipe::FieldId::Key, rowpipe::Scalar::Str(key)));
-                fields.push((
-                    rowpipe::FieldId::Tickets,
-                    rowpipe::Scalar::StrArray(std::slice::from_ref(key)),
-                ));
-                fields.push((
-                    rowpipe::FieldId::ObjectId,
-                    rowpipe::Scalar::Str(object_id),
-                ));
-                fields.push((
-                    rowpipe::FieldId::Points,
-                    match points {
-                        Some(points) => rowpipe::Scalar::I64(*points),
-                        None => rowpipe::Scalar::Null,
-                    },
-                ));
-                fields.push((
-                    rowpipe::FieldId::Sprints,
-                    rowpipe::Scalar::I64Array(sprints),
-                ));
-                fields.push((
-                    rowpipe::FieldId::Violations,
-                    rowpipe::Scalar::StrRefs(&["carried_over"]),
-                ));
-                fields.push((rowpipe::FieldId::Affected, rowpipe::Scalar::Bool(true)));
+                body = rows::Row::ConformCarry(rows::ConformCarryRow {
+                    kind: "story",
+                    key: key.clone(),
+                    tickets: vec![key.clone()],
+                    object_id: object_id.clone(),
+                    points: *points,
+                    sprints: sprints.clone(),
+                    violations: vec![String::from("carried_over")],
+                    affected: true,
+                });
             }
         }
         wire.clear();
@@ -1566,7 +1408,7 @@ fn conform_items(rows: &mut rowpipe::RowSet, fold: &Conform<'_>) {
             true,
             rowpipe::Scope::Team,
             &wire,
-            &fields,
+            body,
             seq as u64,
         );
     }

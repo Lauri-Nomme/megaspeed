@@ -13,6 +13,7 @@ use crate::json::*;
 use crate::metrics::{self, py_sum, pyr};
 use crate::model::Court;
 use crate::rowpipe;
+use crate::rows;
 use crate::substrate::Substrate;
 use crate::stats;
 use crate::thresholds::{ACTIVE_PHASES, WORKLOG_DELAY_TARGET_DAYS, WORKLOG_LATE_SHARE_TARGET, WORKLOG_RATIO_HIGH, WORKLOG_RATIO_LOW};
@@ -405,51 +406,21 @@ fn worklog_block(data: &JiraData, fold: &Worklog<'_>) -> Json {
 }
 
 fn worklog_items(rows: &mut rowpipe::RowSet, fold: &Worklog<'_>) {
-    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(10);
     let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(4);
     for (seq, source) in fold.sources.iter().enumerate() {
         let story = source.story;
-        fields.clear();
-        fields.push((rowpipe::FieldId::Kind, rowpipe::Scalar::Str("story")));
-        fields.push((
-            rowpipe::FieldId::ObjectId,
-            rowpipe::Scalar::Str(&story.object_id),
-        ));
-        fields.push((rowpipe::FieldId::Key, rowpipe::Scalar::Str(&story.key)));
-        fields.push((
-            rowpipe::FieldId::Tickets,
-            rowpipe::Scalar::StrArray(std::slice::from_ref(&story.key)),
-        ));
-        fields.push((
-            rowpipe::FieldId::State,
-            match story.state.as_deref() {
-                Some(state) => rowpipe::Scalar::Str(state),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::Worklogs,
-            rowpipe::Scalar::I64(source.worklogs),
-        ));
-        fields.push((
-            rowpipe::FieldId::LoggedHours,
-            rowpipe::Scalar::F64(source.logged_hours),
-        ));
-        fields.push((
-            rowpipe::FieldId::LateWorklogs,
-            rowpipe::Scalar::I64(source.late),
-        ));
-        fields.push((
-            rowpipe::FieldId::MeanDelayDays,
-            match source.mean_delay {
-                Some(days) => rowpipe::Scalar::F64(days),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::Affected,
-            rowpipe::Scalar::Bool(source.affected),
-        ));
+        let row = rows::WorklogRow {
+            kind: "story",
+            object_id: story.object_id.clone(),
+            key: story.key.clone(),
+            tickets: vec![story.key.clone()],
+            state: story.state.clone(),
+            worklogs: source.worklogs,
+            logged_hours: source.logged_hours,
+            late_worklogs: source.late,
+            mean_delay_days: source.mean_delay,
+            affected: source.affected,
+        };
         wire.clear();
         wire.push(rowpipe::SortTerm::Bool(!source.affected));
         wire.push(rowpipe::SortTerm::I64(-source.late));
@@ -462,7 +433,7 @@ fn worklog_items(rows: &mut rowpipe::RowSet, fold: &Worklog<'_>) {
             source.affected,
             rowpipe::Scope::Team,
             &wire,
-            &fields,
+            rows::Row::Worklog(row),
             seq as u64,
         );
     }

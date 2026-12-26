@@ -12,6 +12,8 @@
 
 use std::io::{self, Write};
 
+use serde::Serialize;
+
 pub use serde_json::Value as Json;
 
 pub type JsonMap = serde_json::Map<String, Json>;
@@ -248,12 +250,17 @@ impl<W: Write> Out<W> {
         Ok(self)
     }
 
-    /// A whole `Json` value, written by serde_json and left to the caller's
-    /// scope (so it can be dropped as soon as the call returns).
-    pub fn value(&mut self, value: &Json) -> io::Result<&mut Self> {
+    /// A serde value, written directly by serde_json into the stream.
+    pub fn serialize<T: Serialize + ?Sized>(&mut self, value: &T) -> io::Result<&mut Self> {
         self.separator()?;
         serde_json::to_writer(&mut self.writer, value).map_err(io::Error::other)?;
         Ok(self)
+    }
+
+    /// A whole `Json` value, written by serde_json and left to the caller's
+    /// scope (so it can be dropped as soon as the call returns).
+    pub fn value(&mut self, value: &Json) -> io::Result<&mut Self> {
+        self.serialize(value)
     }
 }
 

@@ -29,9 +29,9 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::io;
 
-use crate::json::{Json, JsonSet, Out};
-use crate::metrics::iso;
+use crate::json::{Json, Out};
 use crate::model::Pr;
+use crate::rows::Row;
 
 /// What a sink says about one item: keep feeding it (`Continue`), or do not
 /// retain this item (`Enough`). It is a retention signal, not a traversal
@@ -201,249 +201,8 @@ fn cmp_terms(left: &[OwnedSortTerm], right: &[OwnedSortTerm]) -> Ordering {
     left.len().cmp(&right.len())
 }
 
-/// One typed extra field of a row, borrowed from the producer.
-#[derive(Clone, Copy)]
-pub enum Scalar<'a> {
-    Str(&'a str),
-    I64(i64),
-    F64(f64),
-    Bool(bool),
-    Null,
-    StrArray(&'a [String]),
-    StrRefs(&'a [&'a str]),
-    I64Array(&'a [i64]),
-    /// A nested JSON value (rebase_waste's `lost` map, wtd's segments).
-    Value(&'a Json),
-}
-
-/// The closed set of extras the PR-row metrics carry beyond `_pr_row`'s common
-/// fields. `affected` is not here: every PR row carries it, and the emitter
-/// writes it from the key. A new metric adds an id here, not a new sink stack.
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FieldId {
-    Reviewer,
-    FirstReviewHours,
-    OverTarget,
-    MissingReview,
-    Hours,
-    Censored,
-    Declined,
-    Merged,
-    Event,
-    Author,
-    ElapsedHours,
-    ActiveHours,
-    ReworkHours,
-    TouchHours,
-    WorkingHours,
-    WaitingHours,
-    Efficiency,
-    MeasuredEfficiency,
-    Touches,
-    CreditedTouches,
-    Commits,
-    Rounds,
-    Pushes,
-    Unapprovals,
-    PushClasses,
-    OverMaxRounds,
-    DiffSize,
-    Large,
-    Lost,
-    LostOnPureRebase,
-    Approvals,
-    MergedWithoutApproval,
-    // story/Jira family
-    Kind,
-    ObjectId,
-    Key,
-    Tickets,
-    State,
-    Sprints,
-    SprintNos,
-    MissedSprints,
-    Status,
-    DoneAt,
-    AddedEvents,
-    FirstAdded,
-    Started,
-    WaitHours,
-    SlipHours,
-    Points,
-    ObjectPoints,
-    Segments,
-    NoPrOpen,
-    LargestHours,
-    CycleHours,
-    Events,
-    LastPointed,
-    InReview,
-    Refined,
-    Violations,
-    Worklogs,
-    LoggedHours,
-    LateWorklogs,
-    MeanDelayDays,
-    SprintId,
-    SprintNo,
-    UnmergedPrs,
-    Affected,
-    Depth,
-    ReReviewHours,
-    Rebases,
-    Person,
-    Waits,
-    LongestHours,
-    FromTs,
-    ToTs,
-    AgeHours,
-    AgeBusinessDays,
-    LimitDays,
-    TicketDone,
-    Reasons,
-    Repo,
-    Number,
-    Id,
-}
-
-impl FieldId {
-    pub fn key(self) -> &'static str {
-        match self {
-            FieldId::Reviewer => "reviewer",
-            FieldId::FirstReviewHours => "first_review_hours",
-            FieldId::OverTarget => "over_target",
-            FieldId::MissingReview => "missing_review",
-            FieldId::Hours => "hours",
-            FieldId::Censored => "censored",
-            FieldId::Declined => "declined",
-            FieldId::Merged => "merged",
-            FieldId::Event => "event",
-            FieldId::Author => "author",
-            FieldId::ElapsedHours => "elapsed_hours",
-            FieldId::ActiveHours => "active_hours",
-            FieldId::ReworkHours => "rework_hours",
-            FieldId::TouchHours => "touch_hours",
-            FieldId::WorkingHours => "working_hours",
-            FieldId::WaitingHours => "waiting_hours",
-            FieldId::Efficiency => "efficiency",
-            FieldId::MeasuredEfficiency => "measured_efficiency",
-            FieldId::Touches => "touches",
-            FieldId::CreditedTouches => "credited_touches",
-            FieldId::Commits => "commits",
-            FieldId::Rounds => "rounds",
-            FieldId::Pushes => "pushes",
-            FieldId::Unapprovals => "unapprovals",
-            FieldId::PushClasses => "push_classes",
-            FieldId::OverMaxRounds => "over_max_rounds",
-            FieldId::DiffSize => "diff_size",
-            FieldId::Large => "large",
-            FieldId::Lost => "lost",
-            FieldId::LostOnPureRebase => "lost_on_pure_rebase",
-            FieldId::Approvals => "approvals",
-            FieldId::MergedWithoutApproval => "merged_without_approval",
-            FieldId::Kind => "kind",
-            FieldId::ObjectId => "object_id",
-            FieldId::Key => "key",
-            FieldId::Tickets => "tickets",
-            FieldId::State => "state",
-            FieldId::Sprints => "sprints",
-            FieldId::SprintNos => "sprint_nos",
-            FieldId::MissedSprints => "missed_sprints",
-            FieldId::Status => "status",
-            FieldId::DoneAt => "done_at",
-            FieldId::AddedEvents => "added_events",
-            FieldId::FirstAdded => "first_added",
-            FieldId::Started => "started",
-            FieldId::WaitHours => "wait_hours",
-            FieldId::SlipHours => "slip_hours",
-            FieldId::Points => "points",
-            FieldId::ObjectPoints => "object_points",
-            FieldId::Segments => "segments",
-            FieldId::NoPrOpen => "no_pr_open",
-            FieldId::LargestHours => "largest_hours",
-            FieldId::CycleHours => "cycle_hours",
-            FieldId::Events => "events",
-            FieldId::LastPointed => "last_pointed",
-            FieldId::InReview => "in_review",
-            FieldId::Refined => "refined",
-            FieldId::Violations => "violations",
-            FieldId::Worklogs => "worklogs",
-            FieldId::LoggedHours => "logged_hours",
-            FieldId::LateWorklogs => "late_worklogs",
-            FieldId::MeanDelayDays => "mean_delay_days",
-            FieldId::SprintId => "sprint_id",
-            FieldId::SprintNo => "sprint_no",
-            FieldId::UnmergedPrs => "unmerged_prs",
-            FieldId::Affected => "affected",
-            FieldId::Depth => "depth",
-            FieldId::ReReviewHours => "re_review_hours",
-            FieldId::Rebases => "rebases",
-            FieldId::Person => "person",
-            FieldId::Waits => "waits",
-            FieldId::LongestHours => "longest_hours",
-            FieldId::FromTs => "from_ts",
-            FieldId::ToTs => "to_ts",
-            FieldId::AgeHours => "age_hours",
-            FieldId::AgeBusinessDays => "age_business_days",
-            FieldId::LimitDays => "limit_days",
-            FieldId::TicketDone => "ticket_done",
-            FieldId::Reasons => "reasons",
-            FieldId::Repo => "repo",
-            FieldId::Number => "number",
-            FieldId::Id => "id",
-        }
-    }
-}
-
-/// The body of a PR-family row: `_pr_row`'s PR plus this metric's extras.
-pub struct PrBody<'a> {
-    pub pr: &'a Pr,
-    pub fields: &'a [(FieldId, Scalar<'a>)],
-}
-
-/// A fields-only body: every emitted field is explicit. The story rows have no
-/// shared prefix (wtd has no `kind`/`object_id`, conformance's groups carry
-/// different fields), so the field list is the whole row.
-pub struct FieldsBody<'a> {
-    pub fields: &'a [(FieldId, Scalar<'a>)],
-}
-
-/// The typed body of a `reviewer_responsiveness` row: everything the wire row
-/// carries beyond the keys. It borrows the PR and the folded episode; only a
-/// retained row clones.
-pub struct ReviewBody<'a> {
-    pub pr: &'a Pr,
-    pub waits: i64,
-    pub required_hours: f64,
-    pub unrequired_hours: f64,
-    pub unrequired: bool,
-    pub longest_hours: f64,
-    pub first_ts: i64,
-    pub last_ts: i64,
-}
-
-/// The typed body of a `comment_tax` row (a review thread). It borrows the
-/// thread and the PR the thread belongs to; only a retained row clones.
-pub struct CommentBody<'a> {
-    pub object_id: &'a str,
-    pub repo: &'a str,
-    pub number: Option<i64>,
-    pub tickets: &'a [String],
-    pub comment_type: &'a str,
-    pub outcome: &'a str,
-    pub wasted: bool,
-    pub created_at: Option<i64>,
-}
-
-/// The metric-specific part of an item. A new metric adds a variant; the sinks
-/// and the sequence tiebreak are shared.
-pub enum ItemBody<'a> {
-    Review(ReviewBody<'a>),
-    Comment(CommentBody<'a>),
-    Pr(PrBody<'a>),
-    Fields(FieldsBody<'a>),
-}
+/// A typed row body: the metric's schema from `rows`, built by the producer.
+pub type RowBody = Row;
 
 /// One drill-down item: the row's data plus the keys, computed once by the
 /// producer (never once per comparison).
@@ -456,11 +215,11 @@ pub struct Item<'a> {
     pub rank: f64,
     /// The block's own sort tuple when `order` is `Tuple`.
     pub wire: &'a [SortTerm<'a>],
-    pub body: ItemBody<'a>,
+    pub body: RowBody,
 }
 
 /// A row a sink retained, owning everything it needs to be emitted later. The
-/// keys are the same for every metric; the body is the metric's typed variant.
+/// keys are the same for every metric; the body is the metric's typed row.
 pub struct KeptRow {
     render: RenderKey,
     hours: f64,
@@ -471,158 +230,11 @@ pub struct KeptRow {
     order: Order,
     rank: f64,
     wire: Vec<OwnedSortTerm>,
-    body: KeptBody,
-}
-
-enum KeptBody {
-    Review(KeptReview),
-    Comment(KeptComment),
-    Pr(KeptPr),
-    Fields(Vec<(FieldId, OwnedScalar)>),
-}
-
-struct KeptPr {
-    object_id: String,
-    repo: String,
-    number: i64,
-    tickets: Vec<String>,
-    state: String,
-    fields: Vec<(FieldId, OwnedScalar)>,
-}
-
-/// A retained scalar; the borrowed form is cloned only when a row is kept.
-enum OwnedScalar {
-    Str(String),
-    I64(i64),
-    F64(f64),
-    Bool(bool),
-    Null,
-    StrArray(Vec<String>),
-    I64Array(Vec<i64>),
-    Value(Json),
-}
-
-impl OwnedScalar {
-    fn from(scalar: &Scalar<'_>) -> OwnedScalar {
-        match scalar {
-            Scalar::Str(text) => OwnedScalar::Str(text.to_string()),
-            Scalar::I64(value) => OwnedScalar::I64(*value),
-            Scalar::F64(value) => OwnedScalar::F64(*value),
-            Scalar::Bool(value) => OwnedScalar::Bool(*value),
-            Scalar::Null => OwnedScalar::Null,
-            Scalar::StrArray(items) => OwnedScalar::StrArray(items.to_vec()),
-            Scalar::StrRefs(items) => {
-                OwnedScalar::StrArray(items.iter().map(|item| item.to_string()).collect())
-            }
-            Scalar::I64Array(items) => OwnedScalar::I64Array(items.to_vec()),
-            Scalar::Value(value) => OwnedScalar::Value((*value).clone()),
-        }
-    }
-
-    fn to_json(&self) -> Json {
-        match self {
-            OwnedScalar::Str(text) => Json::from(text.clone()),
-            OwnedScalar::I64(value) => Json::from(*value),
-            OwnedScalar::F64(value) => Json::from(*value),
-            OwnedScalar::Bool(value) => Json::from(*value),
-            OwnedScalar::Null => Json::Null,
-            OwnedScalar::StrArray(items) => {
-                Json::Array(items.iter().cloned().map(Json::from).collect())
-            }
-            OwnedScalar::I64Array(items) => {
-                Json::Array(items.iter().cloned().map(Json::from).collect())
-            }
-            OwnedScalar::Value(value) => value.clone(),
-        }
-    }
-}
-
-struct KeptReview {
-    object_id: String,
-    repo: String,
-    number: i64,
-    tickets: Vec<String>,
-    state: String,
-    waits: i64,
-    required_hours: f64,
-    unrequired_hours: f64,
-    unrequired: bool,
-    longest_hours: f64,
-    from_ts: String,
-    to_ts: String,
-}
-
-struct KeptComment {
-    object_id: String,
-    repo: String,
-    number: Option<i64>,
-    tickets: Vec<String>,
-    comment_type: String,
-    outcome: String,
-    wasted: bool,
-    created_at: Option<i64>,
+    body: RowBody,
 }
 
 impl KeptRow {
     fn from(item: &Item<'_>) -> KeptRow {
-        let body = match &item.body {
-            ItemBody::Review(body) => {
-                let pr = body.pr;
-                KeptBody::Review(KeptReview {
-                    object_id: pr.object_id.clone(),
-                    repo: pr.repo.clone(),
-                    number: pr.pr_id,
-                    tickets: pr.ticket_keys.clone(),
-                    state: if pr.closed_ts.is_some() {
-                        pr.state.clone()
-                    } else {
-                        String::from("open")
-                    },
-                    waits: body.waits,
-                    required_hours: body.required_hours,
-                    unrequired_hours: body.unrequired_hours,
-                    unrequired: body.unrequired,
-                    longest_hours: body.longest_hours,
-                    from_ts: iso(body.first_ts),
-                    to_ts: iso(body.last_ts),
-                })
-            }
-            ItemBody::Comment(body) => KeptBody::Comment(KeptComment {
-                object_id: body.object_id.to_string(),
-                repo: body.repo.to_string(),
-                number: body.number,
-                tickets: body.tickets.to_vec(),
-                comment_type: body.comment_type.to_string(),
-                outcome: body.outcome.to_string(),
-                wasted: body.wasted,
-                created_at: body.created_at,
-            }),
-            ItemBody::Fields(body) => KeptBody::Fields(
-                body.fields
-                    .iter()
-                    .map(|(field, scalar)| (*field, OwnedScalar::from(scalar)))
-                    .collect(),
-            ),
-            ItemBody::Pr(body) => {
-                let pr = body.pr;
-                KeptBody::Pr(KeptPr {
-                    object_id: pr.object_id.clone(),
-                    repo: pr.repo.clone(),
-                    number: pr.pr_id,
-                    tickets: pr.ticket_keys.clone(),
-                    state: if pr.closed_ts.is_some() {
-                        pr.state.clone()
-                    } else {
-                        String::from("open")
-                    },
-                    fields: body
-                        .fields
-                        .iter()
-                        .map(|(field, scalar)| (*field, OwnedScalar::from(scalar)))
-                        .collect(),
-                })
-            }
-        };
         KeptRow {
             render: item.render,
             hours: item.drill.hours,
@@ -633,7 +245,7 @@ impl KeptRow {
             order: item.order,
             rank: item.rank,
             wire: item.wire.iter().map(OwnedSortTerm::from).collect(),
-            body,
+            body: item.body.clone(),
         }
     }
 
@@ -648,12 +260,7 @@ impl KeptRow {
     }
 
     fn object_id(&self) -> &str {
-        match &self.body {
-            KeptBody::Review(row) => &row.object_id,
-            KeptBody::Comment(row) => &row.object_id,
-            KeptBody::Pr(row) => &row.object_id,
-            KeptBody::Fields(_) => "",
-        }
+        self.body.object_id()
     }
 
     /// The block's own row order, used for the emit sort and for selection
@@ -678,7 +285,7 @@ impl KeptRow {
                 .rank
                 .partial_cmp(&item.rank)
                 .unwrap_or(Ordering::Equal)
-                .then(self.object_id().cmp(item_object_id(item))),
+                .then(self.object_id().cmp(item.body.object_id())),
             (Order::Tuple, Order::Tuple) => {
                 let mut order = Ordering::Equal;
                 for (a, b) in self.wire.iter().zip(item.wire.iter()) {
@@ -698,82 +305,7 @@ impl KeptRow {
     }
 
     pub fn to_json(&self) -> Json {
-        let mut out = crate::json::jobject();
-        match &self.body {
-            KeptBody::Review(row) => {
-                out.set("kind", Json::from("pr"))
-                    .set("object_id", Json::from(row.object_id.clone()))
-                    .set("repo", Json::from(row.repo.clone()))
-                    .set("number", Json::from(row.number))
-                    .set("id", Json::from(self.id.clone()))
-                    .set(
-                        "tickets",
-                        Json::Array(row.tickets.iter().cloned().map(Json::from).collect()),
-                    )
-                    .set("state", Json::from(row.state.clone()))
-                    .set("person", Json::from(self.person.clone()))
-                    .set("ball", Json::from(crate::model::REVIEW))
-                    .set("hours", Json::from(self.hours))
-                    .set("waits", Json::from(row.waits))
-                    .set("required_hours", Json::from(row.required_hours))
-                    .set("unrequired_hours", Json::from(row.unrequired_hours))
-                    .set("unrequired", Json::from(row.unrequired))
-                    .set("longest_hours", Json::from(row.longest_hours))
-                    .set("from_ts", Json::from(row.from_ts.clone()))
-                    .set("to_ts", Json::from(row.to_ts.clone()))
-                    .set("affected", Json::from(self.affected));
-            }
-            KeptBody::Comment(row) => {
-                out.set("kind", Json::from("thread"))
-                    .set("object_id", Json::from(row.object_id.clone()))
-                    .set("repo", Json::from(row.repo.clone()))
-                    .set(
-                        "number",
-                        match row.number {
-                            Some(number) => Json::from(number),
-                            None => Json::Null,
-                        },
-                    )
-                    .set("id", Json::from(self.id.clone()))
-                    .set(
-                        "tickets",
-                        Json::Array(row.tickets.iter().cloned().map(Json::from).collect()),
-                    )
-                    .set("comment_type", Json::from(row.comment_type.clone()))
-                    .set("outcome", Json::from(row.outcome.clone()))
-                    .set("wasted", Json::from(row.wasted))
-                    .set("affected", Json::from(self.affected))
-                    .set(
-                        "created_at",
-                        match row.created_at {
-                            Some(created) => Json::from(iso(created)),
-                            None => Json::Null,
-                        },
-                    );
-            }
-            KeptBody::Pr(row) => {
-                out.set("kind", Json::from("pr"))
-                    .set("object_id", Json::from(row.object_id.clone()))
-                    .set("repo", Json::from(row.repo.clone()))
-                    .set("number", Json::from(row.number))
-                    .set("id", Json::from(self.id.clone()))
-                    .set(
-                        "tickets",
-                        Json::Array(row.tickets.iter().cloned().map(Json::from).collect()),
-                    )
-                    .set("state", Json::from(row.state.clone()));
-                for (field, value) in &row.fields {
-                    out.set(field.key(), value.to_json());
-                }
-                out.set("affected", Json::from(self.affected));
-            }
-            KeptBody::Fields(fields) => {
-                for (field, value) in fields {
-                    out.set(field.key(), value.to_json());
-                }
-            }
-        }
-        out
+        self.body.to_json()
     }
 }
 
@@ -807,15 +339,6 @@ pub fn pr_label(pr: &Pr) -> String {
     format!("{short}#{}", pr.pr_id)
 }
 
-fn item_object_id<'a>(item: &'a Item<'_>) -> &'a str {
-    match &item.body {
-        ItemBody::Review(body) => &body.pr.object_id,
-        ItemBody::Comment(body) => body.object_id,
-        ItemBody::Pr(body) => &body.pr.object_id,
-        ItemBody::Fields(_) => "",
-    }
-}
-
 /// Feed one PR-family row. `wire_hours` is the `hours` term of the reference's
 /// `_drill_order` (0.0 when the row has no hours field); `impact` is the
 /// metric's `_drill_impact`; `rank` is the block's own order key when `order`
@@ -823,18 +346,17 @@ fn item_object_id<'a>(item: &'a Item<'_>) -> &'a str {
 #[allow(clippy::too_many_arguments)]
 pub fn feed_pr(
     rows: &mut RowSet,
-    pr: &Pr,
     id: &str,
     wire_hours: f64,
     impact: f64,
     affected: bool,
     order: Order,
     rank: f64,
-    fields: &[(FieldId, Scalar<'_>)],
+    body: RowBody,
     seq: u64,
 ) -> Flow {
     feed_pr_ordered(
-        rows, pr, id, wire_hours, impact, affected, order, rank, &[], fields, seq,
+        rows, id, wire_hours, impact, affected, order, rank, &[], body, seq,
     )
 }
 
@@ -843,7 +365,6 @@ pub fn feed_pr(
 #[allow(clippy::too_many_arguments)]
 pub fn feed_pr_ordered(
     rows: &mut RowSet,
-    pr: &Pr,
     id: &str,
     wire_hours: f64,
     impact: f64,
@@ -851,7 +372,7 @@ pub fn feed_pr_ordered(
     order: Order,
     rank: f64,
     wire: &[SortTerm<'_>],
-    fields: &[(FieldId, Scalar<'_>)],
+    body: RowBody,
     seq: u64,
 ) -> Flow {
     let item = Item {
@@ -867,7 +388,7 @@ pub fn feed_pr_ordered(
         order,
         rank,
         wire,
-        body: ItemBody::Pr(PrBody { pr, fields }),
+        body,
     };
     rows.feed(&item)
 }
@@ -882,7 +403,7 @@ pub fn feed_fields(
     affected: bool,
     scope: Scope<'_>,
     wire: &[SortTerm<'_>],
-    fields: &[(FieldId, Scalar<'_>)],
+    body: RowBody,
     seq: u64,
 ) -> Flow {
     let item = Item {
@@ -898,7 +419,7 @@ pub fn feed_fields(
         order: Order::Tuple,
         rank: 0.0,
         wire,
-        body: ItemBody::Fields(FieldsBody { fields }),
+        body,
     };
     rows.feed(&item)
 }
@@ -1173,7 +694,7 @@ impl RowSet {
             .int(self.counts.total.affected)?;
         out.key(self.key)?.begin_array()?;
         for row in self.kept(names) {
-            out.value(&row.to_json())?;
+            out.serialize(&row.body)?;
         }
         out.end_array()?;
         let scopes = self.named_scopes(names);
@@ -1213,6 +734,7 @@ impl RowSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rows;
 
     fn pr(object_id: &str, number: i64) -> Pr {
         Pr {
@@ -1256,15 +778,25 @@ mod tests {
             order: Order::Drill,
             rank: 0.0,
             wire: &[],
-            body: ItemBody::Review(ReviewBody {
-                pr,
+            body: rows::Row::Review(rows::ReviewRow {
+                kind: "pr",
+                object_id: pr.object_id.clone(),
+                repo: pr.repo.clone(),
+                number: pr.pr_id,
+                id: id.clone(),
+                tickets: pr.ticket_keys.clone(),
+                state: rows::pr_state(pr),
+                person: person.to_string(),
+                ball: crate::model::REVIEW,
+                hours,
                 waits: 1,
                 required_hours: hours,
                 unrequired_hours: 0.0,
                 unrequired: false,
                 longest_hours: hours,
-                first_ts: 0,
-                last_ts: 1,
+                from_ts: crate::metrics::iso(0),
+                to_ts: crate::metrics::iso(1),
+                affected,
             }),
         };
         rows.feed(&item);
@@ -1294,15 +826,18 @@ mod tests {
             order: Order::Drill,
             rank: 0.0,
             wire: &[],
-            body: ItemBody::Comment(CommentBody {
-                object_id,
-                repo: "demo/widget",
+            body: rows::Row::Comment(rows::CommentRow {
+                kind: "thread",
+                object_id: object_id.to_string(),
+                repo: String::from("demo/widget"),
                 number: pr_id,
-                tickets: &[],
-                comment_type: "question",
-                outcome: if wasted { "rejected" } else { "acted_on" },
+                id: id.to_string(),
+                tickets: Vec::new(),
+                comment_type: String::from("question"),
+                outcome: String::from(if wasted { "rejected" } else { "acted_on" }),
                 wasted,
-                created_at: Some(1),
+                affected: wasted,
+                created_at: Some(crate::metrics::iso(1)),
             }),
         };
         rows.feed(&item);
@@ -1407,15 +942,25 @@ mod tests {
             order: Order::Drill,
             rank: 0.0,
             wire: &[],
-            body: ItemBody::Review(ReviewBody {
-                pr: &prs[0],
+            body: rows::Row::Review(rows::ReviewRow {
+                kind: "pr",
+                object_id: prs[0].object_id.clone(),
+                repo: prs[0].repo.clone(),
+                number: prs[0].pr_id,
+                id: String::from("widget#0"),
+                tickets: prs[0].ticket_keys.clone(),
+                state: rows::pr_state(&prs[0]),
+                person: String::from("p1"),
+                ball: crate::model::REVIEW,
+                hours: 1.0,
                 waits: 1,
                 required_hours: 1.0,
                 unrequired_hours: 0.0,
                 unrequired: false,
                 longest_hours: 1.0,
-                first_ts: 0,
-                last_ts: 1,
+                from_ts: crate::metrics::iso(0),
+                to_ts: crate::metrics::iso(1),
+                affected: false,
             }),
         };
         assert_eq!(aggregate.feed(&item), Flow::Continue);
@@ -1515,22 +1060,32 @@ mod tests {
     fn pr_item_keeps_the_team_prefix_and_writes_its_fields() {
         let prs: Vec<Pr> = (0..3).map(|n| pr(&format!("PR:{n}"), n)).collect();
         let mut rows = RowSet::new(2);
-        let mut fields: Vec<(FieldId, Scalar<'_>)> = Vec::new();
         for (seq, pr) in prs.iter().enumerate() {
             let id = pr_label(pr);
-            fields.clear();
-            fields.push((FieldId::Hours, Scalar::F64((seq + 1) as f64)));
-            fields.push((FieldId::Censored, Scalar::Bool(false)));
+            let body = rows::Row::Cycle(rows::CycleRow {
+                kind: "pr",
+                object_id: pr.object_id.clone(),
+                repo: pr.repo.clone(),
+                number: pr.pr_id,
+                id: id.clone(),
+                tickets: pr.ticket_keys.clone(),
+                state: rows::pr_state(pr),
+                hours: (seq + 1) as f64,
+                censored: false,
+                declined: false,
+                merged: true,
+                over_target: seq == 2,
+                affected: seq == 2,
+            });
             feed_pr(
                 &mut rows,
-                pr,
                 &id,
                 (seq + 1) as f64,
                 (seq + 1) as f64,
                 seq == 2,
                 Order::Drill,
                 0.0,
-                &fields,
+                body,
                 seq as u64,
             );
         }
@@ -1562,21 +1117,39 @@ mod tests {
         let prs: Vec<Pr> = (0..3).map(|n| pr(&format!("PR:{n}"), n)).collect();
         let mut rows = RowSet::prs(2);
         let ranks = [0.5, 0.1, 0.9];
-        let mut fields: Vec<(FieldId, Scalar<'_>)> = Vec::new();
         for (seq, pr) in prs.iter().enumerate() {
             let id = pr_label(pr);
-            fields.clear();
-            fields.push((FieldId::WaitingHours, Scalar::F64(1.0)));
+            let body = rows::Row::Flow(rows::FlowRow {
+                kind: "pr",
+                object_id: pr.object_id.clone(),
+                repo: pr.repo.clone(),
+                number: pr.pr_id,
+                id: id.clone(),
+                tickets: pr.ticket_keys.clone(),
+                state: rows::pr_state(pr),
+                author: pr.actor.clone(),
+                elapsed_hours: 1.0,
+                active_hours: 1.0,
+                rework_hours: 0.0,
+                touch_hours: 0.0,
+                working_hours: 1.0,
+                waiting_hours: 1.0,
+                efficiency: Some(1.0),
+                measured_efficiency: Some(1.0),
+                touches: 0,
+                credited_touches: 0,
+                commits: 0,
+                affected: false,
+            });
             feed_pr(
                 &mut rows,
-                pr,
                 &id,
                 0.0,
                 1.0,
                 false,
                 Order::Ranked,
                 ranks[seq],
-                &fields,
+                body,
                 seq as u64,
             );
         }
@@ -1598,13 +1171,18 @@ mod tests {
     #[test]
     fn sprint_scope_rows_outside_the_team_prefix_ship() {
         let mut rows = RowSet::new(1);
-        let mut fields: Vec<(FieldId, Scalar<'_>)> = Vec::new();
         let mut wire: Vec<SortTerm<'_>> = Vec::new();
         let plan = [(0u64, "a", 10.0, 0i64), (1, "b", 9.0, 0), (2, "c", 1.0, 7)];
         for (seq, key, impact, sid) in plan {
             let sid_text = sid.to_string();
-            fields.clear();
-            fields.push((FieldId::Key, Scalar::Str(key)));
+            let body = rows::Row::Wtd(rows::WtdRow {
+                key: key.to_string(),
+                cycle_hours: 0.0,
+                segments: Json::Null,
+                no_pr_open: None,
+                largest_hours: None,
+                affected: false,
+            });
             wire.clear();
             wire.push(SortTerm::I64(seq as i64));
             feed_fields(
@@ -1614,7 +1192,7 @@ mod tests {
                 false,
                 Scope::Sprint(&sid_text),
                 &wire,
-                &fields,
+                body,
                 seq,
             );
         }
@@ -1646,12 +1224,17 @@ mod tests {
     #[test]
     fn person_scope_rows_outside_the_team_prefix_ship() {
         let mut rows = RowSet::new(1);
-        let mut fields: Vec<(FieldId, Scalar<'_>)> = Vec::new();
         let mut wire: Vec<SortTerm<'_>> = Vec::new();
         let plan = [(0u64, "a", "p1", 10.0), (1, "b", "p2", 9.0)];
         for (seq, key, person, impact) in plan {
-            fields.clear();
-            fields.push((FieldId::Key, Scalar::Str(key)));
+            let body = rows::Row::Wtd(rows::WtdRow {
+                key: key.to_string(),
+                cycle_hours: 0.0,
+                segments: Json::Null,
+                no_pr_open: None,
+                largest_hours: None,
+                affected: false,
+            });
             wire.clear();
             wire.push(SortTerm::I64(seq as i64));
             feed_fields(
@@ -1661,7 +1244,7 @@ mod tests {
                 false,
                 Scope::Person(person),
                 &wire,
-                &fields,
+                body,
                 seq,
             );
         }

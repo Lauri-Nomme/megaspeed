@@ -8,6 +8,7 @@ use crate::metrics::{self, hours_of, pyr};
 use crate::substrate::Substrate;
 use crate::model::{Court, Event, Interval, Pr, PrState};
 use crate::rowpipe;
+use crate::rows;
 use crate::stats;
 use crate::thresholds::{ACTIVE_PHASES, TARGET_FIRST_REVIEW_HOURS, TOUCH_ACTIVITIES, TOUCH_HOURS};
 
@@ -54,7 +55,7 @@ pub fn pr_row(pr: &Pr) -> Vec<(String, Json)> {
     row
 }
 
-type Row = Vec<(String, Json)>;
+type PairRow = Vec<(String, Json)>;
 type DrillKey = (f64, bool, String, String);
 
 fn row_get<'a>(row: &'a [(String, Json)], key: &str) -> Option<&'a Json> {
@@ -77,11 +78,11 @@ fn row_str(row: &[(String, Json)], key: &str) -> Option<String> {
 /// row's stable identity, then the person. The key must be total: a per-person
 /// row that ties on the object id was ordered by insertion until the fix, and
 /// that would make the same request answer in a different order.
-pub fn drill_order(rows: Vec<Row>) -> Vec<Row> {
+pub fn drill_order(rows: Vec<PairRow>) -> Vec<PairRow> {
     // The key is computed once per row (a comparison used to rebuild the
     // identity string on every one of the n log n comparisons): 5,686 rows go
     // from 0.019 s to a few hundred microseconds on cycle_time.
-    let mut keyed: Vec<(DrillKey, Row)> = rows
+    let mut keyed: Vec<(DrillKey, PairRow)> = rows
         .into_iter()
         .map(|row| {
             let impact: f64 = {
@@ -123,7 +124,7 @@ pub fn drill_order(rows: Vec<Row>) -> Vec<Row> {
     keyed.into_iter().map(|(_key, row)| row).collect()
 }
 
-pub fn rows_json(rows: Vec<Row>) -> Json {
+pub fn rows_json(rows: Vec<PairRow>) -> Json {
     Json::Array(
         rows.into_iter()
             .map(jobject_of)
@@ -272,42 +273,32 @@ fn tfr_block(court: &Court, fold: &Tfr<'_>) -> Json {
 /// The one row definition for time_to_first_review: fed into a capped RowSet
 /// for `/api/insights` or into a collected RowSet for the value path.
 fn tfr_items(rows: &mut rowpipe::RowSet, fold: &Tfr<'_>) {
-    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(4);
     for (seq, source) in fold.sources.iter().enumerate() {
-        let id = rowpipe::pr_label(source.pr);
-        fields.clear();
-        fields.push((
-            rowpipe::FieldId::Reviewer,
-            match source.reviewer {
-                Some(reviewer) => rowpipe::Scalar::Str(reviewer),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::FirstReviewHours,
-            match source.hours {
-                Some(hours) => rowpipe::Scalar::F64(hours),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::OverTarget,
-            rowpipe::Scalar::Bool(source.over),
-        ));
-        fields.push((
-            rowpipe::FieldId::MissingReview,
-            rowpipe::Scalar::Bool(source.missing),
-        ));
+        let pr = source.pr;
+        let id = rowpipe::pr_label(pr);
+        let row = rows::TfrRow {
+            kind: "pr",
+            object_id: pr.object_id.clone(),
+            repo: pr.repo.clone(),
+            number: pr.pr_id,
+            id: id.clone(),
+            tickets: pr.ticket_keys.clone(),
+            state: rows::pr_state(pr),
+            reviewer: source.reviewer.map(str::to_string),
+            first_review_hours: source.hours,
+            over_target: source.over,
+            missing_review: source.missing,
+            affected: source.over,
+        };
         rowpipe::feed_pr(
             rows,
-            source.pr,
             &id,
             0.0,
             source.hours.unwrap_or(0.0),
             source.over,
             rowpipe::Order::Drill,
             0.0,
-            &fields,
+            rows::Row::Tfr(row),
             seq as u64,
         );
     }
@@ -557,6 +548,26 @@ fn review_items(rows: &mut rowpipe::RowSet, sub: &Substrate, fold: &ReviewFold) 
         let id = rowpipe::pr_label(pr);
         let hours = pyr(entry.hours, 2);
         let affected = entry.longest_hours >= TARGET_FIRST_REVIEW_HOURS;
+        let row = rows::ReviewRow {
+            kind: "pr",
+            object_id: pr.object_id.clone(),
+            repo: pr.repo.clone(),
+            number: pr.pr_id,
+            id: id.clone(),
+            tickets: pr.ticket_keys.clone(),
+            state: rows::pr_state(pr),
+            person: entry.person.clone(),
+            ball: crate::model::REVIEW,
+            hours,
+            waits: entry.waits,
+            required_hours: pyr(entry.required_hours, 2),
+            unrequired_hours: pyr(entry.unrequired_hours, 2),
+            unrequired: entry.required_waits == 0,
+            longest_hours: pyr(entry.longest_hours, 2),
+            from_ts: metrics::iso(entry.first_ts),
+            to_ts: metrics::iso(entry.last_ts),
+            affected,
+        };
         let item = rowpipe::Item {
             render: rowpipe::RenderKey {
                 affected,
@@ -573,16 +584,7 @@ fn review_items(rows: &mut rowpipe::RowSet, sub: &Substrate, fold: &ReviewFold) 
             order: rowpipe::Order::Drill,
             rank: 0.0,
             wire: &[],
-            body: rowpipe::ItemBody::Review(rowpipe::ReviewBody {
-                pr,
-                waits: entry.waits,
-                required_hours: pyr(entry.required_hours, 2),
-                unrequired_hours: pyr(entry.unrequired_hours, 2),
-                unrequired: entry.required_waits == 0,
-                longest_hours: pyr(entry.longest_hours, 2),
-                first_ts: entry.first_ts,
-                last_ts: entry.last_ts,
-            }),
+            body: rows::Row::Review(row),
         };
         rows.feed(&item);
     }
@@ -993,74 +995,40 @@ otherwise waiting, so it is added to active without being removed from the queue
 /// The one row definition for flow_efficiency: PR rows in the block's own
 /// `(efficiency, object_id)` order.
 fn flow_items(rows: &mut rowpipe::RowSet, fold: &Flow<'_>) {
-    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(12);
     for (seq, source) in fold.sources.iter().enumerate() {
-        let id = rowpipe::pr_label(source.pr);
-        fields.clear();
-        fields.push((
-            rowpipe::FieldId::Author,
-            rowpipe::Scalar::Str(&source.pr.actor),
-        ));
-        fields.push((
-            rowpipe::FieldId::ElapsedHours,
-            rowpipe::Scalar::F64(pyr(source.elapsed, 2)),
-        ));
-        fields.push((
-            rowpipe::FieldId::ActiveHours,
-            rowpipe::Scalar::F64(pyr(source.active, 2)),
-        ));
-        fields.push((
-            rowpipe::FieldId::ReworkHours,
-            rowpipe::Scalar::F64(pyr(source.rework, 2)),
-        ));
-        fields.push((
-            rowpipe::FieldId::TouchHours,
-            rowpipe::Scalar::F64(pyr(source.touch_hours, 2)),
-        ));
-        fields.push((
-            rowpipe::FieldId::WorkingHours,
-            rowpipe::Scalar::F64(pyr(source.working, 2)),
-        ));
-        fields.push((
-            rowpipe::FieldId::WaitingHours,
-            rowpipe::Scalar::F64(pyr(source.waiting, 2)),
-        ));
-        fields.push((
-            rowpipe::FieldId::Efficiency,
-            match source.efficiency {
-                Some(value) => rowpipe::Scalar::F64(value),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::MeasuredEfficiency,
-            match source.measured {
-                Some(value) => rowpipe::Scalar::F64(value),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::Touches,
-            rowpipe::Scalar::I64(source.touches),
-        ));
-        fields.push((
-            rowpipe::FieldId::CreditedTouches,
-            rowpipe::Scalar::I64(source.credited),
-        ));
-        fields.push((
-            rowpipe::FieldId::Commits,
-            rowpipe::Scalar::I64(source.commits),
-        ));
+        let pr = source.pr;
+        let id = rowpipe::pr_label(pr);
+        let row = rows::FlowRow {
+            kind: "pr",
+            object_id: pr.object_id.clone(),
+            repo: pr.repo.clone(),
+            number: pr.pr_id,
+            id: id.clone(),
+            tickets: pr.ticket_keys.clone(),
+            state: rows::pr_state(pr),
+            author: pr.actor.clone(),
+            elapsed_hours: pyr(source.elapsed, 2),
+            active_hours: pyr(source.active, 2),
+            rework_hours: pyr(source.rework, 2),
+            touch_hours: pyr(source.touch_hours, 2),
+            working_hours: pyr(source.working, 2),
+            waiting_hours: pyr(source.waiting, 2),
+            efficiency: source.efficiency,
+            measured_efficiency: source.measured,
+            touches: source.touches,
+            credited_touches: source.credited,
+            commits: source.commits,
+            affected: source.affected,
+        };
         rowpipe::feed_pr(
             rows,
-            source.pr,
             &id,
             0.0,
             source.waiting,
             source.affected,
             rowpipe::Order::Ranked,
             source.efficiency.unwrap_or(2.0),
-            &fields,
+            rows::Row::Flow(row),
             seq as u64,
         );
     }

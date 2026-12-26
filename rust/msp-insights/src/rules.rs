@@ -15,6 +15,7 @@ use crate::json::*;
 use crate::metrics::{self, py_sum, pyr};
 use crate::model::Court;
 use crate::rowpipe;
+use crate::rows;
 use crate::substrate::Substrate;
 use crate::stats;
 use crate::thresholds::{REVIEW_ROUND_CAP_TARGET, TARGET_CYCLE_HOURS};
@@ -229,40 +230,33 @@ the excluded events are counted above"),
 }
 
 fn rework_items(rows: &mut rowpipe::RowSet, fold: &Rework<'_>) {
-    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(5);
     for (seq, source) in fold.sources.iter().enumerate() {
-        let id = rowpipe::pr_label(source.pr);
-        fields.clear();
-        fields.push((
-            rowpipe::FieldId::Rounds,
-            rowpipe::Scalar::I64(source.rounds),
-        ));
-        fields.push((
-            rowpipe::FieldId::Pushes,
-            rowpipe::Scalar::I64(source.pushes),
-        ));
-        fields.push((
-            rowpipe::FieldId::Unapprovals,
-            rowpipe::Scalar::I64(source.unapprovals),
-        ));
-        fields.push((
-            rowpipe::FieldId::PushClasses,
-            rowpipe::Scalar::StrArray(&source.classes),
-        ));
-        fields.push((
-            rowpipe::FieldId::OverMaxRounds,
-            rowpipe::Scalar::Bool(source.over_max),
-        ));
+        let pr = source.pr;
+        let id = rowpipe::pr_label(pr);
+        let row = rows::ReworkRow {
+            kind: "pr",
+            object_id: pr.object_id.clone(),
+            repo: pr.repo.clone(),
+            number: pr.pr_id,
+            id: id.clone(),
+            tickets: pr.ticket_keys.clone(),
+            state: rows::pr_state(pr),
+            rounds: source.rounds,
+            pushes: source.pushes,
+            unapprovals: source.unapprovals,
+            push_classes: source.classes.clone(),
+            over_max_rounds: source.over_max,
+            affected: source.affected,
+        };
         rowpipe::feed_pr(
             rows,
-            source.pr,
             &id,
             0.0,
             source.rounds as f64,
             source.affected,
             rowpipe::Order::Drill,
             0.0,
-            &fields,
+            rows::Row::Rework(row),
             seq as u64,
         );
     }
@@ -394,32 +388,31 @@ fn rebase_block(fold: &Rebase<'_>) -> Json {
 }
 
 fn rebase_items(rows: &mut rowpipe::RowSet, fold: &Rebase<'_>) {
-    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(3);
     for (seq, source) in fold.sources.iter().enumerate() {
-        let id = rowpipe::pr_label(source.pr);
-        fields.clear();
-        fields.push((
-            rowpipe::FieldId::Unapprovals,
-            rowpipe::Scalar::I64(source.unapprovals),
-        ));
-        fields.push((
-            rowpipe::FieldId::Lost,
-            rowpipe::Scalar::Value(&source.lost),
-        ));
-        fields.push((
-            rowpipe::FieldId::LostOnPureRebase,
-            rowpipe::Scalar::I64(source.lost_on_pure_rebase),
-        ));
+        let pr = source.pr;
+        let id = rowpipe::pr_label(pr);
+        let row = rows::RebaseRow {
+            kind: "pr",
+            object_id: pr.object_id.clone(),
+            repo: pr.repo.clone(),
+            number: pr.pr_id,
+            id: id.clone(),
+            tickets: pr.ticket_keys.clone(),
+            state: rows::pr_state(pr),
+            unapprovals: source.unapprovals,
+            lost: source.lost.clone(),
+            lost_on_pure_rebase: source.lost_on_pure_rebase,
+            affected: true,
+        };
         rowpipe::feed_pr(
             rows,
-            source.pr,
             &id,
             0.0,
             source.unapprovals as f64,
             true,
             rowpipe::Order::Drill,
             0.0,
-            &fields,
+            rows::Row::Rebase(row),
             seq as u64,
         );
     }
@@ -559,40 +552,33 @@ fn conform_block(fold: &Conform<'_>) -> Json {
 }
 
 fn conform_items(rows: &mut rowpipe::RowSet, fold: &Conform<'_>) {
-    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(5);
     for (seq, source) in fold.sources.iter().enumerate() {
-        let id = rowpipe::pr_label(source.pr);
-        fields.clear();
-        fields.push((
-            rowpipe::FieldId::Merged,
-            rowpipe::Scalar::Bool(source.merged),
-        ));
-        fields.push((
-            rowpipe::FieldId::Approvals,
-            rowpipe::Scalar::I64(source.approvals),
-        ));
-        fields.push((
-            rowpipe::FieldId::Rounds,
-            rowpipe::Scalar::I64(source.rounds),
-        ));
-        fields.push((
-            rowpipe::FieldId::MergedWithoutApproval,
-            rowpipe::Scalar::Bool(source.unapproved),
-        ));
-        fields.push((
-            rowpipe::FieldId::OverMaxRounds,
-            rowpipe::Scalar::Bool(source.over_max),
-        ));
+        let pr = source.pr;
+        let id = rowpipe::pr_label(pr);
+        let row = rows::ConformanceRow {
+            kind: "pr",
+            object_id: pr.object_id.clone(),
+            repo: pr.repo.clone(),
+            number: pr.pr_id,
+            id: id.clone(),
+            tickets: pr.ticket_keys.clone(),
+            state: rows::pr_state(pr),
+            merged: source.merged,
+            approvals: source.approvals,
+            rounds: source.rounds,
+            merged_without_approval: source.unapproved,
+            over_max_rounds: source.over_max,
+            affected: true,
+        };
         rowpipe::feed_pr(
             rows,
-            source.pr,
             &id,
             0.0,
             source.rounds as f64,
             true,
             rowpipe::Order::Drill,
             0.0,
-            &fields,
+            rows::Row::Conformance(row),
             seq as u64,
         );
     }
@@ -869,37 +855,33 @@ metrics.survival is the censoring-aware estimate"),
 }
 
 fn cycle_items(rows: &mut rowpipe::RowSet, fold: &Cycle<'_>) {
-    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(6);
     for (seq, source) in fold.sources.iter().enumerate() {
-        let id = rowpipe::pr_label(source.pr);
-        fields.clear();
-        fields.push((rowpipe::FieldId::Hours, rowpipe::Scalar::F64(source.hours)));
-        fields.push((
-            rowpipe::FieldId::Censored,
-            rowpipe::Scalar::Bool(source.censored),
-        ));
-        fields.push((
-            rowpipe::FieldId::Declined,
-            rowpipe::Scalar::Bool(source.declined),
-        ));
-        fields.push((
-            rowpipe::FieldId::Merged,
-            rowpipe::Scalar::Bool(source.merged),
-        ));
-        fields.push((
-            rowpipe::FieldId::OverTarget,
-            rowpipe::Scalar::Bool(source.over),
-        ));
+        let pr = source.pr;
+        let id = rowpipe::pr_label(pr);
+        let row = rows::CycleRow {
+            kind: "pr",
+            object_id: pr.object_id.clone(),
+            repo: pr.repo.clone(),
+            number: pr.pr_id,
+            id: id.clone(),
+            tickets: pr.ticket_keys.clone(),
+            state: rows::pr_state(pr),
+            hours: source.hours,
+            censored: source.censored,
+            declined: source.declined,
+            merged: source.merged,
+            over_target: source.over,
+            affected: source.over,
+        };
         rowpipe::feed_pr(
             rows,
-            source.pr,
             &id,
             source.hours,
             source.hours,
             source.over,
             rowpipe::Order::Drill,
             0.0,
-            &fields,
+            rows::Row::Cycle(row),
             seq as u64,
         );
     }
@@ -1197,46 +1179,33 @@ fn pr_size_block(fold: &Size<'_>) -> Json {
 }
 
 fn pr_size_items(rows: &mut rowpipe::RowSet, fold: &Size<'_>) {
-    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(5);
     for (seq, source) in fold.sources.iter().enumerate() {
-        let id = rowpipe::pr_label(source.pr);
-        fields.clear();
-        fields.push((
-            rowpipe::FieldId::Commits,
-            rowpipe::Scalar::I64(source.commits),
-        ));
-        fields.push((
-            rowpipe::FieldId::DiffSize,
-            match source.diff_size {
-                Some(size) => rowpipe::Scalar::I64(size),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::Large,
-            rowpipe::Scalar::Bool(source.large),
-        ));
-        fields.push((
-            rowpipe::FieldId::FirstReviewHours,
-            match source.first_review_hours {
-                Some(hours) => rowpipe::Scalar::F64(hours),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::Rounds,
-            rowpipe::Scalar::I64(source.rounds),
-        ));
+        let pr = source.pr;
+        let id = rowpipe::pr_label(pr);
+        let row = rows::PrSizeRow {
+            kind: "pr",
+            object_id: pr.object_id.clone(),
+            repo: pr.repo.clone(),
+            number: pr.pr_id,
+            id: id.clone(),
+            tickets: pr.ticket_keys.clone(),
+            state: rows::pr_state(pr),
+            commits: source.commits,
+            diff_size: source.diff_size,
+            large: source.large,
+            first_review_hours: source.first_review_hours,
+            rounds: source.rounds,
+            affected: source.large,
+        };
         rowpipe::feed_pr(
             rows,
-            source.pr,
             &id,
             0.0,
             source.commits as f64,
             source.large,
             rowpipe::Order::Drill,
             0.0,
-            &fields,
+            rows::Row::PrSize(row),
             seq as u64,
         );
     }
@@ -1530,9 +1499,25 @@ fn comment_items(rows: &mut rowpipe::RowSet, fold: &CommentTax<'_>) {
                 .map(|number| number.to_string())
                 .unwrap_or_default()
         );
-        let tickets: &[String] = match source.pr {
-            Some(pr) => pr.ticket_keys.as_slice(),
-            None => &[],
+        let tickets: Vec<String> = match source.pr {
+            Some(pr) => pr.ticket_keys.clone(),
+            None => Vec::new(),
+        };
+        let row = rows::CommentRow {
+            kind: "thread",
+            object_id: thread.object_id.clone(),
+            repo: thread.repo.clone(),
+            number: thread.pr_id,
+            id: id.clone(),
+            tickets,
+            comment_type: source.comment_type.to_string(),
+            outcome: source.outcome.to_string(),
+            wasted: source.wasted,
+            affected: source.wasted,
+            created_at: thread
+                .created_at
+                .filter(|created| *created != 0)
+                .map(metrics::iso),
         };
         let item = rowpipe::Item {
             render: rowpipe::RenderKey {
@@ -1550,16 +1535,7 @@ fn comment_items(rows: &mut rowpipe::RowSet, fold: &CommentTax<'_>) {
             order: rowpipe::Order::Drill,
             rank: 0.0,
             wire: &[],
-            body: rowpipe::ItemBody::Comment(rowpipe::CommentBody {
-                object_id: &thread.object_id,
-                repo: &thread.repo,
-                number: thread.pr_id,
-                tickets,
-                comment_type: source.comment_type,
-                outcome: source.outcome,
-                wasted: source.wasted,
-                created_at: thread.created_at.filter(|created| *created != 0),
-            }),
+            body: rows::Row::Comment(row),
         };
         rows.feed(&item);
     }

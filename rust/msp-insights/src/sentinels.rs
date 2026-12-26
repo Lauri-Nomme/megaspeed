@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::calendar::Calendar;
 use crate::json::*;
 use crate::rowpipe;
+use crate::rows;
 use crate::metrics::{self, py_sum, pyr};
 use crate::model::{Court, Interval, PrState};
 use crate::substrate::Substrate;
@@ -435,8 +436,25 @@ fn sentinel_queue_empty() -> Json {
 
 fn sentinel_items(rows: &mut rowpipe::RowSet, fold: &SentinelQueue<'_>) {
     for (seq, source) in fold.sources.iter().enumerate() {
-        let id = rowpipe::pr_label(&source.state.pr);
+        let pr = &source.state.pr;
+        let id = rowpipe::pr_label(pr);
         let affected = source.hours > TARGET_FIRST_REVIEW_HOURS;
+        let row = rows::SentinelRow {
+            kind: "pr",
+            object_id: pr.object_id.clone(),
+            repo: pr.repo.clone(),
+            number: pr.pr_id,
+            id: id.clone(),
+            tickets: pr.ticket_keys.clone(),
+            state: rows::pr_state(pr),
+            person: source.person.clone(),
+            hours: source.hours,
+            waits: 1,
+            longest_hours: source.hours,
+            from_ts: source.start.clone(),
+            to_ts: source.end.clone(),
+            affected,
+        };
         let item = rowpipe::Item {
             render: rowpipe::RenderKey {
                 affected,
@@ -453,35 +471,7 @@ fn sentinel_items(rows: &mut rowpipe::RowSet, fold: &SentinelQueue<'_>) {
             order: rowpipe::Order::Drill,
             rank: 0.0,
             wire: &[],
-            body: rowpipe::ItemBody::Pr(rowpipe::PrBody {
-                pr: &source.state.pr,
-                fields: &[
-                    (rowpipe::FieldId::Person, rowpipe::Scalar::Str(&source.person)),
-                    (
-                        rowpipe::FieldId::Hours,
-                        rowpipe::Scalar::F64(source.hours),
-                    ),
-                    (rowpipe::FieldId::Waits, rowpipe::Scalar::I64(1)),
-                    (
-                        rowpipe::FieldId::LongestHours,
-                        rowpipe::Scalar::F64(source.hours),
-                    ),
-                    (
-                        rowpipe::FieldId::FromTs,
-                        match &source.start {
-                            Some(text) => rowpipe::Scalar::Str(text),
-                            None => rowpipe::Scalar::Null,
-                        },
-                    ),
-                    (
-                        rowpipe::FieldId::ToTs,
-                        match &source.end {
-                            Some(text) => rowpipe::Scalar::Str(text),
-                            None => rowpipe::Scalar::Null,
-                        },
-                    ),
-                ],
-            }),
+            body: rows::Row::Sentinel(row),
         };
         rows.feed(&item);
     }
