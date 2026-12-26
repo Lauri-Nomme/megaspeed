@@ -883,8 +883,17 @@ class DelCombinedVerdictTests(unittest.TestCase):
         self.assertIn("no clear effect", notes["sentinel2"])
         exploit_notes = {lab["id"]: lab["note"]
                          for lab in states["exploit"]["labs"]}
-        self.assertIn("−13 %", exploit_notes["roundcap2"])
-        self.assertIn("−9 %", exploit_notes["sla4"])
+        # The invariant is the identity the comment above claims: the rung
+        # carries the cross-check's own note, byte for byte. The old assertion
+        # pinned the simulated percentages (−13 %, −9 %), which move with the
+        # store stamp that seeds the calibration — so it was green for the
+        # committed store and failed whenever a checkout's store had another
+        # stamp. Compare with the source of truth instead.
+        cross_notes = {row["id"]: row.get("note")
+                       for row in self.cross["policies"]}
+        for lab_id in ("roundcap2", "sla4"):
+            self.assertTrue(exploit_notes[lab_id], lab_id)
+            self.assertEqual(exploit_notes[lab_id], cross_notes[lab_id])
 
 
 if __name__ == "__main__":  # pragma: no cover
