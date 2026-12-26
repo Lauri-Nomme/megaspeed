@@ -212,9 +212,22 @@ if not rust_compute.available():
         "it in this interpreter's site-packages",
     )
 from server import rust_court  # noqa: E402  (prd/96: the sample-only court stub)
-rust_compute.configure(
-    calendar=CALENDAR_CONFIG, data_dir=TENANTS_DIR, service_root=REPO_ROOT,
-)
+
+
+def engine_paths() -> rust_compute.Paths:
+    """The engine's paths, read at call time from this module's globals.
+
+    The wrapper takes a ``Paths`` argument instead of module state
+    (docs/port-review.md §6.8), so every route passes this: an environment
+    override at import and a test that patches ``CALENDAR_CONFIG``/
+    ``TENANTS_DIR`` both reach the engine, and neither needs to touch the
+    wrapper's internals.
+    """
+    return rust_compute.Paths(
+        calendar=CALENDAR_CONFIG, data_dir=TENANTS_DIR, service_root=REPO_ROOT,
+    )
+
+
 # prd/96: the query layer's sample emitters come from the extension when it is
 # available; a document asks for its metrics and one substrate builds them.
 query_facts.SAMPLE_SOURCE = rust_compute.query_samples
@@ -1003,8 +1016,7 @@ def _store_inputs(tenant: str, path: Path):
     fails with this error instead of building the DuckDB graph.
     """
     adapted = rust_compute.store_inputs(
-        tenant=tenant, path=path, calendar=CALENDAR_CONFIG,
-        data_dir=TENANTS_DIR, service_root=REPO_ROOT,
+        tenant=tenant, path=path, paths=engine_paths(),
     )
     if adapted is None:
         raise StoreUnavailable(
@@ -1270,7 +1282,9 @@ def _sprint_payload(inputs, tenant: str, path: Path,
     court = inputs.court
     jira = inputs.jira
     window = insights_rules.window_for(court, None, jira)
-    lens = rust_compute.sprints(window=window, tenant=tenant, path=path)
+    lens = rust_compute.sprints(
+        window=window, tenant=tenant, path=path, paths=engine_paths(),
+    )
     resolved = digest_view.resolve_sprint_address(
         wanted, lens.get("sprints") or [], court.snapshot,
     )
@@ -1461,6 +1475,7 @@ def digest_flow(request: Request):
             payload = digest_view.flow(
                 tenant=tenant, court=court, jira=jira, window=window,
                 previous_window=previous, days=effective, path=path,
+                paths=engine_paths(),
             )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -1592,7 +1607,7 @@ def digest_sprints(request: Request):
             window = insights_rules.window_for(
                 court, _days(days) if days else None, jira)
             portfolio = rust_compute.sprint_portfolio(
-                window=window, tenant=tenant, path=path,
+                window=window, tenant=tenant, path=path, paths=engine_paths(),
             )
             digest = digest_view.sprints(
                 tenant=tenant, court=court, portfolio=portfolio, jira=jira,
@@ -1664,11 +1679,12 @@ def digest_people(request: Request):
             window = analyse.window_from_events(court, _days(days))
             queues = rust_compute.queues(
                 window=window, level="person", tenant=tenant, path=path,
+                paths=engine_paths(),
             )
             aging_window = aging_view.window_for(court, jira, _days(days))
             aging = rust_compute.aging(
                 window=aging_window, kind="story", only="live",
-                tenant=tenant, path=path,
+                tenant=tenant, path=path, paths=engine_paths(),
             )
             digest = digest_view.people(
                 tenant=tenant, court=court, delivery=delivery, queues=queues,
@@ -1740,6 +1756,7 @@ def digest_reviews(request: Request):
             digest = digest_view.reviews(
                 tenant=tenant, court=court, jira=jira,
                 sizes=inputs.sizes, window=window, days=days, path=path,
+                paths=engine_paths(),
             )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -1770,7 +1787,7 @@ def digest_worklog(request: Request):
             window = insights_rules.window_for(court, _days(days), jira)
             digest = digest_view.worklog(
                 tenant=tenant, court=court, jira=jira, window=window, days=days,
-                path=path,
+                path=path, paths=engine_paths(),
             )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -1796,14 +1813,16 @@ def digest_hygiene(request: Request):
             # the done keys are the only part of the story events the view
             # reads; the extension has them, so the light layer serves the
             # story loop and `store_gaps` and the 37k event dicts are skipped
-            done = rust_compute.done_keys(tenant=tenant, path=path)
+            done = rust_compute.done_keys(
+                tenant=tenant, path=path, paths=engine_paths(),
+            )
             jira = inputs.gaps if done is not None else inputs.jira
             delivery = _delivery_payload(inputs, tenant, path, days, None)
             window = insights_rules.window_for(court, _days(days), jira)
             digest = digest_view.hygiene(
                 tenant=tenant, court=court, jira=jira, done=done,
                 threads=inputs.threads, delivery=delivery, window=window,
-                days=days, path=path,
+                days=days, path=path, paths=engine_paths(),
             )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -1967,8 +1986,7 @@ def _rust_insights(days, level, tenant, path, repo, caps):
     """
     return rust_compute.insights(
         days=_days(days), level=level, tenant=tenant, path=path, repo=repo,
-        caps=caps, calendar=CALENDAR_CONFIG, data_dir=TENANTS_DIR,
-        service_root=REPO_ROOT,
+        caps=caps, paths=engine_paths(),
     )
 
 
@@ -2079,6 +2097,7 @@ def blocking(request: Request):
             window = analyse.window_from_events(court, _days(days))
             payload = rust_compute.blocking_graph(
                 window=window, level=level, repo=repo, tenant=tenant, path=path,
+                paths=engine_paths(),
             )
             # prd/44 DES-5: which calendar priced these hours (re-derivable).
             payload["calendar_id"] = court.calendar_id
@@ -2116,7 +2135,7 @@ def queues(request: Request):
             window = analyse.window_from_events(court, _days(days))
             payload = rust_compute.queues(
                 window=window, level=level, bucket_hours=bucket_hours,
-                tenant=tenant, path=path, repo=repo,
+                tenant=tenant, path=path, repo=repo, paths=engine_paths(),
             )
             # prd/42 M7: a pseudonym legend by role (sentinel / bot / author /
             # reviewer / story owner) — never a real name (prd/02). A repo scope
@@ -2155,7 +2174,7 @@ def _delivery_payload(inputs, tenant: str, path: Path, days, repo: str | None,
     try:
         return rust_compute.delivery(
             days=_days(days), repo=repo, person=person, direction=direction,
-            page=True, tenant=tenant, path=path,
+            page=True, tenant=tenant, path=path, paths=engine_paths(),
         )
     except LookupError:
         # the extension does not know the pseudonym: the same 404 the Python
@@ -2262,7 +2281,8 @@ def _rule_thresholds(tenant: str, path: Path, court, jira, window,
     if mode == "self" and repo is None:
         # the batched aging block; a refusal is a 503, not the Python twin
         blocks = rust_compute.metrics(
-            names=["aging"], tenant=tenant, path=path, window=window)
+            names=["aging"], tenant=tenant, path=path, window=window,
+            paths=engine_paths())
         return blocks["aging"]
     # `mode=fixed` applies the setting's constants and a repo scope reads the
     # scoped objects, so these two are the Python definition of that input,
@@ -2332,6 +2352,7 @@ def aging(request: Request):
             payload = rust_compute.aging(
                 window=window, kind=kind, stage=stage, only=only, limit=limit,
                 mode=mode, repo=repo, tenant=tenant, path=path,
+                paths=engine_paths(),
             )
         payload.update({
             "tenant": tenant,
@@ -2507,6 +2528,7 @@ def _compute_advice(con, tenant: str, path: Path, court, jira, window,
         calibration_court = court if adapted else (
             rust_compute.court_adapter(
                 window=window, repo=repo, tenant=tenant, path=path,
+                paths=engine_paths(),
             ) or court
         )
         calibration = policy_lab.calibrate(
@@ -2915,7 +2937,7 @@ def sprints(request: Request):
             jira = inputs.jira
             window = insights_rules.window_for(court, _days(days), jira)
             payload = rust_compute.sprints(
-                window=window, tenant=tenant, path=path,
+                window=window, tenant=tenant, path=path, paths=engine_paths(),
             )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -2944,7 +2966,7 @@ def sprints(request: Request):
     try:
         portfolio = rust_compute.sprint_portfolio(
             window=window, bands_in_window=days is not None,
-            tenant=tenant, path=path,
+            tenant=tenant, path=path, paths=engine_paths(),
         )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -3191,6 +3213,7 @@ def _forecast_answer(inputs, tenant: str, path: Path, *, days, repo,
         series = forecast_view.throughput(court, jira, series_window)
         wip = rust_compute.stability(
             window=series_window, tenant=tenant, path=path, repo=repo,
+            paths=engine_paths(),
         )
         cached = (series, wip)
         with _forecast_lock:
@@ -3211,7 +3234,9 @@ def _forecast_answer(inputs, tenant: str, path: Path, *, days, repo,
     if scope.get("sprint_id") is not None:
         # prd/52's rows are an *adjustment*: the forecast names the items it
         # cannot see (the ceiling if they do not hold).
-        lens = rust_compute.sprints(window=window, tenant=tenant, path=path)
+        lens = rust_compute.sprints(
+        window=window, tenant=tenant, path=path, paths=engine_paths(),
+    )
         if lens.get("active") == scope["sprint_id"]:
             risk = lens.get("at_risk")
     payload = forecast_view.payload(
@@ -3396,6 +3421,7 @@ def trend(request: Request):
             window = insights_rules.window_for(court, _days(days), jira)
             wip = rust_compute.stability(
                 window=window, bucket=bucket, tenant=tenant, path=path, repo=repo,
+                paths=engine_paths(),
             )
             payload = trend_view.trend(
                 court, jira, window, metric=metric, bucket=bucket,
@@ -3754,6 +3780,7 @@ def simulate(request: Request):
             calibration_court = court if inputs.adapted else (
                 rust_compute.court_adapter(
                     window=window, repo=repo, tenant=tenant, path=path,
+                    paths=engine_paths(),
                 ) or court
             )
             calibration = policy_lab.calibrate(
@@ -4177,8 +4204,7 @@ def _query_bundle_key(tenant: str, path: Path) -> tuple:
 def _query_inputs(con, tenant: str, path: Path):
     """The query layer's court/Jira/threads/sizes, from the extension."""
     adapted = rust_compute.store_inputs(
-        tenant=tenant, path=path, calendar=CALENDAR_CONFIG,
-        data_dir=TENANTS_DIR, service_root=REPO_ROOT,
+        tenant=tenant, path=path, paths=engine_paths(),
     )
     if adapted is None:
         raise StoreUnavailable(
@@ -4403,7 +4429,9 @@ def _query_sample_envelope(document: dict, tenant: str, path: Path,
     """
     if not _sample_document(document):
         return None
-    context = rust_compute.query_context(tenant=tenant, path=path)
+    context = rust_compute.query_context(
+        tenant=tenant, path=path, paths=engine_paths(),
+    )
     if context is None:
         return None
     snapshot = datetime(1970, 1, 1) + timedelta(microseconds=int(context["snapshot"]))
@@ -4420,7 +4448,9 @@ def _query_sample_envelope(document: dict, tenant: str, path: Path,
         bool(context.get("calendar", True)),
     )
     deadline = time.monotonic() + QUERY_BUDGET_SECONDS
-    with rust_compute.query_session(tenant, path, tuple(metric_names)):
+    with rust_compute.query_session(
+        tenant, path, tuple(metric_names), paths=engine_paths(),
+    ):
         envelope = query_layer.execute(
             document, court=court, data=None, snapshot=snapshot, tenant=tenant,
             tenant_source=source, deadline=deadline,
@@ -4538,7 +4568,10 @@ async def query_run(request: Request):
                             entry.get("name") for entry in document.get("metrics") or ()
                             if isinstance(entry, dict) and entry.get("name")
                         )
-                        with rust_compute.query_session(tenant, path, wanted):
+                        with rust_compute.query_session(
+                            tenant, path, wanted,
+                            paths=engine_paths(),
+                        ):
                             envelope = query_layer.execute(
                                 document, court=inputs.court, data=data,
                                 snapshot=inputs.court.snapshot, tenant=tenant,

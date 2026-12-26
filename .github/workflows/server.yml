@@ -119,6 +119,15 @@ jobs:
           MSP_DUCKDB_DIR: ${{ runner.temp }}/duckdb
         run: cargo test --release --manifest-path rust/msp-insights/Cargo.toml
 
+      - name: Large-store parity fixture
+        # docs/port-review.md §6.6: ~720 PRs across four repos, a year of
+        # sprints, vacations and sentinel verifications, built by the test
+        # generator on both sides of the seam and compared as a court dump plus
+        # all seventeen batched blocks. It is part of the suite below; running
+        # it alone first makes its size and runtime visible in the job log and
+        # fails fast when the court diverges.
+        run: python -m pytest tests/test_rust_large_fixture.py -q
+
       - name: Server and analysis tests
         run: python -m pytest tests -n 4 --dist loadfile -q
 

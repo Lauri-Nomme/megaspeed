@@ -34,16 +34,15 @@ court.pr_rows(days)          # {"object_id": [...], "created": [...], ...}
 court.interval_rows(days)    # {"pr": [...], "start": [...], "phase": [...], ...}
 court.event_rows(days)       # one row per PR event; attributes as columns
 court.holder_rows(days)      # holder hours + roster/pending_all/approved sets
-court.story_rows(days)       # stories, events, event→sprint links, story→PR join
-court.sprint_rows(days)      # SPRINT windows
 court.business_hours(t1, t2, person=None)  # arbitrary spans, micros or ISO
-court.metric("flow_efficiency", days)      # a whole ported block, as a dict
 court.insights(days, level="team")         # the /api/insights body, as a dict
 ```
 
-`prove_data.py` compares every query with `analysis.ballcourt`,
-`analysis.jira` and `analysis.calendar` on a live store and computes
-`rework_loops` from the columns alone.
+`prove_data.py` compares the column queries with `analysis.ballcourt` and
+`analysis.calendar` on a live store and computes `rework_loops` from the
+columns alone. The single-block `metric()` and the `story_rows`/`sprint_rows`
+column queries are gone: they had no production caller (docs/port-review.md
+§6.7), and the ticket layer's live shape is `jira_adapter`.
 
 Properties: `store`, `tenant`, `prs`, `intervals`, `snapshot`.
 

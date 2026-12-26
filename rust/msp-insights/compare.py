@@ -10,9 +10,9 @@ The test the brief asks for is cmp. This tool runs both sides and reports:
 
     .venv/bin/python rust/msp-insights/compare.py --days 1882 --level team
 
-The Python body is captured from the running service (127.0.0.1:8766); the Rust
-binary is run with --now pinned to that body's generated_at, because the
-timestamp is an input, not a computation. No body is cached: both sides are
+The service body is captured from a running server (`--service`, default
+http://127.0.0.1:8766/api/insights); the Rust binary is run with --now pinned to
+that body's generated_at, because the timestamp is an input, not a computation. No body is cached: both sides are
 produced fresh for the same store and the same request.
 """
 from __future__ import annotations
@@ -30,9 +30,9 @@ ROOT = HERE.parents[1]
 SERVICE = "http://127.0.0.1:8766/api/insights"
 
 
-def fetch_reference(days: int, level: str) -> bytes:
+def fetch_reference(days: int, level: str, service: str = SERVICE) -> bytes:
     query = f"?days={days}&level={level}"
-    with urllib.request.urlopen(SERVICE + query, timeout=300) as response:
+    with urllib.request.urlopen(service + query, timeout=300) as response:
         return response.read()
 
 
@@ -43,7 +43,12 @@ def run_rust(binary: Path, store: str, days: int, level: str, now: str,
          "--generated-at", now, "--service-root", service_root, "--json"],
         capture_output=True, text=True, check=False,
     )
+    # `--json` writes the body as a line (so `... --json | jq` works), while
+    # the service sends the bytes without a trailing newline: one newline is
+    # the writer's, not the body's.
     body = proc.stdout.encode()
+    if body.endswith(b"\n"):
+        body = body[:-1]
     note = proc.stderr.strip()
     return body, note
 
@@ -85,12 +90,16 @@ def main() -> int:
     ap.add_argument("--level", default="team")
     ap.add_argument("--binary", type=Path, default=HERE / "target/release/msp-insights")
     ap.add_argument("--service-root", default="/vokk/home/lauri/dev/megaspeed")
+    ap.add_argument(
+        "--service", default=os.environ.get("MSP_SERVICE", SERVICE),
+        help="the running server's /api/insights URL",
+    )
     ap.add_argument("--keep", action="store_true", help="write both bodies under /tmp")
     args = ap.parse_args()
     if not args.store:
         raise SystemExit("pass --store or set MSP_STORE")
 
-    reference = fetch_reference(args.days, args.level)
+    reference = fetch_reference(args.days, args.level, args.service)
     generated_at = json.loads(reference)["generated_at"]
     body, note = run_rust(
         args.binary, args.store, args.days, args.level, generated_at,

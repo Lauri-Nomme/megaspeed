@@ -62,11 +62,6 @@ class RefusalTests(unittest.TestCase):
             mock.patch.object(app_module, "TENANTS_DIR", cls.dir),
             mock.patch.object(app_module, "DEFAULT_TENANT", ""),
             mock.patch.object(app_module, "LOG", False),
-            mock.patch.dict(rust_compute._CONFIG, {
-                "calendar": app_module.CALENDAR_CONFIG,
-                "data_dir": cls.dir,
-                "service_root": app_module.REPO_ROOT,
-            }),
         ]
         for patch in cls.patches:
             patch.start()
@@ -172,11 +167,6 @@ class ArtefactFlowTests(unittest.TestCase):
             mock.patch.object(app_module, "TENANTS_DIR", cls.dir),
             mock.patch.object(app_module, "DEFAULT_TENANT", ""),
             mock.patch.object(app_module, "LOG", False),
-            mock.patch.dict(rust_compute._CONFIG, {
-                "calendar": app_module.CALENDAR_CONFIG,
-                "data_dir": cls.dir,
-                "service_root": app_module.REPO_ROOT,
-            }),
         ]
         for patch in cls.patches:
             patch.start()

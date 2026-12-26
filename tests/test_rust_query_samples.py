@@ -40,21 +40,20 @@ class RustQuerySampleTests(unittest.TestCase):
         cls.dir = Path(cls.tmp.name).resolve()
         cls.store = _build_store()(cls.dir / "fixture.duckdb")
         cls.tenant = cls.store.stem
+        cls.paths = rust_compute.Paths(
+            calendar=app_module.CALENDAR_CONFIG, data_dir=cls.dir,
+            service_root=app_module.REPO_ROOT,
+        )
         cls.patches = [
             mock.patch.object(app_module, "TENANTS_DIR", cls.dir),
             mock.patch.object(app_module, "DEFAULT_TENANT", ""),
             mock.patch.object(app_module, "LOG", False),
-            mock.patch.dict(rust_compute._CONFIG, {
-                "calendar": app_module.CALENDAR_CONFIG,
-                "data_dir": cls.dir,
-                "service_root": app_module.REPO_ROOT,
-            }),
             mock.patch.object(facts, "SAMPLE_SOURCE", rust_compute.query_samples),
         ]
         for patch in cls.patches:
             patch.start()
         with app_module.store_conn(cls.store) as con:
-            inputs = reference.build(con)
+            inputs = reference.build(con, paths=cls.paths)
             cls.court = inputs.court
             cls.jira = inputs.jira
         cls.window = ballcourt.window_from_events(cls.court, 1882.0)
@@ -71,7 +70,7 @@ class RustQuerySampleTests(unittest.TestCase):
             with self.subTest(metric=metric):
                 want = facts.emit(metric, self.court, self.jira, self.window, kind)
                 with rust_compute.query_session(
-                        self.tenant, self.store, (metric,)):
+                        self.tenant, self.store, (metric,), paths=self.paths):
                     got = facts.emit(
                         metric, self.court, self.jira, self.window, kind)
                 self.assertEqual(got, want)
@@ -83,7 +82,8 @@ class RustQuerySampleTests(unittest.TestCase):
         with mock.patch.object(
                 rust_compute, "_handle", wraps=rust_compute._handle) as spy:
             with rust_compute.query_session(
-                    self.tenant, self.store, ("cycle", "throughput")):
+                    self.tenant, self.store, ("cycle", "throughput"),
+                    paths=self.paths):
                 facts.emit("cycle", self.court, self.jira, self.window, "created")
                 facts.emit(
                     "throughput", self.court, self.jira, self.window, "closed_in")
@@ -108,21 +108,20 @@ class SampleOnlyQueryTests(unittest.TestCase):
         cls.dir = Path(cls.tmp.name).resolve()
         cls.store = _build_store()(cls.dir / "fixture.duckdb")
         cls.tenant = cls.store.stem
+        cls.paths = rust_compute.Paths(
+            calendar=app_module.CALENDAR_CONFIG, data_dir=cls.dir,
+            service_root=app_module.REPO_ROOT,
+        )
         cls.patches = [
             mock.patch.object(app_module, "TENANTS_DIR", cls.dir),
             mock.patch.object(app_module, "DEFAULT_TENANT", ""),
             mock.patch.object(app_module, "LOG", False),
-            mock.patch.dict(rust_compute._CONFIG, {
-                "calendar": app_module.CALENDAR_CONFIG,
-                "data_dir": cls.dir,
-                "service_root": app_module.REPO_ROOT,
-            }),
             mock.patch.object(facts, "SAMPLE_SOURCE", rust_compute.query_samples),
         ]
         for patch in cls.patches:
             patch.start()
         with app_module.store_conn(cls.store) as con:
-            inputs = reference.build(con)
+            inputs = reference.build(con, paths=cls.paths)
             cls.court = inputs.court
             cls.jira = inputs.jira
 

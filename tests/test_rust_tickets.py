@@ -72,21 +72,20 @@ class RustTicketAdapterTests(unittest.TestCase):
         cls.dir = Path(cls.tmp.name).resolve()
         cls.store = build_store(cls.dir / "fixture.duckdb")
         cls.tenant = cls.store.stem
+        cls.paths = rust_compute.Paths(
+            calendar=app_module.CALENDAR_CONFIG, data_dir=cls.dir,
+            service_root=app_module.REPO_ROOT,
+        )
         cls.patches = [
             mock.patch.object(app_module, "TENANTS_DIR", cls.dir),
             mock.patch.object(app_module, "DEFAULT_TENANT", ""),
             mock.patch.object(app_module, "LOG", False),
-            mock.patch.dict(rust_compute._CONFIG, {
-                "calendar": app_module.CALENDAR_CONFIG,
-                "data_dir": cls.dir,
-                "service_root": app_module.REPO_ROOT,
-            }),
         ]
         for patch in cls.patches:
             patch.start()
         with app_module.store_conn(cls.store) as con:
             cls.court = court_fixture.load(
-                con, calendar=reference.calendar(cls.tenant))
+                con, calendar=reference.calendar(cls.tenant, cls.paths))
             cls.jira = court_fixture.load_jira(con, cls.court)
             cls.threads = insights_rules.load_threads(con)
             cls.sizes = insights_rules.load_pr_sizes(con)
@@ -146,7 +145,7 @@ class RustTicketAdapterTests(unittest.TestCase):
 
     def test_the_adapter_inputs_carry_the_loader_objects(self):
         adapted = rust_compute.store_inputs(
-            tenant=self.tenant, path=self.store)
+            tenant=self.tenant, path=self.store, paths=self.paths)
         self.assertIsNotNone(adapted)
         self.assertEqual(
             [(story.key, story.epic_key) for story in adapted.jira.stories],

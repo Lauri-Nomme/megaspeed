@@ -280,11 +280,6 @@ class AnnotationApiTests(unittest.TestCase):
             mock.patch.object(app_module, "LOG", False),
             mock.patch.object(app_module, "CALENDAR_CONFIG",
                               cls.dir / "no-calendar.yaml"),
-            mock.patch.dict(rust_compute._CONFIG, {
-                "calendar": cls.dir / "no-calendar.yaml",
-                "data_dir": cls.dir,
-                "service_root": app_module.REPO_ROOT,
-            }),
         ]
         for patch in cls.env:
             patch.start()

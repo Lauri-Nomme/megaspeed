@@ -1,8 +1,11 @@
-"""The extension's data surface (event/holder/story/sprint/business hours).
+"""The extension's data surface (event/holder rows, business hours).
 
-These pin the queries the Python loaders would read instead of walking the
-court/jira/calendar objects. They skip when the extension is not installed, and
-take the tenant from the store file name so no slug is written here.
+These pin the queries the Python views read instead of walking the court and
+calendar objects. The story/sprint column queries were deleted with their dead
+surface (docs/port-review.md §6.7); the ticket layer's live shape is
+`jira_adapter`, covered by `tests/test_rust_tickets.py`. They skip when the
+extension is not installed, and take the tenant from the store file name so no
+slug is written here.
 
     python -m pytest tests/test_rust_data.py
 """
@@ -18,7 +21,6 @@ from pathlib import Path
 from unittest import mock
 
 from analysis import calendar as workcal
-from analysis import jira as jira_analysis
 from analysis import rules
 from server import app as app_module
 from server import rust_compute
@@ -49,6 +51,10 @@ class RustDataSurfaceTests(unittest.TestCase):
         cls.dir = Path(cls.tmp.name).resolve()
         cls.store = _build_store()(cls.dir / "fixture.duckdb")
         cls.tenant = cls.store.stem
+        cls.paths = rust_compute.Paths(
+            calendar=app_module.CALENDAR_CONFIG, data_dir=cls.dir,
+            service_root=app_module.REPO_ROOT,
+        )
         cls.patches = [
             mock.patch.object(app_module, "TENANTS_DIR", cls.dir),
             mock.patch.object(app_module, "DEFAULT_TENANT", ""),
@@ -57,21 +63,15 @@ class RustDataSurfaceTests(unittest.TestCase):
         for patch in cls.patches:
             patch.start()
         with app_module.store_conn(cls.store) as con:
-            inputs = reference.build(con)
+            inputs = reference.build(con, paths=cls.paths)
             cls.court = inputs.court
             cls.data = inputs.jira
         cls.calendar = workcal.load(
             tenant=cls.tenant,
-            tenants_dir=cls.dir,
-            config_path=app_module.CALENDAR_CONFIG,
+            tenants_dir=cls.paths.data_dir,
+            config_path=cls.paths.calendar,
         )
-        cls.handle = rust_compute._handle(
-            str(cls.store),
-            cls.tenant,
-            app_module.CALENDAR_CONFIG,
-            cls.dir,
-            app_module.REPO_ROOT,
-        )
+        cls.handle = rust_compute._handle(str(cls.store), cls.tenant, cls.paths)
         cls.window = rules.window_for(cls.court, None, cls.data)
         cls.cohort = rules.cohort(cls.court, cls.window)
 
@@ -130,67 +130,6 @@ class RustDataSurfaceTests(unittest.TestCase):
                     )]
                     self.assertEqual(got, list(getattr(interval, kind)))
                 index += 1
-
-    def test_story_and_sprint_rows_match_the_ticket_layer(self):
-        stories = self.handle.story_rows(None)
-        self.assertEqual(
-            stories["object_id"], [story.object_id for story in self.data.stories]
-        )
-        self.assertEqual(
-            stories["key"], [story.key for story in self.data.stories]
-        )
-        self.assertEqual(
-            stories["points"], [story.points for story in self.data.stories]
-        )
-        self.assertEqual(
-            stories["epic"], [story.epic_key for story in self.data.stories]
-        )
-        self.assertEqual(
-            stories["assignee"], [story.assignee for story in self.data.stories]
-        )
-        # one story's events, in the story's order
-        story = self.data.stories[0]
-        want = [
-            (micros(event["_ts"]), event["activity"], event["actor"],
-             (event.get("attributes") or {}).get("to_status"),
-             (event.get("attributes") or {}).get("from_status"),
-             (event.get("attributes") or {}).get("points"),
-             (event.get("attributes") or {}).get("change"),
-             jira_analysis.event_sprint_id(event))
-            for event in story.events
-        ]
-        got = [
-            (ts, activity, actor, to_status, from_status, points, change,
-             sprint_id)
-            for story_index, ts, activity, actor, to_status, from_status, points,
-                change, sprint_id in zip(
-                stories["event_story"], stories["event_ts"],
-                stories["event_activity"], stories["event_actor"],
-                stories["event_to_status"], stories["event_from_status"],
-                stories["event_points"], stories["event_change"],
-                stories["event_sprint_id"],
-            )
-            if story_index == 0
-        ]
-        self.assertEqual(got, want)
-        # the story -> PR join, in the story's PR order
-        joined = {}
-        for story_index, pr_object in zip(
-            stories["story_pr"], stories["story_pr_object"]
-        ):
-            joined.setdefault(story_index, []).append(pr_object)
-        for index, story in enumerate(self.data.stories):
-            self.assertEqual(
-                joined.get(index, []),
-                [state.pr["object_id"] for state in story.prs],
-            )
-        # sprints, by object id
-        sprints = self.handle.sprint_rows()
-        got_sprints = dict(zip(sprints["object_id"], sprints["state"]))
-        self.assertEqual(
-            got_sprints,
-            {item["object_id"]: item["state"] for item in self.data.sprints.values()},
-        )
 
     def test_business_hours_match_the_calendar(self):
         base = self.calendar.business_hours

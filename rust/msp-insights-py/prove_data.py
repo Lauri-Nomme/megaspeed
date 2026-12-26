@@ -7,10 +7,12 @@ the environment (no store or tenant name is written here):
     MEGASPEED_DB=/path/store.duckdb MEGASPEED_TENANT=<tenant> \
       .venv/bin/python rust/msp-insights-py/prove_data.py [days]
 
-It compares event_rows, holder_rows, story_rows/sprint_rows and
-business_hours with `analysis.ballcourt`, `analysis.jira` and
-`analysis.calendar` on the same store, then computes `rework_loops` from the
-queries alone and prints its numbers next to Python's metric.
+It compares event_rows, holder_rows and business_hours with
+`analysis.ballcourt` and `analysis.calendar` on the same store, then computes
+`rework_loops` from the queries alone and prints its numbers next to Python's
+metric. The story/sprint column queries this used to prove were deleted with
+their dead surface (docs/port-review.md §6.7): the ticket layer's live shape is
+`jira_adapter`, and `tests/test_rust_tickets.py` pins it.
 """
 
 from __future__ import annotations
@@ -147,10 +149,6 @@ def main():
 
     events = timed("event_rows", lambda: handle.event_rows(DAYS))
     holders = timed("holder_rows", lambda: handle.holder_rows(DAYS))
-    # the story proof is against the full `jira.load`; the windowed form is
-    # exercised by the retained tests, and its fields are the same rows.
-    stories = timed("story_rows", lambda: handle.story_rows(None))
-    sprints = timed("sprint_rows", lambda: handle.sprint_rows(DAYS))
     prs = timed("pr_rows", lambda: handle.pr_rows(DAYS))
 
     # -- events: count per activity, then every row against the court -------- #
@@ -216,111 +214,6 @@ def main():
     print(f"\nholders: {len(holders['interval'])} rows, "
           f"{len(holders['set_interval'])} set rows, {interval_count} intervals")
     check("holder hours and sets (full)", holder_problems, [], problems)
-
-    # -- stories: fields, events and sprint links ---------------------------- #
-    # Column order: object_id, key, actor, assignee, reporter, state, points,
-    # summary_class, issue_type, epic (Python's epic_key), owner_kind, targets.
-    story_fields = (
-        "object_id", "key", "actor", "assignee", "reporter", "state", "points",
-        "summary_class", "issue_type", "owner_kind", "target_start", "target_end",
-        "target_start_field", "target_end_field",
-    )
-    got_stories = [
-        tuple(stories[name][i] for name in story_fields[:9])
-        + (stories["epic"][i],)
-        + tuple(stories[name][i] for name in story_fields[9:])
-        for i in range(len(stories["object_id"]))
-    ]
-    python_stories = [
-        (story.object_id, story.key, story.actor, story.assignee, story.reporter,
-         story.state, story.points, story.summary_class, story.issue_type,
-         story.epic_key, story.owner_kind, story.target_start, story.target_end,
-         story.target_start_field, story.target_end_field)
-        for story in data.stories
-    ]
-    print(f"\nstories: {len(stories['object_id'])} rows, "
-          f"{len(stories['event_ts'])} events, {len(sprints['object_id'])} sprints")
-    check("stories (full)", got_stories, python_stories, problems)
-    check("story count", len(got_stories), len(python_stories), problems)
-
-    # events of one story, full equality
-    sample = 0
-    rust_by_story = defaultdict(list)
-    for event_id, (story, ts, activity, actor, to_status, from_status, points,
-                  change, sprint_id, at_start, spent, delay, bucket) in enumerate(zip(
-        stories["event_story"], stories["event_ts"], stories["event_activity"],
-        stories["event_actor"], stories["event_to_status"],
-        stories["event_from_status"], stories["event_points"],
-        stories["event_change"], stories["event_sprint_id"],
-        stories["event_at_start"], stories["event_time_spent_seconds"],
-        stories["event_log_delay_seconds"], stories["event_log_delay_bucket"],
-    )):
-        rust_by_story[story].append((
-            ts, activity, actor, to_status, from_status, points, change,
-            sprint_id, at_start, spent, delay, bucket,
-        ))
-    want_story = data.stories[sample]
-    want_events = [
-        (micros(event["_ts"]), event["activity"], event["actor"],
-         (event.get("attributes") or {}).get("to_status"),
-         (event.get("attributes") or {}).get("from_status"),
-         (event.get("attributes") or {}).get("points"),
-         (event.get("attributes") or {}).get("change"),
-         jira_analysis.event_sprint_id(event),
-         (event.get("attributes") or {}).get("at_start"),
-         (event.get("attributes") or {}).get("time_spent_seconds"),
-         (event.get("attributes") or {}).get("log_delay_seconds"),
-         (event.get("attributes") or {}).get("log_delay_bucket"))
-        for event in want_story.events
-    ]
-    check(f"story events (full, {want_story.key})", rust_by_story[sample], want_events, problems)
-
-    # sprint links and the reduced membership
-    got_links = defaultdict(list)
-    for event_id, position, sprint in zip(
-        stories["link_event"], stories["link_position"], stories["link_sprint"]
-    ):
-        got_links[event_id].append((position, sprint))
-    link_problems = []
-    seen = defaultdict(int)
-    for event_id, story in enumerate(stories["event_story"]):
-        position = seen[story]
-        seen[story] += 1
-        wanted = list(data.stories[story].events[position].get("sprints") or ())
-        got = [sprint for _pos, sprint in sorted(got_links[event_id])]
-        if got != wanted:
-            link_problems.append((event_id, got, wanted))
-    check("event->sprint links (full)", link_problems, [], problems)
-
-    # the story -> PR join (analysis.jira.load's prs_by_key)
-    got_story_prs = defaultdict(list)
-    for story, pr_index, pr_object, repo in zip(
-        stories["story_pr"], stories["story_pr_index"],
-        stories["story_pr_object"], stories["story_pr_repo"],
-    ):
-        got_story_prs[story].append((pr_index, pr_object, repo))
-    index_of = {id(state): index for index, state in enumerate(court.prs)}
-    python_story_prs = [
-        [(index_of[id(state)], state.pr["object_id"], state.pr["repo"])
-         for state in story.prs]
-        for story in data.stories
-    ]
-    got_story_prs = [got_story_prs[index] for index in range(len(data.stories))]
-    check("story->PR join (full)", got_story_prs, python_story_prs, problems)
-
-    # -- sprints: full equality ---------------------------------------------- #
-    got_sprints = sorted(zip(
-        sprints["object_id"], sprints["id"], sprints["sprint_no"],
-        sprints["state"], sprints["start"], sprints["end"],
-        sprints["planned_end"], sprints["goal_class"],
-    ))
-    python_sprints = sorted(
-        (item["object_id"], item["id"], item["sprint_no"], item["state"],
-         micros(item["start"]), micros(item["end"]), item["planned_end"],
-         item["goal_class"])
-        for item in data.sprints.values()
-    )
-    check("sprints (full)", got_sprints, python_sprints, problems)
 
     # -- business hours: 20,000 random spans --------------------------------- #
     rng = random.Random(20261225)
@@ -452,8 +345,6 @@ def main():
     sizes = {
         "event_rows": (len(events["ts"]), len(events)),
         "holder_rows": (len(holders["interval"]), len(holders)),
-        "story_rows": (len(stories["object_id"]), len(stories)),
-        "sprint_rows": (len(sprints["object_id"]), len(sprints)),
         "pr_rows": (len(prs["object_id"]), len(prs)),
     }
     for name, (rows, columns) in sizes.items():

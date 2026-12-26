@@ -84,13 +84,17 @@ import msp_insights
 court = msp_insights.open(store, tenant)          # loads once; cached in the extension
 court.pr_rows(days)          -> {"object_id": [...], "created": [...], "hours": [...], ...}
 court.interval_rows(days)    -> {"pr": [...], "start": [...], "phase": [...], "hours": [...]}
-court.story_rows(days)       -> {...}
-court.metric("flow_efficiency", days)             # a whole metric block, for porting incrementally
+court.event_rows(days)       -> {"pr": [...], "ts": [...], "activity": [...], ...}
+court.holder_rows(days)      -> {"interval": [...], "person": [...], "hours": [...]}
+court.metrics(["flow_efficiency"], days=days)     # ported blocks, one substrate
 court.insights(days, level="team")                # the full body (already ported)
 ```
 
-The metric block and the body are already ported and verified, so they can be
-exposed immediately; the row queries are the new piece.
+The blocks and the body are ported and verified, so they are exposed; the row
+queries are the new piece. The single-block `metric()`, `story_rows()` and
+`sprint_rows()` were deleted in `pyo3-harden`: nothing in `server/` or
+`analysis/` called them (docs/port-review.md §6.7) and `jira_adapter` is the
+ticket layer's one shape.
 
 ## 4. Why this deletes Python (and where)
 

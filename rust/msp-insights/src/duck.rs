@@ -161,6 +161,11 @@ pub struct Query {
 
 impl Duckdb {
     pub fn open_read_only(path: &str) -> Result<Duckdb, String> {
+        // The declarations below are a transcription of one header, and
+        // `duckdb_result` crosses the ABI **by value**: a different library is
+        // not a compatibility question, it is silent memory corruption. Refuse
+        // before touching anything the library owns.
+        check_library_version()?;
         unsafe {
             let cpath = CString::new(path).map_err(|e| e.to_string())?;
             let mut config: *mut DuckdbConfig = ptr::null_mut();
@@ -360,5 +365,86 @@ pub fn library_version() -> String {
             return String::from("unknown");
         }
         CStr::from_ptr(pointer).to_string_lossy().into_owned()
+    }
+}
+
+/// The DuckDB release these declarations were transcribed from.
+///
+/// `DuckdbResult` is passed **by value** to `duckdb_fetch_chunk` and every
+/// struct layout here is trusted, so the library has to be the one the header
+/// describes. A patch release inside the line is the same ABI; another line is
+/// silent corruption, which is why this is checked and not documented.
+pub const HEADER_VERSION: &str = "2.0";
+
+/// Whether a `duckdb_library_version()` string is the ABI the header describes:
+/// `v2.0`, `v2.0.0`, `2.0.4`. The major.minor line is the comparison, because
+/// that is the promise the header transcription relies on.
+pub fn version_supported(version: &str) -> bool {
+    let trimmed = version.trim().trim_start_matches(['v', 'V']);
+    let mut expected = HEADER_VERSION.split('.');
+    let mut got = trimmed.split('.');
+    match (expected.next(), expected.next(), got.next(), got.next()) {
+        (Some(major), Some(minor), Some(have_major), Some(have_minor)) => {
+            have_major == major && have_minor == minor
+        }
+        _ => false,
+    }
+}
+
+/// The refusal for a library from the wrong line, or the version on success.
+///
+/// Split from the linked-library read so the refusal itself is testable: there
+/// is only one `libduckdb.so` in a test process, and a second library is not
+/// needed to prove the message.
+fn check_version(version: &str) -> Result<String, String> {
+    if version_supported(version) {
+        Ok(version.to_string())
+    } else {
+        Err(format!(
+            "libduckdb.so reports {version:?}, but this build's C declarations were \
+             transcribed from DuckDB {HEADER_VERSION} and `duckdb_result` is passed \
+             by value: a different release is silent memory corruption, not an \
+             incompatibility. Install DuckDB {HEADER_VERSION}.x (MSP_DUCKDB_DIR) and \
+             rebuild the extension."
+        ))
+    }
+}
+
+/// The linked library's version, refused unless it is the header's line.
+pub fn check_library_version() -> Result<String, String> {
+    check_version(&library_version())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_library_from_another_line_is_refused() {
+        // The predicate, exercised without a second shared library.
+        for version in ["v1.4.1", "v2.1.0", "v3.0.0", "v2", "", "unknown", "garbage"] {
+            assert!(!version_supported(version), "{version:?} must not be supported");
+            let refused = check_version(version).expect_err(version);
+            assert!(
+                refused.contains(HEADER_VERSION) && refused.contains("silent memory corruption"),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_header_line_is_accepted_in_every_spelling() {
+        for version in ["v2.0.0", "v2.0", "2.0.4", "V2.0.0"] {
+            assert!(version_supported(version), "{version:?}");
+            assert_eq!(check_version(version).unwrap(), version);
+        }
+    }
+
+    #[test]
+    fn the_linked_library_is_the_header_line() {
+        let version = check_library_version()
+            .unwrap_or_else(|error| panic!("the test build links another DuckDB: {error}"));
+        assert_eq!(version, library_version());
+        assert!(version.starts_with('v'), "{version:?}");
     }
 }

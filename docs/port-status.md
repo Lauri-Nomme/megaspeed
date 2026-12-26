@@ -81,6 +81,7 @@ worklog, hygiene, raw, what_next, describe, query`.
 | piece | proof |
 |---|---|
 | court reconstruction | `--court-dump` byte-identical (34,721 intervals) |
+| a re-runnable large store (`pyo3-harden`) | `tests/support/large_store_fixture.py` writes 720 PRs / 4 repos / 400 stories / 9.4k events / 26 sprints / vacations as code; `tests/test_rust_large_fixture.py` compares the **court dump** (every PR + every interval, 5.5k intervals, field by field) and **all 17 batched blocks** between `court_fixture` and the extension, plus a repo-scoped slice; ~1.5 s, in CI as its own step and inside the suite |
 | 31 blocks + the whole insights body | 31 × 28/1882 block diffs 0; body 0 at four configs (28/1882 × team/person) |
 | repo scopes, PR-size caps | bodies equal; unknown repo 400 identical |
 | sentinel path | populated on the store (2,787 approvals), body 0 |
@@ -88,9 +89,8 @@ worklog, hygiene, raw, what_next, describe, query`.
 | `pr_rows`, `interval_rows` | columns equal to the court; view values equal |
 | `event_rows` | 45,104 × 17, every row equal to `court.prs[i].events` |
 | `holder_rows` | 53,506 holders + 140,280 ordered set rows equal, order included |
-| `story_rows`, `sprint_rows` | all fields, links, membership, story→PR join equal |
 | `business_hours` | 20,000 random spans, worst 5.7e-14 |
-| a view from queries alone | `rework_loops` reproduces all 18 numbers + per-PR rounds |
+| the deleted column surface | `story_rows`, `sprint_rows` and the single-block `metric` had no production caller (the review's §6.7); they are gone with their test, and the ticket layer's live shape (`jira_adapter`) is pinned by `tests/test_rust_tickets.py` |
 | batched `metrics()` | 4 blocks equal; 90 ms vs 151 ms for the four Python calls at 1882; 9 digest bodies equal at 1882/28 |
 | stability strip + in-flight dead count | payload equal at 1882/previous/28 and sprint; 343 ms Python → 26 ms Rust; `/api/digest/flow` 569 → 160 ms; four consumer bodies equal |
 | queue series + response table | payload equal at 1882/28, person/queue, explicit bucket; 263.7 → 29.3 ms (queue) and 375.1 → 43.3 ms (person); `/api/queues` 566 → 248 ms; people 569 → 249 ms |
@@ -112,9 +112,9 @@ worklog, hygiene, raw, what_next, describe, query`.
 
 Extension API: `open(store, tenant, calendar=None, data_dir=None,
 service_root=None)` → `prs`, `intervals`, `repos`, `snapshot`, `bots`,
-`pr_rows`, `interval_rows`, `event_rows`, `holder_rows`, `story_rows`,
-`sprint_rows`, `business_hours`, `metric`, `metrics` (batched, one
-substrate), `stability(window=None, days=None, bucket="week", repo=None)`,
+`pr_rows`, `interval_rows`, `event_rows`, `holder_rows`, `business_hours`,
+`metrics` (batched, one substrate),
+`stability(window=None, days=None, bucket="week", repo=None)`,
 `queues(window=None, days=None, level="person", bucket_hours=None, repo=None)`,
 `delivery(window=None, days=None, repo=None, person=None, direction="owes",
 page=False)`,

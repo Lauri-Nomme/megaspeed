@@ -290,9 +290,10 @@ class RustInsightsParityTests(unittest.TestCase):
             path=self.store,
             repo=repo,
             caps=caps or rules.default_size_caps(),
-            calendar=app_module.CALENDAR_CONFIG,
-            data_dir=self.dir,
-            service_root=app_module.REPO_ROOT,
+            paths=rust_compute.Paths(
+                calendar=app_module.CALENDAR_CONFIG, data_dir=self.dir,
+                service_root=app_module.REPO_ROOT,
+            ),
         )
 
     def store_repo(self):
@@ -404,9 +405,10 @@ class RustInsightsParityTests(unittest.TestCase):
                     path=self.store,
                     repo=None,
                     caps=rules.default_size_caps(),
-                    calendar=app_module.CALENDAR_CONFIG,
-                    data_dir=self.dir,
-                    service_root=app_module.REPO_ROOT,
+                    paths=rust_compute.Paths(
+                        calendar=app_module.CALENDAR_CONFIG, data_dir=self.dir,
+                        service_root=app_module.REPO_ROOT,
+                    ),
                 )
         self.assertIn("not installed", caught.exception.reason)
         self.assertFalse(caught.exception.retryable)

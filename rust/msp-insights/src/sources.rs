@@ -39,11 +39,16 @@ pub fn load(db: &mut Duckdb) -> Result<SourceFacts, String> {
         sources: Vec::new(),
         facts: HashMap::new(),
     };
+    // `case ... then 1 else 0 end` is INTEGER and `sum(...)` is HUGEINT; the
+    // reader's `Col::Int` reads an i64, so both are cast to BIGINT here. The
+    // un-cast INTEGER read the neighbouring 4 bytes on every read, which read
+    // as `true` on a store whose only run had no dismissal setting (found by
+    // tests/test_rust_large_fixture.py, docs/port-review.md §6.6).
     let sql = if counters {
         "select source, epoch_us(max(as_of)) as last_as_of, \
          sum(pushes_without_dismissal) as pushes_without_dismissal, \
-         max(case when dismissal_setting_unknown then 1 else 0 end) as unknown, \
-         sum(case when pushes_without_dismissal is not null then 1 else 0 end) as measured_runs, \
+         cast(max(case when dismissal_setting_unknown then 1 else 0 end) as bigint) as unknown, \
+         cast(sum(case when pushes_without_dismissal is not null then 1 else 0 end) as bigint) as measured_runs, \
          count(*) as runs from ingest_runs group by source order by source"
     } else {
         "select source, epoch_us(max(as_of)) as last_as_of, \

@@ -18,4 +18,8 @@ sha2 = "0.10"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# No `panic = "abort"`: the extension catches panics at its entry points
+# (`src/guard.rs`) and turns them into refusals, which an abort profile would
+# make impossible the day this crate is built as the root (or a workspace
+# member) instead of through the PyO3 crate. Set here and not inherited by the
+# -py crate, whose profile is its own.

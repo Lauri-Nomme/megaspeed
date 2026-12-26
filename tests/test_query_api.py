@@ -171,12 +171,6 @@ class ApiCase(unittest.TestCase):
             # numbers in this file are exact
             mock.patch.object(app_module, "CALENDAR_CONFIG",
                               self.root / "missing-calendar.yaml"),
-            # the extension reads its own config dict; keep the two in sync
-            mock.patch.dict(rust_compute._CONFIG, {
-                "calendar": self.root / "missing-calendar.yaml",
-                "data_dir": self.root,
-                "service_root": app_module.REPO_ROOT,
-            }),
         ]
         for patch in self.patches:
             patch.start()
