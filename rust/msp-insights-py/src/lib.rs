@@ -155,7 +155,7 @@ fn store_dir(store: &str) -> &str {
 struct Handle {
     store: String,
     tenant: String,
-    court: PortCourt,
+    court: Arc<PortCourt>,
     calendar: Option<Calendar>,
     /// The calendar file the advice key is built from (the service passes its
     /// effective `MEGASPEED_CALENDAR_CONFIG`).
@@ -302,6 +302,111 @@ impl Handle {
             .unwrap()
             .insert(repo.to_string(), scoped.clone());
         scoped
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Load {
+    None,
+    Jira,
+    Inputs,
+}
+
+#[derive(Clone, Copy)]
+enum Floor {
+    Interval,
+    Story,
+}
+
+/// The resolved request context: the scoped court and ticket model, the
+/// cached store inputs when the route reads threads/sizes, and the window.
+struct Context {
+    court: Arc<PortCourt>,
+    data: Option<Arc<port::jira::JiraData>>,
+    inputs: Option<Arc<payload::Inputs>>,
+    window: (i64, i64),
+}
+
+impl Context {
+    fn court(&self) -> &PortCourt {
+        &self.court
+    }
+
+    fn data(&self) -> &port::jira::JiraData {
+        self.data.as_deref().expect("context carries the ticket layer")
+    }
+
+    fn inputs(&self) -> &payload::Inputs {
+        self.inputs.as_deref().expect("context carries the store inputs")
+    }
+}
+
+impl Handle {
+    /// The route's `_repo_param` refusal, byte-identical to Python's 400 text.
+    fn check_repo(&self, repo: Option<&str>) -> PyResult<()> {
+        if let Some(repo) = repo {
+            let repos = self.court.repos();
+            if !repos.iter().any(|known| *known == repo) {
+                let list = if repos.is_empty() {
+                    String::from("(none in this store)")
+                } else {
+                    repos.join(", ")
+                };
+                return Err(PyValueError::new_err(format!(
+                    "unknown repo {repo}: repo must be one of {list}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve the repo scope, the requested store half and the window once.
+    fn context(
+        &self,
+        window: Option<(i64, i64)>,
+        days: Option<f64>,
+        repo: Option<&str>,
+        load: Load,
+        floor: Floor,
+    ) -> Result<Context, String> {
+        let (data, inputs) = match load {
+            Load::None => (None, None),
+            Load::Jira => (Some(self.jira()?), None),
+            Load::Inputs => {
+                let inputs = self.inputs()?;
+                let data = Some(inputs.data.clone());
+                (data, Some(inputs))
+            }
+        };
+        let (court, data) = match repo {
+            Some(repo) => {
+                let court = self.scoped_court(repo);
+                let data = data.as_ref().map(|data| self.scoped_jira(repo, data));
+                (court, data)
+            }
+            None => (self.court.clone(), data),
+        };
+        let window = match window {
+            Some(window) => window,
+            None => match floor {
+                Floor::Interval => {
+                    let first = court.first_interval_start().unwrap_or(court.snapshot);
+                    port::metrics::window_bounds(court.snapshot, days, Some(first))
+                }
+                Floor::Story => {
+                    let first = data.as_ref().and_then(|data| {
+                        data.stories.iter().filter_map(|story| story.start()).min()
+                    });
+                    port::metrics::window_for(&court, days, first)
+                }
+            },
+        };
+        Ok(Context {
+            court,
+            data,
+            inputs,
+            window,
+        })
     }
 }
 
@@ -581,52 +686,28 @@ impl Handle {
         page: bool,
     ) -> PyResult<Py<PyAny>> {
         guard("delivery", || {
-            if let Some(repo) = repo.as_deref() {
-                let repos = self.court.repos();
-                if !repos.iter().any(|known| *known == repo) {
-                    let list = if repos.is_empty() {
-                        String::from("(none in this store)")
-                    } else {
-                        repos.join(", ")
-                    };
-                    return Err(PyValueError::new_err(format!(
-                        "unknown repo {repo}: repo must be one of {list}"
-                    )));
-                }
-            }
+            self.check_repo(repo.as_deref())?;
             let direction = direction.unwrap_or_else(|| String::from("owes"));
             // The page also carries `done_open` and the thread counts, so the route
             // does not need the Python bundle for them; `page=false` stays the bare
             // list the semantic tests compare with `delivery_list`.
             let block = py
                 .detach(|| -> Result<serde_json::Value, port::delivery::PageRefused> {
-                    let tickets = self.jira()?;
+                    let ctx = self.context(
+                        window,
+                        days,
+                        repo.as_deref(),
+                        Load::Jira,
+                        Floor::Interval,
+                    )?;
+                    let court = ctx.court();
+                    let data = ctx.data();
                     let threads = if page {
                         Some(self.threads()?)
                     } else {
                         None
                     };
-                    let scoped = repo.as_deref().map(|repo| {
-                        (
-                            self.scoped_court(repo),
-                            self.scoped_jira(repo, &tickets),
-                        )
-                    });
-                    let court: &PortCourt = match &scoped {
-                        Some((court, _data)) => court,
-                        None => &self.court,
-                    };
-                    let data: &port::jira::JiraData = match &scoped {
-                        Some((_court, data)) => data,
-                        None => &tickets,
-                    };
-                    let window = match window {
-                        Some(window) => window,
-                        None => {
-                            let first = court.first_interval_start().unwrap_or(court.snapshot);
-                            port::metrics::window_bounds(court.snapshot, days, Some(first))
-                        }
-                    };
+                    let window = ctx.window;
                     if page {
                         let cycles = self.all_cycles(court, data, repo.as_deref().unwrap_or(""));
                         let sub = port::substrate::Substrate::build(court, window, Some(data))
@@ -665,8 +746,7 @@ impl Handle {
                     }
                 })?;
             Ok(pythonize::pythonize(py, &block)?.unbind())
-        })
-    }
+        })}
 
     /// The ticket layer as columns: STORY/EPIC objects with their raw
     /// attributes, the SPRINT objects and the STORY/EPIC events (raw attributes
@@ -882,39 +962,26 @@ impl Handle {
             if level != "queue" && level != "person" {
                 return Err(PyValueError::new_err("level must be 'queue' or 'person'"));
             }
-            if let Some(repo) = repo.as_deref() {
-                let repos = self.court.repos();
-                if !repos.iter().any(|known| *known == repo) {
-                    let list = if repos.is_empty() {
-                        String::from("(none in this store)")
-                    } else {
-                        repos.join(", ")
-                    };
-                    return Err(PyValueError::new_err(format!(
-                        "unknown repo {repo}: repo must be one of {list}"
-                    )));
-                }
-            }
+            self.check_repo(repo.as_deref())?;
             let block = py
                 .detach(|| -> Result<serde_json::Value, String> {
-                    let scoped = repo.as_deref().map(|repo| self.scoped_court(repo));
-                    let court: &PortCourt = match &scoped {
-                        Some(court) => court,
-                        None => &self.court,
-                    };
-                    let window = match window {
-                        Some(window) => window,
-                        None => {
-                            let first = court.first_interval_start().unwrap_or(court.snapshot);
-                            port::metrics::window_bounds(court.snapshot, days, Some(first))
-                        }
-                    };
-                    port::blocking::graph(court, self.calendar.as_ref(), &level, window)
+                    let ctx = self.context(
+                        window,
+                        days,
+                        repo.as_deref(),
+                        Load::None,
+                        Floor::Interval,
+                    )?;
+                    port::blocking::graph(
+                        ctx.court(),
+                        self.calendar.as_ref(),
+                        &level,
+                        ctx.window,
+                    )
                 })
                 .map_err(runtime)?;
             Ok(pythonize::pythonize(py, &block)?.unbind())
-        })
-    }
+        })}
 
     /// analysis.query_facts' sample builders (wip, in_flight_age,
     /// review_wait/author_wait, cycle, segment_hours, throughput).
@@ -931,61 +998,31 @@ impl Handle {
         repo: Option<String>,
     ) -> PyResult<Py<PyAny>> {
         guard("query_samples", || {
-            if let Some(repo) = repo.as_deref() {
-                let repos = self.court.repos();
-                if !repos.iter().any(|known| *known == repo) {
-                    let list = if repos.is_empty() {
-                        String::from("(none in this store)")
-                    } else {
-                        repos.join(", ")
-                    };
-                    return Err(PyValueError::new_err(format!(
-                        "unknown repo {repo}: repo must be one of {list}"
-                    )));
-                }
-            }
+            self.check_repo(repo.as_deref())?;
             let block = py
                 .detach(|| -> Result<serde_json::Value, String> {
-                    let tickets = self.jira()?;
-                    let scoped = repo.as_deref().map(|repo| {
-                        (
-                            self.scoped_court(repo),
-                            self.scoped_jira(repo, &tickets),
-                        )
-                    });
-                    let court: &PortCourt = match &scoped {
-                        Some((court, _data)) => court,
-                        None => &self.court,
-                    };
-                    let data: &port::jira::JiraData = match &scoped {
-                        Some((_court, data)) => data,
-                        None => &tickets,
-                    };
-                    let window = match window {
-                        Some(window) => window,
-                        None => {
-                            let first = data
-                                .stories
-                                .iter()
-                                .filter_map(|story| story.start())
-                                .min();
-                            port::metrics::window_for(court, days, first)
-                        }
-                    };
+                    let ctx = self.context(
+                        window,
+                        days,
+                        repo.as_deref(),
+                        Load::Jira,
+                        Floor::Story,
+                    )?;
+                    let court = ctx.court();
+                    let data = ctx.data();
                     let cycles = self.all_cycles(court, data, repo.as_deref().unwrap_or(""));
                     Ok(port::query_samples::samples(
                         court,
                         self.calendar.as_ref(),
                         data,
-                        window,
+                        ctx.window,
                         &metrics,
                         cycles,
                     ))
                 })
                 .map_err(runtime)?;
             Ok(pythonize::pythonize(py, &block)?.unbind())
-        })
-    }
+        })}
 
     /// analysis.jira.sprints: the sprint lens — bands, scope and carry-over,
     /// plus the active sprint's at-risk forecast.
@@ -1001,58 +1038,26 @@ impl Handle {
         repo: Option<String>,
     ) -> PyResult<Py<PyAny>> {
         guard("sprints", || {
-            if let Some(repo) = repo.as_deref() {
-                let repos = self.court.repos();
-                if !repos.iter().any(|known| *known == repo) {
-                    let list = if repos.is_empty() {
-                        String::from("(none in this store)")
-                    } else {
-                        repos.join(", ")
-                    };
-                    return Err(PyValueError::new_err(format!(
-                        "unknown repo {repo}: repo must be one of {list}"
-                    )));
-                }
-            }
+            self.check_repo(repo.as_deref())?;
             let block = py
                 .detach(|| -> Result<serde_json::Value, String> {
-                    let tickets = self.jira()?;
-                    let scoped = repo.as_deref().map(|repo| {
-                        (
-                            self.scoped_court(repo),
-                            self.scoped_jira(repo, &tickets),
-                        )
-                    });
-                    let court: &PortCourt = match &scoped {
-                        Some((court, _data)) => court,
-                        None => &self.court,
-                    };
-                    let data: &port::jira::JiraData = match &scoped {
-                        Some((_court, data)) => data,
-                        None => &tickets,
-                    };
-                    let window = match window {
-                        Some(window) => window,
-                        None => {
-                            let first = data
-                                .stories
-                                .iter()
-                                .filter_map(|story| story.start())
-                                .min();
-                            port::metrics::window_for(court, days, first)
-                        }
-                    };
-                    Ok(port::sprint_lens::payload(
-                        court,
-                        self.calendar.as_ref(),
-                        data,
+                    let ctx = self.context(
                         window,
+                        days,
+                        repo.as_deref(),
+                        Load::Jira,
+                        Floor::Story,
+                    )?;
+                    Ok(port::sprint_lens::payload(
+                        ctx.court(),
+                        self.calendar.as_ref(),
+                        ctx.data(),
+                        ctx.window,
                     ))
                 })
                 .map_err(runtime)?;
             Ok(pythonize::pythonize(py, &block)?.unbind())
-        })
-    }
+        })}
 
     /// analysis.jira.sprints' per-sprint facts + the digest's sprint
     /// portfolio: one row per sprint in the window.
@@ -1070,61 +1075,33 @@ impl Handle {
         bands_in_window: bool,
     ) -> PyResult<Py<PyAny>> {
         guard("sprint_portfolio", || {
-            if let Some(repo) = repo.as_deref() {
-                let repos = self.court.repos();
-                if !repos.iter().any(|known| *known == repo) {
-                    let list = if repos.is_empty() {
-                        String::from("(none in this store)")
-                    } else {
-                        repos.join(", ")
-                    };
-                    return Err(PyValueError::new_err(format!(
-                        "unknown repo {repo}: repo must be one of {list}"
-                    )));
-                }
-            }
+            self.check_repo(repo.as_deref())?;
             let block = py
                 .detach(|| -> Result<serde_json::Value, String> {
-                    let tickets = self.jira()?;
-                    let scoped = repo.as_deref().map(|repo| {
-                        (
-                            self.scoped_court(repo),
-                            self.scoped_jira(repo, &tickets),
-                        )
-                    });
-                    let court: &PortCourt = match &scoped {
-                        Some((court, _data)) => court,
-                        None => &self.court,
-                    };
-                    let data: &port::jira::JiraData = match &scoped {
-                        Some((_court, data)) => data,
-                        None => &tickets,
-                    };
-                    let window = match window {
-                        Some(window) => window,
-                        None => {
-                            let first = data
-                                .stories
-                                .iter()
-                                .filter_map(|story| story.start())
-                                .min();
-                            port::metrics::window_for(court, days, first)
-                        }
-                    };
-                    let sub = port::substrate::Substrate::build(court, window, Some(data));
+                    let ctx = self.context(
+                        window,
+                        days,
+                        repo.as_deref(),
+                        Load::Jira,
+                        Floor::Story,
+                    )?;
+                    let sub = port::substrate::Substrate::build(
+                        ctx.court(),
+                        ctx.window,
+                        Some(ctx.data()),
+                    );
                     Ok(port::sprint_portfolio::portfolio(
-                        court,
+                        ctx.court(),
                         &sub,
                         self.calendar.as_ref(),
-                        data,
-                        window,
+                        ctx.data(),
+                        ctx.window,
                         bands_in_window,
                     ))
                 })
                 .map_err(runtime)?;
             Ok(pythonize::pythonize(py, &block)?.unbind())
-        })
-    }
+        })}
 
     /// analysis.aging.payload: the Aging page's thresholds, rows and feed.
     ///
@@ -1155,49 +1132,20 @@ impl Handle {
             if only != "live" && only != "all" {
                 return Err(PyValueError::new_err("only must be 'live' or 'all'"));
             }
-            if let Some(repo) = repo.as_deref() {
-                let repos = self.court.repos();
-                if !repos.iter().any(|known| *known == repo) {
-                    let list = if repos.is_empty() {
-                        String::from("(none in this store)")
-                    } else {
-                        repos.join(", ")
-                    };
-                    return Err(PyValueError::new_err(format!(
-                        "unknown repo {repo}: repo must be one of {list}"
-                    )));
-                }
-            }
+            self.check_repo(repo.as_deref())?;
             let block = py
                 .detach(|| -> Result<serde_json::Value, port::aging::Refused> {
-                    let tickets = self.jira()?;
-                    let scoped = repo.as_deref().map(|repo| {
-                        (
-                            self.scoped_court(repo),
-                            self.scoped_jira(repo, &tickets),
-                        )
-                    });
-                    let court: &PortCourt = match &scoped {
-                        Some((court, _data)) => court,
-                        None => &self.court,
-                    };
-                    let data: &port::jira::JiraData = match &scoped {
-                        Some((_court, data)) => data,
-                        None => &tickets,
-                    };
-                    let window = match window {
-                        Some(window) => window,
-                        None => {
-                            let first = data
-                                .stories
-                                .iter()
-                                .filter_map(|story| story.start())
-                                .min();
-                            port::metrics::window_for(court, days, first)
-                        }
-                    };
+                    let ctx = self.context(
+                        window,
+                        days,
+                        repo.as_deref(),
+                        Load::Jira,
+                        Floor::Story,
+                    )?;
+                    let court = ctx.court();
+                    let data = ctx.data();
                     let cycles = self.all_cycles(court, data, repo.as_deref().unwrap_or(""));
-                    let sub = port::substrate::Substrate::build(court, window, Some(data))
+                    let sub = port::substrate::Substrate::build(court, ctx.window, Some(data))
                         .with_cycles(cycles);
                     port::aging::payload(
                         court,
@@ -1208,7 +1156,7 @@ impl Handle {
                         stage.as_deref(),
                         &only,
                         limit,
-                        window,
+                        ctx.window,
                         mode.as_deref(),
                     )
                 })
@@ -1220,8 +1168,7 @@ impl Handle {
                     }
                 })?;
             Ok(pythonize::pythonize(py, &block)?.unbind())
-        })
-    }
+        })}
 
     /// analysis.ballcourt.queue_series: per-person or per-queue streams.
     ///
@@ -1243,47 +1190,33 @@ impl Handle {
             if level != "person" && level != "queue" {
                 return Err(PyValueError::new_err("level must be 'queue' or 'person'"));
             }
-            if let Some(repo) = repo.as_deref() {
-                let repos = self.court.repos();
-                if !repos.iter().any(|known| *known == repo) {
-                    let list = if repos.is_empty() {
-                        String::from("(none in this store)")
-                    } else {
-                        repos.join(", ")
-                    };
-                    return Err(PyValueError::new_err(format!(
-                        "unknown repo {repo}: repo must be one of {list}"
-                    )));
-                }
-            }
+            self.check_repo(repo.as_deref())?;
             let block = py
                 .detach(|| -> Result<serde_json::Value, String> {
-                    let scoped = repo.as_deref().map(|repo| self.scoped_court(repo));
-                    let court: &PortCourt = match &scoped {
-                        Some(court) => court,
-                        None => &self.court,
-                    };
-                    let window = match window {
-                        Some(window) => window,
-                        None => {
-                            let first = court.first_interval_start().unwrap_or(court.snapshot);
-                            port::metrics::window_bounds(court.snapshot, days, Some(first))
-                        }
-                    };
-                    let sub = port::substrate::Substrate::build(court, window, None);
+                    let ctx = self.context(
+                        window,
+                        days,
+                        repo.as_deref(),
+                        Load::None,
+                        Floor::Interval,
+                    )?;
+                    let sub = port::substrate::Substrate::build(
+                        ctx.court(),
+                        ctx.window,
+                        None,
+                    );
                     port::queues::series(
-                        court,
+                        ctx.court(),
                         &sub,
                         self.calendar.as_ref(),
                         &level,
-                        window,
+                        ctx.window,
                         bucket_hours,
                     )
                 })
                 .map_err(runtime)?;
             Ok(pythonize::pythonize(py, &block)?.unbind())
-        })
-    }
+        })}
 
     /// analysis.stability.payload: the stability strip for one window.
     ///
@@ -1301,19 +1234,7 @@ impl Handle {
         repo: Option<String>,
     ) -> PyResult<Py<PyAny>> {
         guard("stability", || {
-            if let Some(repo) = repo.as_deref() {
-                let repos = self.court.repos();
-                if !repos.iter().any(|known| *known == repo) {
-                    let list = if repos.is_empty() {
-                        String::from("(none in this store)")
-                    } else {
-                        repos.join(", ")
-                    };
-                    return Err(PyValueError::new_err(format!(
-                        "unknown repo {repo}: repo must be one of {list}"
-                    )));
-                }
-            }
+            self.check_repo(repo.as_deref())?;
             let bucket = bucket.unwrap_or_else(|| String::from("week"));
             if bucket != "week" && bucket != "sprint" {
                 return Err(PyValueError::new_err(format!(
@@ -1322,41 +1243,24 @@ impl Handle {
             }
             let block = py
                 .detach(|| -> Result<serde_json::Value, String> {
-                    let inputs = self.inputs()?;
-                    let scoped = repo
-                        .as_deref()
-                        .map(|repo| (self.scoped_court(repo), self.scoped_jira(repo, &inputs.data)));
-                    let court: &PortCourt = match &scoped {
-                        Some((court, _data)) => court,
-                        None => &self.court,
-                    };
-                    let data: &port::jira::JiraData = match &scoped {
-                        Some((_court, data)) => data,
-                        None => &inputs.data,
-                    };
-                    let window = match window {
-                        Some(window) => window,
-                        None => {
-                            let first = data
-                                .stories
-                                .iter()
-                                .filter_map(|story| story.start())
-                                .min();
-                            port::metrics::window_for(court, days, first)
-                        }
-                    };
-                    port::stability::payload(
-                        court,
-                        self.calendar.as_ref(),
-                        data,
+                    let ctx = self.context(
                         window,
+                        days,
+                        repo.as_deref(),
+                        Load::Inputs,
+                        Floor::Story,
+                    )?;
+                    port::stability::payload(
+                        ctx.court(),
+                        self.calendar.as_ref(),
+                        ctx.data(),
+                        ctx.window,
                         &bucket,
                     )
                 })
                 .map_err(runtime)?;
             Ok(pythonize::pythonize(py, &block)?.unbind())
-        })
-    }
+        })}
 
     /// A set of ported metric blocks over one window, sharing one substrate.
     ///
@@ -1382,55 +1286,28 @@ impl Handle {
                     )));
                 }
             }
-            if let Some(repo) = repo.as_deref() {
-                let repos = self.court.repos();
-                if !repos.iter().any(|known| *known == repo) {
-                    let list = if repos.is_empty() {
-                        String::from("(none in this store)")
-                    } else {
-                        repos.join(", ")
-                    };
-                    return Err(PyValueError::new_err(format!(
-                        "unknown repo {repo}: repo must be one of {list}"
-                    )));
-                }
-            }
+            self.check_repo(repo.as_deref())?;
             let blocks = py
                 .detach(|| -> Result<BTreeMap<String, serde_json::Value>, String> {
-                    let inputs = self.inputs()?;
-                    let scoped = repo
-                        .as_deref()
-                        .map(|repo| (self.scoped_court(repo), self.scoped_jira(repo, &inputs.data)));
-                    let court: &PortCourt = match &scoped {
-                        Some((court, _data)) => court,
-                        None => &self.court,
-                    };
-                    let data: &port::jira::JiraData = match &scoped {
-                        Some((_court, data)) => data,
-                        None => &inputs.data,
-                    };
-                    let window = match window {
-                        Some(window) => window,
-                        None => {
-                            let first = data
-                                .stories
-                                .iter()
-                                .filter_map(|story| story.start())
-                                .min();
-                            port::metrics::window_for(court, days, first)
-                        }
-                    };
+                    let ctx = self.context(
+                        window,
+                        days,
+                        repo.as_deref(),
+                        Load::Inputs,
+                        Floor::Story,
+                    )?;
                     let caps = match caps {
                         Some((commits, lines)) => {
                             port::rules::size_caps(Some(commits), Some(lines))
                         }
                         None => port::rules::size_caps(None, None),
                     };
+                    let inputs = ctx.inputs();
                     port::batch::metrics(
-                        court,
+                        ctx.court(),
                         self.calendar.as_ref(),
-                        window,
-                        data,
+                        ctx.window,
+                        ctx.data(),
                         &inputs.threads,
                         &inputs.sizes,
                         caps,
@@ -1443,8 +1320,7 @@ impl Handle {
                 dict.set_item(name, pythonize::pythonize(py, block)?)?;
             }
             Ok(dict.into_any().unbind())
-        })
-    }
+        })}
 
     /// The whole `/api/insights` body, built from the same handle.
     ///
@@ -1461,34 +1337,18 @@ impl Handle {
         caps: Option<(i64, i64)>,
     ) -> PyResult<Py<PyAny>> {
         guard("insights", || {
-            if let Some(repo) = repo.as_deref() {
-                let repos = self.court.repos();
-                if !repos.iter().any(|known| *known == repo) {
-                    let list = if repos.is_empty() {
-                        String::from("(none in this store)")
-                    } else {
-                        repos.join(", ")
-                    };
-                    return Err(PyValueError::new_err(format!(
-                        "unknown repo {repo}: repo must be one of {list}"
-                    )));
-                }
-            }
+            self.check_repo(repo.as_deref())?;
             let level = level.unwrap_or_else(|| String::from("team"));
             let body = py
                 .detach(|| -> Result<Vec<u8>, String> {
-                    let inputs = self.inputs()?;
-                    let scoped = repo
-                        .as_deref()
-                        .map(|repo| (self.scoped_court(repo), self.scoped_jira(repo, &inputs.data)));
-                    let court: &PortCourt = match &scoped {
-                        Some((court, _data)) => court,
-                        None => &self.court,
-                    };
-                    let data: &port::jira::JiraData = match &scoped {
-                        Some((_court, data)) => data,
-                        None => &inputs.data,
-                    };
+                    let ctx = self.context(
+                        None,
+                        days,
+                        repo.as_deref(),
+                        Load::Inputs,
+                        Floor::Story,
+                    )?;
+                    let inputs = ctx.inputs();
                     let options = payload::Options {
                         tenant: self.tenant.clone(),
                         level,
@@ -1505,9 +1365,9 @@ impl Handle {
                         let mut out = Out::new(&mut buffer);
                         payload::build_parts(
                             &mut out,
-                            court,
+                            ctx.court(),
                             self.calendar.as_ref(),
-                            data,
+                            ctx.data(),
                             &inputs.threads,
                             &inputs.sizes,
                             &options,
@@ -1520,8 +1380,7 @@ impl Handle {
             let value: serde_json::Value =
                 serde_json::from_slice(&body).map_err(|error| runtime(error.to_string()))?;
             Ok(pythonize::pythonize(py, &value)?.unbind())
-        })
-    }
+        })}
 }
 
 /// Load a store once and return the handle.
@@ -1560,7 +1419,7 @@ fn open(
         Ok(Handle {
             store,
             tenant,
-            court,
+            court: Arc::new(court),
             calendar: loaded_calendar,
             calendar_path,
             calendar_error,
