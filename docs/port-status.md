@@ -4,8 +4,12 @@ The living map of the Python → Rust migration. Every unit that changes what is
 ported or who consumes it updates this file, so `git log docs/port-status.md`
 is the progress record.
 
-State: **v0.58.19 + the reconstruction deleted from the shipped package, the
-vocabulary split out**. The extension is the only analysis engine (a hard
+State: **v0.59.1 + one engine**. The extension is the only analysis engine:
+the reconstruction is gone from the package (the loaders live in
+`tests/support/court_fixture.py`), the vocabulary is out, and there is no
+per-call Python fallback — a refusal is a 503, and the one input the extension
+cannot compute (the policy-lab artefact) is built by the route and then read
+back. The sweep is a one-server baseline gate (`--record`/`--baseline`). The extension is the only analysis engine (a hard
 dependency: the service refuses to import without it); `ballcourt.load` and
 `jira.load` live in `tests/support/court_fixture.py` as the Python reference.
 The closed vocabularies now live in `analysis/vocabulary.py` (the product's
@@ -25,10 +29,11 @@ reference).
 |---|---:|
 | routes in `server/app.py` | **45** |
 | routes served by Rust | **3** (`/api/insights`, `/api/digest/overview`, `/api/verdict`) |
-| routes with Rust analysis reads | **30** — every analysis route takes its court/Jira/threads/sizes from the extension's columns. There is no `MEGASPEED_RUST_INSIGHTS` flag, `server/app.py` refuses to import without the extension, and the *loader* is gone. But the **analysis** code is still a per-call fallback: when a Rust call refuses (`rust_compute.<x>() is None`, e.g. a missing policy-lab artefact), the handler runs the Python implementation over the adapter's objects — `_insights_payload` → `rules.insights`, `_sprint_payload` → `jira.sprints`, `queues`/`aging`/`stability` likewise. A lock raises `StoreLocked` (retryable 503); any other refusal is a 503 with a reason |
+| routes with Rust analysis reads | **30** — every analysis route takes its court/Jira/threads/sizes from the extension's columns, and the analysis itself too: there is no Python block path. A refusal raises `EngineUnavailable` and the route answers 503 with the extension's reason (`retryable` only when a retry can help); a lock raises `StoreLocked` (retryable 503) |
 | ported metric blocks + top-level keys | **31** |
 | extension queries | **23** (adds the batched `metrics`, `stability`, `queues`, `delivery`, `aging`, `sprint_portfolio`, `sprints`, `blocking_graph`, `query_samples`, `jira_adapter`/`thread_rows`/`open_thread_rows` and `pr_sizes`) |
 | Python deleted | **1,259 lines**: `ballcourt.load`/`_timeline`/state machine (836), `jira.load` (175), `rules.load_jira` (5), the bundle and its fallbacks (233), the flag (38). The loaders live in `tests/support/court_fixture.py` (1,016 lines) as the reference. The 29 constants the two modules owned (124 lines) moved out to `analysis/vocabulary.py` (144 lines, comments included), and 4 symbols nothing referenced were deleted (`PHASE_ORDER`, `STALLED_BASIS`, `REVIEW_ACTIONS`, `sprint_id`) |
+| per-call Python fallbacks | **0** — the nine `rust_compute` analysis wrappers raise instead of returning `None`, and `rules.insights`/`jira.sprints`/`aging.payload`/`queue_series`/`blocking_graph`/`delivery_list`/`stability.payload` have no production caller left (`_sprint_portfolio` and the digest reference mode stay for the tests' oracle) |
 | Python deletable today | **0** (the vocabulary is out; the classes and the helpers the views call remain, §5c) |
 
 ## 2. Consumers — route → Python code → where its data comes from
@@ -203,14 +208,21 @@ the lab still call plus the classes the adapters type on. `ballcourt.py` is
 27,888: +144 vocabulary, −124 constants, −8 dead, plus comments and spacing).
 `calendar.py` remains for `/api/calendar` and the week/day helpers.
 
-## 5b. Before any deletion: the parity sweep
+## 5b. The surface sweep
 
-Deleting Python is gated on a **full parity QA session**, not on the per-unit
+Deleting Python was gated on a **full parity QA session**, not on the per-unit
 diffs. The per-unit gates prove the pieces that changed; they do not prove the
-surface. The sweep, run before the first module is removed:
+surface. While two engines existed the sweep ran both in parallel:
 
 - **both implementations in parallel** — the flag-off (Python) and flag-on
   (Rust) servers on two ports, same store, same env, cold and warm;
+
+That comparison is gone (`bdddaca`): with one engine it would be a tautology.
+The sweep now records a baseline from the tree you trust and checks another
+tree against it (`--record` / `--baseline`, 128 answers: read cases, catalog
+projections and query documents), and `--cold` still measures each route's
+first request after a restart. Everything below about `--invalidate`, the
+plugin bench and the matrix still applies.
 - **the whole API surface, parameterised**: every route × `days`
   (28/1882/all), `level`, `repo` (valid and unknown), `person`/`direction`,
   `kind`/`stage`/`only`/`mode`/`limit` for aging, `bucket_hours`, size caps,
@@ -307,6 +319,7 @@ porting unit adds its new parameters to the matrix.
 | digest/page routes on the adapters | `b2ce8c6` | `StoreInputs` (lazy Jira/threads/sizes, `pr_sizes`), event keys + interval dimensions in the columns; the twelve routes take `_store_inputs` | bodies equal at 1882/28 (bundle never built); flow 1675 → 1251, people 1685 → 1242, blocking 760 → 711, queues 1549 → 1242, delivery 1227 → 894; reviews/hygiene/worklog/aging still above flag-off by the Rust block's own Jira inputs; 3 new tests; sweep 86 + 24 + 14 |
 | ticket/epic pages on the adapters | `f6bce8f` | `jira_adapter` columns + `rust_jira` (`JiraData`, open threads), `TicketInputs`; the five routes take the adapters and skip the bundle | bodies equal for ticket/epic/epics/digests at 1882/28; cold ticket 1172 → 1185, epic 1133 → 1133, epics 1156 → 1144, digest/ticket 1185 → 1170, digest/epic 1132 → 1126 (spread ±30); warm 13.2–16.2 → 0.9–2.2 ms; 6 new tests; sweep 82 + 24 + 14 |
 | the vocabulary out of the metric modules | `af9e165` | the 29 closed-vocabulary constants move to `analysis/vocabulary.py` (values only: phases/balls/roles, ticket kinds, one `BUSINESS_HOURS_PER_DAY`, segments, risk classes, the basis strings); the 10 participant statuses/activity sets only the reference derives with move to `tests/support/vocabulary.py`; 4 unreferenced symbols deleted (`PHASE_ORDER`, `STALLED_BASIS`, `REVIEW_ACTIONS`, `sprint_id`); every helper on the retire list keeps a caller and the 7 classes stay; the query determinism test stopped comparing `bytes`, which counts the `server_ms` digits (`248edcc`: it failed about 1 run in 25 on main too) | `ballcourt.py` 2,409 → 2,331, `jira.py` 4,143 → 4,091, vocabulary 144 (+38 test); package 27,888 → 27,930; suite unchanged 2,816/47/720 (2,837/26/720 with the store); sweep 128; `--court-dump` identical; body diff 0 at four configs; cargo 45 |
+| one engine: no per-call fallbacks | `bdddaca` | the nine `rust_compute` analysis wrappers raise `EngineUnavailable`; `_store_error` maps it to a 503 with the extension's reason and `retryable` only for the artefact; `_ensure_policy_lab` builds a missing policy-lab artefact once under one lock and re-asks; `_forecast_answer` reads the sprint lens from the extension; `_delivery_payload` is the extension page; `parity_sweep` drops the second server and its dead flag for `--record`/`--baseline` | pre-change baseline 128 answers, this tree **128 matched**; cold insights after an ingest 10,591 → 9,911 ms (warm 247/245); suite 2,821/47/739 (baseline 2,816/47/720); scrape 126; dump identical; body diff 0; cargo 45 |
 
 ## 7. Keeping this current
 
