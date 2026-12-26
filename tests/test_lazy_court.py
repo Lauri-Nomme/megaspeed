@@ -24,6 +24,8 @@ the floor would have come from is not read (answers unchanged; pinned here).
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -250,3 +252,99 @@ class LazyCourtTests(unittest.TestCase):
         with mock.patch.object(rust_tickets.StoreInputs, "_jira_columns", locked):
             with self.assertRaises(rust_compute.StoreLocked):
                 self.inputs().jira.stories
+
+    def test_every_lazy_adapter_build_classifies_a_lock(self):
+        lock = RuntimeError(
+            'IO Error: Could not set lock on file "store.duckdb": '
+            "Conflicting lock is held in /usr/bin/python3 (PID 4242) by user x"
+        )
+
+        class LockedHandle:
+            def jira_adapter(self, with_events=True):
+                raise lock
+
+            def thread_rows(self):
+                raise lock
+
+            def open_thread_rows(self):
+                raise lock
+
+            def pr_sizes(self):
+                raise lock
+
+        for name, read in (
+            ("gaps", lambda inputs: inputs.gaps),
+            ("epic_actors", lambda inputs: inputs.epic_actors),
+            ("threads", lambda inputs: inputs.threads),
+            ("open_threads", lambda inputs: inputs.open_threads),
+            ("sizes", lambda inputs: inputs.sizes),
+        ):
+            with self.subTest(field=name):
+                inputs = rust_tickets.StoreInputs(LockedHandle(), None)
+                with self.assertRaises(rust_compute.StoreLocked):
+                    read(inputs)
+
+    def test_warm_routes_classify_a_writer_lock(self):
+        """A separate process holds the writer lock after the handle is warm.
+
+        The lazy adapter opens happen inside the route body after the handle
+        and cheap court were cached; every one of them must answer the same
+        retryable lock 503 as a cold open, never a generic RuntimeError.
+        """
+        holder = (
+            "import duckdb, sys\n"
+            "con = duckdb.connect(sys.argv[1])\n"
+            "print('locked', flush=True)\n"
+            "sys.stdin.readline()\n"
+            "con.close()\n"
+        )
+        cases = (
+            ("/api/ticket/DEL-167", {}, False),
+            ("/api/digest/reviews", {"days": 28}, False),
+            ("/api/digest/worklog", {"days": 28}, False),
+            ("/api/digest/hygiene", {"days": 28}, True),
+        )
+        for route, query, warm_delivery in cases:
+            with self.subTest(route=route):
+                self.forget()
+                app_module._ticket_cache.clear()
+                # The handle and cheap court are in memory; the lazy adapter
+                # the route reads next is not.
+                warm = get("/api/blocking", days=28)
+                self.assertEqual(warm.status, 200, warm.body)
+                if warm_delivery:
+                    delivered = get("/api/delivery", days=28)
+                    self.assertEqual(delivered.status, 200, delivered.body)
+                process = subprocess.Popen(
+                    [sys.executable, "-c", holder, str(self.store)],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                try:
+                    ready = process.stdout.readline().strip()
+                    if ready != "locked":
+                        self.fail(
+                            f"writer process did not lock: {ready!r} "
+                            f"{process.stderr.read()!r}"
+                        )
+                    got = get(route, **query)
+                finally:
+                    try:
+                        process.stdin.write("\n")
+                        process.stdin.flush()
+                    except (OSError, ValueError):
+                        pass
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=10)
+                self.assertEqual(got.status, 503, got.body)
+                body = got.json()
+                self.assertIs(body.get("retryable"), True, body)
+                self.assertIn("being written", body["error"])
+                self.assertNotIn("store read failed", got.body.decode())
+                self.assertNotIn(self.store.name, got.body.decode())
+                self.assertNotIn("4242", got.body.decode())

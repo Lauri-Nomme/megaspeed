@@ -1,9 +1,10 @@
-"""Sample emitters for the ten v1 metrics (prd/96 §5.1).
+"""The query sample surface and fact builders for the ten v1 metrics (prd/96).
 
-Each emitter returns **samples**, not pre-aggregated numbers: a stable
-``sample_id``, the timestamps the window kind needs, a value and the direct
-dimensions it can support. The query server filters, groups and aggregates
-them; the page functions are the equality source named in the registry.
+The extension's ``query_samples`` builds every metric's **samples**, not
+pre-aggregated numbers: a stable ``sample_id``, the timestamps the window kind
+needs, a value and the direct dimensions it can support. This module carries
+the document facts, rows and values; the retired Python sample emitters live
+only in ``tests/support/query_reference.py``.
 
 Honesty rules:
 
@@ -183,346 +184,6 @@ def _select(samples: list[Sample], window: tuple[datetime, datetime],
         else:  # pragma: no cover - validation rejects unknown kinds first
             raise ValueError(f"unknown window kind {window_kind!r}")
     return out
-
-
-# --------------------------------------------------------------------------- #
-# review_wait / author_wait — episodes from rules._episodes
-# --------------------------------------------------------------------------- #
-def _episode_result(court, data, window, window_kind, *, kind: str) -> EmitResult:
-    metric = "review_wait" if kind == "review" else "author_wait"
-    if not court.prs:
-        return EmitResult(metric, "episode", available=False,
-                          reason="no PR objects in this store")
-    if not court.intervals:
-        return EmitResult(metric, "episode", available=False,
-                          reason="no interval timeline in this store")
-    maps = _ticket_maps(court, data)
-    by_id = {state.pr["object_id"]: state.pr for state in court.prs}
-    unrequired = ballcourt.pending_at_close(court) if kind == "review" else {}
-    samples: list[Sample] = []
-    for episode in rules._episodes(court, window, kind):
-        pr = by_id.get(episode["object_id"])
-        if pr is None:
-            continue
-        required = (
-            True if kind != "review"
-            else episode["person"] not in unrequired.get(episode["object_id"], ())
-        )
-        dims = _pr_dims(
-            court, pr, maps, person=episode["person"],
-            role="reviewer" if kind == "review" else "author",
-        )
-        dims["required"] = bool(required)
-        samples.append(Sample(
-            # an episode is identified by person, PR and its start: a PR can
-            # hold the same reviewer in two separate runs, and count_distinct
-            # must not collapse them
-            sample_id=(
-                f"{episode['person']}|{episode['object_id']}|"
-                f"{iso(episode['first_ts'])}"
-            ),
-            value=float(episode["hours"]),
-            start=episode["first_ts"],
-            end=episode["last_ts"],
-            sample_time=episode["last_ts"],
-            # a measured episode is completed even when its PR is still open:
-            # the reviewer answered. The censored in-flight view is added
-            # below as the ``open`` cohort.
-            cohort="completed",
-            dims=dims,
-        ))
-    # ``rules._episodes`` only sees measured intervals: the open PR's
-    # ``unobserved`` tail is excluded there. The ``open`` cohort must still be
-    # answerable ("elapsed so far"), so add a censored sample from the run that
-    # reaches the snapshot. It is a second *cohort view* of the same wait, not
-    # a second sample in the completed cohort.
-    #
-    # prd/102 P6: the open charge is one walker, ``ballcourt.open_charges`` —
-    # the same one the person digest and the delivery ``charges`` read. This
-    # cohort is a projection of it, so the two can never price one run
-    # differently.
-    by_object: dict[str, dict[str, ballcourt.Charge]] = {}
-    for (object_id, person), charge in ballcourt.open_charges(court).items():
-        by_object.setdefault(object_id, {})[person] = charge
-    for state in court.prs:
-        pr = state.pr
-        if pr.get("closed_ts") is not None or not state.intervals:
-            continue
-        for person, charge in sorted(by_object.get(pr["object_id"], {}).items()):
-            if kind == "review" and charge.role == "author":
-                continue
-            if kind == "author" and charge.role != "author":
-                continue
-            dims = _pr_dims(
-                court, pr, maps, person=person,
-                role="reviewer" if kind == "review" else "author",
-            )
-            dims["required"] = True
-            samples.append(Sample(
-                sample_id=f"{person}|{pr['object_id']}|open",
-                value=float(charge.hours),
-                start=charge.asked_since,
-                end=court.snapshot,
-                sample_time=court.snapshot,
-                cohort="open",
-                dims=dims,
-            ))
-    return EmitResult(metric, "episode", _select(samples, window, window_kind))
-
-
-def emit_review_wait(court, data, window, window_kind="overlapped") -> EmitResult:
-    return _episode_result(court, data, window, window_kind, kind="review")
-
-
-def emit_author_wait(court, data, window, window_kind="overlapped") -> EmitResult:
-    return _episode_result(court, data, window, window_kind, kind="author")
-
-
-# --------------------------------------------------------------------------- #
-# wip — the daily gauge
-# --------------------------------------------------------------------------- #
-def emit_wip(court, data, window, window_kind="sampled") -> EmitResult:
-    """One sample per person per day (the queue series' own buckets).
-
-    ``ballcourt.queue_series`` samples WIP at bucket midpoints. We call it with
-    a 24-hour bucket so its per-person ``wip`` array *is* the daily gauge, and
-    its mean equals this metric's mean by construction. The extra bucket the
-    queue series appends after the window end is retained: with no interval
-    covering it, it is a real zero, not an invented sample.
-    """
-    if not court.prs or not court.intervals:
-        return EmitResult("wip", "gauge_day", available=False,
-                          reason="no PR interval timeline in this store")
-    series = ballcourt.queue_series(court, level="person", window=window,
-                                    bucket_hours=24.0)
-    start = window[0]
-    samples: list[Sample] = []
-    for entry in series.get("streams") or ():
-        if entry.get("role") not in {"person", "sentinel"}:
-            continue  # bots/synthetic queues are not a person
-        person = entry.get("id")
-        if person is None or person in court.bots:
-            continue
-        wip = entry.get("wip") or []
-        for index, value in enumerate(wip):
-            # bucket starts, so the last sample is the snapshot (never a
-            # future instant); the queue series' mean is unchanged
-            moment = start + timedelta(days=index)
-            if moment > court.snapshot:
-                continue
-            samples.append(Sample(
-                sample_id=f"{person}|{iso(moment)}",
-                value=float(value),
-                start=moment,
-                end=moment,
-                sample_time=moment,
-                cohort="gauge_day",
-                dims={"person": person, "person_kind": _person_kind(court, person)},
-            ))
-    # ``snapshot``: the gauge at the instant, by exact interval overlap
-    counts: dict[str, int] = {}
-    for interval in court.intervals:
-        # the snapshot gauge counts the open tail too: that is the current WIP,
-        # and it is not a "measured" interval (phase unobserved)
-        if interval.abandoned:
-            continue
-        if not (interval.start <= court.snapshot <= interval.end):
-            continue
-        for person in interval.holders:
-            if person in SYNTHETIC or person in court.bots:
-                continue
-            counts[person] = counts.get(person, 0) + 1
-    for person, value in counts.items():
-        samples.append(Sample(
-            sample_id=f"{person}|snapshot",
-            value=float(value),
-            start=court.snapshot,
-            end=court.snapshot,
-            sample_time=court.snapshot,
-            cohort="snapshot",
-            dims={"person": person, "person_kind": _person_kind(court, person)},
-        ))
-    return EmitResult("wip", "gauge_day", _select(samples, window, window_kind))
-
-
-# --------------------------------------------------------------------------- #
-# in_flight_age — aging.in_flight, one row per open PR
-# --------------------------------------------------------------------------- #
-def emit_in_flight_age(court, data, window, window_kind="sampled") -> EmitResult:
-    if not court.prs:
-        return EmitResult("in_flight_age", "snapshot", available=False,
-                          reason="no PR objects in this store")
-    rows = aging_view.in_flight(court, data, kind="pr", stage="review")
-    samples: list[Sample] = []
-    for row in rows:
-        holders = [
-            holder for holder in (row.get("holder") or [])
-            if holder.get("role") and not holder.get("queue")
-        ]
-        person = holders[0]["person"] if len(holders) == 1 else None
-        role = holders[0]["role"] if len(holders) == 1 else ("queue" if not holders else "multiple")
-        pr = {
-            "repo": row.get("repo"),
-            "pr_id": str(row.get("pr") or "").lstrip("#"),
-            "object_id": row.get("object_id"),
-            "state": "open",
-            "closed_ts": None,
-            "ticket_keys": [row["ticket"]] if row.get("ticket") else [],
-            "actor": None,
-        }
-        dims = {
-            "person": person,
-            "person_kind": _person_kind(court, person),
-            "role": role,
-            "repo": row.get("repo"),
-            "pr": f"{row.get('repo')}#{pr['pr_id']}" if row.get("repo") else None,
-            "ticket": row.get("ticket"),
-            "tickets": [row["ticket"]] if row.get("ticket") else [],
-            "object_id": row.get("object_id"),
-        }
-        samples.append(Sample(
-            sample_id=str(row.get("object_id")),
-            value=float(row["age_hours"]),
-            start=_parse(row.get("entered")),
-            end=court.snapshot,
-            sample_time=court.snapshot,
-            cohort="all",
-            dims=dims,
-        ))
-    return EmitResult("in_flight_age", "snapshot",
-                      _select(samples, window, window_kind))
-
-
-# --------------------------------------------------------------------------- #
-# cycle — rules.cycle_time's PR cohort
-# --------------------------------------------------------------------------- #
-def emit_cycle(court, data, window, window_kind="created") -> EmitResult:
-    if not court.prs:
-        return EmitResult("cycle", "pr", available=False,
-                          reason="no PR objects in this store")
-    maps = _ticket_maps(court, data)
-    samples: list[Sample] = []
-    for state in court.prs:
-        pr = state.pr
-        created = pr.get("created_ts")
-        if created is None:
-            continue
-        closed = pr.get("closed_ts")
-        # rules.cycle_time's completed sample is a **merged** PR: a declined PR
-        # is closed but never delivered, so it is not a completed cycle and
-        # must not enter the median (the page excludes it by definition).
-        if closed is not None and pr.get("state") != "merged":
-            continue
-        merged = closed is not None
-        end = closed if merged else court.snapshot
-        hours = round(court.business_hours(None, created, end), 2)
-        samples.append(Sample(
-            sample_id=pr["object_id"],
-            value=hours,
-            start=created,
-            end=end,
-            sample_time=end,
-            cohort="completed" if merged else "open",
-            dims=_pr_dims(court, pr, maps, person=pr.get("actor")),
-        ))
-    return EmitResult("cycle", "pr", _select(samples, window, window_kind))
-
-
-# --------------------------------------------------------------------------- #
-# segment_hours — jira.segment_hours, one sample per story segment
-# --------------------------------------------------------------------------- #
-def emit_segment_hours(court, data, window, window_kind="created") -> EmitResult:
-    if data is None or not data.stories:
-        return EmitResult("segment_hours", "story_segment", available=False,
-                          reason="no STORY objects in this store (Jira layer absent)")
-    verification = jira_analysis.uses_verification(data)
-    samples: list[Sample] = []
-    for story in data.stories:
-        cycle = jira_analysis.cycle_for(story)
-        boundaries = cycle.boundaries
-        created = boundaries.get("created") or story.start
-        done = boundaries.get("done")
-        for key in jira_analysis.segment_keys(boundaries, verification=verification):
-            hours = jira_analysis.segment_hours(court, cycle, key)
-            if hours is None:
-                continue
-            t1, t2, _raw1, _raw2 = jira_analysis.segment_bounds_for(cycle, key)
-            if t1 is None or t2 is None:
-                continue
-            person = _person_or_none(court, story.actor)
-            samples.append(Sample(
-                sample_id=f"{story.key}|{key}",
-                value=float(hours),
-                start=t1,
-                end=t2,
-                sample_time=t2,
-                cohort="completed" if done is not None else "open",
-                dims={
-                    "person": person,
-                    "person_kind": _person_kind(court, story.actor),
-                    "ticket": story.key,
-                    "segment": key,
-                    "state": story.state or ("completed" if done else "open"),
-                    "epic": story.epic_key,
-                },
-            ))
-    return EmitResult("segment_hours", "story_segment",
-                      _select(samples, window, window_kind))
-
-
-# --------------------------------------------------------------------------- #
-# throughput — merged PRs and done stories closed_in the window
-# --------------------------------------------------------------------------- #
-def emit_throughput(court, data, window, window_kind="closed_in") -> EmitResult:
-    maps = _ticket_maps(court, data)
-    samples: list[Sample] = []
-    for state in court.prs:
-        pr = state.pr
-        closed = pr.get("closed_ts")
-        if pr.get("state") != "merged" or closed is None:
-            continue
-        dims = _pr_dims(court, pr, maps, person=pr.get("actor"), kind="pr")
-        samples.append(Sample(
-            sample_id=f"pr:{pr['object_id']}",
-            value=1.0,
-            start=pr.get("created_ts"),
-            end=closed,
-            sample_time=closed,
-            cohort="completed",
-            dims=dims,
-        ))
-    if data is not None and data.stories:
-        # the same population aging.story_cycle_cohort reports (completed and
-        # closed in this window), so throughput and the story cycle agree
-        for row in aging_view.story_cycle_cohort(court, data, window):
-            story = jira_analysis.story_for(data, row["key"])
-            if story is None:
-                continue
-            done = jira_analysis.story_done_at(story)
-            person = _person_or_none(court, story.actor)
-            samples.append(Sample(
-                sample_id=f"story:{story.key}",
-                value=1.0,
-                start=story.start,
-                end=done,
-                sample_time=done,
-                cohort="completed",
-                dims={
-                    "person": person,
-                    "person_kind": _person_kind(court, story.actor),
-                    "repo": None,
-                    "pr": None,
-                    "ticket": story.key,
-                    "state": "done",
-                    "kind": "story",
-                    "epic": story.epic_key,
-                },
-            ))
-    if not court.prs and not (data and data.stories):
-        return EmitResult("throughput", "pr/story", available=False,
-                          reason="no PR or STORY objects in this store")
-    return EmitResult("throughput", "pr/story",
-                      _select(samples, window, window_kind))
 
 
 # --------------------------------------------------------------------------- #
@@ -2102,16 +1763,15 @@ RUST_SAMPLES = (
 )
 
 #: The server installs a callable ``(metrics, window) -> {metric: block} | None``
-#: when the extension is available; ``None`` keeps every emitter Python. Inside
-#: an engine session (:data:`IN_SESSION`) a ``None`` return is a refusal, not a
-#: reason to run an emitter: only a caller outside a session may fall back.
+#: when the extension is available; outside a session it returns ``None`` and
+#: :func:`emit` refuses rather than computing a second answer. Inside an engine
+#: session (:data:`IN_SESSION`) a ``None`` return is a refusal too.
 SAMPLE_SOURCE = None
 
 #: Set by ``server.rust_compute.query_session``: inside it the extension is the
-#: **only** sample source. A hook that answers ``None`` is a refusal there, not
-#: a reason to run an emitter — otherwise a request could silently compute a
-#: sample in Python, which is the second engine. Every metric is the engine's
-#: inside a session; the emitters below answer only unit callers outside one.
+#: **only** sample source. Every metric is the engine's; there is no shipped
+#: Python emitter to fall back on outside a session either — the retired
+#: reference implementations live in ``tests/support/query_reference.py``.
 IN_SESSION: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "query_facts_engine_session", default=False,
 )
@@ -2144,7 +1804,7 @@ def _rust_result(metric: str, window, kind: str):
     ``None`` means this caller is not a request the engine owns (no engine
     session): a unit caller. Every metric is the engine's inside a session: a
     refusal, a ``None`` batch, or a batch that does not carry the metric raises
-    :class:`SampleRefused`, and no Python emitter can run.
+    :class:`SampleRefused`, and outside a session :func:`emit` raises too.
     """
     if not IN_SESSION.get():
         return None
@@ -2215,23 +1875,6 @@ def _rust_result(metric: str, window, kind: str):
     )
 
 
-#: The emitters a **unit caller** (outside a query session) still has: the
-#: seven metrics whose builders this module kept while the extension took over
-#: the serving path. ``first_review``, ``rounds`` and ``story_count`` have no
-#: entry: the extension is their only implementation (`RUST_SAMPLES`), so an
-#: outside-session call raises instead of computing a second answer. Their
-#: moved reference is ``tests/support/query_reference.py``.
-EMITTERS = {
-    "review_wait": emit_review_wait,
-    "author_wait": emit_author_wait,
-    "wip": emit_wip,
-    "in_flight_age": emit_in_flight_age,
-    "cycle": emit_cycle,
-    "segment_hours": emit_segment_hours,
-    "throughput": emit_throughput,
-}
-
-
 def emit(metric: str, court, data, window, window_kind: str | None = None,
          *, clip: bool = False) -> EmitResult:
     """Emit one metric's samples for ``window`` and one declared window kind.
@@ -2241,12 +1884,10 @@ def emit(metric: str, court, data, window, window_kind: str | None = None,
     the default keeps whole episodes, page-equal.
 
     A live query session means the extension owns the samples: a refusal raises
-    :class:`SampleRefused` and nothing below runs. Without a session — a unit
-    caller — the metrics with a Python twin in :data:`EMITTERS` are answered
-    here, which is what keeps those emitters testable. The three the extension
-    ported last (`first_review`, ``rounds``, ``story_count``) have no twin at
-    all: an outside-session call raises :class:`SampleRefused` rather than
-    computing a second answer.
+    :class:`SampleRefused` and nothing below runs. Every metric is the engine's
+    — there is no shipped Python emitter left, so an outside-session call raises
+    :class:`SampleRefused` for all ten metrics too. The retired reference
+    implementations live in ``tests/support/query_reference.py``.
     """
     if metric not in registry.METRICS:
         raise KeyError(metric)
@@ -2256,15 +1897,12 @@ def emit(metric: str, court, data, window, window_kind: str | None = None,
         raise ValueError(f"{metric} does not declare window kind {kind!r}")
     result = _rust_result(metric, window, kind)
     if result is None:
-        emitter = EMITTERS.get(metric)
-        if emitter is None:
-            raise SampleRefused(
-                metric,
-                "the analysis engine owns this metric's samples and there is "
-                "no Python implementation left to answer outside a query "
-                "session",
-            )
-        result = emitter(court, data, window, kind)
+        raise SampleRefused(
+            metric,
+            "the analysis engine owns this metric's samples and there is "
+            "no Python implementation left to answer outside a query "
+            "session",
+        )
     if clip:
         if kind != "overlapped":  # pragma: no cover - validation rejects first
             raise ValueError(f"{metric} cannot be clipped on window kind {kind!r}")

@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import datetime
+import hashlib
 import logging
 import os
 import threading
@@ -197,10 +198,11 @@ def repo_head(root: Path | str | None = None) -> str | None:
 
 
 #: The source files the build reads. `build.rs` matches the suffix; `Cargo.toml`
-#: carries the version the identity bakes. Anything else (docs, fixtures, the
-#: `target/` tree) cannot change what was compiled.
+#: carries the version the identity bakes and `Cargo.lock` pins the crates.
+#: Anything else (docs, fixtures, the `target/` tree) cannot change what was
+#: compiled.
 SOURCE_SUFFIXES = (".rs",)
-SOURCE_NAMES = frozenset({"Cargo.toml"})
+SOURCE_NAMES = frozenset({"Cargo.toml", "Cargo.lock"})
 
 #: Filesystem mtimes are coarse and the build's clock can be a second behind
 #: the source checkout's, so a source this close to `built_at` is not "newer".
@@ -209,6 +211,7 @@ SOURCE_TOLERANCE_S = 2.0
 #: One walk per repository root per process: the check is a startup fact, not a
 #: per-request one (a Rust edit cannot reach the running module anyway).
 _SOURCE_NEWEST: dict[str, dict | None] = {}
+_SOURCE_DIGEST: dict[str, dict | None] = {}
 
 
 def _is_source(name: str) -> bool:
@@ -269,6 +272,76 @@ def newest_rust_source(root: Path | str | None = None) -> dict | None:
         return _SOURCE_NEWEST[key]
     found = _walk_newest(base / "rust")
     _SOURCE_NEWEST[key] = found
+    return found
+
+
+def _walk_digest(root: Path) -> dict | None:
+    """SHA-256 over every source file's relative path and bytes.
+
+    The build script (`rust/msp-insights-py/build.rs`) bakes the same digest;
+    comparing it catches a deleted source, a Cargo.lock edit and a content edit
+    that kept the old mtime, none of which an mtime comparison can see.
+    """
+    start = root / "rust"
+    if not start.is_dir():
+        return None
+    files: list[tuple[str, Path]] = []
+    stack = [start]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                batch = list(entries)
+        except OSError:
+            continue
+        for entry in batch:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.name != "target":
+                        stack.append(Path(entry.path))
+                    continue
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                if not _is_source(entry.name):
+                    continue
+                files.append((entry.path, Path(entry.path)))
+            except OSError:
+                continue
+    return _finish_digest(root, files)
+
+
+def _finish_digest(start: Path, files: list[tuple[str, Path]]) -> dict:
+    # Match build.rs: relative path with `/`, sorted by relative path, then
+    # path NUL bytes NUL for each file (an unreadable file contributes no bytes).
+    relative = [
+        (os.path.relpath(absolute, start).replace(os.sep, "/"), path)
+        for absolute, path in files
+    ]
+    relative.sort(key=lambda item: item[0])
+    hasher = hashlib.sha256()
+    for rel, path in relative:
+        hasher.update(rel.encode("utf-8"))
+        hasher.update(b"\0")
+        try:
+            hasher.update(path.read_bytes())
+        except OSError:
+            pass
+        hasher.update(b"\0")
+    return {"hash": hasher.hexdigest(), "count": len(relative)}
+
+
+def source_digest(root: Path | str | None = None) -> dict | None:
+    """The source-content digest under ``root/rust`` (``None`` when absent).
+
+    Cached once per root like :func:`newest_rust_source`; the build's
+    ``source_hash`` is compared with this in :func:`engine_status`.
+    """
+    base = Path(root) if root is not None else REPO_ROOT
+    key = str(base)
+    if key in _SOURCE_DIGEST:
+        return _SOURCE_DIGEST[key]
+    found = _walk_digest(base)
+    _SOURCE_DIGEST[key] = found
     return found
 
 
@@ -335,6 +408,17 @@ def engine_status(root: Path | str | None = None) -> dict:
             f"the installed engine was built from a dirty tree ({sha}): the "
             f"running code is not the committed source"
         )
+    baked_hash = (info or {}).get("source_hash")
+    if isinstance(baked_hash, str) and baked_hash:
+        digest = source_digest(root)
+        if digest is not None and digest["hash"] != baked_hash:
+            problems.append(
+                f"the Rust sources differ from the ones the engine was built "
+                f"from (source hash {digest['hash'][:12]} != "
+                f"{baked_hash[:12]}): a source was edited, added or deleted "
+                f"or a manifest/lockfile changed; rebuild it with "
+                f"`cd rust/msp-insights-py && ./build.sh`"
+            )
     newest = newest_rust_source(root)
     built_epoch = _epoch((info or {}).get("built_at")) if info else None
     source_newest = None
@@ -349,6 +433,7 @@ def engine_status(root: Path | str | None = None) -> dict:
                 f"({source_newest} newer than built_at {info.get('built_at')}): "
                 f"rebuild it with `cd rust/msp-insights-py && ./build.sh`"
             )
+    current_digest = source_digest(root)
     return {
         "installed": info is not None,
         "version": (info or {}).get("version"),
@@ -356,6 +441,10 @@ def engine_status(root: Path | str | None = None) -> dict:
         "sha": sha,
         "dirty": dirty,
         "built_at": (info or {}).get("built_at"),
+        "source_hash": (info or {}).get("source_hash"),
+        "source_hash_current": (
+            current_digest["hash"] if current_digest is not None else None
+        ),
         "duckdb": (info or {}).get("duckdb"),
         "head": head,
         "match": match,
@@ -415,16 +504,40 @@ class EngineUnavailable(RuntimeError):
     """
 
     def __init__(self, reason: str, *, retryable: bool = False,
-                 artifact: bool = False) -> None:
+                 artifact: bool = False,
+                 retry_after_ms: int | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
         self.retryable = retryable
         self.artifact = artifact
+        self.retry_after_ms = retry_after_ms
 
 
 #: The extension's message when it needs the policy-lab artefact. The file is
 #: the one input a request cannot produce itself (a calibrated simulation).
 ARTIFACT_MARKER = "no policy-lab artefact"
+
+
+def _engine_refusal_text(text: str) -> str | None:
+    """The engine's own refusal text when it has one of the safe categories.
+
+    This is a class-level classification, not a list of driver words: the Rust
+    crate publishes two shapes of its own — an unported metric/argument
+    refusal and the panic boundary's ``<what> panicked: ...`` message. A
+    DuckDB driver error (which can name the store path, PID and OS user)
+    matches neither, so only its category sentence is published.
+    """
+    stripped = text.strip()
+    if not stripped or "\n" in stripped:
+        return None
+    if "not ported" in stripped:
+        return stripped
+    head, separator, _message = stripped.partition(" panicked: ")
+    if separator and head and all(
+        char.isalnum() or char in " _" for char in head
+    ):
+        return stripped
+    return None
 
 
 def _refusal(what: str, exc: BaseException) -> EngineUnavailable:
@@ -440,18 +553,15 @@ def _refusal(what: str, exc: BaseException) -> EngineUnavailable:
         raise StoreLocked(str(exc))
     text = str(exc)
     artifact = ARTIFACT_MARKER in text
-    # The engine's own refusals are informative ("not ported: survival", a
-    # panic's message); the *driver's* are not. Keep the first, replace the
-    # second, so the 503 body never carries a store path, a PID or a user.
-    leaky = any(marker in text for marker in _DRIVER_MARKERS)
     if os.environ.get("MEGASPEED_DEBUG"):
         LOG.debug("rust insights: %s refused: %s", what, text)
+    safe = _engine_refusal_text(text)
     detail = (
         f"{what} needs its policy-lab artefact, which is missing"
         if artifact else
+        f"{what} refused: {safe}"
+        if safe is not None else
         f"{what} refused in the analysis engine"
-        if leaky else
-        f"{what} refused: {text}"
     )
     return EngineUnavailable(detail, retryable=artifact, artifact=artifact)
 
@@ -637,19 +747,6 @@ class StoreLocked(RuntimeError):
     made every analysis route answer a hard 503 for the length of an ingest.
     """
 
-
-#: A driver message names the file, the process or the user; the engine's own
-#: refusals never do. Only the latter may reach a response body.
-_DRIVER_MARKERS = (
-    "cannot open file",
-    ".duckdb",
-    "duckdb",
-    "pid ",
-    "user ",
-    "errno",
-    "io error",
-    "permission denied",
-)
 
 #: DuckDB says the lock is held; match its wording, not a store path.
 _LOCK_MARKERS = (

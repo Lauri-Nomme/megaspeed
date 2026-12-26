@@ -1,10 +1,9 @@
 """The query layer's ported sample emitters.
 
 Compares the extension's ``query_samples`` with the Python side for every
-ported metric (window, cohort, value and dims) — the seven metrics whose
-builders ``analysis/query_facts.py`` kept, and the three the port moved last
-(``first_review``, ``rounds``, ``story_count``) whose Python side is the moved
-reference in ``tests/support/query_reference.py``. The documents are then run
+ported metric (window, cohort, value and dims). Every metric's Python side is
+the moved reference in ``tests/support/query_reference.py``; no shipped Python
+emitter remains. The documents are then run
 at team and person level, on the fixture and on the repo's ``data/`` stores
 when present. Skips when the extension is absent.
 
@@ -31,9 +30,8 @@ from tests.support import reference
 
 EXTENSION = rust_compute.available()
 
-#: The three metrics the port moved last. Their Python side is the moved
-#: reference, so the parity test compares two implementations — never the
-#: engine with itself.
+#: Every metric's Python side is the moved reference, so the parity test
+#: compares two implementations — never the engine with itself.
 REFERENCE_ONLY = frozenset(query_reference.EMITTERS)
 
 #: The repo's own stores, when checked out: the 131-PR delivery store and the
@@ -42,10 +40,8 @@ DATA = Path(__file__).resolve().parent.parent / "data"
 
 
 def python_emit(metric, court, data, window, kind):
-    """The Python side of one metric: the kept emitter or the moved reference."""
-    if metric in REFERENCE_ONLY:
-        return query_reference.emit(metric, court, data, window, kind)
-    return facts.emit(metric, court, data, window, kind)
+    """The Python side of one metric: always the moved reference."""
+    return query_reference.emit(metric, court, data, window, kind)
 
 
 def _build_store():
@@ -164,12 +160,13 @@ class RustQuerySampleTests(_StoreCase):
                     self.assertEqual(got.available, want.available)
                     self.assertEqual(got.reason, want.reason)
 
-    def test_the_ported_metrics_have_no_python_implementation(self):
-        """The engine is the three metrics' only source; outside a session too."""
+    def test_every_metric_has_no_shipped_python_implementation(self):
+        """The engine is every metric's only source; outside a session too."""
+        self.assertFalse(hasattr(facts, "EMITTERS"))
         window = self.windows(self.court)[1882]
-        for metric in sorted(REFERENCE_ONLY):
+        for metric in sorted(registry.METRICS):
             self.assertIn(metric, facts.RUST_SAMPLES)
-            self.assertNotIn(metric, facts.EMITTERS)
+            self.assertFalse(hasattr(facts, f"emit_{metric}"))
             kind = registry.METRICS[metric]["default_window_kind"]
             with self.assertRaises(facts.SampleRefused) as caught:
                 facts.emit(metric, self.court, self.jira, window, kind)
@@ -193,9 +190,12 @@ class RustQuerySampleTests(_StoreCase):
         window = self.windows(self.court)[1882]
         self.assertIsNone(rust_compute.query_samples(
             facts.RUST_SAMPLES, window))
-        # and a plain emit without a session is the Python path
-        again = facts.emit("cycle", self.court, self.jira, window, "created")
-        self.assertTrue(again.available)
+        # and a plain emit without a session refuses for every metric
+        for metric in sorted(registry.METRICS):
+            with self.subTest(metric=metric):
+                kind = registry.METRICS[metric]["default_window_kind"]
+                with self.assertRaises(facts.SampleRefused):
+                    facts.emit(metric, self.court, self.jira, window, kind)
 
 
 @unittest.skipUnless(EXTENSION, "the msp_insights extension is not installed")
@@ -245,8 +245,8 @@ class PortedDocumentParityTests(_StoreCase):
                 )
 
     def document(self, metric: str, *, days, group=None):
-        # a count metric declares no quantile: count is its whole vocabulary
-        aggs = ["count"] if metric == "story_count" else ["count", "mean", "p50"]
+        allowed = set(registry.METRICS[metric]["aggs"])
+        aggs = [agg for agg in ("count", "mean", "p50") if agg in allowed]
         document = {
             "shape": "aggregate",
             "metrics": [{"name": metric, "aggs": aggs}],
@@ -427,10 +427,12 @@ class SampleOnlyQueryTests(_StoreCase):
         app_module._query_result_cache.clear()
         fast = app_module._query_sample_envelope(
             document, self.tenant, self.store, "request")
-        full = query_layer.execute(
-            document, court=self.court, data=self.jira,
-            snapshot=self.court.snapshot, tenant=self.tenant,
-        )
+        with rust_compute.query_session(
+                self.tenant, self.store, ("wip",), paths=self.paths):
+            full = query_layer.execute(
+                document, court=self.court, data=self.jira,
+                snapshot=self.court.snapshot, tenant=self.tenant,
+            )
         for body in (fast, full):
             for key in ("query_id", "server_ms", "bytes"):
                 body.pop(key, None)
@@ -440,11 +442,12 @@ class SampleOnlyQueryTests(_StoreCase):
         for metric in sorted(REFERENCE_ONLY):
             for days in (28, 1882):
                 for group in (None, "person"):
+                    allowed = set(registry.METRICS[metric]["aggs"])
                     document = {
                         "shape": "aggregate",
                         "metrics": [{"name": metric,
-                                     "aggs": ["count"] if metric == "story_count"
-                                             else ["count", "p50"]}],
+                                     "aggs": [agg for agg in ("count", "p50")
+                                              if agg in allowed]}],
                         "window": {"days": days},
                     }
                     if group:

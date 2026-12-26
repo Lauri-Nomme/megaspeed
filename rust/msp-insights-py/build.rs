@@ -10,11 +10,70 @@
 // have no repository at all. Without git — a source tarball, an airgapped
 // copy, a CI archive — the build still succeeds and bakes `unknown`, and the
 // service reports that it cannot place the engine instead of failing to run.
+use sha2::{Digest, Sha256};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 include!("../duckdb_dir.rs");
+
+/// Content digest of the Rust sources and manifests the build compiles.
+///
+/// The server compares this against a fresh walk to catch deleted sources,
+/// Cargo.lock edits and old-mtime edits, which an mtime-vs-`built_at` check
+/// cannot see. The walk order and framing must match
+/// `server/rust_compute.py::source_digest` exactly.
+fn source_digest(root: &Path) -> String {
+    fn walk(dir: &Path, root: &Path, files: &mut Vec<(String, PathBuf)>) {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(_) => return,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(_) => continue,
+            };
+            if file_type.is_dir() {
+                if entry.file_name() != "target" {
+                    walk(&path, root, files);
+                }
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name == "Cargo.toml" || name == "Cargo.lock" || name.ends_with(".rs") {
+                let rel = path
+                    .strip_prefix(root)
+                    .map(|value| value.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| path.to_string_lossy().replace('\\', "/"));
+                files.push((rel, path));
+            }
+        }
+    }
+
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    walk(&root.join("rust"), root, &mut files);
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut hasher = Sha256::new();
+    for (relative, path) in files {
+        hasher.update(relative.as_bytes());
+        hasher.update([0u8]);
+        if let Ok(bytes) = std::fs::read(&path) {
+            hasher.update(&bytes);
+        }
+        hasher.update([0u8]);
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
 
 fn main() {
     let dir = duckdb_dir(&PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()));
@@ -82,6 +141,15 @@ fn identity() {
     println!("cargo:rustc-env=MSP_BUILD_SHA={sha}");
     println!("cargo:rustc-env=MSP_BUILD_DIRTY={}", if dirty { "1" } else { "0" });
     println!("cargo:rustc-env=MSP_BUILD_AT={built_at}");
+    let root = manifest
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| manifest.clone());
+    println!(
+        "cargo:rustc-env=MSP_BUILD_SOURCE_HASH={}",
+        source_digest(&root)
+    );
     // `__version__`: the crate version plus the identity as a PEP 440 local
     // version (`0.1.0+9c1f2ab4`, `0.1.0+9c1f2ab4.dirty`, `0.1.0+unknown`).
     let identity = if dirty {
@@ -92,10 +160,17 @@ fn identity() {
     println!("cargo:rustc-env=MSP_BUILD_IDENTITY={identity}");
 
     // Re-run when the build identity can change: this script, the commit the
-    // branch points at (or a detached HEAD), and the engine's version. Without
-    // these cargo would keep the previous env vars, which is exactly the stale
-    // build this exists to expose.
+    // branch points at (or a detached HEAD), the engine's version, and every
+    // source root/manifest whose content the hash covers. Without the source
+    // dirs and lockfiles a source-only rebuild kept the previous `built_at`
+    // and hash, making the server refuse a freshly built module as stale.
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=../msp-insights/src");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=Cargo.lock");
+    println!("cargo:rerun-if-changed=../msp-insights/Cargo.toml");
+    println!("cargo:rerun-if-changed=../msp-insights/Cargo.lock");
     if let Ok(path) = git(&manifest, &["rev-parse", "--git-path", "HEAD"]) {
         if !path.is_empty() {
             println!("cargo:rerun-if-changed={path}");

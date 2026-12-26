@@ -48,6 +48,15 @@ from server import rust_court, rust_jira
 _EPOCH = datetime(1970, 1, 1)
 
 
+def _rethrow_locked(exc: Exception) -> None:
+    """Classify a lazy build/open lock as the retryable `StoreLocked`."""
+    from server import rust_compute
+
+    if isinstance(exc, rust_compute.StoreLocked) or rust_compute._is_locked(exc):
+        raise rust_compute.StoreLocked(str(exc)) from exc
+    raise exc
+
+
 def _dt(micros):
     return None if micros is None else _EPOCH + timedelta(microseconds=int(micros))
 
@@ -163,11 +172,7 @@ class StoreInputs:
                 try:
                     self._shell = rust_court.shell(self._handle)
                 except Exception as exc:  # noqa: BLE001 - classified below
-                    from server import rust_compute
-
-                    if rust_compute._is_locked(exc):
-                        raise rust_compute.StoreLocked(str(exc)) from exc
-                    raise
+                    _rethrow_locked(exc)
             return self._shell
 
     def _full_court(self):
@@ -181,17 +186,17 @@ class StoreInputs:
                     # The court's own column reads open the store, so a lazy
                     # build can hit the ingest lock *inside a route body*; the
                     # wrapper's classifier has already returned by then.
-                    from server import rust_compute
-
-                    if rust_compute._is_locked(exc):
-                        raise rust_compute.StoreLocked(str(exc)) from exc
-                    raise
+                    _rethrow_locked(exc)
             return self._court
 
     def _jira_columns(self) -> dict:
-        if self._columns is None:
-            self._columns = self._handle.jira_adapter()
-        return self._columns
+        with self._lock:
+            if self._columns is None:
+                try:
+                    self._columns = self._handle.jira_adapter()
+                except Exception as exc:  # noqa: BLE001 - classified below
+                    _rethrow_locked(exc)
+            return self._columns
 
     @property
     def jira(self):
@@ -216,11 +221,7 @@ class StoreInputs:
                     # extension opens the store the first time a column is
                     # read. Without this, a lock here surfaces as a generic
                     # "store read failed" 503 instead of the retryable one.
-                    from server import rust_compute
-
-                    if rust_compute._is_locked(exc):
-                        raise rust_compute.StoreLocked(str(exc)) from exc
-                    raise
+                    _rethrow_locked(exc)
             return self._jira
 
     @property
@@ -228,9 +229,12 @@ class StoreInputs:
         """The stories the reviews digest's data gaps read, without events."""
         with self._lock:
             if self._gaps is None:
-                columns = self._handle.jira_adapter(False)
-                self._gaps = rust_jira.build(
-                    columns, self._full_court(), with_events=False)
+                try:
+                    columns = self._handle.jira_adapter(False)
+                    self._gaps = rust_jira.build(
+                        columns, self._full_court(), with_events=False)
+                except Exception as exc:  # noqa: BLE001 - classified below
+                    _rethrow_locked(exc)
             return self._gaps
 
     @property
@@ -238,12 +242,15 @@ class StoreInputs:
         """`EPIC:<object_id>` -> the epic object's `actor`, from the columns."""
         with self._lock:
             if self._epic_actors is None:
-                columns = self._jira_columns()
-                self._epic_actors = {
-                    columns["epic_object_id"][index]: actor
-                    for index, actor in enumerate(columns["epic_actor"])
-                    if actor is not None
-                }
+                try:
+                    columns = self._jira_columns()
+                    self._epic_actors = {
+                        columns["epic_object_id"][index]: actor
+                        for index, actor in enumerate(columns["epic_actor"])
+                        if actor is not None
+                    }
+                except Exception as exc:  # noqa: BLE001 - classified below
+                    _rethrow_locked(exc)
             return self._epic_actors
 
     @property
@@ -251,7 +258,11 @@ class StoreInputs:
         """`rules.load_threads`' dicts, for the hygiene digest's outcomes."""
         with self._lock:
             if self._threads is None:
-                self._threads = rust_jira.threads(self._handle.thread_rows())
+                try:
+                    self._threads = rust_jira.threads(
+                        self._handle.thread_rows())
+                except Exception as exc:  # noqa: BLE001 - classified below
+                    _rethrow_locked(exc)
             return self._threads
 
     @property
@@ -263,8 +274,11 @@ class StoreInputs:
         """
         with self._lock:
             if self._open_threads is None:
-                self._open_threads = rust_jira.open_threads(
-                    self._handle.open_thread_rows())
+                try:
+                    self._open_threads = rust_jira.open_threads(
+                        self._handle.open_thread_rows())
+                except Exception as exc:  # noqa: BLE001 - classified below
+                    _rethrow_locked(exc)
             return self._open_threads
 
     #: The court/Jira layer came from the extension's columns (not the bundle):
@@ -285,7 +299,10 @@ class StoreInputs:
         """`rules.load_pr_sizes`: `object_id -> {diff_size, lines_added, …}`."""
         with self._lock:
             if self._sizes is None:
-                self._sizes = self._handle.pr_sizes()
+                try:
+                    self._sizes = self._handle.pr_sizes()
+                except Exception as exc:  # noqa: BLE001 - classified below
+                    _rethrow_locked(exc)
             return self._sizes
 
     def benchmarks(self):

@@ -19,7 +19,9 @@ Three things are pinned here:
 from __future__ import annotations
 
 import asyncio
+import io
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -120,6 +122,7 @@ class RefusalTests(unittest.TestCase):
         app_module._aging_threshold_cache.clear()
         app_module._verdict_cache.clear()
         app_module._advice_cache.clear()
+        app_module._advice_failures.clear()
         with rust_compute._lock:
             rust_compute._handles.clear()
         with rust_compute._inputs_lock:
@@ -240,6 +243,70 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(reply.status, 503, reply.body)
         self.assertIs(reply.json()["retryable"], True)
 
+    def test_a_lab_failure_never_echoes_the_driver_message(self):
+        """A lock-shaped lab exception is a stated 503, never the driver text."""
+        secret = (
+            'IO Error: Could not set lock on file "/srv/secret/tenant.duckdb": '
+            "Conflicting lock is held in /usr/bin/python3 (PID 4242) by user someone"
+        )
+        with mock.patch.object(
+            app_module.policy_lab, "calibrate", side_effect=RuntimeError(secret),
+        ):
+            reply = get("/api/insights", days=28, tenant="del")
+        self.assertEqual(reply.status, 503, reply.body)
+        body = reply.json()
+        self.assertIn("policy lab", body["detail"])
+        for leak in ("/srv/secret", "tenant.duckdb", "4242", "someone",
+                     "Could not set lock", "PID"):
+            self.assertNotIn(leak, reply.body.decode(), leak)
+        self.assertNotIn(secret, body["detail"])
+
+    def test_the_lab_failure_detail_is_logged_only_in_debug(self):
+        secret = "driver failed reading /srv/secret/tenant for someone"
+        with mock.patch.object(
+            app_module.policy_lab, "calibrate", side_effect=RuntimeError(secret),
+        ), mock.patch.object(app_module, "LOG", True), mock.patch.dict(
+            os.environ, {}, clear=False,
+        ), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            os.environ.pop("MEGASPEED_DEBUG", None)
+            get("/api/insights", days=28, tenant="del")
+        self.assertNotIn("secret", err.getvalue())
+        app_module._advice_failures.clear()
+        with mock.patch.object(
+            app_module.policy_lab, "calibrate", side_effect=RuntimeError(secret),
+        ), mock.patch.object(app_module, "LOG", True), mock.patch.dict(
+            os.environ, {"MEGASPEED_DEBUG": "1"},
+        ), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            get("/api/insights", days=28, tenant="del")
+        self.assertIn(secret, err.getvalue())
+
+    def test_the_engine_refusal_reason_is_logged_only_in_debug(self):
+        exc = rust_compute.EngineUnavailable(
+            "driver failed reading /srv/secret/tenant for someone")
+        with mock.patch.object(app_module, "LOG", True), mock.patch.dict(
+            os.environ, {}, clear=False,
+        ), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            os.environ.pop("MEGASPEED_DEBUG", None)
+            app_module._store_error(exc)
+        self.assertNotIn("secret", err.getvalue())
+        self.assertNotIn("someone", err.getvalue())
+
+    def test_a_non_marker_driver_message_is_still_not_published(self):
+        exc = RuntimeError(
+            "driver failed reading /srv/secret/tenant for someone")
+        refusal = rust_compute._refusal("the aging payload", exc)
+        self.assertEqual(
+            refusal.reason, "the aging payload refused in the analysis engine")
+
+    def test_the_engines_own_refusals_keep_their_message(self):
+        for text in (
+            'metric "nope" is not ported for the batched call; accepted: cycle',
+            "delivery panicked: index out of bounds",
+        ):
+            with self.subTest(text=text):
+                refusal = rust_compute._refusal("the batched metrics", RuntimeError(text))
+                self.assertIn(text, refusal.reason)
+
 
 @unittest.skipUnless(EXTENSION, "the msp_insights extension is not installed")
 class ArtefactFlowTests(unittest.TestCase):
@@ -266,6 +333,7 @@ class ArtefactFlowTests(unittest.TestCase):
 
     def setUp(self):
         app_module._advice_cache.clear()
+        app_module._advice_failures.clear()
         app_module._verdict_cache.clear()
         with rust_compute._lock:
             rust_compute._handles.clear()
@@ -327,6 +395,71 @@ class ArtefactFlowTests(unittest.TestCase):
         )
 
 
+    def test_a_corrupt_artefact_is_rebuilt_not_bricked(self):
+        """A corrupt file is treated like a missing one, not a permanent 503."""
+        self.assertEqual(get("/api/insights", days=28, tenant="del").status, 200)
+        files = list((self.dir / ".cache" / "advice").glob("*.json"))
+        self.assertEqual(len(files), 1, files)
+        files[0].write_text("not json", encoding="utf-8")
+        app_module._advice_cache.clear()
+        again = get("/api/insights", days=28, tenant="del")
+        self.assertEqual(again.status, 200, again.body)
+        payload = json.loads(files[0].read_text(encoding="utf-8"))
+        self.assertIsInstance(payload, dict)
+
+    def test_an_unwritable_cache_is_reported_distinctly(self):
+        """A no-op write is not silently swallowed into a generic refusal."""
+        with mock.patch.object(
+                app_module, "_write_advice_disk", return_value=False):
+            reply = get("/api/insights", days=28, tenant="del")
+        self.assertEqual(reply.status, 503, reply.body)
+        body = reply.json()
+        detail = body["detail"].lower()
+        self.assertIn("cache", detail)
+        self.assertIn("writable", detail)
+        self.assertNotIn("simulation failed", detail)
+        self.assertFalse(body.get("retryable"), body)
+
+    def test_the_cooldown_advertises_the_remaining_wait(self):
+        with mock.patch.object(app_module, "ADVICE_FAILURE_TTL_S", 5.0), \
+                mock.patch.object(
+                    app_module, "_compute_advice",
+                    return_value=(
+                        {"available": False, "note": "transient"}, False),
+                ):
+            first = get("/api/insights", days=28, tenant="del")
+            second = get("/api/insights", days=28, tenant="del")
+        self.assertEqual(first.status, 503, first.body)
+        self.assertEqual(second.status, 503, second.body)
+        first_body, second_body = first.json(), second.json()
+        self.assertIs(first_body["retryable"], True)
+        self.assertIs(second_body["retryable"], True)
+        self.assertGreater(first_body["retry_after_ms"], 3000, first_body)
+        self.assertLessEqual(first_body["retry_after_ms"], 5000, first_body)
+        self.assertLessEqual(
+            second_body["retry_after_ms"], first_body["retry_after_ms"])
+        self.assertGreaterEqual(second_body["retry_after_ms"], 1)
+
+    def test_an_expired_cooldown_lets_the_next_request_build(self):
+        real = app_module._compute_advice
+        calls = []
+
+        def flaky(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                return {"available": False, "note": "transient"}, False
+            return real(*args, **kwargs)
+
+        with mock.patch.object(app_module, "ADVICE_FAILURE_TTL_S", 0.05), \
+                mock.patch.object(app_module, "_compute_advice", side_effect=flaky):
+            first = get("/api/insights", days=28, tenant="del")
+            time.sleep(0.08)
+            second = get("/api/insights", days=28, tenant="del")
+        self.assertEqual(first.status, 503, first.body)
+        self.assertEqual(second.status, 200, second.body)
+        self.assertEqual(len(calls), 2)
+
+
 class EngineSourceDeclarationTests(unittest.TestCase):
     """Every query metric is the extension's; no Python-only declaration left.
 
@@ -338,12 +471,18 @@ class EngineSourceDeclarationTests(unittest.TestCase):
 
     def test_the_engine_owns_every_registry_metric(self):
         from analysis import query_registry as registry
+        from tests.query_support import Fixture, T0, AS_OF
 
         self.assertEqual(set(query_facts.RUST_SAMPLES), set(registry.METRICS))
         self.assertFalse(hasattr(query_facts, "PYTHON_ONLY"))
-        self.assertEqual(set(query_facts.EMITTERS),
-                         set(registry.METRICS)
-                         - {"first_review", "rounds", "story_count"})
+        self.assertFalse(hasattr(query_facts, "EMITTERS"))
+        fx = Fixture()
+        window = (T0, AS_OF)
+        for metric in registry.METRICS:
+            with self.subTest(metric=metric):
+                with self.assertRaises(query_facts.SampleRefused) as caught:
+                    query_facts.emit(metric, None, None, window)
+                self.assertEqual(caught.exception.metric, metric)
 
 
 @unittest.skipUnless(EXTENSION, "the msp_insights extension is not installed")
@@ -408,10 +547,7 @@ class QueryRefusalTests(unittest.TestCase):
         refusal = rust_compute.EngineUnavailable(
             "simulated refusal from the extension")
         with mock.patch.object(
-                query_facts, "SAMPLE_SOURCE", side_effect=refusal), \
-                mock.patch.dict(
-                    query_facts.EMITTERS,
-                    {"cycle": self.python_emitter}):
+                query_facts, "SAMPLE_SOURCE", side_effect=refusal):
             reply = post(self.DOCUMENT)
         body = self.refuse(reply)
         self.assertIn("simulated refusal", body["detail"])
@@ -443,10 +579,7 @@ class QueryRefusalTests(unittest.TestCase):
         *outside* a session.
         """
         with mock.patch.object(
-                query_facts, "SAMPLE_SOURCE", return_value=None), \
-                mock.patch.dict(
-                    query_facts.EMITTERS,
-                    {"cycle": self.python_emitter}):
+                query_facts, "SAMPLE_SOURCE", return_value=None):
             reply = post(self.DOCUMENT)
         body = self.refuse(reply)
         self.assertIn("no sample batch", body["detail"])
@@ -454,10 +587,7 @@ class QueryRefusalTests(unittest.TestCase):
     def test_a_batch_without_the_metric_is_a_503_naming_it(self):
         """The engine answered, but not this metric: no emitter, and say which."""
         with mock.patch.object(
-                query_facts, "SAMPLE_SOURCE", return_value={}), \
-                mock.patch.dict(
-                    query_facts.EMITTERS,
-                    {"cycle": self.python_emitter}):
+                query_facts, "SAMPLE_SOURCE", return_value={}):
             reply = post(self.DOCUMENT)
         body = self.refuse(reply)
         self.assertIn("cycle", body["detail"])

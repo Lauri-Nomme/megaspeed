@@ -336,10 +336,14 @@ def _store_error(exc: Exception) -> JSONResponse:
         # policy-lab artefact). The reason is the extension's own text — it
         # names no store path or process.
         if LOG:
-            print(
-                f"megaspeed: engine refused: {exc.reason}",
-                file=sys.stderr,
-            )
+            # The category, never the reason text: a detail can carry a store
+            # path, a PID or a user (the lab used to put str(exc) in here).
+            print("megaspeed: engine refused", file=sys.stderr)
+            if os.environ.get("MEGASPEED_DEBUG"):
+                print(
+                    f"megaspeed: engine reason: {exc.reason}",
+                    file=sys.stderr,
+                )
         content = {
             "ok": False,
             "error": "the analysis engine refused this request",
@@ -349,8 +353,9 @@ def _store_error(exc: Exception) -> JSONResponse:
         headers = {}
         if exc.retryable:
             content["retryable"] = True
-            content["retry_after_ms"] = 1000
-            headers["Retry-After"] = "1"
+            wait_ms = exc.retry_after_ms or 1000
+            content["retry_after_ms"] = wait_ms
+            headers["Retry-After"] = str(max(1, (wait_ms + 999) // 1000))
         return JSONResponse(status_code=503, content=content, headers=headers)
     if LOG:
         # The driver's own message carries the store path, the open mode and
@@ -2426,8 +2431,14 @@ def _read_advice_disk(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _write_advice_disk(path: Path, report: dict) -> None:
-    """Best-effort atomic write: a read-only tenant dir must not break Rules."""
+def _write_advice_disk(path: Path, report: dict) -> bool:
+    """Atomic write of the artefact; ``False`` when the cache is unwritable.
+
+    A read-only tenant dir must not break Rules, but the caller must be able
+    to tell the difference between "written" and "silently dropped": returning
+    ``False`` lets `_ensure_policy_lab` surface the unwritable cache instead
+    of reporting a simulation failure.
+    """
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
@@ -2436,8 +2447,9 @@ def _write_advice_disk(path: Path, report: dict) -> None:
             encoding="utf-8",
         )
         os.replace(tmp, path)
+        return True
     except OSError:
-        pass
+        return False
 
 
 def _advice_payload(con, tenant: str, path: Path, court, jira, window,
@@ -2523,28 +2535,48 @@ def _ensure_policy_lab(con, inputs, tenant: str, path: Path, days,
             retryable=True,
         )
     try:
-        if artifact.exists():
-            return _read_advice_disk(artifact) or {}
+        stored = _read_advice_disk(artifact) if artifact.exists() else None
+        if stored is not None:
+            return stored
+        # A missing *or corrupt* file is rebuilt: `_read_advice_disk` returns
+        # None for both, so the old `or {}` early return that handed the
+        # corrupt file straight back to the extension is gone.
         report, cacheable = _advice_report(
             con, tenant, path, court, jira, window, repo,
             adapted=inputs.adapted,
         )
     finally:
         _advice_build_lock.release()
-    if cacheable and not artifact.exists():
+    if cacheable and _read_advice_disk(artifact) is None:
         # The report is the same deterministic answer the file would hold; the
         # extension reads the *file*. A cached copy with the file removed (an
-        # operator clean, a rename) used to answer a permanent 503 because
-        # nothing re-wrote it. Materialise it here.
-        _write_advice_disk(artifact, report)
-    if not artifact.exists():
+        # operator clean, a rename) or corrupted used to answer a permanent 503
+        # because nothing re-wrote it. Materialise it here.
+        if not _write_advice_disk(artifact, report):
+            raise rust_compute.EngineUnavailable(
+                "the policy-lab artefact cache is not writable: the insights "
+                "body needs the artefact file under .cache/advice",
+                retryable=False,
+            )
+    if _read_advice_disk(artifact) is None:
+        # A stated no-result is persistent for this key; only a failed build
+        # (uncacheable) is worth retrying, and only after the cooldown that
+        # stops a hot loop. Advertise the remaining cooldown, not a fixed
+        # second that retries into the same cached failure.
+        retryable = not cacheable
+        remaining_ms = None
+        if retryable:
+            with _advice_lock:
+                failed = _advice_failures.get(key)
+            if failed is not None:
+                remaining = ADVICE_FAILURE_TTL_S - (time.monotonic() - failed[0])
+                if remaining > 0:
+                    remaining_ms = max(1, int(remaining * 1000))
         raise rust_compute.EngineUnavailable(
             "the policy lab could not build the artefact the insights body "
             f"needs: {report.get('note') or report.get('reason') or 'the simulation failed'}",
-            # A stated no-result is persistent for this key; only a failed
-            # build (uncacheable) is worth retrying, and only after the
-            # cooldown that stops a hot loop.
-            retryable=not cacheable,
+            retryable=retryable,
+            retry_after_ms=remaining_ms,
         )
     return report
 
@@ -2639,11 +2671,14 @@ def _compute_advice(con, tenant: str, path: Path, court, jira, window,
     except Exception as exc:  # noqa: BLE001 - the cross-check must not break Rules
         # A store the model cannot calibrate (or a SimPy edge case) is a stated
         # no-result, not a 503: the measured rules still answer, and the page
-        # says why the lab did not.
+        # says why the lab did not. The raw exception can be a DuckDB driver
+        # message (store path, PID, user): only the class-level sentence is
+        # returned; the exception text is debug-only.
+        if LOG and os.environ.get("MEGASPEED_DEBUG"):
+            print(f"megaspeed: policy lab failed: {exc}", file=sys.stderr)
         return (
             advice_crosscheck.unavailable(
-                f"the policy lab could not run on this store: {exc}"
-            ),
+                "the policy lab could not run on this store"),
             False,
         )
     return report, True

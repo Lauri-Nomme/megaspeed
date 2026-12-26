@@ -102,7 +102,14 @@ fn parse_args() -> Result<Args, String> {
         debug_pr: None,
         repo: None,
         now: None,
-        service_root: String::from("/vokk/home/lauri/dev/megaspeed"),
+        service_root: env::var("MSP_SERVICE_ROOT").unwrap_or_else(|_| {
+            let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            manifest
+                .parent()
+                .and_then(std::path::Path::parent)
+                .map(|root| root.to_string_lossy().into_owned())
+                .unwrap_or_else(|| String::from("."))
+        }),
         data_dir: String::new(),
     };
     let argv: Vec<String> = env::args().skip(1).collect();

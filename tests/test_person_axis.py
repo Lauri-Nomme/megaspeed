@@ -26,9 +26,9 @@ from datetime import timedelta
 from urllib.parse import urlencode
 
 from analysis import ballcourt
-from analysis import query_facts
 from ingest.store import iso
 from tests.query_support import AS_OF, REPO, Fixture, temp_store
+from tests.support import query_reference
 from server import digest as digest_view
 from server import what_next as what_next_view
 from tests.test_query_api import ApiCase, call
@@ -286,7 +286,7 @@ class EpisodePinningTests(unittest.TestCase):
         window = (AS_OF - timedelta(hours=400), AS_OF)
         samples = {
             sample.sample_id: sample
-            for sample in query_facts.emit_review_wait(court, data, window).samples
+            for sample in query_reference.emit("review_wait", court, data, window).samples
             if sample.cohort == "open"
         }
         object_id = "PR:DEMO/widget#100"

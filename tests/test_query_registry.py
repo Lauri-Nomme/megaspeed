@@ -15,6 +15,7 @@ import json
 import unittest
 
 from analysis import query_facts, query_registry
+from tests.support import query_reference
 
 
 class RegistryTests(unittest.TestCase):
@@ -62,20 +63,16 @@ class RegistryTests(unittest.TestCase):
 
     def test_every_metric_has_an_emitter_and_vice_versa(self):
         self.assertEqual(set(query_registry.EMITTERS), set(query_registry.METRICS))
-        # Every registry metric is the extension's sample surface. The three
-        # the port moved last (`first_review`, `rounds`, `story_count`) have no
-        # Python attribute left — the engine is their only implementation — so
-        # only the seven with a unit-caller twin can be compared by name.
+        # Every registry metric is the extension's sample surface and has no
+        # shipped Python emitter attribute; the moved reference carries one
+        # same-named function for every metric for the parity test.
         self.assertEqual(set(query_facts.RUST_SAMPLES), set(query_registry.METRICS))
-        engine_only = {"first_review", "rounds", "story_count"}
-        self.assertEqual(set(query_facts.EMITTERS),
-                         set(query_registry.METRICS) - engine_only)
+        self.assertFalse(hasattr(query_facts, "EMITTERS"))
         for name, function_name in query_registry.EMITTERS.items():
-            if name in engine_only:
-                self.assertEqual(function_name, f"emit_{name}")
-                self.assertNotIn(name, query_facts.EMITTERS)
-                continue
-            self.assertEqual(query_facts.EMITTERS[name].__name__, function_name)
+            self.assertEqual(function_name, f"emit_{name}")
+            self.assertFalse(hasattr(query_facts, function_name))
+            self.assertEqual(
+                getattr(query_reference, function_name).__name__, function_name)
 
     def test_the_port_moved_the_last_three_metrics_to_the_engine(self):
         """`computes` names the function that answers — now the Rust builder.
@@ -89,7 +86,7 @@ class RegistryTests(unittest.TestCase):
                 query_registry.METRICS[name]["computes"],
                 f"msp_insights.query_samples.emit_{name}",
             )
-            self.assertNotIn(name, query_facts.EMITTERS)
+            self.assertFalse(hasattr(query_facts, f"emit_{name}"))
         # a metric the extension already served keeps its page function name
         self.assertEqual(query_registry.METRICS["review_wait"]["computes"],
                          "rules.reviewer_responsiveness")

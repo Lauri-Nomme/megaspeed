@@ -3,7 +3,8 @@
 This module is the *one* place a metric's semantics live: its unit, basis,
 sample kind, stable sample id fields, window kinds, cohorts, defaults, minimum
 sample size, dimensions, aggregates and the page function it must agree with.
-The emitters in :mod:`analysis.query_facts` read these records; the query
+The extension's sample builders (and the retired reference emitters in
+``tests/support/query_reference.py``) read these records; the query
 server validates documents against them; the catalog endpoint projects them.
 
 Three source catalogues seeded this registry but none is identical to it:
@@ -1261,11 +1262,11 @@ PAGE_COMPUTES = {
 }
 
 #: Metric name -> the function that emits it: the extension's
-#: ``query_samples::emit_<name>`` builder for every metric, and the same-named
-#: attribute in ``analysis.query_facts`` for the seven that keep a Python twin
-#: for unit callers. ``first_review``, ``rounds`` and ``story_count`` have no
-#: attribute — the engine is their only implementation. Tests assert every
-#: record has an emitter and no emitter lacks a record.
+#: ``query_samples::emit_<name>`` builder for every metric. No shipped Python
+#: emitter exists in ``analysis.query_facts``; the parity test's moved
+#: reference (``tests/support/query_reference.py``) carries same-named
+#: functions only for the tests. Tests assert every record has an emitter and
+#: no emitter lacks a record.
 EMITTERS = {name: f"emit_{name}" for name in METRICS}
 
 

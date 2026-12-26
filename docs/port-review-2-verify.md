@@ -296,3 +296,50 @@ seven of the ten metrics. The lab leak and the remaining artefact-brick paths
 are more immediately harmful and should be fixed first; the unfinished query
 retirement is the one that will be discovered late, by someone trusting the
 architecture claim.
+
+## Follow-up: the §6 residuals, closed
+
+Closed on branch `pyo3-residuals` without altering the verification above.
+
+1. **Lab leak.** `_compute_advice` returns a class-level sentence for a lab
+   failure and logs the exception only with `MEGASPEED_DEBUG`;
+   `_store_error` logs the engine reason only in debug; `_refusal` classifies
+   the engine's own safe shapes (`not ported`, a panic message) instead of
+   matching driver words. Probe: a lock-shaped `policy_lab.calibrate`
+   exception answers 503 with no path/PID/user (failed before: the 503 carried
+   the full driver text).
+2. **Lazy-adapter locks.** `gaps`, `threads`, `open_threads`, `sizes` and
+   `epic_actors` now classify `_is_locked` as `StoreLocked`. Probe: a separate
+   process holds a read-write DuckDB lock after the handle is warm; `/api/ticket`,
+   `/api/digest/reviews`, `/api/digest/worklog` and warm-delivery
+   `/api/digest/hygiene` all answer the retryable lock 503 (failed before:
+   generic `RuntimeError` 503).
+3. **Artefact repair.** A corrupt file is repaired like a missing one (the
+   extension's unreadable artefact refusal carries the artifact marker); an
+   unwritable `.cache/advice` is a distinct non-retryable 503; a transient
+   failure advertises the remaining cooldown in `retry_after_ms`/`Retry-After`
+   and recovers after the TTL. Probe tests failed before (corrupt file 503
+   forever, unwritable cache reported as a simulation failure, fixed 1000 ms
+   wait for a 30 s cooldown) and pass after.
+4. **Query twin retired.** The seven remaining emitters moved to
+   `tests/support/query_reference.py`; `query_facts.EMITTERS` is deleted and
+   outside-session `emit` raises `SampleRefused` for every registry metric.
+   The catalog body is unchanged: the parity gate matches the checked-in
+   baseline 122/122 twice across a restart.
+5. **Identity + docs.** `build.rs` reruns on both source roots, manifests and
+   lockfiles, and bakes `source_hash` (SHA-256 over the source paths/contents)
+   into `build_info()`; `engine_status` compares it, catching deleted sources,
+   `Cargo.lock` edits and old-mtime edits, while keeping the mtime check. A
+   source-only rebuild now updates `built_at` (probe: touched `.rs`, rebuilt to
+   a fresh path, `built_at` moved from `22:20:09Z` to `22:22:58Z`, hash
+   matched, no stale-source problem). The hardcoded checkout `service_root`
+   fallback is gone from `lib.rs` and `main.rs`, and the stale
+   "Python rules answer `/api/insights`" paragraph in `docs/port-status.md`
+   is replaced with the refusal contract.
+
+Gates on this tree (bare worktree, no `data/`): suite **2,909 passed / 49
+skipped / 922 subtests** (main baseline with data 2,916 / 26 / 840; bare
+2,894 / 48 / 826), `scrape/tests` **126**, identifier guard **2**,
+`cargo test --release` **52**, large fixture **9 passed / 17 subtests**,
+parity gate **122 matched twice** and `tools/baselines/large_store.json`
+byte-identical.
