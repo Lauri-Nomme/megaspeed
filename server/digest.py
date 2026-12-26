@@ -38,13 +38,13 @@ import json
 from datetime import datetime, timezone
 
 from analysis import jira as jira_analysis
-from analysis import ballcourt
 from analysis import query_facts as query_view
 from analysis import rules as insights_rules
 from analysis import stability as stability_view
 from analysis import verdict as verdict_analysis
 from server import rust_compute
 from analysis.effort import ACTIVE_PHASES
+from analysis.vocabulary import SYNTHETIC
 from ingest.store import iso
 
 #: prd/95: every digest is ≤ 16 KB — the plugin's own response cap is the same
@@ -2216,7 +2216,7 @@ def _wait_row(row: dict, person: str, bots: set[str], *,
         name for name in (row.get("waiting_on") or ())
         if name != person
         and name not in bots
-        and name not in ballcourt.SYNTHETIC
+        and name not in SYNTHETIC
     ]
     if pending:
         charges = {
@@ -2281,7 +2281,7 @@ def person(*, tenant: str, court, delivery: dict, jira, person: str,
     def service_court(row: dict) -> bool:
         pending = [
             name for name in (row.get("waiting_on") or ())
-            if name not in bots and name not in ballcourt.SYNTHETIC
+            if name not in bots and name not in SYNTHETIC
         ]
         return not pending and (row.get("ball") == "ready" or bool(row.get("ci")))
 

@@ -16,7 +16,8 @@ from pathlib import Path
 
 from ingest import store as pstore
 from analysis import ballcourt as analyse, calendar as workcal
-from analysis.ballcourt import CALENDAR, CI, REVIEW, iso, _queue_of
+from analysis.ballcourt import iso, _queue_of
+from analysis.vocabulary import CALENDAR, CI, REVIEW
 
 DB = sys.argv[1] if len(sys.argv) > 1 else "/tmp/opencode/perf/stores/big40.duckdb"
 cal = workcal.load(tenant="x", tenants_dir=Path("/tmp/opencode/perf/tenants"),

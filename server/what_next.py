@@ -51,8 +51,8 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timezone
 
-from analysis import ballcourt
 from analysis import query_facts
+from analysis.vocabulary import SYNTHETIC
 from ingest.store import iso
 from server import digest as digest_view
 
@@ -171,7 +171,7 @@ def _pr_facts(court, jira, ctx) -> tuple[list[dict], bool]:
         author = row.get("author")
         waiting_all = [
             person for person in (row.get("waiting_on") or ())
-            if person and person not in ballcourt.SYNTHETIC
+            if person and person not in SYNTHETIC
         ]
         if author and author in waiting_all:
             self_review = True

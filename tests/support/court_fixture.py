@@ -19,29 +19,28 @@ from datetime import datetime, timedelta
 from ingest.store import iso, to_naive_utc
 
 from analysis import ballcourt
-from analysis.ballcourt import (
-    AUTHOR_ACTIONS,
-    BUILD_RESULTS,
-    BallCourt,
+from analysis.ballcourt import BallCourt, Interval, PRState, _has_column, load_bots
+from analysis.calendar import Calendar
+from analysis.jira import JiraData, Story, _sprint_id
+from analysis.vocabulary import (
     CI,
-    Interval,
-    PRState,
+    NO_JIRA_NOTE,
     READY,
     REVIEW,
-    REVIEWER_ACTIONS,
     SNAPSHOT_PHASE,
+)
+from tests.support.vocabulary import (
+    AUTHOR_ACTIONS,
+    BUILD_RESULTS,
+    REVIEWER_ACTIONS,
+    REVIEW_EVIDENCE,
     STALE_ON_PUSH,
     STATUS_APPROVED,
     STATUS_NEEDS_WORK,
     STATUS_NONE,
     STATUS_REVIEWED,
     TERMINAL,
-    _REVIEW_EVIDENCE,
-    _has_column,
-    load_bots,
 )
-from analysis.calendar import Calendar
-from analysis.jira import JiraData, NO_JIRA_NOTE, Story, _sprint_id
 
 
 
@@ -316,7 +315,7 @@ def _phase_for(state: dict, pr_author: str, next_event: dict, commits_in: int) -
             return "active", f"{commits_in} commit{'s' if commits_in != 1 else ''}"
         return "waiting", "no commits"
     if activity in REVIEWER_ACTIONS or activity == "comment_added":
-        return "review", _REVIEW_EVIDENCE[activity]
+        return "review", REVIEW_EVIDENCE[activity]
     if commits_in:
         return "active", f"{commits_in} commit{'s' if commits_in != 1 else ''}"
     return "review", "no reviewer action"

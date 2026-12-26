@@ -578,8 +578,12 @@ class BudgetAndDeterminismTests(StatsCase):
         first = self.post(document).json()
         second = self.post(document).json()
         for payload in (first, second):
+            # query_id and server_ms are per-request observability; `bytes` is
+            # the envelope's size *including* server_ms, so it moves with the
+            # clock's digit count and is not part of the answer's determinism.
             payload.pop("query_id")
             payload.pop("server_ms")
+            payload.pop("bytes")
         self.assertEqual(first, second)
         corr = {
             "shape": "aggregate",

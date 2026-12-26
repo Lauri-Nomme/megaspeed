@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import unittest
 from pathlib import Path
+from analysis.vocabulary import SEGMENT_LABEL
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_TESTS = ROOT / "app" / "test"
@@ -44,7 +45,7 @@ class AppUiTests(unittest.TestCase):
         block = source[start:source.index("};", start)]
         found = dict(re.findall(r"([a-z_]+): \{[^}]*?label: '([^']*)'", block))
         self.assertTrue(found, "no SEGMENT_PHASE labels found in app/ticket.js")
-        for key, label in jira.SEGMENT_LABEL.items():
+        for key, label in SEGMENT_LABEL.items():
             self.assertIn(key, found, f"app/ticket.js has no {key} label")
             self.assertEqual(
                 found[key], label,

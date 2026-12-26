@@ -28,6 +28,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from analysis import ballcourt
+from analysis.vocabulary import REVIEW
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from tests.support import court_fixture
 
@@ -116,7 +117,7 @@ class QueueRateTests(unittest.TestCase):
         window = (T0, T0 + timedelta(hours=48))
         payload = ballcourt.queue_series(court, level="queue", window=window)
         streams = {row["id"]: row for row in payload["streams"]}
-        merged = streams[ballcourt.REVIEW]
+        merged = streams[REVIEW]
         self.assertEqual(merged["summary"]["throughput_per_day"], 0.17)
         self.assertNotEqual(merged["summary"]["throughput_per_day"], 0.5)
 

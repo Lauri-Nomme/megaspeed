@@ -91,9 +91,28 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
-from ingest.store import iso, to_naive_utc
+from ingest.store import iso
 from analysis import benchmark
 from analysis.calendar import Calendar
+from analysis.vocabulary import (
+    ASSUMPTION,
+    BUSINESS_HOURS_PER_DAY,
+    CI,
+    EPIC_KIND,
+    LEGEND_BASIS,
+    LIVE_TICKET_STATE,
+    PHASE_BENCHMARK_BASIS,
+    READY,
+    READY_TO_MERGE,
+    RESPONSE_BENCHMARK_BASIS,
+    REVIEW,
+    REVIEW_QUEUE,
+    SENTINEL_WAIT_DEFINITION,
+    SNAPSHOT_PHASE,
+    STORY_KINDS,
+    SYNTHETIC,
+    WAIT_BENCHMARK_BASIS,
+)
 
 def human_hours(hours: float | None) -> str:
     """The shared "Nd Nh" rendering, without importing the Jira layer.
@@ -113,82 +132,16 @@ def human_hours(hours: float | None) -> str:
     days, rest_hours = divmod(whole, 8)
     return f"{days} d {rest_hours} h"
 
-ASSUMPTION = "wall-clock hours (no working-hours calendar configured)"
 
-SNAPSHOT_PHASE = "unobserved"
-REVIEW = "review"
-CI = "CI"
-CALENDAR = "calendar"
-#: The named "all gates satisfied, not merged" state (prd/40): the author owns
-#: the merge click, so it is a queue at role level and nobody's person-hours.
-READY = "ready"
-
-#: Labels that are not a person. Person-level projections skip them and the
-#: queue-level ones keep them as their own node/stream.
-SYNTHETIC = (REVIEW, CI, CALENDAR, READY)
-
-PHASE_ORDER = ("waiting", "active", "review", "ci", "rebasing", "closed", SNAPSHOT_PHASE)
-
-# Participant status (prd/40): Bitbucket's per-reviewer status, which is what
-# the closed-vocabulary events actually record.
-STATUS_NONE = "none"
-STATUS_APPROVED = "approved"
-STATUS_NEEDS_WORK = "needs_work"
-STATUS_REVIEWED = "reviewed"
-#: A push stales these verdicts; an approval is only staled by ``approvals_lost``.
-STALE_ON_PUSH = (STATUS_NEEDS_WORK, STATUS_REVIEWED)
-
-#: A ``build_status`` event whose ``result``/``state`` is one of these *clears*
-#: the CI flag; any other build event (or none) sets it. CI is a flag, never a
-#: ball, so a reviewer stays pending while the build runs (prd/40, S4).
-BUILD_RESULTS = frozenset({"success", "failed", "passed", "green", "red"})
-
-
-# activities that mean "a reviewer did something", i.e. the interval *before*
-# them was review time
-REVIEWER_ACTIONS = {"pr_approved", "pr_unapproved", "pr_needs_work", "reviewer_changed"}
 # prd/42 M1: a reviewer's *response* is any verdict or comment they leave — the
 # first thing they do after being added, not only an approval.
 RESPONSE_ACTIONS = {"pr_approved", "pr_needs_work", "pr_unapproved", "comment_added"}
-# activities that mean "the author did something"
-AUTHOR_ACTIONS = {"pr_pushed", "rebased"}
-#: The evidence label of a review-side interval is its activity with the
-#: underscores opened up: a fixed string per member, built once instead of
-#: formatted once per interval (prd/73).
-_REVIEW_EVIDENCE = {
-    activity: activity.replace("_", " ")
-    for activity in REVIEWER_ACTIONS | {"comment_added"}
-}
-TERMINAL = {"pr_merged", "pr_declined"}
 
 # A ticket key on this share of the corpus (and at least this many PRs) is a
 # parent/epic link, not a story dependency. Stated in the delivery payload.
 PARENT_KEY_SHARE = 0.25
 PARENT_KEY_MIN_PRS = 3
-
-#: prd/70 F-03: the ticket kinds that are work items. ``TICKET`` is the key
-#: dimension (``ingest.pipeline``), ``STORY`` the Jira issue; both beat an
-#: ``EPIC``, which is a parent grouping and lists no PR of its own.
-STORY_KINDS = frozenset({"STORY", "TICKET"})
-EPIC_KIND = "EPIC"
-#: The one live story state the store writes (``ingest.jira_pipeline``:
-#: ``resolution_class(resolution) or "open"``). Every other state is a closed
-#: resolution, so a story still ``open`` is the one that is still being worked.
-LIVE_TICKET_STATE = "open"
-
-#: concepts.md §1: a business day is 8 business hours. The stale-PR signal
-#: (prd/34 §5) is "open longer than this many *business* days", never calendar
-#: days.
-BUSINESS_HOURS_PER_DAY = 8.0
 STALE_BUSINESS_DAYS = 5.0
-#: prd/46 §2: the one canonical definition of the sentinel wait. Every surface
-#: that shows a sentinel number either quotes this clock or names its own
-#: (queue wait, person-hours, current wait).
-SENTINEL_WAIT_DEFINITION = (
-    "sentinel wait = last peer answer → the sentinel's first response "
-    "(approval, needs-work or comment), priced on the sentinel's calendar; "
-    "the gate is precedence-aware, so the peer phase is not charged to them"
-)
 #: concepts.md §1: a working week is 5 d = **40 business hours**. It is the one
 #: threshold behind every "waiting over a week" label (prd/41 B3): the Overview
 #: card, the row pill, the list header and the footer all read this number.
@@ -199,10 +152,6 @@ WAITING_WEEK_HOURS = 5.0 * BUSINESS_HOURS_PER_DAY
 #: absolute floor so a fast phase cannot make a one-hour silence "stalled".
 STALLED_MULTIPLE = 3.0
 STALLED_FLOOR_HOURS = WAITING_WEEK_HOURS
-STALLED_BASIS = (
-    "3× the median hours in this PR phase over merged PRs, floored at one "
-    "business week (40 h)"
-)
 
 
 def _hours(seconds: float) -> float:
@@ -360,10 +309,6 @@ class PRState:
     #: The store's declared bots (``court.bots``), so the review definition can
     #: exclude them without a second read of the store (prd/81).
     bots: frozenset[str] = frozenset()
-
-
-#: The activities that can start a first review (concepts.md §6, prd/40, prd/81).
-REVIEW_ACTIONS = ("comment_added", "pr_approved")
 
 
 def counts_as_review(event: dict, pr: dict, bots=()) -> bool:
@@ -1405,13 +1350,6 @@ def response_times(bc: BallCourt, window: tuple[datetime, datetime] | None = Non
     }
 
 
-LEGEND_BASIS = (
-    "roles, not names: the store holds pseudonyms only. "
-    "sentinel = mandatory approver on every PR; bot = automation, never "
-    "a constraint; story owner = assigned Jira stories, not PRs"
-)
-
-
 def _story_done_at(story) -> datetime | None:
     """When a story reached done, by the ticket layer's one clock.
 
@@ -1562,15 +1500,6 @@ def person_legend(bc: BallCourt, stories: list | None = None,
 # --------------------------------------------------------------------------- #
 # benchmark cohorts (prd/57): the same durations, against their own population
 # --------------------------------------------------------------------------- #
-PHASE_BENCHMARK_BASIS = "median hours in the same PR phase over merged PRs"
-PR_CYCLE_BASIS = "median created → merged hours over merged PRs"
-WAIT_BENCHMARK_BASIS = "median current wait over the window cohort (open PRs)"
-RESPONSE_BENCHMARK_BASIS = (
-    "median response over every reviewer answer in the window "
-    "(the sentinel's clock opens at the last peer answer)"
-)
-
-
 def phase_cohort(bc: "BallCourt") -> dict[str, list[float]]:
     """``phase -> [hours]``: one sample per merged PR per phase.
 
@@ -1726,13 +1655,6 @@ def ticket_maps(data) -> tuple[dict[str, str], dict[str, str]]:
         if state and str(key) not in states:
             states[str(key)] = str(state)
     return kinds, states
-
-
-#: The two words a live queue is called when no human holds the item (prd/70
-#: F-09). They are the labels Delivery has always printed, so Aging and the
-#: ticket page quote the same words instead of "nobody" or an em dash.
-REVIEW_QUEUE = "review queue"
-READY_TO_MERGE = "ready to merge"
 
 
 def holder_attribution(

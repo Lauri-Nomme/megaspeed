@@ -45,6 +45,13 @@ from analysis import ballcourt
 from analysis import jira as jira_analysis
 from analysis import query_registry as registry
 from analysis import rules
+from analysis.vocabulary import (
+    BUSINESS_HOURS_PER_DAY,
+    LIVE_TICKET_STATE,
+    SEGMENT_LABEL,
+    SNAPSHOT_PHASE,
+    SYNTHETIC,
+)
 
 
 _EPOCH = datetime(1970, 1, 1)
@@ -322,7 +329,7 @@ def emit_wip(court, data, window, window_kind="sampled") -> EmitResult:
         if not (interval.start <= court.snapshot <= interval.end):
             continue
         for person in interval.holders:
-            if person in ballcourt.SYNTHETIC or person in court.bots:
+            if person in SYNTHETIC or person in court.bots:
                 continue
             counts[person] = counts.get(person, 0) + 1
     for person, value in counts.items():
@@ -819,7 +826,7 @@ def emit_story_count(court, data, window, window_kind="created") -> EmitResult:
     samples: list[Sample] = []
     for story in jira_analysis.cohort(data, window):
         done = jira_analysis.story_done_at(story)
-        open_story = story.state == ballcourt.LIVE_TICKET_STATE and done is None
+        open_story = story.state == LIVE_TICKET_STATE and done is None
         person = _person_or_none(court, story.actor)
         samples.append(Sample(
             sample_id=story.key,
@@ -982,7 +989,7 @@ def _ensure_pr_flags(ctx: FactContext) -> None:
         ctx.pr_flags[pr["object_id"]] = {
             "never_reviewed": ballcourt.first_review(state) is None,
             "unobserved": bool(
-                tail is not None and tail.phase == ballcourt.SNAPSHOT_PHASE
+                tail is not None and tail.phase == SNAPSHOT_PHASE
             ),
             "merged_open": bool(
                 canonical in ctx.done_keys and pr.get("closed_ts") is None
@@ -1158,7 +1165,7 @@ def _human_pending(interval) -> list[str]:
     """The reviewers still owing a verdict, never a synthetic queue label."""
     return [
         person for person in (interval.pending_all if interval is not None else ())
-        if person not in ballcourt.SYNTHETIC
+        if person not in SYNTHETIC
     ]
 
 
@@ -1247,7 +1254,7 @@ def _closed_pr_fields(court, state) -> dict:
         "waiting_hours": None,
         "age_hours": age,
         "age_business_days": (
-            round(age / ballcourt.BUSINESS_HOURS_PER_DAY, 2)
+            round(age / BUSINESS_HOURS_PER_DAY, 2)
             if age is not None else None
         ),
         "phase": "closed",
@@ -1304,7 +1311,7 @@ def _open_pr_fallback(court, state) -> dict:
         "waiting_hours": waiting,
         "age_hours": age,
         "age_business_days": (
-            round(age / ballcourt.BUSINESS_HOURS_PER_DAY, 2)
+            round(age / BUSINESS_HOURS_PER_DAY, 2)
             if age is not None else None
         ),
         "phase": last.phase if last is not None else None,
@@ -1318,7 +1325,7 @@ def _open_pr_fallback(court, state) -> dict:
         "stale_reasons": [],
         "has_reviewer": bool(_human_pending(last)),
         "approved": sorted(last.approved) if last is not None else [],
-        "unobserved": bool(last is not None and last.phase == ballcourt.SNAPSHOT_PHASE),
+        "unobserved": bool(last is not None and last.phase == SNAPSHOT_PHASE),
         "stalled": False,
         "blocked": False,
         "ci": bool(last.ci) if last is not None else False,
@@ -1432,7 +1439,7 @@ def _story_segment(court, data, story) -> dict:
     key, start, end = current
     return {
         "segment": key,
-        "segment_label": jira_analysis.SEGMENT_LABEL.get(key),
+        "segment_label": SEGMENT_LABEL.get(key),
         "waiting_since": _iso(start),
         "waiting_hours": _hours(
             court, story.actor, start, end if end is not None else court.snapshot,
@@ -1994,7 +2001,7 @@ def point_wip(court, data, at: datetime, *, filters: dict,
         if not _point_contains(interval, at, court.snapshot):
             continue
         for person in interval.holders:
-            if person in ballcourt.SYNTHETIC or person in court.bots:
+            if person in SYNTHETIC or person in court.bots:
                 continue
             counts[person] = counts.get(person, 0) + 1
     rows = [
@@ -2124,7 +2131,7 @@ def describe_values(name: str, court, data, *, offset: int = 0) -> dict:
             person for person in people
             if person not in court.bots
             and person not in court.sentinels
-            and person not in ballcourt.SYNTHETIC
+            and person not in SYNTHETIC
         )
     else:
         order = "active first, then newest start"

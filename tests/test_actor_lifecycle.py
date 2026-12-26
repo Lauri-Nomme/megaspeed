@@ -34,6 +34,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from analysis import ballcourt, jira, rules, tickets
+from analysis.vocabulary import SEGMENT_KEYS, SEGMENT_LABEL
 from ingest.pipeline import derive_review_rounds, recompute_derived
 from ingest.store import connect
 from tests.test_jira_analysis import Fixture, T0, AS_OF
@@ -312,8 +313,8 @@ class StaleSignalTests(StoreCase):
 # --------------------------------------------------------------------------- #
 class SegmentLabelTests(StoreCase):
     def test_the_first_segment_is_created_to_ready(self):
-        self.assertEqual(jira.SEGMENT_KEYS[0], "created_ready")
-        self.assertEqual(jira.SEGMENT_LABEL["created_ready"], "created → ready")
+        self.assertEqual(SEGMENT_KEYS[0], "created_ready")
+        self.assertEqual(SEGMENT_LABEL["created_ready"], "created → ready")
         self.assertEqual(jira.SEGMENT_BOUNDS["created_ready"], ("created", "ready"))
         fx = Fixture()
         fx.story("ENG-1", T0, state="done", closed=T0 + timedelta(hours=30))
