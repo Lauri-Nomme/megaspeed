@@ -75,6 +75,36 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.63.0 — the last dual implementation, and a gate that runs in CI
+
+- **The query API has one engine.** `rounds`, `first_review` and `story_count`
+  are ported into `rust/msp-insights/src/query_samples.rs` (built on
+  `load::first_review`, `review_round_events`, the holder calendar and
+  `jira::cohort`/`sprint::done_at`), `query_facts.PYTHON_ONLY` and the three
+  `EMITTERS` entries are deleted, and the catalog's `computes` names the
+  extension. A refusal inside a session raises `SampleRefused` → the same
+  retryable-free 503 for all ten metrics; outside a session the three raise
+  instead of computing a second answer. The retired emitters moved to
+  `tests/support/query_reference.py` as the parity oracle.
+- **The sweep's own output proves it**: the two `(fallback)` labels are gone,
+  and the checked-in baseline diff is only the change — two fallback documents
+  replaced, one `story_count` document added, three `computes` strings moved,
+  nothing else in 122 answers.
+- **The large fixture reaches the body and a page**: the 720-PR generated store
+  now compares the 22-key insights body (the moved reference over the Python
+  loaders, the lab artefact both sides read) and a ticket page, in 2.76 s with
+  the lab at 1.28 s once.
+- **The surface gate runs in CI**: `tools/baselines/large_store.json` (20 kB,
+  122 canonical digests — no clock, port or path) and
+  `tools/parity_gate.sh`, which builds the deterministic store, starts the
+  server and checks the baseline **twice across a restart**. `--record`
+  records twice and refuses to write a baseline that does not reproduce.
+- What stays Python on the query path is deliberate and named: the pinned
+  pairs and PR-size histograms read `rules.pr_size_distribution`'s own
+  edges/counts, and they are the equality source for the histogram documents.
+- Suite **2,908 / 821**, scrape 126, cargo 52, gate 122 twice, court dump
+  identical, body diff 0 at four configs.
+
 ## v0.62.0 — the gate tells the truth, and so do the 503s
 
 - **The insights-body oracle is real again.** `python_body()` compared
