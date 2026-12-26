@@ -82,7 +82,11 @@ fn key_of(object_id: &str, ticket_keys: &str) -> String {
 }
 
 /// analysis.jira.load's three reads, with the raw attributes kept.
-pub fn load(db: &mut Duckdb) -> Result<JiraAdapter, String> {
+///
+/// `with_events` = false skips the event and event→sprint reads: a caller that
+/// only needs the stories' fields (the reviews digest's data gaps) does not pay
+/// for 37k event rows.
+pub fn load(db: &mut Duckdb, with_events: bool) -> Result<JiraAdapter, String> {
     let mut stories: Vec<AdapterStory> = Vec::new();
     let mut epics: Vec<AdapterEpic> = Vec::new();
     let mut sprints: Vec<AdapterSprint> = Vec::new();
@@ -146,6 +150,17 @@ pub fn load(db: &mut Duckdb) -> Result<JiraAdapter, String> {
     }
     drop(query);
 
+    let mut story_events: Vec<AdapterEvent> = Vec::new();
+    let mut epic_events: Vec<AdapterEvent> = Vec::new();
+    if !with_events {
+        return Ok(JiraAdapter {
+            stories,
+            epics,
+            sprints,
+            story_events,
+            epic_events,
+        });
+    }
     // The sprint links an event names, in link order (analysis.jira's
     // SPRINT_LINK_SQL), so a membership written by an older reducer still
     // answers.
@@ -174,8 +189,6 @@ pub fn load(db: &mut Duckdb) -> Result<JiraAdapter, String> {
     for (index, epic) in epics.iter().enumerate() {
         epic_index.insert(epic.object_id.clone(), index);
     }
-    let mut story_events: Vec<AdapterEvent> = Vec::new();
-    let mut epic_events: Vec<AdapterEvent> = Vec::new();
     let mut query = db.query(
         "select e.event_key, epoch_us(e.ts), e.activity, e.actor, \
          coalesce(cast(e.attributes as varchar), ''), eo.object_type, eo.object_id \

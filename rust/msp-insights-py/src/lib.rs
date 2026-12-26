@@ -131,6 +131,9 @@ struct Handle {
     /// The thread rows, loaded on first use: only the delivery page's
     /// `open_threads` counts read them.
     thread_rows: Mutex<Option<Arc<Vec<port::threads::Thread>>>>,
+    /// The PR sizes, loaded on first use: the reviews digest and the size
+    /// blocks read them.
+    sizes: Mutex<Option<Arc<HashMap<String, port::rules::SizeInfo>>>>,
     /// The repo slices derived from the court and the ticket layer, per repo.
     scoped_courts: Mutex<HashMap<String, Arc<PortCourt>>>,
     scoped_jira: Mutex<HashMap<String, Arc<port::jira::JiraData>>>,
@@ -142,19 +145,40 @@ struct Handle {
 
 impl Handle {
     /// The store inputs, loaded on first use; the handle already invalidates
-    /// on the store/calendar stamps the wrapper keys it by.
+    /// on the store/calendar stamps the wrapper keys it by. The Jira half is
+    /// the ticket layer's own cached `JiraData` — a route that reads both the
+    /// batched metrics and the delivery page must not build it twice, and the
+    /// Python adapter already built a `JiraData` from the same rows.
     fn inputs(&self) -> Result<Arc<payload::Inputs>, String> {
         if let Some(inputs) = self.inputs.lock().unwrap().as_ref() {
             return Ok(inputs.clone());
         }
-        let mut db = Duckdb::open_read_only(&self.store)?;
-        let inputs = Arc::new(payload::Inputs::load(&mut db, &self.court)?);
+        let data = self.jira()?;
+        let threads = self.threads()?;
+        let sizes = self.size_map()?;
+        let inputs = Arc::new(payload::Inputs { data, threads, sizes });
         let mut guard = self.inputs.lock().unwrap();
         if let Some(existing) = guard.as_ref() {
             return Ok(existing.clone());
         }
         *guard = Some(inputs.clone());
         Ok(inputs)
+    }
+
+    /// `analysis.rules.load_pr_sizes`, cached: the reviews digest and the size
+    /// blocks share one read of the PR objects.
+    fn size_map(&self) -> Result<Arc<HashMap<String, port::rules::SizeInfo>>, String> {
+        if let Some(sizes) = self.sizes.lock().unwrap().as_ref() {
+            return Ok(sizes.clone());
+        }
+        let mut db = Duckdb::open_read_only(&self.store)?;
+        let sizes = Arc::new(port::rules::load_pr_sizes(&mut db)?);
+        let mut guard = self.sizes.lock().unwrap();
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        *guard = Some(sizes.clone());
+        Ok(sizes)
     }
 
     fn jira(&self) -> Result<Arc<port::jira::JiraData>, String> {
@@ -622,15 +646,25 @@ impl Handle {
     /// The ticket layer as columns: STORY/EPIC objects with their raw
     /// attributes, the SPRINT objects and the STORY/EPIC events (raw attributes
     /// and SPRINT links), so the Python side can rebuild the loader's objects.
-    fn jira_adapter(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    #[pyo3(signature = (with_events = true))]
+    fn jira_adapter(&self, py: Python<'_>, with_events: bool) -> PyResult<Py<PyAny>> {
         let block = py
             .detach(|| -> Result<serde_json::Value, String> {
                 let mut db = Duckdb::open_read_only(&self.store)?;
-                let adapter = port::jira_adapter::load(&mut db)?;
+                let adapter = port::jira_adapter::load(&mut db, with_events)?;
                 Ok(adapter.to_json())
             })
             .map_err(runtime)?;
         Ok(pythonize::pythonize(py, &block)?.unbind())
+    }
+
+    /// `analysis.jira.done_keys`: the story keys that reached their done
+    /// boundary, from the same ticket layer the batched blocks read.
+    fn done_keys(&self, py: Python<'_>) -> PyResult<Vec<String>> {
+        let data = self.jira().map_err(runtime)?;
+        let keys: Vec<String> = py
+            .detach(|| port::jira::done_keys(&data).into_iter().collect());
+        Ok(keys)
     }
 
     /// The review threads as columns (`rules.load_threads`' dicts).
@@ -702,14 +736,9 @@ impl Handle {
     /// `analysis.rules.load_pr_sizes`: one entry per PR whose size was
     /// captured, as `{diff_size, lines_added, lines_removed}`.
     fn pr_sizes(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let sizes = py
-            .detach(|| -> Result<_, String> {
-                let mut db = Duckdb::open_read_only(&self.store)?;
-                port::rules::load_pr_sizes(&mut db)
-            })
-            .map_err(runtime)?;
+        let sizes = self.size_map().map_err(runtime)?;
         let out = PyDict::new(py);
-        for (object_id, info) in sizes {
+        for (object_id, info) in sizes.iter() {
             let entry = PyDict::new(py);
             entry.set_item("diff_size", info.diff_size)?;
             entry.set_item("lines_added", info.lines_added)?;
@@ -1461,6 +1490,7 @@ fn open(
         scoped_jira: Mutex::new(HashMap::new()),
         tickets: Mutex::new(None),
         thread_rows: Mutex::new(None),
+        sizes: Mutex::new(None),
         cycles: Mutex::new(HashMap::new()),
     })
 }

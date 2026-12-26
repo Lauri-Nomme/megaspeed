@@ -158,17 +158,22 @@ fn convert(value: &Value) -> Json {
 /// here is the same split (and the reason `--repeat` measures the request, not
 /// the store read).
 pub struct Inputs {
-    pub data: jira::JiraData,
-    pub threads: Vec<threads::Thread>,
-    pub sizes: std::collections::HashMap<String, rules::SizeInfo>,
+    /// The same `JiraData` the ticket layer's own cache holds: the batched
+    /// metrics and the delivery/aging reads must not each build it.
+    pub data: std::sync::Arc<jira::JiraData>,
+    pub threads: std::sync::Arc<Vec<threads::Thread>>,
+    pub sizes: std::sync::Arc<std::collections::HashMap<String, rules::SizeInfo>>,
 }
 
 impl Inputs {
+    /// One connection, all three reads: the binary's path (the PyO3 handle
+    /// composes them from its own per-store caches instead, so a route that
+    /// reads the metrics and the ticket layer builds the Jira data once).
     pub fn load(db: &mut Duckdb, court: &Court) -> Result<Inputs, String> {
         Ok(Inputs {
-            data: jira::load(db, court)?,
-            threads: threads::load(db)?,
-            sizes: rules::load_pr_sizes(db)?,
+            data: std::sync::Arc::new(jira::load(db, court)?),
+            threads: std::sync::Arc::new(threads::load(db)?),
+            sizes: std::sync::Arc::new(rules::load_pr_sizes(db)?),
         })
     }
 }
