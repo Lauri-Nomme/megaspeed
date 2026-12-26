@@ -75,6 +75,31 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.61.0 — the dead analysis deleted, and the seam hardened
+
+- **The Python insights reference left the shipped package.** `rules.insights`,
+  `templates` (1,196 lines), `rank`, `cap_drill_down`, `attribute_at_stake` and the
+  42 metric symbols with no production caller (2,639 lines) moved to
+  `tests/support/insights_reference.py`; `aging.payload` and its 10 helpers (275
+  lines) to `aging_reference.py`. `rules.py` 4,654 → **2,014**, `aging.py`
+  1,132 → **857**, the package **27,930 → 25,015 (−2,915)**. No test removed.
+- **What the payload builders kept**: `delivery_list` (aging thresholds, the query
+  emitters), `queue_series`/`blocking_graph` (query), `person_legend` (the queues
+  route), `response_times` (blocking), `jira.sprints` (the query lens) — all still
+  have production callers, so they stay.
+- **Hardening from the review**: a checked DuckDB line (refused at import and at
+  open, because `duckdb_result` crosses the hand-transcribed ABI by value);
+  `catch_unwind` at all 26 entry points (a panic is a `RuntimeError`, not a
+  `PanicException`), `panic = "abort"` dropped; the dead `story_rows`/
+  `sprint_rows`/`metric` deleted; `_CONFIG` replaced by a `Paths` argument (15
+  test patch sites gone).
+- **A checked-in large-store parity fixture in CI**: a deterministic 720-PR,
+  4-repo, 400-story, 9.4k-event store; the court dump and 17 blocks compared
+  between the Python reference and the engine in ~1.5 s, as its own CI step. It
+  found two real bugs on the first run (an INTEGER read as i64 in `sources.rs`,
+  and a repo-scoped adapter quoting the whole store's event count).
+- Suite **2,869 / 756**, scrape 126, cargo 51, court dump identical, body diff 0.
+
 ## v0.60.0 — one engine: no per-call fallbacks
 
 - **A refusal is a 503, not a Python answer.** The nine `rust_compute` wrappers
