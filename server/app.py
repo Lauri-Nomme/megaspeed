@@ -300,7 +300,7 @@ def _missing_store() -> JSONResponse:
 def _store_error(exc: Exception) -> JSONResponse:
     if isinstance(exc, FileNotFoundError):
         return _missing_store()
-    if isinstance(exc, StoreBusy):
+    if isinstance(exc, (StoreBusy, rust_compute.StoreLocked)):
         return JSONResponse(
             status_code=503,
             content={
@@ -313,7 +313,13 @@ def _store_error(exc: Exception) -> JSONResponse:
             headers={"Retry-After": "1"},
         )
     if LOG:
-        print(f"megaspeed: store read failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        # The driver's own message carries the store path, the open mode and
+        # sometimes the writing process; the journal is not the place for it
+        # (prd/02). The type is enough to tell a lock from a corruption, and the
+        # detail is available with MEGASPEED_DEBUG=1 on the owner's box.
+        print(f"megaspeed: store read failed: {type(exc).__name__}", file=sys.stderr)
+        if os.environ.get("MEGASPEED_DEBUG"):
+            print(f"megaspeed: detail: {exc}", file=sys.stderr)
     return JSONResponse(
         status_code=503,
         content={"ok": False, "error": "store read failed", "reason": type(exc).__name__},

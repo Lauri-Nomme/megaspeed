@@ -21,7 +21,7 @@ gate: both sides run the same engine — the cross-engine parity is the
 |---|---:|
 | routes in `server/app.py` | **45** |
 | routes served by Rust | **3** (`/api/insights`, `/api/digest/overview`, `/api/verdict`) |
-| routes with Rust analysis reads | **30** — every analysis route takes its court/Jira/threads/sizes from the extension's columns. There is no Python path and no `MEGASPEED_RUST_INSIGHTS` flag; a refusal is a 503, and `server/app.py` refuses to import without the extension |
+| routes with Rust analysis reads | **30** — every analysis route takes its court/Jira/threads/sizes from the extension's columns. There is no `MEGASPEED_RUST_INSIGHTS` flag, `server/app.py` refuses to import without the extension, and the *loader* is gone. But the **analysis** code is still a per-call fallback: when a Rust call refuses (`rust_compute.<x>() is None`, e.g. a missing policy-lab artefact), the handler runs the Python implementation over the adapter's objects — `_insights_payload` → `rules.insights`, `_sprint_payload` → `jira.sprints`, `queues`/`aging`/`stability` likewise. A lock raises `StoreLocked` (retryable 503); any other refusal is a 503 with a reason |
 | ported metric blocks + top-level keys | **31** |
 | extension queries | **23** (adds the batched `metrics`, `stability`, `queues`, `delivery`, `aging`, `sprint_portfolio`, `sprints`, `blocking_graph`, `query_samples`, `jira_adapter`/`thread_rows`/`open_thread_rows` and `pr_sizes`) |
 | Python deleted | **1,251 lines**: `ballcourt.load`/`_timeline`/state machine (836), `jira.load` (175), `rules.load_jira` (5), the bundle and its fallbacks (233), the flag (38). The loaders live in `tests/support/court_fixture.py` (1,016 lines) as the reference |

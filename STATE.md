@@ -75,7 +75,7 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
-## v0.59.0 — the extension is the analysis engine; the Python fallback is gone
+## v0.59.0 — the extension is the analysis engine; the loader fallback is gone
 
 - **`_analysis_bundle` is deleted, with the loaders only it used**: `ballcourt.load`
   and everything the reconstruction was alone in reading (`_timeline`, `_state_after`,
@@ -101,6 +101,17 @@ are ignored, an unavailable report is not written.
   startup tests), scrape 126, sweep **128 matched**. Cold unchanged (ticket 1205,
   insights 1144, delivery 931, query 913 ms).
 
+
+**Correction after the port review (`docs/port-review.md`).** The claim "the
+Python fallback is gone" was too strong. What went is the *loader* and the
+bundle; the Python **analysis** still runs per call when a Rust call refuses
+(`rust_compute.<x>() is None`), notably `/api/insights` after an ingest while
+the policy-lab artefact is rebuilt — about 5.5 s on a 3,000-PR store. Also fixed
+from that review: `bytes` in `/api/query` was measured with the per-request
+fields, so identical requests differed by a byte (the CI failure); the store
+lock now raises `StoreLocked` (retryable 503) instead of a hard refusal, and the
+journal no longer carries the driver's path/PID message; CI checks out the tags
+`git describe` needs.
 ## v0.58.19 — every route off the bundle; it is fallback-only
 
 - **The read surface no longer builds `_analysis_bundle`.** The last handlers

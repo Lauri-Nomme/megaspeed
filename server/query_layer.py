@@ -3900,14 +3900,17 @@ def _trim_compare(envelope: dict, max_bytes: int) -> dict:
 
 
 def finalize(envelope: dict, *, query_id: str, server_ms: int) -> dict:
-    """Add the per-request observability fields and the final byte count."""
+    """Add the per-request observability fields and the answer's byte count.
+
+    ``bytes`` measures the **answer**, measured before the per-request fields
+    are added. It used to be the wire size with ``query_id``, ``server_ms`` and
+    its own digits counted, so two identical requests reported different sizes
+    (the id and the timing differ every time) — a determinism test caught it.
+    Callers that budget on it get the stable size of what the query returned.
+    """
     out = copy.deepcopy(envelope)
+    size = json_bytes(out)
     out["query_id"] = query_id
     out["server_ms"] = int(server_ms)
-    out["bytes"] = 0
-    for _ in range(3):
-        size = json_bytes(out)
-        if out["bytes"] == size:
-            break
-        out["bytes"] = size
+    out["bytes"] = size
     return out

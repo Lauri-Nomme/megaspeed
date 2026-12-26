@@ -54,6 +54,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          # `server/version.py` resolves the release tag with `git describe`;
+          # a shallow, tag-less checkout makes every build look like a SHA-only
+          # pre-tag build and `test_version` fails.
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5

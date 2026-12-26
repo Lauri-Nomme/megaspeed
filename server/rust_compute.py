@@ -252,6 +252,29 @@ _inputs_lock = threading.Lock()
 _store_inputs: dict[tuple, object] = {}
 
 
+class StoreLocked(RuntimeError):
+    """The store is being written (an ingest run holds the DuckDB lock).
+
+    A lock is a *retryable* condition, not a refusal: the Python service used to
+    tell them apart (`StoreBusy`), and collapsing both into "the engine refused"
+    made every analysis route answer a hard 503 for the length of an ingest.
+    """
+
+
+#: DuckDB says the lock is held; match its wording, not a store path.
+_LOCK_MARKERS = (
+    "conflicting lock",
+    "could not set lock",
+    "lock on file",
+    "being written",
+)
+
+
+def _is_locked(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return any(marker in text for marker in _LOCK_MARKERS)
+
+
 def store_inputs(*, tenant: str, path: Path, calendar=None, data_dir=None,
                  service_root=None):
     """The read surface's court/Jira adapters, or ``None`` for the bundle path.
@@ -279,6 +302,8 @@ def store_inputs(*, tenant: str, path: Path, calendar=None, data_dir=None,
         handle = _handle(str(path), tenant, calendar, data_dir, service_root)
         adapted = rust_tickets.build(handle)
     except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
+        if _is_locked(exc):
+            raise StoreLocked(str(exc)) from exc
         _fallback(f"the store adapters refused: {exc}")
         return None
     with _inputs_lock:
