@@ -102,9 +102,10 @@ def _micros(value) -> int:
     return (value - datetime(1970, 1, 1)) // timedelta(microseconds=1)
 
 
-def _handle(store: str, tenant: str, calendar, data_dir, service_root):
+def _identity(store: str, tenant: str, calendar, data_dir, service_root) -> tuple:
+    """The (store, calendar) version a cached handle or adapter belongs to."""
     tenant_calendar = Path(data_dir) / tenant / "calendar.yaml"
-    key = (
+    return (
         store,
         tenant,
         str(calendar),
@@ -114,6 +115,10 @@ def _handle(store: str, tenant: str, calendar, data_dir, service_root):
         _stamp(calendar),
         _stamp(tenant_calendar),
     )
+
+
+def _handle(store: str, tenant: str, calendar, data_dir, service_root):
+    key = _identity(store, tenant, calendar, data_dir, service_root)
     with _lock:
         hit = _handles.get(key)
     if hit is not None:
@@ -259,6 +264,48 @@ def query_session(tenant: str, path, metrics=()):
         yield
     finally:
         _QUERY_SESSION.reset(token)
+
+
+_ticket_lock = threading.Lock()
+_ticket_inputs: dict[tuple, object] = {}
+
+
+def ticket_adapters(*, tenant: str, path: Path, calendar=None, data_dir=None,
+                    service_root=None):
+    """The ticket pages' court/Jira adapters, or ``None`` for the bundle path.
+
+    Cached per store version exactly like the handle: the object graphs are
+    the same ones ``_analysis_bundle`` keeps, so a new key reuses them.
+    """
+    if not enabled():
+        return None
+    if _extension is None:
+        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
+        return None
+    calendar = calendar or _CONFIG["calendar"]
+    data_dir = data_dir or _CONFIG["data_dir"]
+    service_root = service_root or _CONFIG["service_root"]
+    if calendar is None or data_dir is None or service_root is None:
+        _fallback("the service paths are not configured for the ticket adapters")
+        return None
+    key = _identity(str(path), tenant, calendar, data_dir, service_root)
+    with _ticket_lock:
+        hit = _ticket_inputs.get(key)
+    if hit is not None:
+        return hit
+    try:
+        from server import rust_tickets
+
+        handle = _handle(str(path), tenant, calendar, data_dir, service_root)
+        adapted = rust_tickets.build(handle)
+    except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
+        _fallback(f"the ticket adapters refused: {exc}")
+        return None
+    with _ticket_lock:
+        if len(_ticket_inputs) >= MAX_HANDLES:
+            _ticket_inputs.clear()
+        _ticket_inputs[key] = adapted
+    return adapted
 
 
 def query_context(*, tenant: str, path: Path, calendar=None, data_dir=None,

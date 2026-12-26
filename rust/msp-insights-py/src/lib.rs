@@ -297,6 +297,8 @@ impl Handle {
         dict.set_item("ticket_keys", columns.ticket_keys)?;
         dict.set_item("source_ref", columns.source_ref)?;
         dict.set_item("target_ref", columns.target_ref)?;
+        dict.set_item("lines_added", columns.lines_added)?;
+        dict.set_item("lines_removed", columns.lines_removed)?;
         dict.set_item("created", columns.created)?;
         dict.set_item("closed", columns.closed)?;
         dict.set_item("state", columns.state)?;
@@ -611,6 +613,98 @@ impl Handle {
                 }
             })?;
         Ok(pythonize::pythonize(py, &block)?.unbind())
+    }
+
+    /// The ticket layer as columns: STORY/EPIC objects with their raw
+    /// attributes, the SPRINT objects and the STORY/EPIC events (raw attributes
+    /// and SPRINT links), so the Python side can rebuild the loader's objects.
+    fn jira_adapter(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let block = py
+            .detach(|| -> Result<serde_json::Value, String> {
+                let mut db = Duckdb::open_read_only(&self.store)?;
+                let adapter = port::jira_adapter::load(&mut db)?;
+                Ok(adapter.to_json())
+            })
+            .map_err(runtime)?;
+        Ok(pythonize::pythonize(py, &block)?.unbind())
+    }
+
+    /// The review threads as columns (`rules.load_threads`' dicts).
+    fn thread_rows(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let rows = self.threads().map_err(runtime)?;
+        let dict = PyDict::new(py);
+        let mut object_id: Vec<String> = Vec::with_capacity(rows.len());
+        let mut repo: Vec<String> = Vec::with_capacity(rows.len());
+        let mut pr_id: Vec<Option<i64>> = Vec::with_capacity(rows.len());
+        let mut state: Vec<Option<String>> = Vec::with_capacity(rows.len());
+        let mut created: Vec<Option<i64>> = Vec::with_capacity(rows.len());
+        let mut closed: Vec<Option<i64>> = Vec::with_capacity(rows.len());
+        let mut comment_type: Vec<Option<String>> = Vec::with_capacity(rows.len());
+        let mut outcome: Vec<Option<String>> = Vec::with_capacity(rows.len());
+        let mut classifier: Vec<Option<String>> = Vec::with_capacity(rows.len());
+        let mut comment_kind: Vec<String> = Vec::with_capacity(rows.len());
+        let mut severity: Vec<Option<String>> = Vec::with_capacity(rows.len());
+        let mut anchor: Vec<Option<String>> = Vec::with_capacity(rows.len());
+        for row in rows.iter() {
+            object_id.push(row.object_id.clone());
+            repo.push(row.repo.clone());
+            pr_id.push(row.pr_id);
+            state.push(row.state.clone());
+            created.push(row.created_at);
+            closed.push(row.closed_at);
+            comment_type.push(row.comment_type.clone());
+            outcome.push(row.thread_outcome.clone());
+            classifier.push(row.classifier_version.clone());
+            comment_kind.push(
+                row.comment_kind
+                    .clone()
+                    .unwrap_or_else(|| String::from("review")),
+            );
+            severity.push(row.severity.clone());
+            anchor.push(row.anchor_class.clone());
+        }
+        dict.set_item("object_id", object_id)?;
+        dict.set_item("repo", repo)?;
+        dict.set_item("pr_id", pr_id)?;
+        dict.set_item("state", state)?;
+        dict.set_item("created_at", created)?;
+        dict.set_item("closed_at", closed)?;
+        dict.set_item("comment_type", comment_type)?;
+        dict.set_item("thread_outcome", outcome)?;
+        dict.set_item("classifier_version", classifier)?;
+        dict.set_item("comment_kind", comment_kind)?;
+        dict.set_item("severity", severity)?;
+        dict.set_item("anchor_class", anchor)?;
+        Ok(dict.into_any().unbind())
+    }
+
+    /// The open review threads, in the two columns the ticket page reads: its
+    /// PR rows carry the open-thread count and nothing else about a thread.
+    fn open_thread_rows(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let rows = self.threads().map_err(runtime)?;
+        let open: Vec<_> = rows.iter().filter(|row| row.closed_at.is_none()).collect();
+        let dict = PyDict::new(py);
+        dict.set_item(
+            "repo",
+            open.iter().map(|row| row.repo.clone()).collect::<Vec<String>>(),
+        )?;
+        dict.set_item(
+            "pr_id",
+            open.iter().map(|row| row.pr_id).collect::<Vec<Option<i64>>>(),
+        )?;
+        Ok(dict.into_any().unbind())
+    }
+
+    /// The first PR's creation and the first interval start: the all-time
+    /// window's floor for the ticket pages' court adapter.
+    #[getter]
+    fn first_pr(&self) -> Option<i64> {
+        self.court.first_pr_created()
+    }
+
+    #[getter]
+    fn first_interval(&self) -> Option<i64> {
+        self.court.first_interval_start()
     }
 
     /// The earliest measured instant (`query_layer._store_floor`): the first PR

@@ -22,6 +22,10 @@ pub struct PrColumns {
     pub ticket_keys: Vec<Vec<String>>,
     pub source_ref: Vec<Option<String>>,
     pub target_ref: Vec<Option<String>>,
+    /// The PR object's changed-line counts (prd/63 V-A6): the ticket page's
+    /// unmerged share reads them off the PR row.
+    pub lines_added: Vec<Option<i64>>,
+    pub lines_removed: Vec<Option<i64>>,
     pub created: Vec<i64>,
     pub closed: Vec<Option<i64>>,
     pub state: Vec<String>,
@@ -70,6 +74,8 @@ pub fn pr_columns(court: &Court, calendar: Option<&Calendar>, days: Option<f64>)
         ticket_keys: Vec::with_capacity(cohort.len()),
         source_ref: Vec::with_capacity(cohort.len()),
         target_ref: Vec::with_capacity(cohort.len()),
+        lines_added: Vec::with_capacity(cohort.len()),
+        lines_removed: Vec::with_capacity(cohort.len()),
         created: Vec::with_capacity(cohort.len()),
         closed: Vec::with_capacity(cohort.len()),
         state: Vec::with_capacity(cohort.len()),
@@ -106,6 +112,8 @@ pub fn pr_columns(court: &Court, calendar: Option<&Calendar>, days: Option<f64>)
         out.ticket_keys.push(pr.ticket_keys.clone());
         out.source_ref.push(pr.source_ref.clone());
         out.target_ref.push(pr.target_ref.clone());
+        out.lines_added.push(pr.lines_added);
+        out.lines_removed.push(pr.lines_removed);
         out.created.push(pr.created_ts);
         out.closed.push(pr.closed_ts);
         out.state.push(pr.state.clone());
