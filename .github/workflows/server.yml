@@ -121,11 +121,28 @@ jobs:
       - name: Large-store parity fixture
         # docs/port-review.md §6.6: ~720 PRs across four repos, a year of
         # sprints, vacations and sentinel verifications, built by the test
-        # generator on both sides of the seam and compared as a court dump plus
-        # all seventeen batched blocks. It is part of the suite below; running
-        # it alone first makes its size and runtime visible in the job log and
-        # fails fast when the court diverges.
+        # generator on both sides of the seam and compared as a court dump,
+        # all seventeen batched blocks, the 22-key insights body and a ticket
+        # page. It is part of the suite below; running it alone first makes its
+        # size and runtime visible in the job log and fails fast when the
+        # court diverges.
         run: python -m pytest tests/test_rust_large_fixture.py -q
+
+      - name: The surface parity gate (checked-in baseline)
+        # `tools/parity_gate.sh` builds the same deterministic large store,
+        # starts the server on it and compares every read case, catalog
+        # projection and query document with `tools/baselines/large_store.json`
+        # (~20 kB: a canonical SHA-256 per answer, clock and query run-fields
+        # dropped, so it embeds no timestamp and no port). It runs the baseline
+        # **twice across a restart**; a mismatch on either pass fails the job.
+        #
+        # Re-record with `bash tools/parity_gate.sh --record` (locally export
+        # PYTHONPATH so the built extension is importable, or install it in the
+        # venv). Do that only for a deliberate surface change, in the same
+        # commit as the change: the baseline diff is the review of the surface
+        # change. `--record` itself records twice and refuses to write a
+        # baseline that does not reproduce itself.
+        run: bash tools/parity_gate.sh
 
       - name: Server and analysis tests
         run: python -m pytest tests -n 4 --dist loadfile -q

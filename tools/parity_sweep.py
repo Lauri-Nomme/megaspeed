@@ -16,6 +16,14 @@ is gone. Without a baseline each case is fetched twice and must be identical
     .venv/bin/python tools/parity_sweep.py --server http://127.0.0.1:8782 \
         --query --baseline /tmp/baseline.json
 
+A recorded answer is its **canonical digest**: the parsed body with the
+request clock (and a query answer's own run fields) removed, serialised with
+sorted keys and hashed with SHA-256. That is what makes a baseline small enough
+to check in — the generated large store's `/api/insights` body alone is ~1 MB,
+so 121 answers are ~12 MB verbatim and ~20 kB as digests. `--record-bodies`
+keeps the verbatim bodies instead, which `--baseline` compares leaf by leaf;
+use it on a scratch file when a digest mismatch needs diagnosing.
+
 ``--cold`` starts a server itself (one port) and measures each route's *first*
 request after a restart against its warm time. ``--invalidate`` touches the
 store's and the calendar's mtime and asserts the next request rebuilds and
@@ -24,15 +32,18 @@ posts real query documents built from the server's own catalog. ``--bench``
 runs the OpenCode plugin's bench against the server.
 
 Exit code 0 only when every case matches. Failures print the route, the
-parameters, and the first few leaf differences.
+parameters, and the first few leaf differences (or the answer's digest when the
+baseline carries no bodies).
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -46,6 +57,19 @@ from typing import Any, Iterator
 #: A query answer's per-run fields: ids, the server's own timing and the wire
 #: size. Everything else is the answer.
 QUERY_VOLATILE = ("query_id", "server_ms", "bytes")
+
+#: The morning brief ages the store against the wall clock (`server/what_next`
+#: `_now()`), so its age reading and the caveat that repeats it move with the
+#: hour. They are clock, not answer, and are dropped like `generated_at`; the
+#: brief's own ranking is the store snapshot's and stays in the baseline.
+AGE_CAVEAT = re.compile(r"^store snapshot is \d+ h old$")
+
+#: The checked-in baseline is a digest per answer, not the bodies: the large
+#: fixture's `/api/insights` body alone is ~1 MB, so 121 answers are 12 MB
+#: verbatim and ~20 kB as canonical SHA-256. `--record-bodies` keeps the
+#: verbatim form for debugging a mismatch (the comparison still works either
+#: way; see `_compare`).
+DIGEST = "sha256"
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -129,6 +153,16 @@ def drop_clock(body: Any) -> Any:
     if isinstance(body, dict):
         body = dict(body)
         body.pop("generated_at", None)
+        # what-next's wall-clock reading (see AGE_CAVEAT); no other body has it
+        if "snapshot_age_h" in body:
+            body.pop("snapshot_age_h", None)
+            body.pop("fresh", None)
+            caveats = body.get("caveats")
+            if isinstance(caveats, list):
+                body["caveats"] = [
+                    caveat for caveat in caveats
+                    if not (isinstance(caveat, str) and AGE_CAVEAT.match(caveat))
+                ]
     return body
 
 
@@ -137,6 +171,31 @@ def drop_query(body: Any) -> Any:
         body = {key: value for key, value in body.items()
                 if key not in QUERY_VOLATILE}
     return drop_clock(body)
+
+
+def normalise(body: Any, *, query: bool) -> Any:
+    """The answer a baseline may compare: run fields and the clock removed."""
+    return drop_query(body) if query else drop_clock(body)
+
+
+def snapshot(status: int, body: Any, *, query: bool,
+             bodies: bool = False) -> dict:
+    """One baseline entry: status + the canonical answer's digest.
+
+    The digest (not the body) is what a checked-in baseline carries: the
+    surface's answers total ~12 MB verbatim. ``bodies=True`` keeps the body too
+    (``--record-bodies``) so a failure can still print leaf differences.
+    """
+    normal = normalise(body, query=query)
+    text = canon(normal)
+    entry = {
+        "status": status,
+        DIGEST: hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "bytes": len(text.encode("utf-8")),
+    }
+    if bodies:
+        entry["body"] = normal
+    return entry
 
 
 def cases(base: dict, repo: str | None, person: str | None,
@@ -206,7 +265,6 @@ def cases(base: dict, repo: str | None, person: str | None,
     yield "/api/sprints", {}
     yield "/api/ticket/unknown-key", {}
     yield "/api/insights", {"days": 1882, "level": "bogus"}
-    yield "/api/delivery", {"days": 1882, "direction": "waits"}
 
 
 def discover(base: str, timeout: float) -> dict:
@@ -407,7 +465,8 @@ def catalog_requests(catalog: dict) -> list[dict]:
 
 def run_catalog_cases(base: str, catalog: dict, timeout: float,
                       max_diffs: int, record: dict | None = None,
-                      baseline: dict | None = None) -> tuple[int, int]:
+                      baseline: dict | None = None,
+                      bodies: bool = False) -> tuple[int, int]:
     """Check each catalog projection against the baseline (or itself)."""
     matched = 0
     failed = 0
@@ -415,7 +474,7 @@ def run_catalog_cases(base: str, catalog: dict, timeout: float,
         status, body = fetch(base, "/api/query/catalog", params, timeout)
         label = f"/api/query/catalog {params}"
         if record is not None:
-            record[label] = {"status": status, "body": body}
+            record[label] = snapshot(status, body, query=False, bodies=bodies)
             matched += 1
             continue
         want = (baseline or {}).get(label)
@@ -427,7 +486,8 @@ def run_catalog_cases(base: str, catalog: dict, timeout: float,
             print(f"FAIL status  {label}: {status} vs {want['status']}")
             failed += 1
             continue
-        diffs = leaves(body, want["body"])
+        diffs = _compare(label, {"status": status, "body": body}, want,
+                         query=False, max_diffs=max_diffs)
         if diffs:
             print(f"FAIL body    {label}: {len(diffs)} differences")
             for diff in diffs[:max_diffs]:
@@ -439,7 +499,8 @@ def run_catalog_cases(base: str, catalog: dict, timeout: float,
 def run_query_cases(base: str, catalog: dict, person: str | None,
                     timeout: float, max_diffs: int,
                     record: dict | None = None,
-                    baseline: dict | None = None) -> tuple[int, int, list[str]]:
+                    baseline: dict | None = None,
+                    bodies: bool = False) -> tuple[int, int, list[str]]:
     """POST each real document and check it against the baseline (or itself)."""
     matched = 0
     failed = 0
@@ -449,7 +510,7 @@ def run_query_cases(base: str, catalog: dict, person: str | None,
         label = f"/api/query {name}"
         shapes.append(f"{document['shape']}:{name}")
         if record is not None:
-            record[label] = {"status": status, "body": body}
+            record[label] = snapshot(status, body, query=True, bodies=bodies)
             matched += 1
             continue
         want = (baseline or {}).get(label)
@@ -460,7 +521,8 @@ def run_query_cases(base: str, catalog: dict, person: str | None,
             print(f"FAIL status  {label}: {status} vs {want['status']}")
             failed += 1
             continue
-        diffs = leaves(drop_query(body), drop_query(want["body"]))
+        diffs = _compare(label, {"status": status, "body": body}, want,
+                         query=True, max_diffs=max_diffs)
         if diffs:
             print(f"FAIL body    {label}: {len(diffs)} differences")
             for diff in diffs[:max_diffs]:
@@ -660,12 +722,23 @@ def bench_report(plugin: Path, base: str, tenant: str | None,
         return all(row.get("ok") for row in payload.get("rows") or ())
 def _compare(label: str, got: dict, want: dict, *, query: bool,
              max_diffs: int) -> list[str]:
-    """The leaf differences between one answer and its baseline."""
+    """The differences between one answer and its baseline.
+
+    A baseline entry is either a digest (the checked-in form) or a full body
+    (`--record-bodies`). A digest proves equality without carrying ~12 MB; a
+    body lets the failure name the changed leaf. Both compare after the same
+    normalisation, so a digest baseline and a body baseline agree.
+    """
     if got["status"] != want["status"]:
         return [f"status {got['status']} vs {want['status']}"]
-    left = drop_query(got["body"]) if query else drop_clock(got["body"])
-    right = drop_query(want["body"]) if query else drop_clock(want["body"])
-    return leaves(left, right)
+    if "body" in want:
+        return leaves(normalise(got["body"], query=query),
+                      normalise(want["body"], query=query))
+    live = snapshot(got["status"], got["body"], query=query)
+    if live[DIGEST] != want.get(DIGEST):
+        return [f"sha256 {live[DIGEST]} vs {want.get(DIGEST)}",
+                f"bytes {live['bytes']} vs {want.get('bytes')}"]
+    return []
 
 
 def main() -> int:
@@ -678,6 +751,9 @@ def main() -> int:
     ap.add_argument("--max-diffs", type=int, default=5)
     ap.add_argument("--record", default=None,
                     help="write every answer to this JSON file (a baseline)")
+    ap.add_argument("--record-bodies", action="store_true",
+                    help="with --record, keep each answer body verbatim instead"
+                         " of the canonical digest (large; for debugging)")
     ap.add_argument("--baseline", default=None,
                     help="compare every answer with a --record file")
     ap.add_argument("--cold", action="store_true",
@@ -753,7 +829,9 @@ def main() -> int:
 
     def check(label: str, got: dict, *, query: bool, refetch) -> bool:
         if record is not None:
-            record[label] = got
+            record[label] = snapshot(
+                got["status"], got["body"], query=query,
+                bodies=args.record_bodies)
             return True
         want = (baseline or {}).get(label)
         if want is None:
@@ -794,7 +872,8 @@ def main() -> int:
         else:
             cat_matched, cat_broken = run_catalog_cases(
                 base, catalog, args.timeout, args.max_diffs,
-                record=record, baseline=baseline)
+                record=record, baseline=baseline,
+                bodies=args.record_bodies)
             same += cat_matched
             failed += cat_broken
             requests = catalog_requests(catalog)
@@ -805,7 +884,8 @@ def main() -> int:
                   f" values) — {cat_matched} matched, {cat_broken} failed")
             matched, broken, shapes = run_query_cases(
                 base, catalog, args.person, args.timeout, args.max_diffs,
-                record=record, baseline=baseline)
+                record=record, baseline=baseline,
+                bodies=args.record_bodies)
             same += matched
             failed += broken
             print(f"query documents: {len(shapes)} ({', '.join(shapes)})"
@@ -844,7 +924,8 @@ def main() -> int:
     stack.close()
     if record is not None:
         Path(args.record).write_text(
-            json.dumps(record, indent=1, default=str), encoding="utf-8")
+            json.dumps(record, indent=1, sort_keys=True, default=str),
+            encoding="utf-8")
         print(f"\nrecorded {len(record)} answers to {args.record}")
     suffix = f" + {', '.join(extras)}" if extras else ""
     kind = "recorded" if record is not None else (

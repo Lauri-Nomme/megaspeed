@@ -1,0 +1,607 @@
+{
+ "/api/aging {'days': 1882, 'kind': 'bogus'}": {
+  "bytes": 128,
+  "sha256": "5b029d46862cf1e1953c99856b2aa850be67078dcf0e8585a1c23592f92607c6",
+  "status": 400
+ },
+ "/api/aging {'days': 1882, 'kind': 'pr', 'stage': 'review'}": {
+  "bytes": 87003,
+  "sha256": "eb65d0d513021e4c6daceab9cb95f823aeb5c292cc82faefdce5dbc0441ee53b",
+  "status": 200
+ },
+ "/api/aging {'days': 1882, 'kind': 'pr'}": {
+  "bytes": 87003,
+  "sha256": "eb65d0d513021e4c6daceab9cb95f823aeb5c292cc82faefdce5dbc0441ee53b",
+  "status": 200
+ },
+ "/api/aging {'days': 1882, 'kind': 'story', 'only': 'live'}": {
+  "bytes": 56045,
+  "sha256": "ebe2e30344e5cb1e23a3abe326dc08175911124cbb472e45a0a7c98ff105b77a",
+  "status": 200
+ },
+ "/api/aging {'days': 1882, 'kind': 'story', 'thresholds': 'fixed'}": {
+  "bytes": 113102,
+  "sha256": "1c6bd1c432d03ff4ac9c7f429b28359837bb3bfb144aa0366f8d307bc5de105e",
+  "status": 200
+ },
+ "/api/aging {'days': 1882, 'kind': 'story'}": {
+  "bytes": 113010,
+  "sha256": "f2330a9d8e3ab1f569ff7d7b6a9fcdaa8132b6efa6fe68ecce7a6fa6fbbb34f0",
+  "status": 200
+ },
+ "/api/aging {'days': 28, 'kind': 'bogus'}": {
+  "bytes": 128,
+  "sha256": "5b029d46862cf1e1953c99856b2aa850be67078dcf0e8585a1c23592f92607c6",
+  "status": 400
+ },
+ "/api/aging {'days': 28, 'kind': 'pr', 'stage': 'review'}": {
+  "bytes": 87177,
+  "sha256": "6fa69a008108a6d34de9d31a3c1fd355609a687b74703e96ff5f5a5f07007267",
+  "status": 200
+ },
+ "/api/aging {'days': 28, 'kind': 'pr'}": {
+  "bytes": 87177,
+  "sha256": "6fa69a008108a6d34de9d31a3c1fd355609a687b74703e96ff5f5a5f07007267",
+  "status": 200
+ },
+ "/api/aging {'days': 28, 'kind': 'story', 'only': 'live'}": {
+  "bytes": 16048,
+  "sha256": "04b50486760842dc82d4981d2a918cc350ecdd5d49144b60d1c39210b9dc6cc7",
+  "status": 200
+ },
+ "/api/aging {'days': 28, 'kind': 'story', 'thresholds': 'fixed'}": {
+  "bytes": 25162,
+  "sha256": "622801c5fb98ff3799ec0435ab2849aa790b75887726c78054823fb587900ddf",
+  "status": 200
+ },
+ "/api/aging {'days': 28, 'kind': 'story'}": {
+  "bytes": 25064,
+  "sha256": "503042d196a274cd306859bd9029a8f33f778f6daa90cd141e094822e772d44b",
+  "status": 200
+ },
+ "/api/blocking {'days': 1882}": {
+  "bytes": 3122,
+  "sha256": "2973a67925e0dee1b564df916512dc27315508064758650e09113caefa122ceb",
+  "status": 200
+ },
+ "/api/blocking {'days': 28}": {
+  "bytes": 3051,
+  "sha256": "d38ed14db76e98752b7365a0b710005a29d5642844f0e8cdcda314dc928928df",
+  "status": 200
+ },
+ "/api/delivery {'days': 1882, 'direction': 'waits'}": {
+  "bytes": 129,
+  "sha256": "feee365ba72c910e3430f4a2f5196aea36f167fe956a8f9dd004148d42623214",
+  "status": 400
+ },
+ "/api/delivery {'days': 1882}": {
+  "bytes": 224225,
+  "sha256": "285e6f858abf5993a3bb011ac5b5d6cbd260958c608ba04997cb40db9d58043d",
+  "status": 200
+ },
+ "/api/delivery {'days': 28, 'direction': 'waits'}": {
+  "bytes": 129,
+  "sha256": "feee365ba72c910e3430f4a2f5196aea36f167fe956a8f9dd004148d42623214",
+  "status": 400
+ },
+ "/api/delivery {'days': 28}": {
+  "bytes": 224225,
+  "sha256": "3d70f66dad12bd4c077c88cc4364b9efc30f650c5d0d40884e3443e12a8f239b",
+  "status": 200
+ },
+ "/api/digest/epic/DEL-900 {'days': 1882}": {
+  "bytes": 159,
+  "sha256": "5c1fe8c200e085802d77a841c1b4d4e8a8cb1b7efae751b98c7a25c81e8bc709",
+  "status": 400
+ },
+ "/api/digest/epic/DEL-900 {'days': 28}": {
+  "bytes": 159,
+  "sha256": "5c1fe8c200e085802d77a841c1b4d4e8a8cb1b7efae751b98c7a25c81e8bc709",
+  "status": 400
+ },
+ "/api/digest/epics {'days': 1882}": {
+  "bytes": 1671,
+  "sha256": "10483df698276ceacfb12c7af62db41f9e25860ff55ea656776b787edfec6490",
+  "status": 200
+ },
+ "/api/digest/epics {'days': 28}": {
+  "bytes": 1665,
+  "sha256": "0dba10a6ef21f06fffbeb489b8b94ae9229becf69f951e75d93594b93c748252",
+  "status": 200
+ },
+ "/api/digest/flow {'days': 1882}": {
+  "bytes": 2213,
+  "sha256": "0f1ad06a332f740ee5cefa1c327386481c2750f81e9cc0dcba4f80b82663dd2d",
+  "status": 200
+ },
+ "/api/digest/flow {'days': 28}": {
+  "bytes": 2652,
+  "sha256": "2fd7306162485beeb1c1c962047ed25a21fb65d5ec3f78886020428fd6e5a316",
+  "status": 200
+ },
+ "/api/digest/hygiene {'days': 1882}": {
+  "bytes": 2723,
+  "sha256": "ff6088d4b01c384db463cb2a4035e5ede54f9c592fd45a540902ad6db072ce7d",
+  "status": 200
+ },
+ "/api/digest/hygiene {'days': 28}": {
+  "bytes": 2723,
+  "sha256": "ff6088d4b01c384db463cb2a4035e5ede54f9c592fd45a540902ad6db072ce7d",
+  "status": 200
+ },
+ "/api/digest/overview {'days': 1882}": {
+  "bytes": 1746,
+  "sha256": "7a355b04a9f1438540d741523e6ac8a4887799c9d4015a0786c567b77b82ec37",
+  "status": 200
+ },
+ "/api/digest/overview {'days': 28}": {
+  "bytes": 1741,
+  "sha256": "ef56fae7cbd8566cfe8d4a99360ca4321c5cf5f280d07fccb5507d7911bf1084",
+  "status": 200
+ },
+ "/api/digest/people {'days': 1882}": {
+  "bytes": 2234,
+  "sha256": "b676f4aea222744cd54e11320d1df938dddb63616aa2d7dff031e8c3706a422f",
+  "status": 200
+ },
+ "/api/digest/people {'days': 28}": {
+  "bytes": 2246,
+  "sha256": "83ff529181a99b5a8717ab7eddd5b1790caa5aafa5ab79d8148da9f46cdb7d60",
+  "status": 200
+ },
+ "/api/digest/reviews {'days': 1882}": {
+  "bytes": 1646,
+  "sha256": "27e685784ccd31a86d23e1f2330aa2ff51861c8a04facef47c35b4c5441653b1",
+  "status": 200
+ },
+ "/api/digest/reviews {'days': 28}": {
+  "bytes": 1626,
+  "sha256": "fd9ff69cfbb25ca746450783b8f012140f3b82c428b1dc502690b17e276cc648",
+  "status": 200
+ },
+ "/api/digest/sprint/26": {
+  "bytes": 3979,
+  "sha256": "78517d03b1b4ac824b6d5b44bae9c925b20c1bd5cfd22dfe117b76bd95d902c2",
+  "status": 200
+ },
+ "/api/digest/sprint/active": {
+  "bytes": 365,
+  "sha256": "e0fb455c281a65c3949888ea0830c617a52f4c9dc63fe9850b2a3811aac20647",
+  "status": 404
+ },
+ "/api/digest/sprint/latest": {
+  "bytes": 3983,
+  "sha256": "9a6ba75a8109cc6b394a79af2ef6569ff2665b0d65481f80ae790c49dd2b59c5",
+  "status": 200
+ },
+ "/api/digest/sprints {'days': 1882}": {
+  "bytes": 3737,
+  "sha256": "e8efde2267a058f21c760f0eeb8912aeb93d9e7faa7ad30e2b01a8fe5e0006ee",
+  "status": 200
+ },
+ "/api/digest/sprints {'days': 28}": {
+  "bytes": 2177,
+  "sha256": "4dad0e252c6226c039b04a8069bb9efabe916f2ff91818bc8f75bf9429bfa735",
+  "status": 200
+ },
+ "/api/digest/ticket/DEL-1002 {'days': 1882}": {
+  "bytes": 159,
+  "sha256": "5c1fe8c200e085802d77a841c1b4d4e8a8cb1b7efae751b98c7a25c81e8bc709",
+  "status": 400
+ },
+ "/api/digest/ticket/DEL-1002 {'days': 28}": {
+  "bytes": 159,
+  "sha256": "5c1fe8c200e085802d77a841c1b4d4e8a8cb1b7efae751b98c7a25c81e8bc709",
+  "status": 400
+ },
+ "/api/digest/what-next {'days': 1882}": {
+  "bytes": 14353,
+  "sha256": "466f2b55f67de08502320117de54f1efa8c3b32356e97934bd531d50d90ff00a",
+  "status": 200
+ },
+ "/api/digest/what-next {'days': 28}": {
+  "bytes": 14349,
+  "sha256": "5bb4c9f0edb5122f95a74ac08c2bc6e84c4420705b1f71acb29407b1a7395e78",
+  "status": 200
+ },
+ "/api/digest/worklog {'days': 1882}": {
+  "bytes": 1375,
+  "sha256": "955f371c194a4a42dd203af91adcc3e5d1e7f3cbfd0a6096f7b86ee5b4906927",
+  "status": 200
+ },
+ "/api/digest/worklog {'days': 28}": {
+  "bytes": 1355,
+  "sha256": "6f21817c58234fc168c54398c2ecb12912aa7650dc362136bae4ba31c7d93622",
+  "status": 200
+ },
+ "/api/epic/DEL-900": {
+  "bytes": 198821,
+  "sha256": "e7d133381e6d34bd3cdac9252d8b8c42de35406fe821f7ae344974e275f7ce1b",
+  "status": 200
+ },
+ "/api/epics {'days': 1882}": {
+  "bytes": 1469,
+  "sha256": "20194e430c22b65529b69a370fd4d23d1f401f49d00dc2f4dc43d39f62904756",
+  "status": 200
+ },
+ "/api/epics {'days': 28}": {
+  "bytes": 1469,
+  "sha256": "5e25cd73755fb60c644ddc4bddd21620aa444845d9cfa8a3dfec84c1b944c34d",
+  "status": 200
+ },
+ "/api/forecast {'days': 1882}": {
+  "bytes": 26970,
+  "sha256": "06247e0c8dbccd6e084ac903865c47b20f5f12326c45b13cb8081d61759cbce2",
+  "status": 200
+ },
+ "/api/forecast {'days': 28}": {
+  "bytes": 2507,
+  "sha256": "fc7ee5e3558a934d9758cedebcfa2dea26fdbb207e1ef0dd0631dd035987bbf9",
+  "status": 200
+ },
+ "/api/insights {'days': 1882, 'level': 'bogus'}": {
+  "bytes": 124,
+  "sha256": "bf75ccbc824822a8de32731521c4cb3d674308d8803a2f07514c7a02f1e0218f",
+  "status": 400
+ },
+ "/api/insights {'days': 1882, 'level': 'person'}": {
+  "bytes": 889657,
+  "sha256": "aa98fd6b98fe9f640ca303c64de86e072bbe3f141edeacdabdef74f323681837",
+  "status": 200
+ },
+ "/api/insights {'days': 1882, 'repo': 'NOPE/none'}": {
+  "bytes": 175,
+  "sha256": "2ea7f54c92d1133acaa23945985fe3382dee8096bfb9ee2a284a21110f2fc4bc",
+  "status": 400
+ },
+ "/api/insights {'days': 1882, 'size_commits': 5, 'size_lines': 200}": {
+  "bytes": 889836,
+  "sha256": "88ede55e380af653a60dc81c8cdbf307143b1d97ac2994e5eca244032833ff5f",
+  "status": 200
+ },
+ "/api/insights {'days': 1882}": {
+  "bytes": 889655,
+  "sha256": "34ae2e8a25cd570c32989c5df80122f06eb48e03dfc6d124f6402fbfcf12f300",
+  "status": 200
+ },
+ "/api/insights {'days': 28, 'level': 'person'}": {
+  "bytes": 308369,
+  "sha256": "58a1cafc6f4617c76129e5b33ac1e841d47478f4392fdceeacb2f15af7dbf1b6",
+  "status": 200
+ },
+ "/api/insights {'days': 28, 'repo': 'NOPE/none'}": {
+  "bytes": 175,
+  "sha256": "2ea7f54c92d1133acaa23945985fe3382dee8096bfb9ee2a284a21110f2fc4bc",
+  "status": 400
+ },
+ "/api/insights {'days': 28, 'size_commits': 5, 'size_lines': 200}": {
+  "bytes": 308340,
+  "sha256": "87ba1b56ee314e36d126cb983db4dfd7cbddc527f147ac6315a1cde1b62c546c",
+  "status": 200
+ },
+ "/api/insights {'days': 28}": {
+  "bytes": 308367,
+  "sha256": "56bf1bc3f13cbf0fe16e05d56fe981c80332d3046793f287fc1e7998e4cd8d58",
+  "status": 200
+ },
+ "/api/pr-size {'days': 1882}": {
+  "bytes": 187,
+  "sha256": "a121b7da5a0893bee16fbc09e4f296774a91d453f20791dd9091af098b4a7366",
+  "status": 400
+ },
+ "/api/pr-size {'days': 28}": {
+  "bytes": 187,
+  "sha256": "a121b7da5a0893bee16fbc09e4f296774a91d453f20791dd9091af098b4a7366",
+  "status": 400
+ },
+ "/api/query aggregate author_wait": {
+  "bytes": 844,
+  "sha256": "d3f3416cf029d0035ab670fbfe0fe2bf8470888625319bf6be47b11c7b2669a5",
+  "status": 200
+ },
+ "/api/query aggregate filter state=merged": {
+  "bytes": 1188,
+  "sha256": "d3c967f545a54f8eb4b7214c6dd83e2942c4b9679413902bc648188828c25aff",
+  "status": 200
+ },
+ "/api/query aggregate first_review (fallback)": {
+  "bytes": 820,
+  "sha256": "00c81cee238be0ef3325b55354098eaf2ab0f78c897d27f2f70d6d6cd11750d9",
+  "status": 200
+ },
+ "/api/query aggregate group_by repo": {
+  "bytes": 1217,
+  "sha256": "4d7929abf22e24baa4cca569763fbd59c2e98dd27d0861cdd022e676386c8b2a",
+  "status": 200
+ },
+ "/api/query aggregate in_flight_age": {
+  "bytes": 816,
+  "sha256": "b2481377e3c12c2628fc2cda89ceb6451d3825d90ad755db9a0672018d04a1da",
+  "status": 200
+ },
+ "/api/query aggregate rounds (fallback)": {
+  "bytes": 816,
+  "sha256": "f8c5baa89c7a60f22759f0ba971849e5e81662757a4ae7891f7e1744188daa92",
+  "status": 200
+ },
+ "/api/query aggregate segment_hours": {
+  "bytes": 833,
+  "sha256": "26e717469c0b962eef41d9cd3bd2195b6898d7b00bb4a39a8fe1fd7fa4ed5876",
+  "status": 200
+ },
+ "/api/query aggregate wip by person": {
+  "bytes": 1993,
+  "sha256": "e2d9eac5afda4cd95922bbe58a7c1bd1da3d7c8b9744da92450c2578d8eb92d9",
+  "status": 200
+ },
+ "/api/query compare previous 28d": {
+  "bytes": 2107,
+  "sha256": "966c2c0f612cd50d34d0e954e1386a376c76b7ea06b1840deee6d3466ed09c86",
+  "status": 200
+ },
+ "/api/query compare throughput previous": {
+  "bytes": 2026,
+  "sha256": "00de0e9227e1aee7436c64187126f8d7ccc23075b23cd97b4174f1e0d40aca16",
+  "status": 200
+ },
+ "/api/query point holder": {
+  "bytes": 3150,
+  "sha256": "49db93c6889b1fbbb76a70b8a12a0f5ac27dc032bf1ead635aacedf6d3fb1c5b",
+  "status": 200
+ },
+ "/api/query rows pr": {
+  "bytes": 1017,
+  "sha256": "e6d0736721ce3a330e4d7fb1510e79db986f797bf39a7e594f6a52901a4c792a",
+  "status": 200
+ },
+ "/api/query series review_wait week": {
+  "bytes": 2081,
+  "sha256": "3182ed442f1db483f257be21911eeebec8102cdb351f6a7337f8a351f3775496",
+  "status": 200
+ },
+ "/api/query series week 90d": {
+  "bytes": 2054,
+  "sha256": "a23817663d89fbf31cc7bd4bff36002790ad47881be550a4c38080b4254e1efe",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'entity', 'name': 'epic'}": {
+  "bytes": 859,
+  "sha256": "bbdee1abbe91910a20239354638690d84f58c83071bf520dfd7dfb1e3c08c040",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'entity', 'name': 'handover'}": {
+  "bytes": 752,
+  "sha256": "06df3f235fc2b0356fc6a04fc519052e8397ac92542597fa2de4c744f573f877",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'entity', 'name': 'holder'}": {
+  "bytes": 1615,
+  "sha256": "88ec279f6428134458f80bae87de398fd98267e80eeaead120602e72abf97e62",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'entity', 'name': 'pr'}": {
+  "bytes": 3544,
+  "sha256": "8eeb952bd1218322a82d6e40dc9c76e9d303aa74f7426b5abf6d1c2b1f386563",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'entity', 'name': 'sprint'}": {
+  "bytes": 1420,
+  "sha256": "30c802f8afb44162102f79531c526dbebee8b3e02078f0411f7c42e18d4c56ba",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'entity', 'name': 'story'}": {
+  "bytes": 2253,
+  "sha256": "882f32409e5bf88a35ef900ed8b4f34d186ec99415873e893bdb3edb20d6aa1e",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'entity', 'name': 'thread'}": {
+  "bytes": 1016,
+  "sha256": "3c26f465b1bd9a1da20887791483b201f43e2134c7211d4b5c139b7e66ce29c9",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'entity', 'name': 'ticket'}": {
+  "bytes": 1721,
+  "sha256": "456f7d961798d1390859ea4509aa52ce2f2589e4e3c26d53ececc5eb687d262d",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'entity', 'name': 'wip'}": {
+  "bytes": 661,
+  "sha256": "3bc905f483a73d6018ba6c0a7e0c7d3354ee837037482b950e9b1eb7a98e8e94",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'entity', 'name': 'worklog'}": {
+  "bytes": 759,
+  "sha256": "875e1f8128fc7d31d67bda8f9d292b119e6e491878ab8524bd55db9bc76c1533",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'index'}": {
+  "bytes": 4156,
+  "sha256": "adefb10cadbfc8813b0871bd0b92aa285a6c111e0d28bb0cce158b337b704867",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'metric', 'name': 'author_wait'}": {
+  "bytes": 3310,
+  "sha256": "e872a77bb5ee4eb2c65ef0e201d62b471bc7ffe75d8d474610ceaf8ce9a9ee67",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'metric', 'name': 'cycle'}": {
+  "bytes": 3561,
+  "sha256": "ca190a6f65e35229d82ee43814ba876218af36e2f38d8a4d40f4b93bffaea37c",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'metric', 'name': 'first_review'}": {
+  "bytes": 3522,
+  "sha256": "23fa0bfecb7a6297ded9991498178021cbde973b5b954e42eca02d4e0e27b9e3",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'metric', 'name': 'in_flight_age'}": {
+  "bytes": 3653,
+  "sha256": "6615a02bef8aab9095a02572e8591ae4c334754353c83d615c85419252018f16",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'metric', 'name': 'review_wait'}": {
+  "bytes": 3636,
+  "sha256": "641c86f8b552009b79a46fa7efa1ace35575e968191385e63c9f5a0331450a4e",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'metric', 'name': 'rounds'}": {
+  "bytes": 3279,
+  "sha256": "754ab6c5990a0c5f59c6046a8a74cc7f98779a21eeefbc099ca62e19330bc08c",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'metric', 'name': 'segment_hours'}": {
+  "bytes": 4176,
+  "sha256": "3367839c7c7e87bf81a6a132f52bf3209bf26f8962df34b493aedc91f516f5cb",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'metric', 'name': 'story_count'}": {
+  "bytes": 3649,
+  "sha256": "5d059df76931d9e695e121465b41b0c2f845d24843a7c4a31f67951f2836a458",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'metric', 'name': 'throughput'}": {
+  "bytes": 3634,
+  "sha256": "c860abdb6bfd5bd614bfb94cc36ef975e3d73436c5530b9a6c39ba4822d2c690",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'metric', 'name': 'wip'}": {
+  "bytes": 1866,
+  "sha256": "39175f16b903584e75a3777b3170e9869940f505194d671bb734378a9669a35c",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'values', 'name': 'annotation'}": {
+  "bytes": 462,
+  "sha256": "625bb4c558e1708d63a8a754c22d0cd1a65d40b6a0c10313d0e5000ac37247fe",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'values', 'name': 'person'}": {
+  "bytes": 670,
+  "sha256": "2781daf32b15fbb410d75612cb5bd3bc4e14f29b77a28d933286a28a5ccd49ea",
+  "status": 200
+ },
+ "/api/query/catalog {'section': 'values', 'name': 'sprint'}": {
+  "bytes": 3107,
+  "sha256": "403843b99539b5884830887454b82c0fd99bda30d65d382dcfca00365cf63613",
+  "status": 200
+ },
+ "/api/queues {'days': 1882, 'level': 'person'}": {
+  "bytes": 324319,
+  "sha256": "5e60a939d719b817d0690462bf20916d94281fee9745c4821b08e7cc15caf27b",
+  "status": 200
+ },
+ "/api/queues {'days': 1882, 'level': 'queue', 'bucket_hours': 12}": {
+  "bytes": 137064,
+  "sha256": "8db0f0f7aa732e3b2296808e82da17f7520f0868b49a0e7444d41a335f2c03ee",
+  "status": 200
+ },
+ "/api/queues {'days': 1882, 'level': 'queue'}": {
+  "bytes": 80722,
+  "sha256": "a97eed8915f6c2927bafd68445d084e6a82caf587b7ca24988b2fa70d18f48eb",
+  "status": 200
+ },
+ "/api/queues {'days': 28, 'level': 'person'}": {
+  "bytes": 34404,
+  "sha256": "4bdec2c74416c8f5a947138a95336d69ef7e5e404656583b6782a684305c9940",
+  "status": 200
+ },
+ "/api/queues {'days': 28, 'level': 'queue', 'bucket_hours': 12}": {
+  "bytes": 25507,
+  "sha256": "23524f706ff35190be57ce0fa3a0b93359c5a81f466e257238b90198d5766038",
+  "status": 200
+ },
+ "/api/queues {'days': 28, 'level': 'queue'}": {
+  "bytes": 24672,
+  "sha256": "9d65b4b8c8a37394983ed0d568c7e862ff7d4e2f424d8534a565d518466c7077",
+  "status": 200
+ },
+ "/api/simulate {'days': 1882}": {
+  "bytes": 44386,
+  "sha256": "5b4ad036e0dbf8c68d6f35932ad3fcfeeb720036f695eb3e46d76655f9835e97",
+  "status": 200
+ },
+ "/api/simulate {'days': 28}": {
+  "bytes": 37677,
+  "sha256": "de6b916ad52d438a3915fd36ad6afeb6d67565cb78764605e0addef39f92564e",
+  "status": 200
+ },
+ "/api/sprint/26": {
+  "bytes": 81961,
+  "sha256": "a2217b5561ac064cf24eccf2ccab352fcc729373ba7b3df49062c20d1b318bd5",
+  "status": 200
+ },
+ "/api/sprint/active": {
+  "bytes": 365,
+  "sha256": "e0fb455c281a65c3949888ea0830c617a52f4c9dc63fe9850b2a3811aac20647",
+  "status": 404
+ },
+ "/api/sprint/latest": {
+  "bytes": 81965,
+  "sha256": "4377cbacc331b1b88018580d3b2b06bccba426311ee73af4702e5c541c914a50",
+  "status": 200
+ },
+ "/api/sprints": {
+  "bytes": 425008,
+  "sha256": "e622a87dcf3471ad1192748f283eb3bbdfa0ea0bec4482bc4e06d7ccc554f290",
+  "status": 200
+ },
+ "/api/sprints {'days': 1882}": {
+  "bytes": 425011,
+  "sha256": "850f546c987d337faec28fa1c11bb4dcaebe696e814d1a5f54164c3aa01ef0da",
+  "status": 200
+ },
+ "/api/sprints {'days': 28}": {
+  "bytes": 109371,
+  "sha256": "9224250cdc3a87cbc006f63da7701ba0c08693f643eeb04ecbba9fdad755c58e",
+  "status": 200
+ },
+ "/api/ticket/DEL-1002": {
+  "bytes": 27693,
+  "sha256": "bf8c44a85a136ceefdd7874987b7256e7146c0cbadd4e0491e94d02369b9c31d",
+  "status": 200
+ },
+ "/api/ticket/unknown-key": {
+  "bytes": 156,
+  "sha256": "a7a880df172957d27b1c149e29d495ea72b7de41b02a29a475830ff017f23de2",
+  "status": 400
+ },
+ "/api/trend {'days': 1882}": {
+  "bytes": 145146,
+  "sha256": "ad13efeaa49f4c85ba6dbcdeb5182f62bc9b68f6f6d561d18685a38faeb61c1a",
+  "status": 200
+ },
+ "/api/trend {'days': 28}": {
+  "bytes": 10476,
+  "sha256": "dfd0b19d9be0c12e5d513fb1f68e4f138370d93dfe9dd0e33ea98ef0fd3c8530",
+  "status": 200
+ },
+ "/api/trend/compare {'days': 1882, 'metric': 'cycle_median', 'split': '2025-01-01'}": {
+  "bytes": 1415,
+  "sha256": "906fecf046b81f807f59c193f7c2a043d242e9c0d92fc1b030c24cab655a468e",
+  "status": 200
+ },
+ "/api/trend/compare {'days': 1882, 'metric': 'story_cycle', 'split': '2025-01-01'}": {
+  "bytes": 1422,
+  "sha256": "c7b8a67d0e67d3e70f8c3a88bde717fbccd9e3d7cf80823d6d7f20031d54d98d",
+  "status": 200
+ },
+ "/api/trend/compare {'days': 28, 'metric': 'cycle_median', 'split': '2025-01-01'}": {
+  "bytes": 1411,
+  "sha256": "c9b8c739093a73149fe1a2aa305b4ed5e99cde8b1131bee7d64b8b219691f397",
+  "status": 200
+ },
+ "/api/trend/compare {'days': 28, 'metric': 'story_cycle', 'split': '2025-01-01'}": {
+  "bytes": 1415,
+  "sha256": "698af24acaa6ef5dfba7ac33e70a7ceb8d48abce9bdb207ddecd323b5deba1ac",
+  "status": 200
+ },
+ "/api/verdict {'days': 1882}": {
+  "bytes": 39681,
+  "sha256": "6fc83426122295f5d849870a7e9411a1f2ad80e835dfb023d48a7a49715334bf",
+  "status": 200
+ },
+ "/api/verdict {'days': 28}": {
+  "bytes": 39462,
+  "sha256": "14af57f0c69afc6f0bf5dfab2b3c9a880f0eb99b36801c070e86538fe5e82a4c",
+  "status": 200
+ }
+}

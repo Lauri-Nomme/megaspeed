@@ -10,6 +10,7 @@ matrix is run by ``tools/parity_sweep.py`` against two servers.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import tempfile
 import unittest
@@ -101,6 +102,77 @@ class QueryDocumentTests(unittest.TestCase):
         for _name, document in documents:
             for metric in document.get("metrics") or ():
                 self.assertIn(metric["name"], known)
+
+
+class SnapshotTests(unittest.TestCase):
+    """The checked-in baseline's shape: canonical digests, no volatile fields."""
+
+    def test_a_recorded_answer_is_its_digest(self):
+        entry = sweep.snapshot(
+            200, {"ok": True, "generated_at": "2026-12-26T10:00:00Z", "n": 1},
+            query=False)
+        self.assertEqual(set(entry), {"status", "sha256", "bytes"})
+        self.assertNotIn("generated_at", json.dumps(entry))
+        self.assertEqual(sweep._compare("x", {
+            "status": 200,
+            "body": {"ok": True, "generated_at": "2026-12-27T10:00:00Z", "n": 1},
+        }, entry, query=False, max_diffs=5), [])
+
+    def test_any_leaf_change_changes_the_digest(self):
+        first = sweep.snapshot(200, {"rows": [{"n": 1}]}, query=False)
+        second = sweep.snapshot(200, {"rows": [{"n": 2}]}, query=False)
+        self.assertNotEqual(first["sha256"], second["sha256"])
+        # the byte count is a size, not a change signal: equal lengths are fine
+        self.assertEqual(first["bytes"], second["bytes"])
+        diffs = sweep._compare(
+            "x", {"status": 200, "body": {"rows": [{"n": 2}]}}, first,
+            query=False, max_diffs=5)
+        self.assertEqual(len(diffs), 2)
+        self.assertIn("sha256", diffs[0])
+
+    def test_the_briefs_wall_clock_age_is_dropped(self):
+        # server/what_next ages the store with datetime.now(); the hourly
+        # reading must not make a checked-in baseline expire
+        one = sweep.normalise({
+            "as_of": "2026-01-07T12:00:00Z",
+            "snapshot_age_h": 8470,
+            "fresh": False,
+            "caveats": ["store snapshot is 8470 h old", "another caveat"],
+        }, query=False)
+        two = sweep.normalise({
+            "as_of": "2026-01-07T12:00:00Z",
+            "snapshot_age_h": 8471,
+            "fresh": False,
+            "caveats": ["store snapshot is 8471 h old", "another caveat"],
+        }, query=False)
+        self.assertEqual(one, two)
+        self.assertEqual(one["caveats"], ["another caveat"])
+        self.assertNotIn("snapshot_age_h", one)
+        self.assertNotIn("fresh", one)
+
+    def test_a_query_digest_drops_the_run_fields(self):
+        first = sweep.snapshot(200, {
+            "ok": True, "query_id": "a", "server_ms": 9, "bytes": 10,
+            "generated_at": "2026-12-26T10:00:00Z", "rows": [],
+        }, query=True)
+        second = sweep.snapshot(200, {
+            "ok": True, "query_id": "b", "server_ms": 1, "bytes": 99,
+            "generated_at": "2026-12-27T10:00:00Z", "rows": [],
+        }, query=True)
+        self.assertEqual(first["sha256"], second["sha256"])
+
+    def test_record_bodies_still_diffs_leaf_by_leaf(self):
+        want = sweep.snapshot(
+            200, {"rows": [{"n": 1}], "generated_at": "2026-12-26T10:00:00Z"},
+            query=False, bodies=True)
+        self.assertIn("body", want)
+        diffs = sweep._compare(
+            "x", {"status": 200, "body": {
+                "rows": [{"n": 2}],
+                "generated_at": "2026-12-27T10:00:00Z"}},
+            want, query=False, max_diffs=5)
+        self.assertEqual(len(diffs), 1)
+        self.assertEqual(diffs[0][0], ".rows[0].n")
 
 
 class TouchRestoreTests(unittest.TestCase):

@@ -1,4 +1,4 @@
-"""The large-store parity fixture: the court dump and every batched block.
+"""The large-store parity fixture: the court dump, every block, the body, a page.
 
 docs/port-review.md §6.6/§7: every block-level assertion for 33k lines of Rust
 was made on a two-PR fixture, and the numbers in `docs/port-status.md` came from
@@ -11,8 +11,18 @@ a store nobody can re-run. This module is the checked-in replacement:
 * the Python reference (`tests/support/court_fixture.py`) and the extension
   build the same court from it;
 * the comparison is the **court dump** (`rust/msp-insights/court_dump.py`'s line
-  format: every PR and every interval, field by field) and **all seventeen
-  batched blocks**.
+  format: every PR and every interval, field by field), **all seventeen batched
+  blocks**, the **22-key insights body**, and **one ticket page** — the review
+  found the fixture stopped at the blocks (`docs/port-review-2.md` §1 row 6).
+
+The body and the page are compared with the same input discipline as
+`tests/test_rust_compute.py::python_body`: the Python loaders
+(`tests/support/reference.build`'s court, ticket layer, threads and sizes), the
+reference's own window, caps and self-calibrated aging thresholds, and the
+policy-lab artefact both engines read from the same file. That artefact is the
+one input the reference cannot compute; it is built once here with the lab
+(`cls.lab_seconds` records the cost: ~1.3 s on this store) and is ~3.1 kB, so
+it stays a build, not a checked-in fixture.
 
 Nothing here is skipped: `server.app` already refuses to import without the
 extension, so this is a real gate on the build CI produces.
@@ -36,6 +46,7 @@ from analysis import ballcourt
 from analysis import calendar as workcal
 from analysis import jira as jira_analysis
 from analysis import rules
+from analysis import tickets as ticket_view
 from ingest.store import iso
 from server import app as app_module
 from server import rust_compute
@@ -77,6 +88,13 @@ def micros(value: datetime) -> int:
         (value - datetime(1970, 1, 1)).total_seconds() * 1_000_000
         + value.microsecond
     )
+
+
+def without_clock(body: dict) -> dict:
+    """Parsed values minus the request-clock reading (the route's one stamp)."""
+    body = dict(body)
+    body.pop("generated_at", None)
+    return body
 
 
 def _flag(value) -> str:
@@ -158,9 +176,26 @@ class LargeStoreParityTests(unittest.TestCase):
             # reference (v0.60.1); the fixture reads the harness copy.
             cls.threads = insights_reference.load_threads(con)
             cls.sizes = rules.load_pr_sizes(con)
+            cls.reference_seconds = time.perf_counter() - started
+            # the one input the reference cannot compute: the lab's report,
+            # persisted where the extension reads it (prd/43 §1). Built once
+            # here, then both sides read the same file.
+            inputs = reference.ReferenceInputs(
+                cls.court, cls.jira, cls.threads, cls.sizes)
+            started = time.perf_counter()
+            cls.lab = app_module._ensure_policy_lab(
+                con, inputs, cls.tenant, cls.store, 1882, None)
+            cls.lab_seconds = time.perf_counter() - started
         finally:
             con.close()
-        cls.reference_seconds = time.perf_counter() - started
+        # a ticket with a PR row on every panel: the page is only a page when
+        # the story half and the PR half are both there (picked by key, never
+        # by dict order)
+        cls.ticket_key = next(
+            story.key
+            for story in sorted(cls.jira.stories, key=lambda story: story.key)
+            if story.prs
+        )
         started = time.perf_counter()
         cls.handle = rust_compute._handle(str(cls.store), cls.tenant, cls.paths)
         cls.window = rules.window_for(cls.court, None, cls.jira)
@@ -223,6 +258,73 @@ class LargeStoreParityTests(unittest.TestCase):
                 want = block(
                     self.court, self.jira, self.window, self.sizes, self.threads)
                 self.assertEqual(blocks[name], want, name)
+
+    def python_body(self, days: int = 1882, level: str = "team") -> dict:
+        """The 22-key payload from the moved reference and the Python loaders.
+
+        The discipline of `tests/test_rust_compute.py::python_body`: court,
+        ticket layer, threads, sizes, window and aging thresholds are the
+        Python side's own; only the lab's report and the yield it implies come
+        from the persisted artefact both engines read (`self.lab`).
+        """
+        window = rules.window_for(self.court, float(days), self.jira)
+        body = insights_reference.insights(
+            self.court, self.threads, window, level=level,
+            bots=self.court.bots, sizes=self.sizes, jira=self.jira,
+            caps=rules.default_size_caps(),
+            policy_lab=self.lab,
+            # prd/62: the lab-implied step yield (warning dot only)
+            implied=(self.lab or {}).get("implied_yield"),
+            # prd/59: the reference's own self-calibrated thresholds
+            aging=aging_view.rule_thresholds(self.court, self.jira, window),
+        )
+        # the four keys the route adds to the body it returns
+        body["tenant"] = self.tenant
+        body["calendar_id"] = self.court.calendar_id
+        body["repo"] = None
+        body["legend"] = app_module.analyse.person_legend(
+            self.court, self.jira.stories, window=window)
+        return body
+
+    def test_the_insights_body_is_identical(self):
+        """The whole payload on the large store, not just its metric blocks."""
+        body = self.python_body()
+        # a shrunken body would make the comparison below vacuous
+        self.assertEqual(len(body), 22, sorted(body))
+        self.assertEqual(len(body["metrics"]), 27, sorted(body["metrics"]))
+        rust = rust_compute.insights(
+            days=1882, level="team", tenant=self.tenant, path=self.store,
+            repo=None, caps=rules.default_size_caps(), paths=self.paths,
+        )
+        self.assertIsNotNone(rust, "the extension refused the large store")
+        self.assertEqual(without_clock(body), without_clock(rust))
+
+    def test_a_ticket_page_is_identical(self):
+        """One page payload, assembled from the Python loaders and the adapters.
+
+        `analysis/tickets.ticket` is the shipped view; the two sides differ only
+        in the inputs it reads — `reference.ReferenceInputs` (the Python
+        loaders) versus `app_module._store_inputs` (the extension's columns).
+        The route's two added keys are added here so the payload is the page.
+        """
+        inputs = reference.ReferenceInputs(
+            self.court, self.jira, self.threads, self.sizes)
+        want = ticket_view.ticket(
+            self.court, self.jira, self.ticket_key,
+            threads=inputs.open_threads, benchmarks=inputs.benchmarks(),
+        )
+        self.assertIsNotNone(want, self.ticket_key)
+        want["tenant"] = self.tenant
+        want["calendar_id"] = self.court.calendar_id
+        self.assertTrue(want["prs"], "the page does not carry the PR half")
+        with app_module._store_inputs(self.tenant, self.store) as adapted:
+            got = ticket_view.ticket(
+                adapted.court, adapted.jira, self.ticket_key,
+                threads=adapted.open_threads, benchmarks=adapted.benchmarks(),
+            )
+            got["tenant"] = self.tenant
+            got["calendar_id"] = adapted.court.calendar_id
+        self.assertEqual(want, got)
 
     def test_a_repo_scope_is_the_same_slice(self):
         # multi-repo is the fixture's reason to exist: the `?repo=` view must be
