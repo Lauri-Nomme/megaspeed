@@ -33,43 +33,6 @@ use crate::yield_block;
 pub const DRILL_CAP: usize = 200;
 pub const CONFIDENCE_SAMPLE: f64 = 20.0;
 
-/// Read one field of a block, or null (the Python's `m["x"]["y"]` raising is a
-/// port bug, not an input state).
-pub fn at<'a>(value: &'a Json, key: &str) -> &'a Json {
-    value.get(key).unwrap_or(&Json::Null)
-}
-
-pub fn num(value: &Json) -> Option<f64> {
-    value.as_f64()
-}
-
-pub fn int(value: &Json) -> Option<i64> {
-    match value {
-        Json::Number(number) => number.as_i64(),
-        _ => None,
-    }
-}
-
-pub fn text(value: &Json) -> Option<&str> {
-    value.as_str()
-}
-
-pub fn flag(value: &Json) -> bool {
-    value.as_bool().unwrap_or(false)
-}
-
-pub fn list(value: &Json) -> &[Json] {
-    value.as_array().map(|items| items.as_slice()).unwrap_or(&[])
-}
-
-/// The Python's `x or default` for a numeric field.
-pub fn num_or(value: &Json, default: f64) -> f64 {
-    match num(value) {
-        Some(value) if value != 0.0 => value,
-        _ => default,
-    }
-}
-
 /// `float(round(x, 1))` with Python's rounding.
 pub fn round1(value: f64) -> f64 {
     pyr(value, 1)

@@ -14,13 +14,10 @@ use crate::metrics::{self, py_sum, pyr};
 use crate::model::Court;
 use crate::rowpipe;
 use crate::substrate::Substrate;
+use crate::stats;
+use crate::thresholds::{ACTIVE_PHASES, WORKLOG_DELAY_TARGET_DAYS, WORKLOG_LATE_SHARE_TARGET, WORKLOG_RATIO_HIGH, WORKLOG_RATIO_LOW};
 
-pub const ACTIVE_PHASES: [&str; 2] = ["active", "rebasing"];
 pub const LOG_DELAY_BUCKETS: [&str; 4] = ["same_day", "next_day", "within_week", "late"];
-pub const WORKLOG_DELAY_TARGET_DAYS: f64 = 1.0;
-pub const WORKLOG_LATE_SHARE_TARGET: f64 = 0.25;
-pub const WORKLOG_RATIO_LOW: f64 = 0.5;
-pub const WORKLOG_RATIO_HIGH: f64 = 2.0;
 
 const TREND_NOTE: &str = "weekly buckets by the week the story started (Monday \
 00:00 UTC, dense between the first and last story); correlation is the same points \
@@ -229,7 +226,7 @@ fn worklog_block(data: &JiraData, fold: &Worklog<'_>) -> Json {
     let points_active_r = facts::pearson(&xs, &active_ys);
 
     let late = buckets.get("late").copied().unwrap_or(0);
-    let untrusted_share = jira::share(late as f64, worklogs as f64);
+    let untrusted_share = stats::share(late as f64, worklogs as f64);
     let ratio = if active_hours > 0.0 {
         Some(pyr(logged_hours / active_hours, 2))
     } else {
@@ -295,11 +292,11 @@ fn worklog_block(data: &JiraData, fold: &Worklog<'_>) -> Json {
                 .set("correlation", jopt_float(week_correlation))
                 .set(
                     "median_hours_per_point",
-                    jopt_float(metrics::median(&per_point)),
+                    jopt_float(stats::median_rounded2(&per_point)),
                 )
                 .set(
                     "median_logged_hours",
-                    jopt_float(metrics::median(
+                    jopt_float(stats::median_rounded2(
                         &entries.iter().map(|(_points, hours)| *hours).collect::<Vec<f64>>(),
                     )),
                 )
@@ -319,7 +316,7 @@ fn worklog_block(data: &JiraData, fold: &Worklog<'_>) -> Json {
             .filter(|(size, _hours)| size == points)
             .map(|(_size, hours)| *hours)
             .collect();
-        logged_by_points.set(&size_key(*points), jopt_float(metrics::median(&values)));
+        logged_by_points.set(&size_key(*points), jopt_float(stats::median_rounded2(&values)));
     }
 
     let mut buckets_json = jobject();
@@ -327,7 +324,7 @@ fn worklog_block(data: &JiraData, fold: &Worklog<'_>) -> Json {
     for name in LOG_DELAY_BUCKETS {
         let count = buckets.get(name).copied().unwrap_or(0);
         buckets_json.set(name, Json::from(count));
-        shares_json.set(name, Json::from(jira::share(count as f64, worklogs as f64)));
+        shares_json.set(name, Json::from(stats::share(count as f64, worklogs as f64)));
     }
     let mut out = jobject();
     out.set("available", Json::from(worklogs > 0))
@@ -356,11 +353,11 @@ fn worklog_block(data: &JiraData, fold: &Worklog<'_>) -> Json {
         .set("points_active_n", Json::from(points_active.len() as i64))
         .set(
             "median_logged_hours",
-            jopt_float(metrics::median(&logged_ys)),
+            jopt_float(stats::median_rounded2(&logged_ys)),
         )
         .set(
             "median_hours_per_point",
-            jopt_float(metrics::median(&per_point_all)),
+            jopt_float(stats::median_rounded2(&per_point_all)),
         )
         .set("logged_by_points", logged_by_points)
         .set("trend", Json::Array(trend))
@@ -385,11 +382,11 @@ fn worklog_block(data: &JiraData, fold: &Worklog<'_>) -> Json {
         )
         .set(
             "median_delay_days",
-            jopt_float(metrics::median(delays_days)),
+            jopt_float(stats::median_rounded2(delays_days)),
         )
         .set(
             "p90_delay_days",
-            jopt_float(metrics::p90(delays_days)),
+            jopt_float(stats::p90_ceil(delays_days)),
         )
         .set("delay_target_days", Json::from(WORKLOG_DELAY_TARGET_DAYS))
         .set("late_share_target", Json::from(WORKLOG_LATE_SHARE_TARGET))

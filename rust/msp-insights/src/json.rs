@@ -50,6 +50,73 @@ pub fn jopt_float(value: Option<f64>) -> Json {
     }
 }
 
+/// Read one field of a block, or null (the Python's `m["x"]["y"]` raising is a
+/// port bug, not an input state).
+pub fn at<'a>(value: &'a Json, key: &str) -> &'a Json {
+    value.get(key).unwrap_or(&Json::Null)
+}
+
+pub fn num(value: &Json) -> Option<f64> {
+    value.as_f64()
+}
+
+pub fn int(value: &Json) -> Option<i64> {
+    match value {
+        Json::Number(number) => number.as_i64(),
+        _ => None,
+    }
+}
+
+pub fn text(value: &Json) -> Option<&str> {
+    value.as_str()
+}
+
+pub fn flag(value: &Json) -> bool {
+    value.as_bool().unwrap_or(false)
+}
+
+pub fn list(value: &Json) -> &[Json] {
+    value.as_array().map(|items| items.as_slice()).unwrap_or(&[])
+}
+
+/// The Python's `x or default` for a numeric field.
+pub fn num_or(value: &Json, default: f64) -> f64 {
+    match num(value) {
+        Some(value) if value != 0.0 => value,
+        _ => default,
+    }
+}
+
+/// Object-field helpers over an `Option<&Json>` (the shape `row.get(key)`
+/// returns), so callers do not each re-derive the null-coalescing rules.
+pub fn opt_num(value: Option<&Json>) -> Option<f64> {
+    value.and_then(num)
+}
+
+pub fn opt_int(value: Option<&Json>) -> Option<i64> {
+    value.and_then(int)
+}
+
+pub fn opt_text(value: Option<&Json>) -> Option<&str> {
+    value.and_then(text)
+}
+
+pub fn opt_bool(value: Option<&Json>) -> bool {
+    value.and_then(Json::as_bool).unwrap_or(false)
+}
+
+pub fn get_num(row: &Json, key: &str) -> Option<f64> {
+    num(at(row, key))
+}
+
+pub fn get_int(row: &Json, key: &str) -> Option<i64> {
+    int(at(row, key))
+}
+
+pub fn get_text<'a>(row: &'a Json, key: &str) -> Option<&'a str> {
+    text(at(row, key))
+}
+
 /// `object.set(key, value)` on a Value object, in the shape the blocks use.
 pub trait JsonSet {
     fn set(&mut self, key: &str, value: Json) -> &mut Self;

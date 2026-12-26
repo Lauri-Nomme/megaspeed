@@ -14,6 +14,7 @@ use crate::json::*;
 use crate::metrics::{self, pyr};
 use crate::model::{Court, REVIEW};
 use crate::substrate::Substrate;
+use crate::stats;
 
 /// Below this many finished items a percentile is noise.
 pub const MIN_N: i64 = 20;
@@ -61,25 +62,13 @@ pub fn thresholds_mode() -> String {
     }
 }
 
-/// analysis.aging.percentile: nearest-rank on `round(q * (n - 1))`.
-fn percentile(values: &[f64], q: f64) -> Option<f64> {
-    if values.is_empty() {
-        return None;
-    }
-    let mut ordered = values.to_vec();
-    ordered.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
-    let index = pyr(q * (ordered.len() - 1) as f64, 0) as i64;
-    let index = index.clamp(0, ordered.len() as i64 - 1) as usize;
-    Some(pyr(ordered[index], 2))
-}
-
 /// analysis.aging._entry: one threshold chip.
 fn entry(id: &str, label: &str, values: &[f64], basis: &str, with_p75: bool) -> Json {
     let n = values.len() as i64;
     let available = n >= MIN_N;
     let pick = |q: f64| -> Json {
         if available {
-            jopt_float(percentile(values, q))
+            jopt_float(stats::percentile_round(values, q))
         } else {
             Json::Null
         }
@@ -144,7 +133,7 @@ fn review_thresholds(court: &Court, window: (i64, i64)) -> Json {
         values.push(review_hours(court, state));
     }
     let mut block = entry(REVIEW_TIME, "Time in review", &values, BASIS_REVIEW, true);
-    let p85 = percentile(&values, 0.85);
+    let p85 = stats::percentile_round(&values, 0.85);
     block.set(
         "source_label",
         match p85 {
@@ -659,21 +648,6 @@ fn rank_pct(age_hours: Option<f64>, values: &[f64]) -> Option<f64> {
     Some(pyr(below as f64 / values.len() as f64, 4))
 }
 
-fn read_f64(value: Option<&Json>) -> Option<f64> {
-    value.and_then(|value| value.as_f64())
-}
-
-fn read_bool(value: Option<&Json>) -> bool {
-    value.and_then(|value| value.as_bool()).unwrap_or(false)
-}
-
-fn read_str(value: Option<&Json>) -> Option<String> {
-    match value {
-        Some(Json::String(text)) => Some(text.clone()),
-        _ => None,
-    }
-}
-
 /// analysis.aging._last_human_event: the last human event on the story or any
 /// of its PRs; bot sweeps and worklogs do not count.
 fn last_human_event(court: &Court, story: &crate::jira::Story) -> Option<i64> {
@@ -1015,7 +989,7 @@ pub(crate) fn pr_rows(
             .and_then(|meta| meta.get("dependents"))
             .and_then(|value| value.as_i64())
             .unwrap_or(0);
-        let unobserved = read_bool(meta.and_then(|meta| meta.get("unobserved")));
+        let unobserved = opt_bool(meta.and_then(|meta| meta.get("unobserved")));
         let repo_short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
         let mut row = jobject();
         row.set("kind", jstr("pr"))
@@ -1074,12 +1048,12 @@ pub(crate) fn pr_rows(
 fn chase_order(rows: &[Json]) -> Vec<Json> {
     let mut ranked: Vec<Json> = rows
         .iter()
-        .filter(|row| matches!(read_str(row.get("live")), Some(live) if LIVE_STATES.contains(&live.as_str())))
-        .filter(|row| matches!(read_str(row.get("band")), Some(band) if band == "aging" || band == "very_old"))
+        .filter(|row| matches!(opt_text(row.get("live")), Some(live) if LIVE_STATES.contains(&live)))
+        .filter(|row| matches!(opt_text(row.get("band")), Some(band) if band == "aging" || band == "very_old"))
         .cloned()
         .collect();
     ranked.sort_by(|left, right| {
-        let number = |row: &Json, key: &str| read_f64(row.get(key)).unwrap_or(0.0);
+        let number = |row: &Json, key: &str| opt_num(row.get(key)).unwrap_or(0.0);
         let int = |row: &Json, key: &str| {
             row.get(key).and_then(|value| value.as_i64()).unwrap_or(0) as f64
         };
@@ -1097,9 +1071,9 @@ fn chase_order(rows: &[Json]) -> Vec<Json> {
                     .unwrap_or(std::cmp::Ordering::Equal),
             )
             .then(
-                read_str(left.get("object_id"))
+                opt_text(left.get("object_id"))
                     .unwrap_or_default()
-                    .cmp(&read_str(right.get("object_id")).unwrap_or_default()),
+                    .cmp(opt_text(right.get("object_id")).unwrap_or_default()),
             )
     });
     ranked
@@ -1110,7 +1084,7 @@ fn replan(rows: &[Json]) -> Vec<Json> {
     let mut abandoned: Vec<Json> = rows
         .iter()
         .filter(|row| {
-            matches!(read_str(row.get("live")), Some(live) if live == "dead" || live == "unobserved")
+            matches!(opt_text(row.get("live")), Some(live) if live == "dead" || live == "unobserved")
         })
         .filter(|row| {
             !matches!(row.get("open_prs"), Some(Json::Array(open)) if !open.is_empty())
@@ -1118,14 +1092,14 @@ fn replan(rows: &[Json]) -> Vec<Json> {
         .cloned()
         .collect();
     abandoned.sort_by(|left, right| {
-        let number = |row: &Json, key: &str| read_f64(row.get(key)).unwrap_or(0.0);
+        let number = |row: &Json, key: &str| opt_num(row.get(key)).unwrap_or(0.0);
         number(right, "age_hours")
             .partial_cmp(&number(left, "age_hours"))
             .unwrap_or(std::cmp::Ordering::Equal)
             .then(
-                read_str(left.get("object_id"))
+                opt_text(left.get("object_id"))
                     .unwrap_or_default()
-                    .cmp(&read_str(right.get("object_id")).unwrap_or_default()),
+                    .cmp(opt_text(right.get("object_id")).unwrap_or_default()),
             )
     });
     abandoned
@@ -1307,7 +1281,7 @@ pub fn payload(
         .and_then(|block| block.get("p85"))
         .and_then(|value| value.as_f64());
     for row in rows.iter_mut() {
-        let age = read_f64(row.get("age_hours"));
+        let age = opt_num(row.get("age_hours"));
         row.set("band", jstr(band_for(age, block.as_ref())));
         row.set("cohort_n", Json::from(cohort.len() as i64));
         row.set("rank_pct", jopt_float(rank_pct(age, &cohort)));
@@ -1336,7 +1310,7 @@ pub fn payload(
     let window_rows = rows.clone();
     if only == "live" {
         rows.retain(|row| {
-            matches!(read_str(row.get("live")), Some(live) if LIVE_STATES.contains(&live.as_str()))
+            matches!(opt_text(row.get("live")), Some(live) if LIVE_STATES.contains(&live))
         });
     }
     let all_rows = rows.clone();
@@ -1356,23 +1330,23 @@ pub fn payload(
     let count = |band: &str| {
         all_rows
             .iter()
-            .filter(|row| read_str(row.get("band")).as_deref() == Some(band))
+            .filter(|row| opt_text(row.get("band")) == Some(band))
             .count() as i64
     };
     let live_n = all_rows
         .iter()
         .filter(|row| {
-            matches!(read_str(row.get("live")), Some(live) if LIVE_STATES.contains(&live.as_str()))
+            matches!(opt_text(row.get("live")), Some(live) if LIVE_STATES.contains(&live))
         })
         .count() as i64;
     let dead_n = all_rows
         .iter()
-        .filter(|row| read_str(row.get("live")).as_deref() == Some("dead"))
+        .filter(|row| opt_text(row.get("live")) == Some("dead"))
         .count() as i64;
     let over_p50 = all_rows
         .iter()
         .filter(|row| {
-            p50.map(|p50| read_f64(row.get("age_hours")).map(|age| age >= p50).unwrap_or(false))
+            p50.map(|p50| opt_num(row.get("age_hours")).map(|age| age >= p50).unwrap_or(false))
                 .unwrap_or(false)
         })
         .count() as i64;
@@ -1384,9 +1358,9 @@ pub fn payload(
             all_rows
                 .iter()
                 .filter(|row| {
-                    read_str(row.get("kind")).as_deref() == Some("pr")
-                        && read_str(row.get("ticket"))
-                            .map(|ticket| done.contains(&ticket))
+                    opt_text(row.get("kind")) == Some("pr")
+                        && opt_text(row.get("ticket"))
+                            .map(|ticket| done.contains(ticket))
                             .unwrap_or(false)
                 })
                 .count() as i64
@@ -1399,7 +1373,7 @@ pub fn payload(
         Json::from(pyr(
             chase
                 .iter()
-                .map(|row| read_f64(row.get("hours_at_risk")).unwrap_or(0.0))
+                .map(|row| opt_num(row.get("hours_at_risk")).unwrap_or(0.0))
                 .sum::<f64>(),
             2,
         ))
@@ -1409,7 +1383,7 @@ pub fn payload(
         .cloned()
         .unwrap_or_else(|| review_thresholds(court, window));
     let threshold_source = match block.as_ref() {
-        Some(block) => match read_str(block.get("source_label")) {
+        Some(block) => match opt_text(block.get("source_label")) {
             Some(label) => jstr(label),
             None => block.get("note").cloned().unwrap_or(Json::Null),
         },

@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, HashMap};
 use crate::blocks::span_hours;
 use crate::calendar::Calendar;
 use crate::load;
-use crate::metrics::{self, py_sum, pyr};
+use crate::metrics::{py_sum, pyr};
 use crate::model::{Court, PrState};
+use crate::stats;
 
 #[derive(Clone, Debug, Default)]
 pub struct PrFacts {
@@ -171,7 +172,7 @@ pub fn medians_by_rounds(
 ) -> Vec<(String, Option<f64>)> {
     by_rounds
         .iter()
-        .map(|(rounds, values)| (rounds.to_string(), metrics::median(values)))
+        .map(|(rounds, values)| (rounds.to_string(), stats::median_rounded2(values)))
         .collect()
 }
 

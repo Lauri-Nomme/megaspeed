@@ -20,10 +20,8 @@ use crate::facts::{self, PrFacts};
 use crate::jira::JiraData;
 use crate::load;
 use crate::model::{Court, Interval, Pr, PrState};
+use crate::thresholds::{PARENT_KEY_MIN_PRS, PARENT_KEY_SHARE};
 
-/// analysis.ballcourt._parent_keys: a key on most PRs is a parent/epic link.
-pub const PARENT_KEY_SHARE: f64 = 0.25;
-pub const PARENT_KEY_MIN_PRS: i64 = 3;
 
 pub fn parent_keys(states: &[PrState]) -> HashSet<String> {
     // The Python builds {object_id: pr} first, so a repeated object id counts

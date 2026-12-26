@@ -16,50 +16,12 @@ use crate::rowpipe;
 use crate::metrics::{self, py_sum, pyr};
 use crate::model::{Court, Interval, PrState};
 use crate::substrate::Substrate;
+use crate::stats;
+use crate::thresholds::{SENTINEL_TAIL_HOURS, SENTINEL_WAIT_DEFINITION, TARGET_FIRST_REVIEW_HOURS};
 
-pub const TARGET_FIRST_REVIEW_HOURS: f64 = 24.0;
 
 /// prd/37 §6: an item waiting *only* on the sentinel past this many business
 /// hours is the sentinel-tail the rule names (24 h = 3 working days).
-pub const SENTINEL_TAIL_HOURS: f64 = 24.0;
-
-pub const SENTINEL_WAIT_DEFINITION: &str =
-    "sentinel wait = last peer answer → the sentinel's first response (approval, \
-needs-work or comment), priced on the sentinel's calendar; the gate is \
-precedence-aware, so the peer phase is not charged to them";
-
-/// analysis.ballcourt._p90: nearest-rank on `round(q * (n - 1))`.
-///
-/// Not `rules._percentile`: this one indexes the n-1 interval and rounds
-/// half-even (CPython's `round`), which differ from `ceil(q*n) - 1` at a
-/// six-item cohort and would move the sentinel's p90 there.
-pub fn court_p90(values: &[f64]) -> Option<f64> {
-    if values.is_empty() {
-        return None;
-    }
-    let mut ordered = values.to_vec();
-    ordered.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
-    let index = pyr(0.9 * (ordered.len() - 1) as f64, 0) as i64;
-    let index = index.clamp(0, ordered.len() as i64 - 1) as usize;
-    Some(pyr(ordered[index], 2))
-}
-
-pub fn mean(values: &[f64]) -> Option<f64> {
-    if values.is_empty() {
-        None
-    } else {
-        Some(pyr(py_sum(values.iter().copied()) / values.len() as f64, 2))
-    }
-}
-
-pub fn max_rounded(values: &[f64]) -> Option<f64> {
-    values
-        .iter()
-        .copied()
-        .reduce(f64::max)
-        .map(|value| pyr(value, 2))
-}
-
 /// One sentinel request: the clock from the last peer answer to the response.
 struct Request {
     person: String,
@@ -284,10 +246,10 @@ fn sentinel_wait_json(court: &Court, calendar: Option<&Calendar>, wait: &Sentine
             Json::Array(court.sentinels.iter().map(|p| jstr(p.clone())).collect()),
         )
         .set("n", Json::from(wait.values.len() as i64))
-        .set("median_hours", jopt_float(metrics::median(&wait.values)))
-        .set("mean_hours", jopt_float(mean(&wait.values)))
-        .set("p90_hours", jopt_float(court_p90(&wait.values)))
-        .set("max_hours", jopt_float(max_rounded(&wait.values)))
+        .set("median_hours", jopt_float(stats::median_rounded2(&wait.values)))
+        .set("mean_hours", jopt_float(stats::mean_compensated(&wait.values)))
+        .set("p90_hours", jopt_float(stats::p90_round(&wait.values)))
+        .set("max_hours", jopt_float(stats::max_rounded(&wait.values)))
         .set("never", Json::from(wait.never))
         .set("never_oldest_hours", jopt_float(oldest))
         .set(
@@ -410,7 +372,7 @@ fn sentinel_queue_block(court: &Court, fold: &SentinelQueue<'_>) -> Json {
         let mut entry = jobject();
         entry
             .set("n", Json::from(hours.len() as i64))
-            .set("median_hours", jopt_float(metrics::median(hours)));
+            .set("median_hours", jopt_float(stats::median_rounded2(hours)));
         by_person_out.set(person, entry);
     }
     let mut never_excluded = jobject();
@@ -720,9 +682,9 @@ pub fn sentinel_tail(
                 Json::from(pyr(excess, 2))
             },
         )
-        .set("median_hours", jopt_float(metrics::median(&waits)))
-        .set("p90_hours", jopt_float(metrics::p90(&waits)))
-        .set("longest_hours", jopt_float(max_rounded(&waits)))
+        .set("median_hours", jopt_float(stats::median_rounded2(&waits)))
+        .set("p90_hours", jopt_float(stats::p90_ceil(&waits)))
+        .set("longest_hours", jopt_float(stats::max_rounded(&waits)))
         .set("cohort_end", jopt_str(cohort_end.map(metrics::iso)))
         .set("rows", crate::blocks::rows_json(rows))
         .set(

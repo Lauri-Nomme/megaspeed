@@ -14,6 +14,7 @@ use crate::metrics::{self, pyr};
 use crate::rowpipe;
 use crate::model::Court;
 use crate::substrate::Substrate;
+use crate::stats;
 
 pub const SEGMENT_TIE_POINTS: f64 = 1.0;
 
@@ -287,7 +288,7 @@ fn wtd_block(court: &Court, data: &JiraData, fold: &Wtd<'_>) -> Json {
         let mut out = jobject();
         out.set("label", Json::from(label(key).to_string()))
             .set("hours", Json::from(hours))
-            .set("share", Json::from(jira::share(hours, total_hours)))
+            .set("share", Json::from(stats::share(hours, total_hours)))
             .set("active_hours", Json::from(active))
             .set(
                 "efficiency",
@@ -299,12 +300,12 @@ fn wtd_block(court: &Court, data: &JiraData, fold: &Wtd<'_>) -> Json {
             )
             .set(
                 "median_efficiency",
-                jopt_float(metrics::median_digits(&entry.efficiencies, 4)),
+                jopt_float(stats::median_digits(&entry.efficiencies, 4)),
             )
             .set("no_pr_open_hours", Json::from(no_pr_open_hours))
             .set(
                 "no_pr_open_share",
-                Json::from(jira::share(entry.no_pr_open_hours, hours)),
+                Json::from(stats::share(entry.no_pr_open_hours, hours)),
             )
             .set("n", Json::from(entry.n))
             .set("missing", Json::from(entry.missing))
@@ -344,8 +345,8 @@ fn wtd_block(court: &Court, data: &JiraData, fold: &Wtd<'_>) -> Json {
             .then(left.cmp(right))
     });
     let runner_up = runners.first().copied();
-    let largest_share = jira::share(hours_of_key(largest), total_hours);
-    let runner_share = runner_up.map(|key| jira::share(hours_of_key(key), total_hours));
+    let largest_share = stats::share(hours_of_key(largest), total_hours);
+    let runner_share = runner_up.map(|key| stats::share(hours_of_key(key), total_hours));
     let tie_points = runner_share.map(|share| pyr((largest_share - share) * 100.0, 2));
     let tied = tie_points.map(|points| points <= SEGMENT_TIE_POINTS).unwrap_or(false);
 
@@ -392,7 +393,7 @@ fn wtd_block(court: &Court, data: &JiraData, fold: &Wtd<'_>) -> Json {
         .set("cycle_hours", Json::from(pyr(cycle_total, 2)))
         .set(
             "explained_share",
-            Json::from(jira::share(total_hours, cycle_total)),
+            Json::from(stats::share(total_hours, cycle_total)),
         )
         .set("out_of_order_stories", Json::from(out_of_order.len() as i64))
         .set(
@@ -445,7 +446,7 @@ fn wtd_block(court: &Court, data: &JiraData, fold: &Wtd<'_>) -> Json {
         .set("tied", Json::from(tied))
         .set(
             "largest_per_story_hours",
-            jopt_float(metrics::median(per_story_largest)),
+            jopt_float(stats::median_rounded2(per_story_largest)),
         )
         .set(
             "largest_per_story_mean_hours",
@@ -513,7 +514,7 @@ otherwise it is counted as missing",
 commits/pushes, worklog durations) plus {} h per touch (status change, re-point, \
 sprint move, comment, approval), clamped to the segment; elapsed is business \
 hours of the story assignee's calendar",
-                crate::cycle::TOUCH_HOURS
+                crate::thresholds::TOUCH_HOURS
             )),
         )
         .set(

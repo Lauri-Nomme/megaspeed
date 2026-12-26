@@ -10,8 +10,8 @@ use crate::calendar::Calendar;
 use crate::json::*;
 use crate::metrics::{self, pyr};
 use crate::model::{is_synthetic, Court, Interval, CI, REVIEW, SNAPSHOT_PHASE};
+use crate::thresholds::ASSUMPTION;
 
-const ASSUMPTION: &str = "wall-clock hours (no working-hours calendar configured)";
 
 /// analysis.ballcourt._queue_of: the role/queue label for an edge endpoint.
 fn queue_of(court: &Court, person: &str, pr: Option<&crate::model::Pr>) -> String {

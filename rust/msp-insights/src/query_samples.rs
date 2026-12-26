@@ -22,13 +22,8 @@ use crate::metrics::{self, pyr};
 use crate::model::Court;
 use crate::sprint;
 use crate::substrate::Substrate;
+use crate::thresholds::SYNTHETIC;
 
-const SYNTHETIC: [&str; 4] = [
-    crate::model::REVIEW,
-    "CI",
-    "calendar",
-    crate::model::READY,
-];
 
 fn is_synthetic(name: &str) -> bool {
     SYNTHETIC.contains(&name)

@@ -17,10 +17,10 @@ use crate::metrics::{self, py_sum, pyr};
 use crate::model::Court;
 use crate::rowpipe;
 use crate::substrate::Substrate;
+use crate::stats;
+use crate::thresholds::{REVIEW_ROUND_CAP_TARGET, TARGET_CYCLE_HOURS};
 
 pub const MAX_REVIEW_ROUNDS: i64 = 3;
-pub const REVIEW_ROUND_CAP_TARGET: i64 = 2;
-pub const TARGET_CYCLE_HOURS: f64 = 72.0;
 pub const DEFAULT_ROUND_HOURS: f64 = 24.0;
 pub const SIZE_COMMIT_CAP: i64 = 10;
 pub const SIZE_LINE_CAP: i64 = 400;
@@ -159,18 +159,18 @@ fn rework_block(fold: &Rework<'_>) -> Json {
     out.set("n", Json::from(rounds.len() as i64))
         .set("total_rounds", Json::from(total_rounds))
         .set("mean_rounds", jopt_float(mean_rounds))
-        .set("median_rounds", jopt_float(metrics::median(&rounds_all)))
+        .set("median_rounds", jopt_float(stats::median_rounded2(&rounds_all)))
         .set(
             "median_rounds_merged",
-            jopt_float(metrics::median(&merged_floats)),
+            jopt_float(stats::median_rounded2(&merged_floats)),
         )
-        .set("median_rounds_all", jopt_float(metrics::median(&rounds_all)))
+        .set("median_rounds_all", jopt_float(stats::median_rounded2(&rounds_all)))
         .set(
             "rounds_median_basis",
             jstr("median over merged PRs (the same cohort as r and the slope); \
 median_rounds_all includes open and declined PRs"),
         )
-        .set("p90_rounds", jopt_float(metrics::p90(&rounds_all)))
+        .set("p90_rounds", jopt_float(stats::p90_ceil(&rounds_all)))
         .set(
             "prs_over_target",
             Json::from(
@@ -714,7 +714,7 @@ pub fn review_cost(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, 
         }
     }
     if !per_round.is_empty() {
-        let median = metrics::median(&per_round).unwrap_or(DEFAULT_ROUND_HOURS);
+        let median = stats::median_rounded2(&per_round).unwrap_or(DEFAULT_ROUND_HOURS);
         let mut out = jobject();
         out.set("hours_per_round", Json::from(median.max(1.0)))
             .set("basis", jstr(ROUND_COST_BASIS))
@@ -728,7 +728,7 @@ pub fn review_cost(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, 
         .filter(|interval| crate::substrate::overlaps(interval, (start, end)))
         .map(|interval| interval.hours())
         .collect();
-    let median = metrics::median(&waits).unwrap_or(DEFAULT_ROUND_HOURS);
+    let median = stats::median_rounded2(&waits).unwrap_or(DEFAULT_ROUND_HOURS);
     let mut out = jobject();
     out.set("hours_per_round", Json::from(median.max(1.0)))
         .set(
@@ -848,8 +848,8 @@ pub(crate) fn cycle_summary(
 ) -> (Option<f64>, Option<f64>, i64) {
     let fold = fold_cycle_time(court, sub, calendar, window);
     (
-        metrics::median(&fold.samples),
-        metrics::percentile(&fold.samples, 0.85),
+        stats::median_rounded2(&fold.samples),
+        stats::percentile_ceil(&fold.samples, 0.85),
         fold.samples.len() as i64,
     )
 }
@@ -864,7 +864,7 @@ fn cycle_block(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, fold
         .set("declined", Json::from(fold.declined))
         .set(
             "open_median_age_hours",
-            jopt_float(metrics::median(open_ages)),
+            jopt_float(stats::median_rounded2(open_ages)),
         )
         .set(
             "open_over_target",
@@ -883,12 +883,12 @@ metrics.survival is the censoring-aware estimate"),
         );
     let mut out = jobject();
     out.set("n", Json::from(samples.len() as i64))
-        .set("median_hours", jopt_float(metrics::median(samples)))
+        .set("median_hours", jopt_float(stats::median_rounded2(samples)))
         .set(
             "p85_hours",
-            jopt_float(metrics::percentile(samples, 0.85)),
+            jopt_float(stats::percentile_ceil(samples, 0.85)),
         )
-        .set("p90_hours", jopt_float(metrics::p90(samples)))
+        .set("p90_hours", jopt_float(stats::p90_ceil(samples)))
         .set("target_hours", Json::from(TARGET_CYCLE_HOURS))
         .set(
             "over_target",
@@ -1157,8 +1157,8 @@ fn pr_size_block(fold: &Size<'_>) -> Json {
     let diff_sizes = &fold.diff_sizes;
     let mut commits_json = jobject();
     commits_json
-        .set("median", jopt_float(metrics::median(commits)))
-        .set("p90", jopt_float(metrics::p90(commits)))
+        .set("median", jopt_float(stats::median_rounded2(commits)))
+        .set("p90", jopt_float(stats::p90_ceil(commits)))
         .set(
             "max",
             Json::from(
@@ -1181,8 +1181,8 @@ fn pr_size_block(fold: &Size<'_>) -> Json {
         .set("available", Json::from(!diff_sizes.is_empty()))
         .set("pending", Json::from(diff_sizes.is_empty()))
         .set("n", Json::from(diff_sizes.len() as i64))
-        .set("median", jopt_float(metrics::median(diff_sizes)))
-        .set("p90", jopt_float(metrics::p90(diff_sizes)))
+        .set("median", jopt_float(stats::median_rounded2(diff_sizes)))
+        .set("p90", jopt_float(stats::p90_ceil(diff_sizes)))
         .set(
             "max",
             Json::from(
@@ -1230,19 +1230,19 @@ fn pr_size_block(fold: &Size<'_>) -> Json {
         )
         .set(
             "large_median_first_review_hours",
-            jopt_float(metrics::median(&fold.large_latency)),
+            jopt_float(stats::median_rounded2(&fold.large_latency)),
         )
         .set(
             "small_median_first_review_hours",
-            jopt_float(metrics::median(&fold.small_latency)),
+            jopt_float(stats::median_rounded2(&fold.small_latency)),
         )
         .set(
             "large_median_rounds",
-            jopt_float(metrics::median(&fold.large_rounds)),
+            jopt_float(stats::median_rounded2(&fold.large_rounds)),
         )
         .set(
             "small_median_rounds",
-            jopt_float(metrics::median(&fold.small_rounds)),
+            jopt_float(stats::median_rounded2(&fold.small_rounds)),
         );
     out
 }

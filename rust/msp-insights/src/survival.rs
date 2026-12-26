@@ -16,10 +16,11 @@ use crate::blocks::{drill_order, pr_row, rows_json};
 use crate::model::Court;
 use crate::rowpipe;
 use crate::substrate::Substrate;
+use crate::stats;
+use crate::thresholds::TARGET_CYCLE_HOURS;
 
 /// A "small" survival curve: enough points to draw, not the whole risk set.
 pub const MAX_CURVE_POINTS: usize = 40;
-pub const TARGET_CYCLE_HOURS: f64 = 72.0;
 
 pub const NOTE: &str =
     "Kaplan–Meier on time-to-merge; open PRs are right-censored at the snapshot \
@@ -305,8 +306,8 @@ fn block(fold: &SurvFold<'_>) -> Json {
     let open_excess = fold.open_excess;
     let declined = fold.declined;
     let fit = kaplan_meier(observations);
-    let merged_median = metrics::median(merged);
-    let merged_p90 = metrics::p90(merged);
+    let merged_median = stats::median_rounded2(merged);
+    let merged_p90 = stats::p90_ceil(merged);
     let fit_median = fit_median(&fit);
     let understatement = match (fit_median, merged_median) {
         (Some(fit), Some(merged)) => Some(pyr(fit - merged, 2)),
@@ -323,7 +324,7 @@ fn block(fold: &SurvFold<'_>) -> Json {
         .set("total", Json::from(open_ages.len() as i64 + declined))
         .set(
             "open_median_age_hours",
-            jopt_float(metrics::median(open_ages)),
+            jopt_float(stats::median_rounded2(open_ages)),
         )
         .set(
             "open_over_target",

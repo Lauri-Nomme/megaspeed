@@ -98,67 +98,9 @@ pub fn from_hundredths(value: i64) -> f64 {
     value as f64 / 100.0
 }
 
-/// analysis.rules._median: sorted middle (or the mean of the two middles),
-/// rounded to two digits.
-pub fn median(values: &[f64]) -> Option<f64> {
-    if values.is_empty() {
-        return None;
-    }
-    let mut sorted = values.to_vec();
-    sorted.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
-    let count = sorted.len();
-    let value = if count % 2 == 1 {
-        sorted[count / 2]
-    } else {
-        (sorted[count / 2 - 1] + sorted[count / 2]) / 2.0
-    };
-    Some(pyr(value, 2))
-}
-
-/// analysis.rules._median with a custom digit count (4 for efficiencies).
-pub fn median_digits(values: &[f64], digits: usize) -> Option<f64> {
-    if values.is_empty() {
-        return None;
-    }
-    let mut sorted = values.to_vec();
-    sorted.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
-    let count = sorted.len();
-    let value = if count % 2 == 1 {
-        sorted[count / 2]
-    } else {
-        (sorted[count / 2 - 1] + sorted[count / 2]) / 2.0
-    };
-    Some(pyr(value, digits))
-}
-
-/// analysis.rules._percentile: the **nearest-rank** percentile, not an
-/// interpolated one (index = ceil(q*n) - 1, clamped).
-pub fn percentile_digits(values: &[f64], q: f64, digits: usize) -> Option<f64> {
-    if values.is_empty() {
-        return None;
-    }
-    let mut sorted = values.to_vec();
-    sorted.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
-    let count = sorted.len() as f64;
-    let index = ((q * count).ceil() as i64 - 1).clamp(0, sorted.len() as i64 - 1) as usize;
-    Some(pyr(sorted[index], digits))
-}
-
-pub fn percentile(values: &[f64], q: f64) -> Option<f64> {
-    percentile_digits(values, q, 2)
-}
-
-pub fn p90(values: &[f64]) -> Option<f64> {
-    percentile(values, 0.9)
-}
-
 pub fn iso(micros: i64) -> String {
     let utc: DateTime<Utc> = Utc.timestamp_micros(micros).single().unwrap();
     utc.format("%Y-%m-%dT%H:%M:%SZ").to_string()
-}
-
-pub fn iso_opt(micros: Option<i64>) -> Option<String> {
-    micros.map(iso)
 }
 
 pub fn days_between(start: i64, end: i64) -> f64 {
@@ -249,15 +191,6 @@ mod tests {
         assert_eq!(py_g(1e6), "1e+06");
         assert_eq!(py_g(0.0001), "0.0001");
         assert_eq!(py_g(-12.5), "-12.5");
-    }
-
-    /// analysis.rules._percentile is nearest-rank, not interpolated.
-    #[test]
-    fn percentile_is_nearest_rank() {
-        assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0], 0.1), Some(1.0));
-        assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0], 0.9), Some(4.0));
-        assert_eq!(percentile(&[5.0], 0.5), Some(5.0));
-        assert_eq!(percentile(&[], 0.5), None);
     }
 
     /// round(x, 2) the way CPython does it (half to even on the decimal image).

@@ -11,6 +11,7 @@ use crate::facts;
 use crate::metrics;
 use crate::model::Court;
 use crate::prpass;
+use crate::thresholds;
 
 /// The PR cohort as parallel columns, in `metrics::cohort` order.
 pub struct PrColumns {
@@ -48,7 +49,7 @@ pub struct PrColumns {
 fn active_spans(court: &Court, state: &crate::model::PrState) -> Vec<(i64, i64)> {
     let mut spans: Vec<(i64, i64)> = Vec::new();
     for interval in court.intervals_of(state) {
-        if !blocks::ACTIVE_PHASES.contains(&interval.phase) {
+        if !thresholds::ACTIVE_PHASES.contains(&interval.phase) {
             continue;
         }
         match spans.last_mut() {
@@ -141,7 +142,7 @@ pub fn pr_columns(
         out.touches.push(scan.touches);
         out.credited_touches.push(scan.credited);
         out.touch_hours
-            .push(scan.credited as f64 * blocks::TOUCH_HOURS);
+            .push(scan.credited as f64 * thresholds::TOUCH_HOURS);
     }
     out
 }

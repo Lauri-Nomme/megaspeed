@@ -12,6 +12,8 @@ use crate::calendar::Calendar;
 use crate::json::*;
 use crate::metrics::{self, py_sum, pyr};
 use crate::model::{Court, Pr, PrState};
+use crate::stats;
+use crate::thresholds::MAX_STACK_DEPTH;
 
 /// A lower-PR update that moves the branches above it.
 pub const REBASE_CLASSES: [&str; 2] = ["pure_rebase", "rebase_conflict"];
@@ -19,8 +21,6 @@ pub const TRIGGER_PUSHES: [&str; 2] = ["pr_pushed", "rebased"];
 /// One business day: how long after a lower-PR update a child's rebase still
 /// counts as the cascade.
 pub const DEFAULT_BUSINESS_DAY_HOURS: f64 = 24.0;
-/// A stack deeper than this is a chain of waits, not a review.
-pub const MAX_STACK_DEPTH: i64 = 2;
 pub const DEEP_STACK: i64 = MAX_STACK_DEPTH + 1;
 
 struct StackGraph<'a> {
@@ -599,7 +599,7 @@ fn compute<'a>(
     let mut depth_block = jobject();
     depth_block
         .set("n", Json::from(depths.len() as i64))
-        .set("median", jopt_float(metrics::median(&depths)))
+        .set("median", jopt_float(stats::median_rounded2(&depths)))
         .set(
             "max",
             Json::from(
@@ -611,7 +611,7 @@ fn compute<'a>(
                     .unwrap_or(0),
             ),
         )
-        .set("p90", jopt_float(metrics::p90(&depths)))
+        .set("p90", jopt_float(stats::p90_ceil(&depths)))
         .set(
             "deep_prs",
             Json::from(depths.iter().filter(|value| **value >= DEEP_STACK as f64).count() as i64),

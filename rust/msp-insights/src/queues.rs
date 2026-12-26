@@ -12,25 +12,15 @@ use crate::cycle::raw_hours;
 use crate::delivery::{bench_contrast, bench_stats, Cohort};
 use crate::json::*;
 use crate::metrics::{self, pyr};
-use crate::model::{Court, Interval};
+use crate::model::{Court, Interval, BUSINESS_HOURS_PER_DAY, CI};
 use crate::substrate::Substrate;
+use crate::thresholds::{ASSUMPTION, SENTINEL_WAIT_DEFINITION, SYNTHETIC};
+use crate::stats;
 
-const CI: &str = "CI";
-const REVIEW: &str = "review";
-const CALENDAR_LABEL: &str = "calendar";
-const READY: &str = "ready";
-const SYNTHETIC: [&str; 4] = [REVIEW, CI, CALENDAR_LABEL, READY];
-const BUSINESS_HOURS_PER_DAY: f64 = 8.0;
-const ASSUMPTION: &str = "wall-clock hours (no working-hours calendar configured)";
 
 const RESPONSE_BENCHMARK_BASIS: &str =
     "median response over every reviewer answer in the window (the sentinel's \
 clock opens at the last peer answer)";
-
-const SENTINEL_WAIT_DEFINITION: &str =
-    "sentinel wait = last peer answer → the sentinel's first response (approval, \
-needs-work or comment), priced on the sentinel's calendar; the gate is \
-precedence-aware, so the peer phase is not charged to them";
 
 const RESPONSE_BASIS: &str =
     "hours from 'added as reviewer' to that person's first response (approval, \
@@ -44,50 +34,6 @@ never their turn, and the age of the oldest open request is stated";
 const SENTINEL_LAG_BASIS: &str =
     "hours from the last peer approval to the sentinel's approval; the \
 precedence gate's own wait, not a response to being added";
-
-/// analysis.ballcourt._median: rounded to two digits.
-fn court_median(values: &[f64]) -> Option<f64> {
-    if values.is_empty() {
-        return None;
-    }
-    let mut ordered: Vec<f64> = values.to_vec();
-    ordered.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
-    let middle = ordered.len() / 2;
-    let value = if ordered.len() % 2 == 1 {
-        ordered[middle]
-    } else {
-        (ordered[middle - 1] + ordered[middle]) / 2.0
-    };
-    Some(pyr(value, 2))
-}
-
-/// analysis.ballcourt._p90: nearest rank on `round(0.9 * (n - 1))`.
-fn court_p90(values: &[f64]) -> Option<f64> {
-    if values.is_empty() {
-        return None;
-    }
-    let mut ordered: Vec<f64> = values.to_vec();
-    ordered.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
-    let index = (pyr(0.9 * (ordered.len() - 1) as f64, 0) as i64)
-        .clamp(0, ordered.len() as i64 - 1) as usize;
-    Some(pyr(ordered[index], 2))
-}
-
-fn plain_mean(values: &[f64]) -> Option<f64> {
-    if values.is_empty() {
-        None
-    } else {
-        Some(pyr(values.iter().sum::<f64>() / values.len() as f64, 2))
-    }
-}
-
-fn max_rounded(values: &[f64]) -> Option<f64> {
-    values
-        .iter()
-        .copied()
-        .reduce(f64::max)
-        .map(|value| pyr(value, 2))
-}
 
 // --------------------------------------------------------------------------- //
 // response_times
@@ -340,16 +286,16 @@ fn response_times(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, w
         let since = data.never_since.get(person).copied();
         let only_oldest = data.never_only_oldest.get(person).copied();
         let is_sentinel = sentinels.contains(person.as_str());
-        let median_hours = court_median(&values);
+        let median_hours = stats::median_rounded2(&values);
         let row = {
             let mut out = jobject();
             out.set("person", jstr(person.clone()))
                 .set("role", jstr(if is_sentinel { "sentinel" } else { "reviewer" }))
                 .set("n", Json::from(values.len() as i64))
                 .set("median_hours", jopt_float(median_hours))
-                .set("mean_hours", jopt_float(plain_mean(&values)))
-                .set("p90_hours", jopt_float(court_p90(&values)))
-                .set("max_hours", jopt_float(max_rounded(&values)))
+                .set("mean_hours", jopt_float(stats::mean_plain(&values)))
+                .set("p90_hours", jopt_float(stats::p90_round(&values)))
+                .set("max_hours", jopt_float(stats::max_rounded(&values)))
                 .set(
                     "never",
                     Json::from(data.never.get(person).copied().unwrap_or(0)),
@@ -378,9 +324,9 @@ fn response_times(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, w
                 .set("sentinel_lag_n", Json::from(lags.len() as i64))
                 .set(
                     "sentinel_lag_median_hours",
-                    jopt_float(court_median(&lags)),
+                    jopt_float(stats::median_rounded2(&lags)),
                 )
-                .set("sentinel_lag_p90_hours", jopt_float(court_p90(&lags)));
+                .set("sentinel_lag_p90_hours", jopt_float(stats::p90_round(&lags)));
             out.set(
                 "response_benchmark",
                 bench_contrast(
@@ -459,10 +405,10 @@ fn response_times(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, w
             Json::Array(sentinels.iter().map(|p| jstr(p.clone())).collect()),
         )
         .set("n", Json::from(sentinel_values.len() as i64))
-        .set("median_hours", jopt_float(court_median(&sentinel_values)))
-        .set("mean_hours", jopt_float(plain_mean(&sentinel_values)))
-        .set("p90_hours", jopt_float(court_p90(&sentinel_values)))
-        .set("max_hours", jopt_float(max_rounded(&sentinel_values)))
+        .set("median_hours", jopt_float(stats::median_rounded2(&sentinel_values)))
+        .set("mean_hours", jopt_float(stats::mean_plain(&sentinel_values)))
+        .set("p90_hours", jopt_float(stats::p90_round(&sentinel_values)))
+        .set("max_hours", jopt_float(stats::max_rounded(&sentinel_values)))
         .set("never", Json::from(sentinel_never))
         .set("never_only_holder", Json::from(sentinel_only))
         .set("never_other_holder", Json::from(sentinel_other))
@@ -519,7 +465,7 @@ fn response_times(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, w
         )
         .set(
             "reviewer_median_hours",
-            jopt_float(court_median(&reviewer_values)),
+            jopt_float(stats::median_rounded2(&reviewer_values)),
         )
         .set("basis", jstr(RESPONSE_BASIS))
         .set("sentinel_lag_basis", jstr(SENTINEL_LAG_BASIS))

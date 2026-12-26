@@ -10,19 +10,8 @@ use std::collections::HashMap;
 use crate::calendar::Calendar;
 use crate::jira::{first_status, normalize_stage, ready_boundary, Story};
 use crate::model::{Court, PrState};
+use crate::thresholds::{ACTIVE_PHASES, TOUCH_ACTIVITIES, TOUCH_HOURS};
 
-pub const TOUCH_HOURS: f64 = 0.5;
-pub const ACTIVE_PHASES: [&str; 2] = ["active", "rebasing"];
-pub const TOUCH_ACTIVITIES: [&str; 8] = [
-    "comment_added",
-    "pr_approved",
-    "pr_needs_work",
-    "pr_unapproved",
-    "pr_pushed",
-    "rebased",
-    "question_raised",
-    "question_answered",
-];
 pub const TICKET_TOUCHES: [&str; 5] = [
     "status_changed",
     "pointed",

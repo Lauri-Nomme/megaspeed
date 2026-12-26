@@ -8,9 +8,9 @@ use crate::metrics::{self, hours_of, pyr};
 use crate::substrate::Substrate;
 use crate::model::{Court, Event, Interval, Pr, PrState};
 use crate::rowpipe;
+use crate::stats;
+use crate::thresholds::{ACTIVE_PHASES, TARGET_FIRST_REVIEW_HOURS, TOUCH_ACTIVITIES, TOUCH_HOURS};
 
-pub const TARGET_FIRST_REVIEW_HOURS: f64 = 24.0;
-pub const TARGET_CYCLE_HOURS: f64 = 72.0;
 pub const FIRST_REVIEW_BASIS: &str =
     "first human review remark; bots, admin and CI comments excluded";
 pub const REVIEW_ACTIONS: [&str; 2] = ["comment_added", "pr_approved"];
@@ -243,8 +243,8 @@ fn tfr_block(court: &Court, fold: &Tfr<'_>) -> Json {
         .set("missing", Json::from(fold.missing))
         .set("bots_skipped", Json::from(fold.bots_skipped))
         .set("unlabeled_skipped", Json::from(fold.unlabeled_skipped))
-        .set("median_hours", jopt_float(metrics::median(samples)))
-        .set("p90_hours", jopt_float(metrics::p90(samples)))
+        .set("median_hours", jopt_float(stats::median_rounded2(samples)))
+        .set("p90_hours", jopt_float(stats::p90_ceil(samples)))
         .set("target_hours", Json::from(TARGET_FIRST_REVIEW_HOURS))
         .set(
             "over_target",
@@ -262,7 +262,7 @@ fn tfr_block(court: &Court, fold: &Tfr<'_>) -> Json {
         let mut entry = jobject();
         entry
             .set("n", Json::from(values.len() as i64))
-            .set("median_hours", jopt_float(metrics::median(values)));
+            .set("median_hours", jopt_float(stats::median_rounded2(values)));
         reviewers.set(person, entry);
     }
     out.set("by_reviewer", reviewers);
@@ -500,8 +500,8 @@ fn review_block(court: &Court, fold: &ReviewFold) -> Json {
         }
         let review_hours = review.get(&person).cloned().unwrap_or_default();
         let author_hours = author.get(&person).cloned().unwrap_or_default();
-        let review_median = metrics::median(&review_hours);
-        let author_median = metrics::median(&author_hours);
+        let review_median = stats::median_rounded2(&review_hours);
+        let author_median = stats::median_rounded2(&author_hours);
         let flag = matches!(review_median, Some(median) if median >= TARGET_FIRST_REVIEW_HOURS)
             && matches!((author_median, review_median), (Some(a), Some(r)) if a * 2.0 <= r);
         let (unrequired_n, unrequired_hours) = unrequired_by_person
@@ -528,8 +528,8 @@ fn review_block(court: &Court, fold: &ReviewFold) -> Json {
     let all_author: Vec<f64> = author.values().flatten().copied().collect();
     let review_n = all_review.len() as i64;
     let author_n = all_author.len() as i64;
-    let review_median = metrics::median(&all_review);
-    let author_median = metrics::median(&all_author);
+    let review_median = stats::median_rounded2(&all_review);
+    let author_median = stats::median_rounded2(&all_author);
     let medians: Vec<f64> = people
         .iter()
         .filter_map(|person| person.get("review_median_hours").and_then(|value| value.as_f64()))
@@ -667,14 +667,8 @@ pub fn reviewer_responsiveness_streamed(
 // flow efficiency (analysis.rules:983): a fold over the substrate
 // --------------------------------------------------------------------------- #
 
-pub const TOUCH_HOURS: f64 = 0.5;
 pub const TARGET_FLOW_EFFICIENCY: f64 = 0.25;
 pub const CRITICAL_FLOW_EFFICIENCY: f64 = 0.10;
-pub(crate) const ACTIVE_PHASES: [&str; 2] = ["active", "rebasing"];
-pub(crate) const TOUCH_ACTIVITIES: [&str; 8] = [
-    "comment_added", "pr_approved", "pr_needs_work", "pr_unapproved",
-    "pr_pushed", "rebased", "question_raised", "question_answered",
-];
 
 /// A touch-shaped event on or after the PR opened.
 pub(crate) fn is_touch(event: &Event, created: i64) -> bool {
@@ -944,7 +938,7 @@ fn flow_block(fold: &Flow<'_>) -> Json {
         .set("n", Json::from(efficiencies.len() as i64))
         .set(
             "median_efficiency",
-            jopt_float(metrics::median_digits(efficiencies, 4)),
+            jopt_float(stats::median_digits(efficiencies, 4)),
         )
         .set(
             "mean_efficiency",
@@ -959,16 +953,16 @@ fn flow_block(fold: &Flow<'_>) -> Json {
         )
         .set(
             "p10_efficiency",
-            jopt_float(metrics::percentile_digits(efficiencies, 0.1, 4)),
+            jopt_float(stats::percentile_ceil_digits(efficiencies, 0.1, 4)),
         )
         .set(
             "p90_efficiency",
-            jopt_float(metrics::percentile_digits(efficiencies, 0.9, 4)),
+            jopt_float(stats::percentile_ceil_digits(efficiencies, 0.9, 4)),
         )
         .set("aggregate_efficiency", jopt_float(aggregate))
         .set(
             "measured_median_efficiency",
-            jopt_float(metrics::median_digits(measured, 4)),
+            jopt_float(stats::median_digits(measured, 4)),
         )
         .set("elapsed_hours", Json::from(pyr(elapsed_total, 1)))
         .set("active_hours", Json::from(pyr(active_total, 1)))
@@ -978,15 +972,15 @@ fn flow_block(fold: &Flow<'_>) -> Json {
         .set("waiting_hours", Json::from(pyr(waiting_total_acc, 1)))
         .set(
             "median_elapsed_hours",
-            jopt_float(metrics::median(elapsed_all)),
+            jopt_float(stats::median_rounded2(elapsed_all)),
         )
         .set(
             "median_active_hours",
-            jopt_float(metrics::median(active_all)),
+            jopt_float(stats::median_rounded2(active_all)),
         )
         .set(
             "median_waiting_hours",
-            jopt_float(metrics::median(waiting_all)),
+            jopt_float(stats::median_rounded2(waiting_all)),
         )
         .set("touches", Json::from(touches_total))
         .set("credited_touches", Json::from(credited_total))
@@ -1013,7 +1007,7 @@ fn flow_block(fold: &Flow<'_>) -> Json {
             .set("n", Json::from(values.len() as i64))
             .set(
                 "median_efficiency",
-                jopt_float(metrics::median_digits(values, 4)),
+                jopt_float(stats::median_digits(values, 4)),
             );
         by_state_json.set(state_name, entry);
     }

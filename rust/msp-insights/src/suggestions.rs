@@ -8,24 +8,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::delivery::human_hours;
-use crate::insights::{at, flag, int, list, num, num_or, suggestion};
+use crate::insights::suggestion;
 use crate::json::*;
 use crate::metrics::{py_g, pyr};
-
-pub const TARGET_FIRST_REVIEW_HOURS: f64 = 24.0;
-pub const TARGET_CYCLE_HOURS: f64 = 72.0;
-pub const WAITING_WEEK_HOURS: f64 = 40.0;
-pub const REVIEW_ROUND_CAP_TARGET: i64 = 2;
-pub const SEGMENT_SHARE_TARGET: f64 = 0.25;
-pub const SEGMENT_SHARE_CRITICAL: f64 = 0.40;
-pub const CARRY_OVER_SHARE_TARGET: f64 = 0.10;
-pub const POINT_CHURN_SHARE_TARGET: f64 = 0.10;
-pub const WORKLOG_RATIO_LOW: f64 = 0.5;
-pub const WORKLOG_RATIO_HIGH: f64 = 2.0;
-pub const WORKLOG_LATE_SHARE_TARGET: f64 = 0.25;
-pub const BUSINESS_HOURS_PER_DAY: f64 = 8.0;
-pub const MAX_STACK_DEPTH: i64 = 2;
-pub const SENTINEL_TAIL_HOURS: f64 = 24.0;
+use crate::model::BUSINESS_HOURS_PER_DAY;
+use crate::thresholds::{CARRY_OVER_SHARE_TARGET, MAX_STACK_DEPTH, POINT_CHURN_SHARE_TARGET, REVIEW_ROUND_CAP_TARGET, SEGMENT_SHARE_CRITICAL, SEGMENT_SHARE_TARGET, SENTINEL_TAIL_HOURS, TARGET_CYCLE_HOURS, TARGET_FIRST_REVIEW_HOURS, WAITING_WEEK_HOURS, WORKLOG_LATE_SHARE_TARGET, WORKLOG_RATIO_HIGH, WORKLOG_RATIO_LOW};
 
 /// analysis.rules._count: `1 PR` / `2 PRs`.
 fn count(n: i64, noun: &str) -> String {

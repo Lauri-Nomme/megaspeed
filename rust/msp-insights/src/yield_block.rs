@@ -10,8 +10,8 @@ use crate::json::*;
 use crate::metrics::pyr;
 use crate::model::Court;
 use crate::substrate::Substrate;
+use crate::thresholds::MIN_DELIVERIES;
 
-pub const MIN_DELIVERIES: i64 = 10;
 
 pub const YIELD_STEPS: [(&str, &str, &str); 4] = [
     ("refine", "Refined", "created → ready"),

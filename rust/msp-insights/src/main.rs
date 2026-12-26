@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use msp_insights::duck::{Col, Duckdb};
-use msp_insights::json::{jobject, Json, JsonSet};
+use msp_insights::json::{at, jobject, num_or, Json, JsonSet};
 use msp_insights::model::Court;
 
 /// Write one document through serde_json, buffered.
@@ -423,8 +423,8 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
                         .ok_or_else(|| String::from("--block templates needs --metrics-file"))?;
                     let metrics = payload::load_ordered(&path)?
                         .ok_or_else(|| format!("no metrics at {path}"))?;
-                    let round_hours = insights::num_or(
-                        insights::at(insights::at(&metrics, "review_cost"), "hours_per_round"),
+                    let round_hours = num_or(
+                        at(at(&metrics, "review_cost"), "hours_per_round"),
                         24.0,
                     );
                     Json::Array(suggestions::templates(

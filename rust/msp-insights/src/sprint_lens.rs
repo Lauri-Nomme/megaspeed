@@ -15,12 +15,12 @@ use crate::json::*;
 use crate::metrics::{self, py_g, pyr};
 use crate::model::Court;
 use crate::sprint::{self, SprintFacts};
+use crate::stats;
+use crate::thresholds::CARRY_OVER_SHARE_TARGET;
 
 /// analysis.jira.SPRINT_SCOPE_CREEP_GRACE: an add more than a day after the
 /// start is scope creep, not planning jitter.
 const SCOPE_CREEP_GRACE: i64 = 86_400_000_000;
-/// analysis.jira.CARRY_OVER_SHARE_TARGET.
-const CARRY_OVER_SHARE_TARGET: f64 = 0.10;
 
 const RISK_REASONS: [(&str, &str); 4] = [
     ("done-but-unmerged", "Done in Jira, PR unmerged"),
@@ -42,15 +42,6 @@ fn risk_label(reason: &str) -> &'static str {
         .find(|(name, _label)| *name == reason)
         .map(|(_name, label)| *label)
         .unwrap_or("no live PR")
-}
-
-/// analysis.jira._share: a 4-decimal share, 0.0 when the whole is zero.
-pub fn share(part: f64, whole: f64) -> f64 {
-    if whole == 0.0 {
-        0.0
-    } else {
-        pyr(part / whole, 4)
-    }
 }
 
 /// analysis.jira.sprint_label, from the number the store parsed.
@@ -452,14 +443,14 @@ pub fn bands(
         row.added_after_start_stories.sort();
         row.added_after_start = row.added_after_start_stories.len() as i64;
         row.added_after_start_share =
-            share(row.added_after_start as f64, row.story_count as f64);
+            stats::share(row.added_after_start as f64, row.story_count as f64);
         row.committed_stories.sort();
         row.adopted_stories.sort();
         row.committed = row.committed_stories.len() as i64;
         row.adopted = row.adopted_stories.len() as i64;
-        row.committed_share = share(row.committed as f64, row.story_count as f64);
+        row.committed_share = stats::share(row.committed as f64, row.story_count as f64);
         let committed = row.done_by_end + row.done_late + row.never_done + row.unmerged;
-        row.done_share = share(row.done_by_end as f64, committed as f64);
+        row.done_share = stats::share(row.done_by_end as f64, committed as f64);
         row.on_time = committed > 0 && row.done_by_end == committed;
         row.late_hours = pyr(row.late_hours, 2);
         // prd/63 V-A9/V-C3: the sprint *window's* velocity, beside the
@@ -950,11 +941,11 @@ fn at_risk(
         .set("points_at_risk", Json::from(points))
         .set(
             "share",
-            Json::from(share(rows.len() as f64, band.story_count as f64)),
+            Json::from(stats::share(rows.len() as f64, band.story_count as f64)),
         )
         .set(
             "points_share",
-            Json::from(share(points as f64, band.points as f64)),
+            Json::from(stats::share(points as f64, band.points as f64)),
         )
         .set("rows", Json::Array(rows))
         .set(
@@ -1084,7 +1075,7 @@ pub fn payload(
         rows.push(row);
     }
     rows.sort_by(|left, right| {
-        let flag = |row: &Json| read_bool(row.get("carried_over"));
+        let flag = |row: &Json| opt_bool(row.get("carried_over"));
         let number = |row: &Json, key: &str| {
             row.get(key).and_then(|value| value.as_f64()).unwrap_or(0.0)
         };
@@ -1108,7 +1099,7 @@ pub fn payload(
     let ordered_ids: Vec<i64> = bands.iter().map(|band| band.sprint_id).collect();
     let mut carry_rows: Vec<Json> = Vec::new();
     for row in &rows {
-        if !read_bool(row.get("carried_over")) {
+        if !opt_bool(row.get("carried_over")) {
             continue;
         }
         let row_key = match row.get("key") {
@@ -1259,11 +1250,11 @@ bands are the store's sprints, the scope is the window's cohort")
                     .set("out_of_sprint", Json::from(unplanned.len() as i64))
                     .set(
                         "in_share",
-                        Json::from(share(planned.len() as f64, in_window.len() as f64)),
+                        Json::from(stats::share(planned.len() as f64, in_window.len() as f64)),
                     )
                     .set(
                         "out_share",
-                        Json::from(share(unplanned.len() as f64, in_window.len() as f64)),
+                        Json::from(stats::share(unplanned.len() as f64, in_window.len() as f64)),
                     )
                     .set("never_in_sprint", Json::from(never_added))
                     .set("removed_to_backlog", Json::from(removed))
@@ -1291,7 +1282,7 @@ bands are the store's sprints, the scope is the window's cohort")
                     .set("count", Json::from(carried.len() as i64))
                     .set(
                         "share",
-                        Json::from(share(carried.len() as f64, ever as f64)),
+                        Json::from(stats::share(carried.len() as f64, ever as f64)),
                     )
                     .set(
                         "stories",
@@ -1327,6 +1318,3 @@ snapshot while active"),
     out
 }
 
-fn read_bool(value: Option<&Json>) -> bool {
-    value.and_then(|value| value.as_bool()).unwrap_or(false)
-}

@@ -28,6 +28,7 @@ use crate::rules;
 use crate::sprint;
 use crate::substrate::Substrate;
 use crate::threads;
+use crate::thresholds;
 
 pub struct Options {
     pub tenant: String,
@@ -164,53 +165,53 @@ fn sample_block(
     days: f64,
     computed: &Json,
 ) -> Json {
-    let cycle = insights::at(computed, "cycle_time");
-    let censored = insights::at(cycle, "censored");
-    let wtd = insights::at(computed, "waiting_time_decomposition");
+    let cycle = at(computed, "cycle_time");
+    let censored = at(cycle, "censored");
+    let wtd = at(computed, "waiting_time_decomposition");
     let mut out = jobject();
     out.set(
         "prs",
         Json::from(metrics::cohort(court, window).len() as i64),
     )
     .set("days", Json::from(days))
-    .set("merged", insights::at(cycle, "n").clone())
-    .set("open_censored", insights::at(censored, "open").clone())
+    .set("merged", at(cycle, "n").clone())
+    .set("open_censored", at(censored, "open").clone())
     .set(
         "declined_censored",
-        insights::at(censored, "declined").clone(),
+        at(censored, "declined").clone(),
     )
     .set(
         "reviewed",
-        insights::at(insights::at(computed, "time_to_first_review"), "n").clone(),
+        at(at(computed, "time_to_first_review"), "n").clone(),
     )
     .set(
         "threads",
-        insights::at(insights::at(computed, "comment_tax"), "classified").clone(),
+        at(at(computed, "comment_tax"), "classified").clone(),
     )
     .set(
         "flow_efficiency",
-        insights::at(insights::at(computed, "flow_efficiency"), "n").clone(),
+        at(at(computed, "flow_efficiency"), "n").clone(),
     )
     .set(
         "survival",
-        insights::at(insights::at(computed, "survival"), "n").clone(),
+        at(at(computed, "survival"), "n").clone(),
     )
     .set(
         "stacked_prs",
-        insights::at(
-            insights::at(computed, "stacked_cascade"),
+        at(
+            at(computed, "stacked_cascade"),
             "stacked_prs",
         )
         .clone(),
     )
-    .set("stories", insights::at(wtd, "stories").clone())
+    .set("stories", at(wtd, "stories").clone())
     .set(
         "stories_decomposed",
-        insights::at(wtd, "stories_decomposed").clone(),
+        at(wtd, "stories_decomposed").clone(),
     )
     .set(
         "jira_available",
-        insights::at(insights::at(computed, "jira"), "available").clone(),
+        at(at(computed, "jira"), "available").clone(),
     );
     out
 }
@@ -218,13 +219,13 @@ fn sample_block(
 /// analysis.rules.insights' `targets` block.
 fn targets_block(calendar: Option<&Calendar>, computed: &Json, caps: (i64, i64)) -> Json {
     let _ = calendar;
-    let review_cost = insights::at(computed, "review_cost");
+    let review_cost = at(computed, "review_cost");
     let mut out = jobject();
     out.set(
         "first_review_hours",
-        Json::from(blocks::TARGET_FIRST_REVIEW_HOURS),
+        Json::from(thresholds::TARGET_FIRST_REVIEW_HOURS),
     )
-    .set("cycle_hours", Json::from(blocks::TARGET_CYCLE_HOURS))
+    .set("cycle_hours", Json::from(thresholds::TARGET_CYCLE_HOURS))
     .set("max_review_rounds", Json::from(rules::MAX_REVIEW_ROUNDS))
     .set("size_commit_cap", Json::from(caps.0))
     .set("size_line_cap", Json::from(caps.1))
@@ -236,11 +237,11 @@ fn targets_block(calendar: Option<&Calendar>, computed: &Json, caps: (i64, i64))
     )
     .set(
         "flow_efficiency_touch_hours",
-        Json::from(blocks::TOUCH_HOURS),
+        Json::from(thresholds::TOUCH_HOURS),
     )
     .set(
         "hours_per_round",
-        insights::at(review_cost, "hours_per_round").clone(),
+        at(review_cost, "hours_per_round").clone(),
     )
     .set(
         "hours_per_round_basis",
@@ -249,16 +250,34 @@ fn targets_block(calendar: Option<&Calendar>, computed: &Json, caps: (i64, i64))
             None => jstr(rules::ROUND_COST_BASIS),
         },
     )
-    .set("max_stack_depth", Json::from(crate::stack::MAX_STACK_DEPTH))
-    .set("jira_carry_over_share", Json::from(0.10))
-    .set("jira_point_churn_share", Json::from(0.10))
-    .set("jira_segment_share", Json::from(0.25))
-    .set("jira_segment_share_critical", Json::from(0.40))
-    .set("jira_worklog_delay_days", Json::from(1.0))
-    .set("jira_worklog_late_share", Json::from(0.25))
+    .set("max_stack_depth", Json::from(thresholds::MAX_STACK_DEPTH))
+    .set(
+        "jira_carry_over_share",
+        Json::from(thresholds::CARRY_OVER_SHARE_TARGET),
+    )
+    .set(
+        "jira_point_churn_share",
+        Json::from(thresholds::POINT_CHURN_SHARE_TARGET),
+    )
+    .set("jira_segment_share", Json::from(thresholds::SEGMENT_SHARE_TARGET))
+    .set(
+        "jira_segment_share_critical",
+        Json::from(thresholds::SEGMENT_SHARE_CRITICAL),
+    )
+    .set(
+        "jira_worklog_delay_days",
+        Json::from(thresholds::WORKLOG_DELAY_TARGET_DAYS),
+    )
+    .set(
+        "jira_worklog_late_share",
+        Json::from(thresholds::WORKLOG_LATE_SHARE_TARGET),
+    )
     .set(
         "jira_worklog_ratio",
-        Json::Array(vec![Json::from(0.5), Json::from(2.0)]),
+        Json::Array(vec![
+            Json::from(thresholds::WORKLOG_RATIO_LOW),
+            Json::from(thresholds::WORKLOG_RATIO_HIGH),
+        ]),
     );
     out
 }
@@ -429,7 +448,7 @@ fn write_body<W: std::io::Write>(
     } = pipeline;
 
     // prd/21: the ticket layer's availability travels next to the numbers.
-    out.key("jira")?.value(insights::at(&computed, "jira"))?;
+    out.key("jira")?.value(at(&computed, "jira"))?;
     out.key("window")?
         .begin_object()?
         .key("start")?
@@ -441,7 +460,7 @@ fn write_body<W: std::io::Write>(
         .end_object()?;
 
     // prd/70 F-10: which classifier produced the review-thread labels.
-    let classifier = insights::at(insights::at(&computed, "comment_tax"), "classifier");
+    let classifier = at(at(&computed, "comment_tax"), "classifier");
     let labels = match classifier {
         Json::Object(map) if !map.is_empty() => classifier.clone(),
         _ => threads::thread_label_disclosure(&std::collections::BTreeMap::new()),

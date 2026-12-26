@@ -11,11 +11,9 @@ use crate::json::*;
 use crate::rowpipe;
 use crate::metrics::{self, pyr};
 use crate::model::{Court, PrState};
+use crate::stats;
+use crate::thresholds::{MIN_DELIVERIES, POINT_CHURN_SHARE_TARGET};
 
-pub const POINT_CHURN_SHARE_TARGET: f64 = 0.10;
-
-/// Below this many deliveries a rate is not shown, counts only.
-pub const MIN_DELIVERIES: i64 = 10;
 
 pub const NO_JIRA_NOTE: &str = "no Jira data in this store (no STORY objects): the \
 ticket layer needs the Jira ingest. The PR-side metrics are unaffected.";
@@ -419,15 +417,6 @@ pub fn cohort(data: &JiraData, window: (i64, i64)) -> Vec<&Story> {
         .collect()
 }
 
-/// analysis.jira._share: a four-digit share, or 0.0 when the whole is empty.
-pub fn share(part: f64, whole: f64) -> f64 {
-    if whole == 0.0 {
-        0.0
-    } else {
-        pyr(part / whole, 4)
-    }
-}
-
 pub fn note(data: &JiraData, empty: &str, available: bool) -> Json {
     match &data.note {
         Some(text) => Json::from(text.clone()),
@@ -516,7 +505,7 @@ fn churn_block(data: &JiraData, fold: &Churn<'_>) -> Json {
         .set("churned_events", Json::from(fold.churned_events))
         .set(
             "share",
-            Json::from(share(churned as f64, fold.pointed_stories as f64)),
+            Json::from(stats::share(churned as f64, fold.pointed_stories as f64)),
         )
         .set("target_share", Json::from(POINT_CHURN_SHARE_TARGET))
         .set(
@@ -674,7 +663,7 @@ pub fn refinement_cost(
         };
         spans.push(pyr(seconds / 3600.0, 2));
     }
-    let measured = metrics::median(&spans);
+    let measured = stats::median_rounded2(&spans);
     let mut out = jobject();
     out.set("hours", jopt_float(measured))
         .set("n", Json::from(spans.len() as i64))
@@ -1121,39 +1110,27 @@ fn rework_recovery(group: &str) -> &'static [&'static str] {
     }
 }
 
-fn field_f64(row: &Json, key: &str) -> f64 {
-    row.get(key).and_then(|value| value.as_f64()).unwrap_or(0.0)
-}
-
-fn field_str<'a>(row: &'a Json, key: &str) -> &'a str {
-    row.get(key).and_then(|value| value.as_str()).unwrap_or("")
-}
-
-fn field_i64(row: &Json, key: &str) -> i64 {
-    row.get(key).and_then(|value| value.as_i64()).unwrap_or(0)
-}
-
 /// analysis.jira._rework_group: one signal group's rows, count and hours.
 fn rework_group(label: &str, note: &str, mut rows: Vec<Json>) -> Json {
     rows.sort_by(|left, right| {
-        (-field_f64(left, "hours"))
-            .partial_cmp(&-field_f64(right, "hours"))
+        (-get_num(left, "hours").unwrap_or(0.0))
+            .partial_cmp(&-get_num(right, "hours").unwrap_or(0.0))
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then(field_str(left, "key").cmp(field_str(right, "key")))
-            .then(field_i64(left, "number").cmp(&field_i64(right, "number")))
+            .then(get_text(left, "key").unwrap_or("").cmp(get_text(right, "key").unwrap_or("")))
+            .then(get_int(left, "number").unwrap_or(0).cmp(&get_int(right, "number").unwrap_or(0)))
     });
-    let count: i64 = rows.iter().map(|row| field_i64(row, "count")).sum();
+    let count: i64 = rows.iter().map(|row| get_int(row, "count").unwrap_or(0)).sum();
     let stories = {
         let mut keys: Vec<&str> = rows
             .iter()
-            .map(|row| field_str(row, "key"))
+            .map(|row| get_text(row, "key").unwrap_or(""))
             .filter(|key| !key.is_empty())
             .collect();
         keys.sort_unstable();
         keys.dedup();
         keys.len()
     };
-    let total: f64 = crate::metrics::py_sum(rows.iter().map(|row| field_f64(row, "hours")));
+    let total: f64 = crate::metrics::py_sum(rows.iter().map(|row| get_num(row, "hours").unwrap_or(0.0)));
     let mut out = jobject();
     out.set("label", jstr(label))
         .set("note", jstr(note))

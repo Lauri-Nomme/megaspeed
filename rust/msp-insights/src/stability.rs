@@ -18,6 +18,7 @@ use crate::metrics::{self, pyr};
 use crate::model::{Court, Pr};
 use crate::survival;
 use crate::substrate::Substrate;
+use crate::stats;
 
 pub const MIN_BUCKETS: i64 = 4;
 pub const WIP_SLOPE: f64 = 0.25;
@@ -185,20 +186,6 @@ fn series(court: &Court, window: (i64, i64), bounds: &[Bound]) -> Vec<Point> {
     points
 }
 
-fn median(values: &[f64]) -> Option<f64> {
-    if values.is_empty() {
-        return None;
-    }
-    let mut ordered = values.to_vec();
-    ordered.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
-    let middle = ordered.len() / 2;
-    if ordered.len() % 2 == 1 {
-        Some(ordered[middle])
-    } else {
-        Some((ordered[middle - 1] + ordered[middle]) / 2.0)
-    }
-}
-
 fn theil_sen(xs: &[f64], ys: &[f64]) -> Option<f64> {
     if xs.len() != ys.len() || xs.len() < 2 {
         return None;
@@ -211,7 +198,7 @@ fn theil_sen(xs: &[f64], ys: &[f64]) -> Option<f64> {
             }
         }
     }
-    median(&slopes).map(|value| pyr(value, 3))
+    stats::median_raw(&slopes).map(|value| pyr(value, 3))
 }
 
 fn direction(slope: Option<f64>, threshold: f64) -> &'static str {

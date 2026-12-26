@@ -5,15 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::jira::{first_status, JiraData, Story};
 use crate::json::*;
-use crate::model::Court;
+use crate::model::{Court, RESPONSE_ACTIONS};
 
 pub const LEGEND_BASIS: &str = "roles, not names: the store holds pseudonyms only. \
 sentinel = mandatory approver on every PR; bot = automation, never a constraint; \
 story owner = assigned Jira stories, not PRs";
-
-/// The response activities a reviewer's answer is counted from.
-const RESPONSE_ACTIONS: [&str; 4] =
-    ["pr_approved", "pr_needs_work", "pr_unapproved", "comment_added"];
 
 /// analysis.jira._done_at: the story's first done status, else its close.
 fn story_done_at(story: &Story) -> Option<i64> {

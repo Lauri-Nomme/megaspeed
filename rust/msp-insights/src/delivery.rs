@@ -12,15 +12,12 @@ use crate::calendar::Calendar;
 use crate::jira::JiraData;
 use crate::json::*;
 use crate::metrics::{self, hours_of, pyr};
-use crate::model::{is_synthetic, Court, Interval, Pr, REVIEW};
+use crate::model::{is_synthetic, Court, Interval, Pr, BUSINESS_HOURS_PER_DAY, REVIEW, SNAPSHOT_PHASE};
 use crate::rowpipe::{feed_fields, FieldId, RowSet, Scalar, Scope, SortTerm};
 use crate::substrate::Substrate;
+use crate::thresholds::{PARENT_KEY_MIN_PRS, PARENT_KEY_SHARE, WAITING_WEEK_HOURS};
 
-pub const BUSINESS_HOURS_PER_DAY: f64 = 8.0;
 pub const STALE_BUSINESS_DAYS: f64 = 5.0;
-pub const PARENT_KEY_SHARE: f64 = 0.25;
-pub const PARENT_KEY_MIN_PRS: i64 = 3;
-pub const WAITING_WEEK_HOURS: f64 = 40.0;
 pub const STALLED_MULTIPLE: f64 = 3.0;
 pub const STALLED_FLOOR_HOURS: f64 = 40.0;
 pub const BENCHMARK_MIN_N: usize = 10;
@@ -30,7 +27,6 @@ pub const PHASE_BENCHMARK_BASIS: &str =
     "median hours in the same PR phase over merged PRs";
 pub const READY_TO_MERGE: &str = "ready to merge";
 pub const REVIEW_QUEUE: &str = "review queue";
-pub const SNAPSHOT_PHASE: &str = "unobserved";
 
 /// analysis.ballcourt.human_hours: the shared "Nd Nh" rendering (8 h days).
 pub fn human_hours(hours: Option<f64>) -> String {
@@ -159,14 +155,6 @@ pub(crate) fn bench_contrast(
         out.set("multiple", Json::from(pyr(value / pyr(median, 2), 2)));
     }
     out
-}
-
-fn read_f64(value: Option<&Json>) -> Option<f64> {
-    value.and_then(|value| value.as_f64())
-}
-
-fn read_bool(value: Option<&Json>) -> bool {
-    matches!(value, Some(Json::Bool(true)))
 }
 
 // ------------------------------------------------------------------------- //
@@ -956,8 +944,8 @@ pub fn delivery_list(
     let filtered_n = rows.len();
 
     rows.sort_by(|left, right| {
-        let flag = |row: &Json| read_bool(row.get("blocked"));
-        let number = |row: &Json, key: &str| read_f64(row.get(key)).unwrap_or(0.0);
+        let flag = |row: &Json| opt_bool(row.get("blocked"));
+        let number = |row: &Json, key: &str| opt_num(row.get(key)).unwrap_or(0.0);
         flag(right)
             .cmp(&flag(left))
             .then(
@@ -974,13 +962,13 @@ pub fn delivery_list(
 
     let mut wait_cohort_values: Vec<f64> = rows
         .iter()
-        .filter(|row| read_bool(row.get("in_window")))
-        .filter_map(|row| read_f64(row.get("waiting_hours")))
+        .filter(|row| opt_bool(row.get("in_window")))
+        .filter_map(|row| opt_num(row.get("waiting_hours")))
         .collect();
     if wait_cohort_values.is_empty() {
         wait_cohort_values = rows
             .iter()
-            .filter_map(|row| read_f64(row.get("waiting_hours")))
+            .filter_map(|row| opt_num(row.get("waiting_hours")))
             .collect();
     }
     // One cohort, one sort: the Python sorts the same cohort again for every
@@ -992,7 +980,7 @@ pub fn delivery_list(
     }
     let empty_cohort = Cohort { n: 0, median: None };
     for row in rows.iter_mut() {
-        let wait = read_f64(row.get("waiting_hours"));
+        let wait = opt_num(row.get("waiting_hours"));
         row.set(
             "wait_benchmark",
             bench_contrast(wait, &wait_cohort, WAIT_BENCHMARK_BASIS, None),
@@ -1021,8 +1009,8 @@ pub fn delivery_list(
             .get("phase_benchmarks")
             .and_then(|benchmarks| benchmarks.get(&phase))
             .and_then(|bench| {
-                let available = read_bool(bench.get("available"));
-                let median = read_f64(bench.get("median"));
+                let available = opt_bool(bench.get("available"));
+                let median = opt_num(bench.get("median"));
                 if available && median.is_some() {
                     median
                 } else {
@@ -1034,29 +1022,29 @@ pub fn delivery_list(
             None => STALLED_FLOOR_HOURS,
         };
         row.set("stalled_threshold_h", Json::from(pyr(threshold, 2)));
-        let unobserved = read_bool(row.get("unobserved"));
-        let stalled_h = read_f64(row.get("stalled_h"));
+        let unobserved = opt_bool(row.get("unobserved"));
+        let stalled_h = opt_num(row.get("stalled_h"));
         let stalled = unobserved && matches!(stalled_h, Some(hours) if hours >= pyr(threshold, 2));
         row.set("stalled", Json::from(stalled));
     }
 
     let blocked = rows
         .iter()
-        .filter(|row| read_bool(row.get("blocked")))
+        .filter(|row| opt_bool(row.get("blocked")))
         .count();
     let oldest = rows
         .iter()
-        .filter(|row| !read_bool(row.get("blocked")))
-        .filter(|row| read_f64(row.get("waiting_hours")).unwrap_or(0.0) >= WAITING_WEEK_HOURS)
+        .filter(|row| !opt_bool(row.get("blocked")))
+        .filter(|row| opt_num(row.get("waiting_hours")).unwrap_or(0.0) >= WAITING_WEEK_HOURS)
         .count();
     let ready = rows
         .iter()
         .filter(|row| matches!(row.get("ball"), Some(Json::String(ball)) if ball == "ready"))
         .count();
-    let count_if = |key: &str| rows.iter().filter(|row| read_bool(row.get(key))).count() as i64;
+    let count_if = |key: &str| rows.iter().filter(|row| opt_bool(row.get(key))).count() as i64;
     let waiting_over_week = rows
         .iter()
-        .filter(|row| read_f64(row.get("waiting_hours")).unwrap_or(0.0) >= WAITING_WEEK_HOURS)
+        .filter(|row| opt_num(row.get("waiting_hours")).unwrap_or(0.0) >= WAITING_WEEK_HOURS)
         .count() as i64;
 
     let mut out = jobject();
@@ -1227,8 +1215,8 @@ fn stale_info(row: &Json, limit_hours: f64, limit_days: f64) -> StaleInfo {
         _ => Vec::new(),
     };
     let ticket_done = reasons.iter().any(|reason| reason.contains("Done in Jira"));
-    let age_hours = read_f64(row.get("age_hours")).unwrap_or(0.0);
-    let waiting_hours = read_f64(row.get("waiting_hours")).unwrap_or(0.0);
+    let age_hours = opt_num(row.get("age_hours")).unwrap_or(0.0);
+    let waiting_hours = opt_num(row.get("waiting_hours")).unwrap_or(0.0);
     let age_excess = (age_hours - limit_hours).max(0.0);
     let impact = if ticket_done {
         age_excess.max(waiting_hours)
@@ -1258,12 +1246,12 @@ fn stale_info(row: &Json, limit_hours: f64, limit_days: f64) -> StaleInfo {
         state: row.get("state").and_then(|value| value.as_str()).map(str::to_string),
         hours: pyr(impact, 2),
         age_hours,
-        age_business_days: read_f64(row.get("age_business_days")),
+        age_business_days: opt_num(row.get("age_business_days")),
         waiting_hours,
         limit_days,
         ticket_done,
         reasons,
-        affected: read_bool(row.get("stale")),
+        affected: opt_bool(row.get("stale")),
     }
 }
 
@@ -1568,12 +1556,12 @@ pub fn stale_prs_streamed(
         .rows_in_order(None)
         .iter()
         .map(|row| row.to_json())
-        .filter(|row| crate::insights::flag(crate::insights::at(row, "affected")))
+        .filter(|row| flag(at(row, "affected")))
         .map(|row| {
-            let id = crate::insights::text(crate::insights::at(&row, "id"))
+            let id = text(at(&row, "id"))
                 .unwrap_or("")
                 .to_string();
-            match crate::insights::list(crate::insights::at(&row, "tickets")).last() {
+            match list(at(&row, "tickets")).last() {
                 Some(ticket) => format!(
                     "{} {}",
                     ticket.as_str().unwrap_or(""),
@@ -1702,8 +1690,8 @@ fn done_but_open(
         }
     }
     out.sort_by(|left, right| {
-        let flag = |row: &Json| read_bool(row.get("opened_after_close"));
-        let hours = |row: &Json| read_f64(row.get("waiting_hours")).unwrap_or(0.0);
+        let flag = |row: &Json| opt_bool(row.get("opened_after_close"));
+        let hours = |row: &Json| opt_num(row.get("waiting_hours")).unwrap_or(0.0);
         let key = |row: &Json| match row.get("key") {
             Some(Json::String(key)) => key.clone(),
             _ => String::new(),
@@ -1732,7 +1720,7 @@ ticket to check against the PRs",
     };
     let opened_after = out
         .iter()
-        .filter(|row| read_bool(row.get("opened_after_close")))
+        .filter(|row| opt_bool(row.get("opened_after_close")))
         .count() as i64;
     let mut block = jobject();
     block

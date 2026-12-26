@@ -16,6 +16,8 @@ use crate::json::*;
 use crate::rowpipe;
 use crate::metrics::{self, pyr};
 use crate::model::Court;
+use crate::stats;
+use crate::thresholds::CARRY_OVER_SHARE_TARGET;
 
 #[derive(Clone, Debug, Default)]
 pub struct Membership {
@@ -377,7 +379,7 @@ fn sprint_row_json(row: &SprintRow_) -> Json {
         .set("adopted_points", Json::from(row.adopted_points))
         .set("committed_done_by_end", Json::from(row.committed_done_by_end))
         .set("adopted_done_by_end", Json::from(row.adopted_done_by_end))
-        .set("points_share", Json::from(share(
+        .set("points_share", Json::from(stats::share(
             row.done_by_end_points as f64,
             row.points as f64,
         )))
@@ -394,15 +396,6 @@ fn sprint_row_json(row: &SprintRow_) -> Json {
         .set("on_time", Json::from(row.on_time))
         .set("measured", Json::from(row.measured));
     out
-}
-
-/// analysis.jira._share.
-fn share(part: f64, whole: f64) -> f64 {
-    if whole == 0.0 {
-        0.0
-    } else {
-        pyr(part / whole, 4)
-    }
 }
 
 /// analysis.jira.sprint_delivery.
@@ -624,7 +617,7 @@ fn fold_sprint_delivery<'a>(
             done_by_end_points: points["by_end"],
             late_points: points["late"],
             never_points: points["never"],
-            done_share: share(delivered as f64, committed as f64),
+            done_share: stats::share(delivered as f64, committed as f64),
             late_hours,
             on_time: committed > 0 && delivered == committed,
             measured: committed >= SPRINT_MIN_STORIES,
@@ -866,7 +859,6 @@ pub fn sprint_delivery_streamed(
 // carry_over (analysis/jira.py:1687)
 // ------------------------------------------------------------------------- //
 
-pub const CARRY_OVER_SHARE_TARGET: f64 = 0.10;
 
 fn share_of(part: f64, whole: f64) -> f64 {
     if whole == 0.0 {
@@ -1113,7 +1105,7 @@ fn carry_block(
         )
         .set(
             "median_wait_hours",
-            jopt_float(metrics::median(&wait_values)),
+            jopt_float(stats::median_rounded2(&wait_values)),
         )
         .set("sprints_involved", Json::from(missed_set.len() as i64))
         .set(
