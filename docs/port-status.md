@@ -135,13 +135,14 @@ stories-only layer the gap views use.
 | `analysis/ballcourt.py` | 2,331 | the classes (`BallCourt`/`Interval`/`PRState`/`Charge`) and the view helpers the Python views still call; the vocabulary is `analysis/vocabulary.py`, the **loader** (`load`, `_timeline`, the state machine, pricing, the SQL) lives in `tests/support/court_fixture.py` as the reference |
 | `analysis/jira.py` | 4,091 | `Story`/`JiraData`/`Cycle` and the Jira metric functions; the vocabulary is `analysis/vocabulary.py`, the loader (`load` + its SQL) lives in `tests/support/court_fixture.py` |
 | `analysis/vocabulary.py` | 144 | values only, no logic: the phases/balls/roles (`SYNTHETIC`, `REVIEW_QUEUE`, `READY_TO_MERGE`), the ticket kinds, `BUSINESS_HOURS_PER_DAY` (one definition, both layers), the segment vocabulary, the risk classes and the basis strings every payload quotes. `tests/support/vocabulary.py` (38 lines) holds the participant statuses/activity sets only the Python reference reads |
+| `analysis/rules.py` | 2,014 | `window_for`, `size_caps`, the metric functions the trend page, the digest and the lab read, and the loaders the lab opens (`load_threads`, `load_pr_sizes`, `load_bots`). The insights payload and the suggestion/ranking tree moved to `tests/support/insights_reference.py` |
 | `analysis/calendar.py` | 1,024 | arbitrary spans; only `business_hours` is exposed |
 | `analysis/tickets.py` | 2,724 | the ticket/sprint/epic pages' own logic; its inputs now come from the adapters (court, `JiraData`, threads, benchmarks), but the segments/PR rows/worklogs/answers are computed here |
 | `analysis/simulation.py` | 2,398 | the policy lab (a side effect the Rust reads) |
 | `analysis/query_facts.py` + `server/query_layer.py` | 2,229 + 3,913 | the generic query API and its registry |
 | `analysis/trend.py` | 828 | trend statistics over the whole history |
 | `analysis/stability.py` | 367 | the strip is ported and served by Rust; the module is the internal fallback when the extension refuses a block |
-| `analysis/aging.py` | 1,131 | the page payload is Rust now; `rule_thresholds` (the rules' evidence) and the stage/kind vocabulary stay, and the module is the fallback |
+| `analysis/aging.py` | 857 | the page payload is Rust; `rule_thresholds` (the rules' evidence), the stage vocabulary and the thresholds helpers stay; the Python payload itself moved to `tests/support/aging_reference.py` |
 | `analysis/verdict.py`, `forecast.py`, `before_after.py`, `advice.py`, `annotations.py` | 1,028 + 892 + 612 + 427 + 333 | their own views/statistics |
 | `server/digest.py`, `server/what_next.py` | 2,681 + 1,047 | the page views over all of the above |
 
@@ -208,6 +209,28 @@ the lab still call plus the classes the adapters type on. `ballcourt.py` is
 2,331 lines (was 2,409), `jira.py` 4,091 (was 4,143), the package 27,930 (was
 27,888: +144 vocabulary, −124 constants, −8 dead, plus comments and spacing).
 `calendar.py` remains for `/api/calendar` and the week/day helpers.
+
+## 5c-bis. What Python remains, and why
+
+After `f46cc54` the package holds no analysis path that a route does not use:
+
+- **the lab** — `analysis/simulation.py` + `analysis/advice.py` build the
+  policy-lab artefact the extension reads; they are an artefact builder, not a
+  second engine.
+- **the vocabulary** — `analysis/vocabulary.py`, values only.
+- **the classes** — `BallCourt`/`Interval`/`PRState`/`Charge` and
+  `Story`/`JiraData`/`Cycle`: the adapters type on them, the reference builds
+  them.
+- **the query API** — `analysis/query_facts.py` + `server/query_layer.py`: its
+  emitters call `delivery_list`, `queue_series`, `blocking_graph` and
+  `jira.sprints`, which is why those builders stay.
+- **the pages that still compute their own view** — `analysis/tickets.py`,
+  `trend.py`, `forecast.py`, `verdict.py`, `stability.py`, `aging.py`,
+  `server/digest.py` over the adapter objects (the earlier units' §5c list).
+- **the test reference** — `tests/support/court_fixture.py` (the loaders),
+  `insights_reference.py` (the insights tree), `aging_reference.py` (the aging
+  payload), `reference.py`, `store_fixture.py`. These are the Python side of
+  the cross-engine comparisons, not imports of the service.
 
 ## 5b. The surface sweep
 
@@ -322,6 +345,7 @@ porting unit adds its new parameters to the matrix.
 | the vocabulary out of the metric modules | `af9e165` | the 29 closed-vocabulary constants move to `analysis/vocabulary.py` (values only: phases/balls/roles, ticket kinds, one `BUSINESS_HOURS_PER_DAY`, segments, risk classes, the basis strings); the 10 participant statuses/activity sets only the reference derives with move to `tests/support/vocabulary.py`; 4 unreferenced symbols deleted (`PHASE_ORDER`, `STALLED_BASIS`, `REVIEW_ACTIONS`, `sprint_id`); every helper on the retire list keeps a caller and the 7 classes stay; the query determinism test stopped comparing `bytes`, which counts the `server_ms` digits (`248edcc`: it failed about 1 run in 25 on main too) | `ballcourt.py` 2,409 → 2,331, `jira.py` 4,143 → 4,091, vocabulary 144 (+38 test); package 27,888 → 27,930; suite unchanged 2,816/47/720 (2,837/26/720 with the store); sweep 128; `--court-dump` identical; body diff 0 at four configs; cargo 45 |
 | engine build identity | `b590ff0` | `build.rs` bakes version/SHA/dirty/time/DuckDB into the module (`__version__`, `build_info()`); `rust_compute` compares the SHA with `.git/HEAD` as file reads, warns on a mismatch/dirty/no-identity module, refuses under `MEGASPEED_STRICT_ENGINE=1`; `/api/meta.engine`; CI asserts the installed module's SHA is the checkout's | no git at import (one HEAD read); `unknown` when built without `.git` (verified by building a copy outside the repo); suite 2,830/47 (2,852/26 with the store); sweep 128; dump identical; body diff 0; cargo 45 |
 | one engine: no per-call fallbacks | `bdddaca` | the nine `rust_compute` analysis wrappers raise `EngineUnavailable`; `_store_error` maps it to a 503 with the extension's reason and `retryable` only for the artefact; `_ensure_policy_lab` builds a missing policy-lab artefact once under one lock and re-asks; `_forecast_answer` reads the sprint lens from the extension; `_delivery_payload` is the extension page; `parity_sweep` drops the second server and its dead flag for `--record`/`--baseline` | pre-change baseline 128 answers, this tree **128 matched**; cold insights after an ingest 10,591 → 9,911 ms (warm 247/245); suite 2,821/47/739 (baseline 2,816/47/720); scrape 126; dump identical; body diff 0; cargo 45 |
+| the insights reference leaves the package | `f46cc54` | `rules.insights`/`templates`/`rank`/`cap_drill_down`/`attribute_at_stake` and the metric functions with no production caller (42 symbols, 2,639 lines) move to `tests/support/insights_reference.py`; `aging.payload` + helpers (10 symbols, 275) move to `tests/support/aging_reference.py`; the conformance source guards read the moved file; the catalog `computes` strings are unchanged | package 27,930 → 25,015; `rules.py` 4,654 → 2,014, `aging.py` 1,132 → 857; suite 2,835/48/739; sweep 128 matched the v0.60.0 baseline; scrape 126; dump identical; body diff 0; cargo 45 |
 
 ## 7. Keeping this current
 
