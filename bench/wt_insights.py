@@ -15,7 +15,8 @@ from ingest import store as pstore
 from analysis import ballcourt as analyse
 from analysis import calendar as workcal
 from analysis import jira as jira_analysis
-from analysis import rules as insights_rules
+sys.path.insert(0, str(Path(REPO) / "tests" / "support"))
+import insights_reference as insights_rules
 
 cal = workcal.load(
     tenant="bench", tenants_dir=Path("/tmp/opencode/perf/tenants"),

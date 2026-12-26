@@ -108,6 +108,9 @@ def _stage_counts(con) -> dict[str, int]:
 def _report(store: Path) -> dict:
     """The same read the UI does: stages, boundaries and the QA segment."""
     from analysis import ballcourt, calendar as workcal, jira, rules, tickets
+    sys.path.insert(0, str(REPO / "tests" / "support"))
+    import insights_reference
+    rules = insights_reference
 
     calendar = workcal.load(
         tenant="del",

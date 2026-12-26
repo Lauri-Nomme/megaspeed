@@ -40,7 +40,7 @@ from ingest.store import iso
 from server import app as app_module
 from server import rust_compute
 from server import rust_court
-from tests.support import court_fixture, reference
+from tests.support import court_fixture, insights_reference, reference
 from tests.support.large_store_fixture import (
     REPOS,
     build_large_store,
@@ -63,8 +63,8 @@ BLOCKS = {
     "stability": lambda c, j, w, s, t: jira_analysis.stability(c, j, w),
     "worklog_cross_check":
         lambda c, j, w, s, t: jira_analysis.worklog_cross_check(c, j, w),
-    "conformance": lambda c, j, w, s, t: rules.conformance(c, w),
-    "rebase_waste": lambda c, j, w, s, t: rules.rebase_waste(c, w),
+    "conformance": lambda c, j, w, s, t: insights_reference.conformance(c, w),
+    "rebase_waste": lambda c, j, w, s, t: insights_reference.rebase_waste(c, w),
     "refinement_cost": lambda c, j, w, s, t: jira_analysis.refinement_cost(c, j, w),
     "aging": lambda c, j, w, s, t: aging_view.rule_thresholds(c, j, w, None),
     "sprint_delivery": lambda c, j, w, s, t: jira_analysis.sprint_delivery(c, j, w),
@@ -154,7 +154,9 @@ class LargeStoreParityTests(unittest.TestCase):
         try:
             cls.court = court_fixture.load(con, calendar=cls.calendar)
             cls.jira = court_fixture.load_jira(con, cls.court)
-            cls.threads = rules.load_threads(con)
+            # load_threads moved out of the shipped package with the insights
+            # reference (v0.60.1); the fixture reads the harness copy.
+            cls.threads = insights_reference.load_threads(con)
             cls.sizes = rules.load_pr_sizes(con)
         finally:
             con.close()
