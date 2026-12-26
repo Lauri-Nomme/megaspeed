@@ -304,7 +304,7 @@
   "sha256": "d3c967f545a54f8eb4b7214c6dd83e2942c4b9679413902bc648188828c25aff",
   "status": 200
  },
- "/api/query aggregate first_review (fallback)": {
+ "/api/query aggregate first_review": {
   "bytes": 820,
   "sha256": "00c81cee238be0ef3325b55354098eaf2ab0f78c897d27f2f70d6d6cd11750d9",
   "status": 200
@@ -319,7 +319,7 @@
   "sha256": "b2481377e3c12c2628fc2cda89ceb6451d3825d90ad755db9a0672018d04a1da",
   "status": 200
  },
- "/api/query aggregate rounds (fallback)": {
+ "/api/query aggregate rounds": {
   "bytes": 816,
   "sha256": "f8c5baa89c7a60f22759f0ba971849e5e81662757a4ae7891f7e1744188daa92",
   "status": 200
@@ -327,6 +327,11 @@
  "/api/query aggregate segment_hours": {
   "bytes": 833,
   "sha256": "26e717469c0b962eef41d9cd3bd2195b6898d7b00bb4a39a8fe1fd7fa4ed5876",
+  "status": 200
+ },
+ "/api/query aggregate story_count by person": {
+  "bytes": 1644,
+  "sha256": "34cb63afd70c5c8daac61a220ebddd7fe8921e6e329548bcc3cb2cb2f4d89e99",
   "status": 200
  },
  "/api/query aggregate wip by person": {
@@ -430,8 +435,8 @@
   "status": 200
  },
  "/api/query/catalog {'section': 'metric', 'name': 'first_review'}": {
-  "bytes": 3522,
-  "sha256": "23fa0bfecb7a6297ded9991498178021cbde973b5b954e42eca02d4e0e27b9e3",
+  "bytes": 3540,
+  "sha256": "3485a22d035ac302fd895fbd3d393d046bc6266f21681339d44b40b2617a15b1",
   "status": 200
  },
  "/api/query/catalog {'section': 'metric', 'name': 'in_flight_age'}": {
@@ -445,8 +450,8 @@
   "status": 200
  },
  "/api/query/catalog {'section': 'metric', 'name': 'rounds'}": {
-  "bytes": 3279,
-  "sha256": "754ab6c5990a0c5f59c6046a8a74cc7f98779a21eeefbc099ca62e19330bc08c",
+  "bytes": 3299,
+  "sha256": "5d673a6b2fb1f79ebe189210a3b6063d02fe51d73bb265476e29e71094a5eeaa",
   "status": 200
  },
  "/api/query/catalog {'section': 'metric', 'name': 'segment_hours'}": {
@@ -455,8 +460,8 @@
   "status": 200
  },
  "/api/query/catalog {'section': 'metric', 'name': 'story_count'}": {
-  "bytes": 3649,
-  "sha256": "5d059df76931d9e695e121465b41b0c2f845d24843a7c4a31f67951f2836a458",
+  "bytes": 3681,
+  "sha256": "79b22e52ae95cf076be8b7e50fce6e1a0fb65d073c8befd16673d99d9076165a",
   "status": 200
  },
  "/api/query/catalog {'section': 'metric', 'name': 'throughput'}": {
