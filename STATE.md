@@ -75,6 +75,35 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.65.0 — the closure verification's residuals closed
+
+- **The lab path no longer leaks driver text.** `_ensure_policy_lab` returns a
+  class-level sentence for a failed build (raw exception only under
+  `MEGASPEED_DEBUG`), `_store_error` logs the engine reason only in debug, and
+  `_refusal` keeps the engine's own refusals (`not ported`, a panic message)
+  while replacing anything else with the class sentence — a path, PID or user
+  never reaches the body or the default journal.
+- **The lazy-adapter locks are all classified.** `gaps`, `epic_actors`,
+  `threads`, `open_threads`, `sizes` and `_jira_columns` answer the retryable
+  `StoreLocked` 503 under a writer lock, proved by a second-process writer
+  probe on `/api/ticket`, `/api/digest/reviews`, `/api/digest/worklog` and warm
+  `/api/digest/hygiene`.
+- **The artefact repair paths are complete.** A corrupt artefact file is
+  rebuilt like a missing one (the engine raises the artefact marker for an
+  unreadable file), an unwritable cache is reported distinctly and not silently
+  swallowed, and `retryable`/`retry_after_ms` reflect the remaining cooldown.
+- **The last shipped Python query emitters are gone.** The seven remaining
+  `EMITTERS` left `analysis/query_facts.py`; `emit` raises `SampleRefused`
+  outside a session for every metric, and all ten retired emitters live in
+  `tests/support/query_reference.py` as the oracle. The catalog is unchanged
+  (the checked-in baseline is byte-identical).
+- **The identity check is content-based.** `build.rs` bakes a SHA-256 source
+  hash and re-runs on source changes, so a source-only rebuild no longer trips
+  the mtime check; `Cargo.lock` and deleted/old-mtime sources are covered, and
+  the hardcoded checkout fallback is removed from `lib.rs`/`main.rs`.
+- Suite **2,932 / 964**, scrape 126, cargo 52, gate 122 twice, court dump
+  identical (34,723 lines), body diff 0.
+
 ## v0.64.0 — the Python court builds on first read
 
 - **The court is lazy, like the Jira layer.** `StoreInputs.court` is a
