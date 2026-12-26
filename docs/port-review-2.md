@@ -1,0 +1,317 @@
+# Port review 2: what actually changed
+
+A second pass over the seam, by the same reviewer, against `main` at `cce7eb7`
+(`v0.61.0`), range `8e2b582..cce7eb7`. Every claim below was checked against the
+code and by running something; none of it is taken from `docs/port-status.md`,
+`STATE.md`, or the `**Done**` annotations that were appended to
+`docs/port-review.md` after I wrote it. (That file is now part review, part
+changelog — its "Done" notes are the authors' verdicts, not evidence, and two of
+them are false as written; see §1.)
+
+**What I ran** (this box, 2026-12-26):
+
+```
+pytest tests -o addopts= -q -n 8 --dist loadfile     -> 2869 passed, 26 skipped, 756 subtests, 47.0 s
+cargo test --release                                 -> 51 passed
+pytest tests/test_rust_large_fixture.py              -> 7 passed, 17 subtests, 1.27 s
+pytest tests/test_version.py test_query_stats.py ... -> 68 passed
+tools/parity_sweep.py --record / --baseline          -> 122 answers recorded, 122 matched after a restart
+tools/parity_sweep.py --baseline (a different tenant calendar) -> 48 of 84 read cases differ
+```
+
+plus targeted probes for the identity check, the artefact lifecycle, the lock
+paths and the query fallback (§1–§3 name the file and the probe for each).
+
+---
+
+## 1. Verdict table
+
+### The nine recommendations of §6
+
+| # | recommendation | verdict | evidence |
+|---|---|---|---|
+| 1 | build identity | **partial** | `build.rs` bakes SHA/dirty/time/DuckDB; `rust_compute.engine_status` (`server/rust_compute.py:195-244`) compares it with `.git/HEAD`; `ENGINE = check_engine()` at `:271`; `/api/meta.engine` (`server/app.py:691-720`); CI asserts the installed SHA (`.github/workflows/server.yml:107-123`). The live server reports `match: true`, `problems: []`. **But:** (a) an uncommitted `.rs` edit with no rebuild is invisible — I appended a line to `rust/msp-insights/src/delivery.rs` in a worktree and `engine_status()` still returned `problems: []`, `match: true`, because the check compares git HEAD, not the sources; (b) with no `.git` (a tarball, the airgapped layout) `repo_head` is `None` and the check reports nothing — measured: `engine_status('/tmp/opencode')` → `match: None, problems: []`; (c) the default is warn-only and `MEGASPEED_STRICT_ENGINE` appears nowhere in `deploy/` or `config/`, so production never fails closed. |
+| 2 | ingest-lock surface | **partial** | The cold case is fixed: `StoreLocked` (`rust_compute.py:483-535`) → `_store_error` (`app.py:316-327`) → the retryable 503 with `retry_after_ms`. Measured: caches cleared, a writer holding the lock, `/api/blocking` → 503 with the right body in 7 ms. **But** the warm lazy-adapter path still returns the old generic shape: with a warm handle and a writer, `/api/digest/flow` and `/api/queues` answered `{"ok":false,"error":"store read failed","reason":"RuntimeError"}` in 6-16 ms, because `server/rust_tickets.py:58` (`__getattr__` → `_full_jira` → `_jira_columns`) calls `handle.jira_adapter()` directly, outside every `_refusal` wrapper. And `EngineUnavailable.detail` echoes the extension's text verbatim (`app.py:337-341`) while its comment claims the reason "names no store path or process"; I raised a lock-shaped `EngineUnavailable` and the body carried the store path, the PID and the user. |
+| 3 | query determinism + CI version | **met** | `finalize` now measures the answer before the volatile fields (`server/query_layer.py:3902-3916`); the determinism test passed 3/3 with six busy loops running; the workflow has `fetch-depth: 0` and `fetch-tags: true`, and `test_version.py` passes. |
+| 4 | the fallback decision | **partial** | The ten `if … is None:` block branches are gone and `tests/test_one_engine.py` pins 19 route/wrapper pairs to a 503. **But** three Python paths are still live: (a) `/api/query`'s sample emitters — patching `SAMPLE_SOURCE` to raise produced **200** with the Python emitter's answer (`analysis/query_facts.py:2301-2303`); (b) `done_keys` — patching `rust_compute.done_keys` to return `None` produced **200** with an identical hygiene body from `jira_analysis.done_keys` (`server/digest.py:2665`); (c) three of the query API's ten metrics (`rounds`, `first_review`, `story_count`) have no Rust implementation at all — the sweep labels the two it exercises `(fallback)` (`tools/parity_sweep.py:360,369`), and `story_count` is not in the sweep at all. |
+| 5 | port or relocate the lab artefact | **not met** | It was relocated into the request, not ported. `_ensure_policy_lab` (`app.py:2467-2510`) still runs `analysis/simulation.py` through `_advice_payload` → `policy_lab.calibrate`, under one global lock. Measured cold `/api/insights` on a 3,000-PR store: **4,748 ms**, warm 115 ms; on the 720-PR fixture, 425 ms. The authors' own note says 10,591 → 9,911 ms on their store, i.e. the cold cost is still ~10 s. What changed is *where* the 10 s is paid, and that change introduced new failure modes (§3.1). |
+| 6 | large-store parity fixture | **met** | `tests/support/large_store_fixture.py`: 720 PRs, four repos, 26 sprints, ~9.4k events, vacations/override/holiday, one seed. `test_rust_large_fixture.py` compares the court dump field by field and all **17/17** batched names (`BLOCKS` == `batch.rs::NAMES`, checked by set comparison), plus a repo scope and population counts; **1.27 s**; in CI as its own step. The oracle is the moved loader plus the shipped Python metric functions (`analysis.rules`, `analysis.jira`), which are independent of the Rust. This is a real gate. It stops at the blocks, though: the insights body is not part of it (§2). |
+| 7 | dead surface | **met** | `story_rows`, `sprint_rows`, `metric` are gone from `msp_insights.Court`; `pyapi.rs` is 616 → 378 lines; the sweep is one server with `--record`/`--baseline`. |
+| 8 | `_CONFIG` → argument | **met** | `Paths`/`DEFAULT_PATHS` (`rust_compute.py:45-69`); zero `_CONFIG` references outside `CALENDAR_CONFIG`/`MEGASPEED_CONFIG` false hits; the 15 `mock.patch.dict` sites are gone. Verified importable outside the app: a bare interpreter called `rust_compute.blocking_graph(...)` with an explicit `Paths` and no `server.app` import, and got a payload. |
+| 9 | stop building the Python court for routes that don't walk it | **not met** | `store_inputs` still calls `rust_tickets.build` → `rust_court.build` for every analysis route. Measured on the 3,000-PR store: `open` 80.6 ms + `store_inputs` 72.2 ms to answer `blocking_graph` in 3.6 ms and `queues` in 4.9 ms. It was in "can wait", and it is untouched. |
+
+### The `§5` risk rows that were annotated "Mitigated"
+
+| row | verdict | evidence |
+|---|---|---|
+| stale `.so` | **partial** | Same as #1: correct in a git checkout, blind to uncommitted sources, inert without `.git`, warn-only in production. |
+| Rust/Python divergence | **partial** | True for the block dispatch; false for the insights body (its parity test compares the engine with itself — §2), the query emitters and `done_keys` (#4). |
+| ingest lock | **partial** | Same as #2. The journal *is* scrubbed now (only the exception type is printed; the text needs `MEGASPEED_DEBUG`), but the body is not, and the lazy-adapter path is unclassified. |
+| `libduckdb` from another line | **met** | `duck::check_library_version` (`rust/msp-insights/src/duck.rs:414`) runs at every `open_read_only` (`:168`) and in `#[pymodule]` (`lib.rs:1629`), so a wrong library fails at import. Predicate + message unit-tested; the linked library asserted in `test_rust_failure_modes.py`. |
+| Rust panic | **met** | `guard::catch` (`rust/msp-insights/src/guard.rs`) plus the PyO3 `guard` applied to **26 methods and `open`** (`lib.rs:357-1540`); the twelve remaining pymethods are getters that do no query work. `panic = "abort"` is gone from the library profile (`Cargo.toml:21-25`). Verified: `msp_insights._panic_guard('panic')` raises `RuntimeError`, an `Exception`, not `PanicException`. |
+
+### Items from `§3` that were not on the recommendation list
+
+* **Build portability — still broken.** `cargo test` without `MSP_DUCKDB_DIR`
+  still panics with "no duckdb.h at …/msp-insights/target/release/build/…/duckdb"
+  (`rust/msp-insights-py/build.rs:17-30`, unchanged default); `build.sh` still
+  defaults `MSP_SERVICE_ROOT` to `/vokk/home/lauri/dev/megaspeed` (`:14`) and
+  still probes `/tmp/opencode/perf73-rust/duckdb2` (`:18`).
+* **`deploy/README.md` — still no build step.** It never mentions DuckDB 2.0 or
+  `build.sh`, which are both hard prerequisites now (`grep -n build.sh
+  deploy/README.md` → nothing).
+* **Oracle independence — improved.** The large fixture's Python side is the
+  shipped metric functions and the moved loader, not the test subject. It still
+  shares `BallCourt`/`Interval` *representations* (`tests/support/court_fixture.py`),
+  which is acceptable: the Rust computes its own numbers from the columns.
+
+---
+
+## 2. The strongest criticism, re-assessed
+
+**What I wrote:** the correctness claim rested on a manual, unversioned sweep
+while two live implementations could disagree.
+
+**What is now true:** one live implementation for the block dispatch, and an
+in-repo oracle for the court and the seventeen batched blocks that runs in CI in
+1.3 s. That is a real, large improvement: the fixture found two genuine
+divergences on its first run, which is the best evidence that it works.
+
+**What is still false: the insights body has no cross-engine oracle left.**
+`tests/test_rust_compute.py:277-283` defines `python_body()` as
+
+```python
+return app_module._insights_payload(inputs, con, "del", self.store, ...)
+```
+
+and since `bdddaca` `_insights_payload` is a one-line delegate to the engine
+(`server/app.py:2611-2616` → `_rust_insights_ready` → `rust_compute.insights`).
+So `test_extension_body_equals_the_python_body` compares the engine with itself.
+I proved it rather than inferring it: with `rust_compute.insights` stubbed to
+return `{"engine_was_here": True}`, `python_body()` returned
+`{'engine_was_here': True}`. The test is named, documented and counted as the
+body parity gate, and it is a tautology.
+
+This is not a small omission. The body is 22 top-level keys, the ranked
+suggestions, the at-stake attribution, the legend and 14 blocks that are *only*
+reachable through it (the batch exposes 17 of 31). `tests/support/insights_reference.py`
+(2,710 lines, the moved Python body) is exercised by twenty Python-side test
+modules — so the reference is alive and usable; the parity test simply was not
+rewired when the body became Rust-only. One line points `python_body` at
+`insights_reference.insights(...)`, and it may well fail, which is the point.
+
+**Is the claim now enforced?** Partly:
+
+* enforced automatically: court reconstruction, 17 of 31 blocks, all four column
+  queries (via the court dump), the route refusal shape for 19 pairs, the
+  DuckDB line, the panic boundary, the build identity in CI;
+* enforced manually: the whole surface, via `tools/parity_sweep.py
+  --record/--baseline` (122 answers). I verified it is *sharp* — changing the
+  tenant calendar flipped 48 of 84 read cases — and *restart-stable* — 122/122
+  matched after a restart. But no baseline is checked in and CI does not run it,
+  so it is a tool a person must remember;
+* **not enforced at all:** the insights body (per above), the query API's two
+  implementations, `done_keys`, and the payloads of the ticket/epic/delivery/
+  queues/aging/sprints routes (still compared only on the 2-PR fixture).
+
+**Residual paths for a silent divergence, ranked by how likely they are to be
+taken:**
+
+1. **A change to the Rust insights body** (`suggestions.rs`, `insights.rs`,
+   `payload.rs`, the ordering of the keys). The suite goes green because its
+   "Python body" is the engine; the only counter is the manual sweep.
+2. **A change to the Python query emitters** (`analysis/query_facts.py`). They
+   still answer `/api/query` when the extension refuses, and they answer three
+   metrics always. The large fixture does not cover them; the sweep does, if
+   someone runs it.
+3. **An edit to the reference to make a test pass.** `insights_reference.py` and
+   `court_fixture.py` are ordinary test-support modules with no provenance
+   marker (no "generated from commit X", no separate keeper), so "the Rust is
+   right, update the oracle" is a one-line edit that leaves a green suite.
+4. **`done_keys`** — a refusal silently computes in Python.
+
+The arrangement is better than "two live engines", but it is enforced unevenly,
+and the single most important payload is on the wrong side of the line.
+
+---
+
+## 3. New risks, ranked
+
+### 1. The policy-lab artefact can brick three routes, permanently (high)
+
+The artefact now has two lives: the file on disk (what the engine reads) and the
+in-process `_advice_cache` (what `_ensure_policy_lab` calls to build it). The
+readiness check consults the file; the cache path never touches it. Two
+reproductions, both on `cce7eb7`:
+
+* **Delete the file while the process is warm.** `_advice_payload` returns the
+  memoised report, `_ensure_policy_lab` then sees `artifact.exists() == False`
+  and raises (`app.py:2499-2505`). Measured: first request 200 in 4,742 ms and
+  one file written; `rm` the file; second request **503 in 16 ms**,
+  `detail: "the policy lab could not build the artefact …"`, `retryable: true`.
+  Every later request repeats that 503 because the cache is never invalidated.
+  A `.cache` clean-up, a backup restore, or a failed write (`_write_advice_disk`
+  swallows `OSError`) bricks `/api/insights`, `/api/digest/overview` and
+  `/api/verdict` for that window until the process restarts.
+* **One transient exception in the lab.** `_compute_advice` returns
+  `(unavailable, cacheable=False)` and `_advice_payload` stores the report in
+  `_advice_cache` *before* it looks at `cacheable` — so "uncacheable" means "not
+  on disk", not "not in memory". Measured with `policy_lab.calibrate` raising:
+  three requests, **one** calibrate call, three 503s; the failure is memoised
+  for the process's lifetime and advertised as `retryable: true`.
+
+The `retryable` flag is wrong in both cases: the client is told to retry, and
+retrying can never help until a restart.
+
+### 2. The cold cost is now serialised and recurring (medium-high)
+
+`_advice_build_lock` is one process-wide `threading.Lock` with a 120 s wait.
+Measured with four concurrent cold requests: one build, all four answered 200 in
+5.46 s total — good, no thundering herd. But the lock is not keyed by tenant or
+window, so one tenant's 5-10 s build stalls every other tenant's insights; and
+the artefact key includes the store stamp, so **every ingest invalidates it**.
+The first request after each ingest pays the full Python simulation, in-request,
+inside a 120 s lock. On the reference store that is the ~10 s the authors
+measured. Warm is 115 ms.
+
+### 3. `EngineUnavailable.detail` publishes the driver's text (medium-high)
+
+The journal is scrubbed; the response body is not. `_store_error` puts
+`exc.reason` in `detail` (`app.py:337-341`) with the comment "it names no store
+path or process". That is false whenever DuckDB authored the message. Measured:
+an `EngineUnavailable` carrying a lock message produced
+
+```
+{"ok":false,"error":"the analysis engine refused this request",
+ "reason":"EngineUnavailable",
+ "detail":"… IO Error: Could not set lock on file \"/srv/…/tenant.duckdb\":
+  Conflicting lock is held in /usr/bin/python3 (PID 4242) by user someone"}
+```
+
+so the path, the PID and the user reach any client that can read an error body
+— the leak `app.py:300-302` explicitly documents as forbidden. Panic messages
+now travel the same way.
+
+### 4. A third refusal shape on the lazy adapter path (medium)
+
+`server/rust_tickets.py` calls `handle.jira_adapter()`, `thread_rows()`,
+`open_thread_rows()` and `pr_sizes()` directly. Nothing classifies those: a lock
+or a panic there is a bare `RuntimeError` → `{"error":"store read failed",
+"reason":"RuntimeError"}`, not the `StoreLocked` 503 and not `EngineUnavailable`.
+Measured with a warm server and a writer (§1 row 2). So "a refusal is a stated
+503" holds for the 19 mocked pairs in `test_one_engine.py`, not for the adapter.
+
+### 5. `catch_unwind` turns a bug into a 503 (medium)
+
+Intended, and better than a `PanicException` escaping. But: the panic text is
+returned in `detail`; the status is the same 503 as a transient refusal; and a
+*deterministic* panic on one store means that route answers 503 forever with no
+distinct signal. Alerting on 5xx cannot tell "the store is being written" from
+"the engine has a bug on this data" from "a stale artefact". The stderr line
+(`thread '<unnamed>' panicked at …`) is the only way to tell, and it is not in
+the payload or in `/api/meta`.
+
+### 6. The artefact filename is still two encoders (medium)
+
+Unchanged by these commits: `payload.rs:86-118` reproduces the SHA-256 of a
+Python-formatted key (`py_datetime`, `[mtime, size]`) against
+`app.py:2388-2397`. If it drifts, the engine sees "no artefact", the route
+builds one at the Python path, the engine still cannot find it, and the request
+503s — a loud failure now, at least, rather than the silent 40× regression my
+first review predicted. But it is still two independent implementations of one
+filename, with no shared schema and no version inside the file.
+
+### 7. The identity check is inert exactly where it matters most (medium)
+
+Measured blind spots in §1 row 1. In a checkout the live deployment is covered
+(`/api/meta` → `match: true` on the real server). A tarball or an airgapped copy
+has no `.git`, and the check reports nothing; `MEGASPEED_STRICT_ENGINE` is not in
+`deploy/megaspeed.service` or the env template, so even a checkout only warns.
+
+### 8. `tests/support` is importable by the service (low)
+
+Nothing in `server/` or `analysis/` imports `tests.support` today, and nothing
+would stop it: there is no guard test, no packaging boundary. If it happens, the
+service would carry the 4,832-line oracle at run time and the "shipped package
+does not contain the reference" claim — which is real today — would quietly stop
+being true.
+
+### 9. One 10 s request can be retried into a lock queue (low)
+
+`ADVICE_BUILD_WAIT_S = 120` and the 429-style protections elsewhere do not apply
+to `/api/insights`; a client that retries a timed-out cold request queues on the
+same lock, and the 120 s wait means the queue is deep before anyone sees a 503.
+
+---
+
+## 4. What I would do next, by impact ÷ effort
+
+**Before the next feature**
+
+1. **Rewire `test_rust_compute.python_body` to `insights_reference.insights`.**
+   One line. *Why:* it restores the only oracle for the payload that matters
+   most; right now that test is green because it compares the engine with
+   itself, and the "the oracle moved into the repository" claim is true for 17
+   blocks and false for the body.
+2. **Make the artefact's readiness and its cache agree.** Persist the memoised
+   report when the file is missing; do not memoise the `cacheable=False` report;
+   and stop advertising `retryable: true` for a build that cannot succeed.
+   *Why:* it removes the two permanent-503 bricks, and both are ~10 lines.
+3. **Scrub `EngineUnavailable.detail`.** Send a class-level sentence and keep the
+   driver text in the log (behind `MEGASPEED_DEBUG`), exactly as the journal now
+   does. *Why:* today an error body publishes the store path, PID and user, which
+   the module's own docstring forbids.
+4. **Route `rust_tickets`' four direct calls through the wrapper's classifier**,
+   or give the lazy adapter its own `StoreLocked`/`EngineUnavailable` mapping.
+   *Why:* it is the difference between "a refusal is always a stated 503" being
+   true and being true for the routes someone remembered to test.
+
+**Soon after**
+
+5. **Make the identity check a source check.** Stamp a hash or the newest mtime
+   of `rust/*/src` into the module and compare it, and turn on
+   `MEGASPEED_STRICT_ENGINE=1` in the unit. *Why:* the current check catches
+   "HEAD moved", not "someone edited Rust and did not rebuild", which is the
+   mistake it exists to catch.
+6. **Retire the query API's Python twin.** Port `rounds`/`first_review`/
+   `story_count`, delete the `EMITTERS` fallback for the seven ported metrics,
+   and let a refusal be a 503 like everywhere else. *Why:* it is now the largest
+   remaining dual implementation, and it is silent.
+7. **Delete the `done_keys` → Python fallback.** *Why:* one line, and it is the
+   last silent block fallback.
+8. **Extend the large fixture to the insights body and one page payload** (ticket
+   or delivery) on the 720-PR store. *Why:* the fixture is fast enough (1.3 s) to
+   carry the body; the 2-PR fixture cannot exercise percentiles or multi-repo
+   effects.
+9. **Check in a sweep baseline and run it in CI.** *Why:* the tool is sharp and
+   restart-stable; it is wasted as a thing a person must remember.
+10. **Fix the build story** (`build.rs` default path, `build.sh`'s `/tmp` probe
+    and hardcoded root, the missing build step in `deploy/README.md`). *Why:* a
+    second machine still cannot build this from the docs.
+
+Rec 9 (stop building the Python court for routes that do not read it) is now a
+pure performance item: 80.6 ms open + 72.2 ms court build to answer 3.6 ms.
+Worth doing, nowhere near the top.
+
+---
+
+## 5. The single thing most likely to be regretted now
+
+**That the repository's most important parity test passes by comparing the engine
+with itself, and the green suite now hides it.**
+
+The project's central achievement is that a 30k-line Rust rewrite was *proven*
+equal to the Python it replaced. The move to one engine kept the proof for the
+court and the batched blocks — genuinely, in CI, in 1.3 s — and lost it for the
+insights body, by leaving one helper pointing at a function that stopped being
+Python. Nothing about that failure is loud: the test has the right name, the
+right docstring, the right place, and it is green. The in-repo oracle that would
+catch it is 2,710 lines of code that nothing connects to the engine any more.
+
+That is worse than a missing test, because a missing test invites a new one; a
+test that looks like the gate and is not will be trusted for as long as the
+suite is green — including through the next change to the suggestions, the
+ranking or the payload order, which is exactly the part of the system a
+reviewer cannot check by eye. The artefact's 10 s cold start and its two
+permanent-503 paths will be found in a day. This one will be found by a user
+noticing that a number changed.
