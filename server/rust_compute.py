@@ -315,13 +315,20 @@ def _refusal(what: str, exc: BaseException) -> EngineUnavailable:
     """
     if _is_locked(exc):
         raise StoreLocked(str(exc))
-    artifact = ARTIFACT_MARKER in str(exc)
+    text = str(exc)
+    artifact = ARTIFACT_MARKER in text
+    # The engine's own refusals are informative ("not ported: survival", a
+    # panic's message); the *driver's* are not. Keep the first, replace the
+    # second, so the 503 body never carries a store path, a PID or a user.
+    leaky = any(marker in text for marker in _DRIVER_MARKERS)
     if os.environ.get("MEGASPEED_DEBUG"):
-        LOG.debug("rust insights: %s refused: %s", what, exc)
+        LOG.debug("rust insights: %s refused: %s", what, text)
     detail = (
         f"{what} needs its policy-lab artefact, which is missing"
         if artifact else
         f"{what} refused in the analysis engine"
+        if leaky else
+        f"{what} refused: {text}"
     )
     return EngineUnavailable(detail, retryable=artifact, artifact=artifact)
 
@@ -501,6 +508,19 @@ class StoreLocked(RuntimeError):
     made every analysis route answer a hard 503 for the length of an ingest.
     """
 
+
+#: A driver message names the file, the process or the user; the engine's own
+#: refusals never do. Only the latter may reach a response body.
+_DRIVER_MARKERS = (
+    "cannot open file",
+    ".duckdb",
+    "duckdb",
+    "pid ",
+    "user ",
+    "errno",
+    "io error",
+    "permission denied",
+)
 
 #: DuckDB says the lock is held; match its wording, not a store path.
 _LOCK_MARKERS = (

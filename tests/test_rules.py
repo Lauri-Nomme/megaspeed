@@ -2020,9 +2020,9 @@ class InsightsApiTests(unittest.TestCase):
 
         def write(con, tenant, path, court, jira, window, repo=None, adapted=False):
             app_module._write_advice_disk(app_module._advice_disk_path(key), report)
-            return report
+            return report, True
 
-        with mock.patch.object(app_module, "_advice_payload", side_effect=write):
+        with mock.patch.object(app_module, "_advice_report", side_effect=write):
             body = get("/api/insights", tenant="del", level="team", days=3650).json()
         self.assertEqual(
             body["policy_lab"]["note"],
