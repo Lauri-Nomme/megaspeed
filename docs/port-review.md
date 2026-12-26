@@ -282,7 +282,7 @@ because both are made much harder by having two engines.
 | risk | likelihood | blast radius | mitigation |
 |---|---|---|---|
 | Stale `.so` served (edit without rebuild) | **High** over months | Wrong numbers on every analysis route; no signal | **Mitigated** (`pyo3-identity`, `b590ff0`): the build stamps SHA + dirty + time into the module, import compares it with `.git/HEAD`, `/api/meta` reports it, and `MEGASPEED_STRICT_ENGINE=1` fails closed. Default warns loudly so a hotfix build still runs. |
-| Rust/Python divergence after a change to one engine | **High** | One route silently answers the old way | Delete the fallbacks, or gate them behind an explicit dev-only switch and add a cross-engine test that runs both. |
+| Rust/Python divergence after a change to one engine | **High** | One route silently answers the old way | **Mitigated** (`pyo3-one-engine`, `bdddaca`): the block fallbacks are deleted, a refusal is a 503, and the one cross-engine oracle left is the tests' `court_fixture` reference plus the one-server baseline sweep. |
 | Ingest writes the store while the server runs | **Certain**, every ingest | **All analysis routes 503 with a non-retryable-looking body.** Verified: the read-only open fails (`Could not set lock on file …`) and every route answers `{"ok":false,"error":"store read failed","reason":"StoreUnavailable"}` with no `retryable`/`retry_after_ms`, unlike the old `StoreBusy` 503. The DuckDB message is logged in full, **including the store path, PID and username** — the exact leak `app.py`'s own docstring forbids. | Classify lock errors in `rust_compute` into a retryable 503 with the `StoreBusy` body, and scrub the DuckDB text before logging. Half a day. |
 | Missing/corrupt `.so`, or `libduckdb.so` moved | Medium | Service refuses to import: loud, correct | Already correct; the message names the build command. Add the DuckDB path to it. |
 | `libduckdb.so` present but a *different* version | Low-Medium | **Silent memory corruption**, not an error: `duck.rs` passes a hand-transcribed `duckdb_result` **by value** to `duckdb_fetch_chunk` and trusts every struct layout. `duckdb_library_version()` exists but is only called by the CLI (`main.rs:182`); `open` never checks it. | Assert `duckdb_library_version()` starts with `v2.0` (or exactly matches the header used) at open and at import. Ten lines. |
@@ -385,6 +385,17 @@ Two notes on the "clear error" question the brief asks:
    and add a real cross-engine test. *Why:* today the documentation, the code and
    the test suite each describe a different system, and the next person will
    believe the documentation.
+
+   **Done** — `pyo3-one-engine`, commit `bdddaca`. The fallbacks are deleted:
+   every analysis wrapper raises `EngineUnavailable`, `_store_error` maps it to
+   a 503 with the extension's reason (retryable only for the artefact), and the
+   policy-lab artefact is built by `_ensure_policy_lab` (once, under one lock,
+   bounded) and then read back — the extension stays the only body. The digest
+   keeps `path=None` as the documented reference mode the cross-engine tests
+   use; routes always pass a store. The sweep lost its second server and the
+   dead flag: it is a one-server `--record`/`--baseline` gate now. Measured:
+   the pre-change server's 128 recorded answers all matched; cold insights
+   after an ingest 10,591 → 9,911 ms (warm 247/245).
 
 **Can wait (but do them)**
 

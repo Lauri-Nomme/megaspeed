@@ -268,8 +268,48 @@ def _stamp(path) -> tuple[int, int] | None:
         return None
 
 
+class EngineUnavailable(RuntimeError):
+    """The extension refused an analysis request.
+
+    The extension is the only analysis engine, so a refusal is not a reason to
+    run Python: the route answers 503 with this reason. ``retryable`` marks the
+    one condition a retry can fix — a missing policy-lab artefact, which the
+    caller builds and then asks again; ``artifact`` says the refusal *was* that
+    case, so the insights caller knows to build before retrying.
+    """
+
+    def __init__(self, reason: str, *, retryable: bool = False,
+                 artifact: bool = False) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.retryable = retryable
+        self.artifact = artifact
+
+
+#: The extension's message when it needs the policy-lab artefact. The file is
+#: the one input a request cannot produce itself (a calibrated simulation).
+ARTIFACT_MARKER = "no policy-lab artefact"
+
+
+def _refusal(what: str, exc: BaseException) -> EngineUnavailable:
+    """One analysis refusal, classified: only the artefact is worth a retry."""
+    text = str(exc)
+    artifact = ARTIFACT_MARKER in text
+    return EngineUnavailable(
+        f"{what} refused: {text}", retryable=artifact, artifact=artifact,
+    )
+
+
+def _unavailable(what: str) -> EngineUnavailable:
+    return EngineUnavailable(
+        f"{what} is unavailable: the msp_insights extension is not installed "
+        f"({_IMPORT_ERROR})"
+    )
+
+
 def _fallback(reason: str) -> None:
-    LOG.warning("rust insights: falling back to Python: %s", reason)
+    """A data adapter refused; the caller maps it to a 503 (adapters only)."""
+    LOG.warning("rust insights: adapter refused: %s", reason)
 
 
 def _micros(value) -> int:
@@ -326,17 +366,17 @@ def _handle(store: str, tenant: str, calendar, data_dir, service_root):
 def blocking_graph(*, tenant: str, path: Path, window=None, days=None,
                    level: str = "queue", repo: str | None = None,
                    calendar=None, data_dir=None,
-                   service_root=None) -> dict | None:
-    """analysis.ballcourt.blocking_graph, or ``None`` when Python must run it."""
+                   service_root=None) -> dict:
+    """analysis.ballcourt.blocking_graph; a refusal raises."""
     if _extension is None:
-        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
-        return None
+        raise _unavailable("the blocking graph")
     calendar = calendar or _CONFIG["calendar"]
     data_dir = data_dir or _CONFIG["data_dir"]
     service_root = service_root or _CONFIG["service_root"]
     if calendar is None or data_dir is None or service_root is None:
-        _fallback("the service paths are not configured for the blocking graph")
-        return None
+        raise EngineUnavailable(
+            "the service paths are not configured for the blocking graph"
+        )
     try:
         handle = _handle(
             str(path), tenant, calendar, data_dir, service_root,
@@ -345,9 +385,8 @@ def blocking_graph(*, tenant: str, path: Path, window=None, days=None,
         return handle.blocking_graph(window_us, days, level, repo)
     except ValueError:
         raise
-    except Exception as exc:  # noqa: BLE001 - any other refusal is a fallback
-        _fallback(f"the blocking graph call refused: {exc}")
-        return None
+    except Exception as exc:  # noqa: BLE001 - a refusal is a 503
+        raise _refusal("the blocking graph", exc) from None
 
 
 def court_adapter(*, tenant: str, path: Path, window, repo: str | None = None,
@@ -383,24 +422,23 @@ def court_adapter(*, tenant: str, path: Path, window, repo: str | None = None,
 
 def sprints(*, tenant: str, path: Path, window=None, days=None,
             repo: str | None = None, calendar=None, data_dir=None,
-            service_root=None) -> dict | None:
+            service_root=None) -> dict:
     """analysis.jira.sprints: the sprint lens (bands, scope, carry-over,
     at-risk).
 
     One call builds the membership/outcome facts and the bands the portfolio
-    reads too, so `/api/sprints` and the sprint detail pages no longer run the
-    lens in Python. A missing extension, the flag off, or any refusal returns
-    ``None`` and logs.
+    reads too, so `/api/sprints` and the sprint detail pages do not run the lens
+    in Python. A refusal raises :class:`EngineUnavailable`.
     """
     if _extension is None:
-        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
-        return None
+        raise _unavailable("the sprint lens")
     calendar = calendar or _CONFIG["calendar"]
     data_dir = data_dir or _CONFIG["data_dir"]
     service_root = service_root or _CONFIG["service_root"]
     if calendar is None or data_dir is None or service_root is None:
-        _fallback("the service paths are not configured for the sprint lens")
-        return None
+        raise EngineUnavailable(
+            "the service paths are not configured for the sprint lens"
+        )
     try:
         handle = _handle(
             str(path), tenant, calendar, data_dir, service_root,
@@ -410,9 +448,8 @@ def sprints(*, tenant: str, path: Path, window=None, days=None,
     except ValueError:
         # An unknown repo is the argument the Python also refuses.
         raise
-    except Exception as exc:  # noqa: BLE001 - any other refusal is a fallback
-        _fallback(f"the sprint lens call refused: {exc}")
-        return None
+    except Exception as exc:  # noqa: BLE001 - a refusal is a 503
+        raise _refusal("the sprint lens", exc) from None
 
 
 _QUERY_SESSION: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
@@ -609,23 +646,23 @@ def query_samples(metrics, window) -> dict | None:
 def sprint_portfolio(*, tenant: str, path: Path, window=None, days=None,
                      repo: str | None = None, bands_in_window: bool = False,
                      calendar=None, data_dir=None,
-                     service_root=None) -> dict | None:
+                     service_root=None) -> dict:
     """analysis.jira.sprints' per-sprint facts + the sprint portfolio.
 
     One call builds the sprint membership/outcome over every story and the
     cycle median/p85 of the PRs opened in each sprint's own band, so
     `/api/digest/sprints` does not run the lens and two trends in Python. A
-    missing extension, the flag off, or any refusal returns ``None`` and logs.
+    refusal raises :class:`EngineUnavailable`.
     """
     if _extension is None:
-        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
-        return None
+        raise _unavailable("the sprint portfolio")
     calendar = calendar or _CONFIG["calendar"]
     data_dir = data_dir or _CONFIG["data_dir"]
     service_root = service_root or _CONFIG["service_root"]
     if calendar is None or data_dir is None or service_root is None:
-        _fallback("the service paths are not configured for the sprint portfolio")
-        return None
+        raise EngineUnavailable(
+            "the service paths are not configured for the sprint portfolio"
+        )
     try:
         handle = _handle(
             str(path), tenant, calendar, data_dir, service_root,
@@ -637,36 +674,33 @@ def sprint_portfolio(*, tenant: str, path: Path, window=None, days=None,
     except ValueError:
         # An unknown repo is the argument the Python also refuses.
         raise
-    except Exception as exc:  # noqa: BLE001 - any other refusal is a fallback
-        _fallback(f"the sprint portfolio call refused: {exc}")
-        return None
+    except Exception as exc:  # noqa: BLE001 - a refusal is a 503
+        raise _refusal("the sprint portfolio", exc) from None
 
 
 def delivery(*, tenant: str, path: Path, window=None, days=None,
              repo: str | None = None, person: str | None = None,
              direction: str = "owes", page: bool = False, calendar=None,
-             data_dir=None, service_root=None) -> dict | None:
-    """analysis.ballcourt.delivery_list, or ``None`` when Python must run it.
+             data_dir=None, service_root=None) -> dict:
+    """analysis.ballcourt.delivery_list; a refusal raises.
 
     ``page=True`` returns `/api/delivery`'s whole body: the list plus the
     ticket layer's ``done_open``, the per-row open-thread counts and the
-    calendar/repo identity. The route reads that and never builds the Python
-    bundle, which is what made a cold request load two courts. ``page=False``
-    stays the bare list (the semantic comparison with `delivery_list`).
+    calendar/repo identity. ``page=False`` stays the bare list (the semantic
+    comparison with `delivery_list`).
 
-    An unaddressable person is a ``LookupError`` here: the wrapper falls back so
-    the Python path raises the 404 with its own body. A missing extension, the
-    flag off, or any other refusal returns ``None`` and logs.
+    An unaddressable person is a ``LookupError`` (the route's 404); any other
+    refusal is :class:`EngineUnavailable`.
     """
     if _extension is None:
-        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
-        return None
+        raise _unavailable("the delivery list")
     calendar = calendar or _CONFIG["calendar"]
     data_dir = data_dir or _CONFIG["data_dir"]
     service_root = service_root or _CONFIG["service_root"]
     if calendar is None or data_dir is None or service_root is None:
-        _fallback("the service paths are not configured for the delivery list")
-        return None
+        raise EngineUnavailable(
+            "the service paths are not configured for the delivery list"
+        )
     try:
         handle = _handle(
             str(path), tenant, calendar, data_dir, service_root,
@@ -676,37 +710,34 @@ def delivery(*, tenant: str, path: Path, window=None, days=None,
             window_us, days, repo, person, direction, page,
         )
     except LookupError:
-        _fallback("the delivery page does not know the person")
-        return None
+        raise  # the route answers the 404 with its own body
     except ValueError:
         # The arguments the Python also refuses (an unknown repo): the route
         # owns the 400/404, so this is not a silent fallback.
         raise
-    except Exception as exc:  # noqa: BLE001 - any other refusal is a fallback
-        _fallback(f"the delivery call refused: {exc}")
-        return None
+    except Exception as exc:  # noqa: BLE001 - a refusal is a 503
+        raise _refusal("the delivery list", exc) from None
 
 
 def aging(*, tenant: str, path: Path, window=None, days=None,
           kind: str = "story", stage: str | None = None, only: str = "all",
           limit: int | None = None, mode: str | None = None,
           repo: str | None = None, calendar=None, data_dir=None,
-          service_root=None) -> dict | None:
-    """analysis.aging.payload, or ``None`` when Python must run it.
+          service_root=None) -> dict:
+    """analysis.aging.payload; a refusal raises :class:`EngineUnavailable`.
 
     The handle keeps every story's cycle, so a Jira-only request does not
-    rebuild the derivation the Python memoises on the story. A missing
-    extension, the flag off, or any refusal returns ``None`` and logs.
+    rebuild the derivation the Python memoises on the story.
     """
     if _extension is None:
-        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
-        return None
+        raise _unavailable("the aging payload")
     calendar = calendar or _CONFIG["calendar"]
     data_dir = data_dir or _CONFIG["data_dir"]
     service_root = service_root or _CONFIG["service_root"]
     if calendar is None or data_dir is None or service_root is None:
-        _fallback("the service paths are not configured for the aging payload")
-        return None
+        raise EngineUnavailable(
+            "the service paths are not configured for the aging payload"
+        )
     try:
         handle = _handle(
             str(path), tenant, calendar, data_dir, service_root,
@@ -719,89 +750,83 @@ def aging(*, tenant: str, path: Path, window=None, days=None,
         # An unknown kind/stage/repo: the Python raises the same ValueError and
         # the route maps it to a 400, so re-raise instead of falling back.
         raise
-    except Exception as exc:  # noqa: BLE001 - any other refusal is a fallback
-        _fallback(f"the aging call refused: {exc}")
-        return None
+    except Exception as exc:  # noqa: BLE001 - a refusal is a 503
+        raise _refusal("the aging payload", exc) from None
 
 
 def queues(*, tenant: str, path: Path, window=None, days=None,
            level: str = "person", bucket_hours=None, repo: str | None = None,
-           calendar=None, data_dir=None, service_root=None) -> dict | None:
-    """analysis.ballcourt.queue_series, or ``None`` when Python must run it.
+           calendar=None, data_dir=None, service_root=None) -> dict:
+    """analysis.ballcourt.queue_series; a refusal raises.
 
     One substrate for the response-time table's pending-at-close set; the
-    scoped court is reused for `repo`. A missing extension, the flag off, or
-    any refusal returns ``None`` and logs.
+    scoped court is reused for `repo`.
     """
     if _extension is None:
-        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
-        return None
+        raise _unavailable("the queues")
     calendar = calendar or _CONFIG["calendar"]
     data_dir = data_dir or _CONFIG["data_dir"]
     service_root = service_root or _CONFIG["service_root"]
     if calendar is None or data_dir is None or service_root is None:
-        _fallback("the service paths are not configured for the queues")
-        return None
+        raise EngineUnavailable(
+            "the service paths are not configured for the queues"
+        )
     try:
         handle = _handle(
             str(path), tenant, calendar, data_dir, service_root,
         )
         window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
         return handle.queues(window_us, days, level, bucket_hours, repo)
-    except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
-        _fallback(f"the queues call refused: {exc}")
-        return None
+    except Exception as exc:  # noqa: BLE001 - a refusal is a 503
+        raise _refusal("the queues", exc) from None
 
 
 def stability(*, tenant: str, path: Path, window=None, days=None,
               bucket: str = "week", repo: str | None = None,
-              calendar=None, data_dir=None, service_root=None) -> dict | None:
-    """The stability strip, or ``None`` when the Python path must run.
+              calendar=None, data_dir=None, service_root=None) -> dict:
+    """The stability strip; a refusal raises :class:`EngineUnavailable`.
 
     One call, one substrate: the weekly (or sprint) series, the Theil–Sen
     slopes, Little's Law against the Kaplan–Meier median, and the in-flight
-    dead count when Little's Law reports dead WIP. A missing extension, the
-    flag off, or any refusal returns ``None`` and logs.
+    dead count when Little's Law reports dead WIP.
     """
     if _extension is None:
-        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
-        return None
+        raise _unavailable("the stability strip")
     calendar = calendar or _CONFIG["calendar"]
     data_dir = data_dir or _CONFIG["data_dir"]
     service_root = service_root or _CONFIG["service_root"]
     if calendar is None or data_dir is None or service_root is None:
-        _fallback("the service paths are not configured for stability")
-        return None
+        raise EngineUnavailable(
+            "the service paths are not configured for the stability strip"
+        )
     try:
         handle = _handle(
             str(path), tenant, calendar, data_dir, service_root,
         )
         window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
         return handle.stability(window_us, days, bucket, repo)
-    except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
-        _fallback(f"the stability call refused: {exc}")
-        return None
+    except Exception as exc:  # noqa: BLE001 - a refusal is a 503
+        raise _refusal("the stability strip", exc) from None
 
 
 def metrics(*, names, tenant: str, path: Path, window=None, days=None,
             repo: str | None = None, caps: dict | None = None,
-            calendar=None, data_dir=None, service_root=None) -> dict | None:
-    """A batched set of ported metric blocks over one window, or ``None``.
+            calendar=None, data_dir=None, service_root=None) -> dict:
+    """A batched set of ported metric blocks over one window; a refusal raises.
 
     One extension call builds one substrate for every requested metric (the
-    digests' current/previous windows each get one call). A missing extension,
-    an unported name or any refusal returns ``None`` and logs, so the caller
-    runs the Python metrics exactly as before.
+    digests' current/previous windows each get one call). An unported name is a
+    refusal like any other: there is no Python metric path to fall back to.
     """
     if _extension is None:
-        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
-        return None
+        raise _unavailable("the batched metrics")
     calendar = calendar or _CONFIG["calendar"]
     data_dir = data_dir or _CONFIG["data_dir"]
     service_root = service_root or _CONFIG["service_root"]
     if calendar is None or data_dir is None or service_root is None:
-        _fallback("the service paths are not configured for the batched metrics")
-        return None
+        raise EngineUnavailable(
+            "the service paths are not configured for the batched metrics"
+        )
     caps = caps or {}
     commits = caps.get("commits", rules.SIZE_COMMIT_CAP)
     lines = caps.get("lines", rules.SIZE_LINE_CAP)
@@ -811,26 +836,22 @@ def metrics(*, names, tenant: str, path: Path, window=None, days=None,
         )
         window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
         return handle.metrics(list(names), window_us, days, repo, (commits, lines))
-    except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
-        _fallback(f"the batched metrics refused: {exc}")
-        return None
+    except Exception as exc:  # noqa: BLE001 - a refusal is a 503
+        raise _refusal("the batched metrics", exc) from None
 
 
 def insights(*, days, level: str, tenant: str, path: Path, repo: str | None,
              caps: dict, calendar: Path, data_dir: Path,
-             service_root: Path) -> dict | None:
-    """The Rust body, or ``None`` when the caller must use the Python path.
+             service_root: Path) -> dict:
+    """The Rust body; a refusal raises :class:`EngineUnavailable`.
 
-    Repo scope and PR-size caps are ported, so the only fallbacks left are a
-    missing extension and a refused request (a missing policy-lab artefact, a
-    store the port cannot open). An unknown repo is a ``ValueError`` with the
-    same message ``_repo_param`` raises, so the route still answers 400.
-
-    Every ``None`` is logged: a fallback is never silent.
+    Repo scope and PR-size caps are ported. A missing policy-lab artefact is the
+    one refusal a caller can fix: it arrives with ``artifact=True`` and
+    ``retryable=True``, so the insights caller builds the artefact and asks
+    again. An unknown repo is a ``ValueError`` (the route's 400).
     """
     if _extension is None:
-        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
-        return None
+        raise _unavailable("the insights body")
     caps = caps or {}
     commits = caps.get("commits", rules.SIZE_COMMIT_CAP)
     lines = caps.get("lines", rules.SIZE_LINE_CAP)
@@ -848,6 +869,5 @@ def insights(*, days, level: str, tenant: str, path: Path, repo: str | None,
         return handle.insights(days, level, repo, (commits, lines))
     except ValueError:
         raise
-    except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
-        _fallback(f"the extension refused: {exc}")
-        return None
+    except Exception as exc:  # noqa: BLE001 - a refusal is a 503
+        raise _refusal("the insights body", exc) from None

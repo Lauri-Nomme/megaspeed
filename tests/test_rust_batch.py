@@ -112,19 +112,20 @@ class RustBatchMetricsTests(unittest.TestCase):
         for name, want in python.items():
             self.assertEqual(blocks[name], want, name)
 
-    def test_an_unported_name_is_a_valueerror_and_the_wrapper_falls_back(self):
+    def test_an_unported_name_is_a_refusal_not_a_python_metric(self):
         with self.assertRaises(ValueError):
             self.handle.metrics(
                 ["not_a_metric"],
                 (micros(self.window[0]), micros(self.window[1])),
                 None, None, None,
             )
-        with self.assertLogs("megaspeed.rust_compute", level="WARNING") as logs:
-            self.assertIsNone(rust_compute.metrics(
+        with self.assertRaises(rust_compute.EngineUnavailable) as caught:
+            rust_compute.metrics(
                 names=["not_a_metric"], tenant=self.tenant, path=self.store,
                 window=self.window,
-            ))
-        self.assertTrue(any("batched metrics refused" in line for line in logs.output))
+            )
+        self.assertIn("not ported", caught.exception.reason)
+        self.assertFalse(caught.exception.retryable)
 
     def test_the_digest_metric_reads_match_the_python_path(self):
         span = self.window[1] - self.window[0]

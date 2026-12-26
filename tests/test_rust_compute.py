@@ -394,10 +394,10 @@ class RustInsightsParityTests(unittest.TestCase):
         self.assertEqual(default.json(), rust.json())
 
     def test_a_missing_extension_is_explicit(self):
-        """The wrapper says why it cannot answer; it never returns a body."""
+        """The wrapper raises with the reason; it never returns a body."""
         with mock.patch.object(rust_compute, "_extension", None):
-            with self.assertLogs("megaspeed.rust_compute", level="WARNING") as logs:
-                body = rust_compute.insights(
+            with self.assertRaises(rust_compute.EngineUnavailable) as caught:
+                rust_compute.insights(
                     days=1882,
                     level="team",
                     tenant="del",
@@ -408,5 +408,5 @@ class RustInsightsParityTests(unittest.TestCase):
                     data_dir=self.dir,
                     service_root=app_module.REPO_ROOT,
                 )
-        self.assertIsNone(body)
-        self.assertTrue(any("not installed" in line for line in logs.output), logs.output)
+        self.assertIn("not installed", caught.exception.reason)
+        self.assertFalse(caught.exception.retryable)
