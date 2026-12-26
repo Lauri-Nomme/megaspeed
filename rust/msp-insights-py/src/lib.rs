@@ -540,6 +540,54 @@ impl Handle {
         Ok(py.detach(|| calendar.business_hours(person.as_deref(), start, end)))
     }
 
+    /// `analysis.calendar.Calendar.summary`: the day table the extension
+    /// priced (the trend's holiday/vacation spans read it).
+    fn calendar_summary(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let summary = match self.calendar.as_ref() {
+            Some(calendar) => calendar.summary_json(),
+            None => serde_json::Value::Null,
+        };
+        Ok(pythonize::pythonize(py, &summary)?.unbind())
+    }
+
+    /// `analysis.calendar.Calendar.day_bounds`: the local day range as the
+    /// store's naive-UTC micros (the vacation-impact rule reads it).
+    fn day_bounds(&self, start: String, end: String) -> PyResult<(i64, i64)> {
+        let calendar = match self.calendar.as_ref() {
+            Some(calendar) => calendar,
+            None => {
+                return Err(PyRuntimeError::new_err(
+                    "no business-hours calendar configured for this handle",
+                ))
+            }
+        };
+        let start = chrono::NaiveDate::parse_from_str(&start, "%Y-%m-%d")
+            .map_err(|exc| PyValueError::new_err(format!("bad start date: {exc}")))?;
+        let end = chrono::NaiveDate::parse_from_str(&end, "%Y-%m-%d")
+            .map_err(|exc| PyValueError::new_err(format!("bad end date: {exc}")))?;
+        Ok(calendar.day_bounds(start, end))
+    }
+
+    /// `analysis.calendar.working_days`: the working days in an inclusive
+    /// date range (the sprint page's business-days-left and the digest's
+    /// calendar math). The dates are the store's naive-UTC dates, and the walk
+    /// interprets them the way the Python calendar does.
+    fn working_days(&self, start: String, end: String) -> PyResult<i64> {
+        let calendar = match self.calendar.as_ref() {
+            Some(calendar) => calendar,
+            None => {
+                return Err(PyRuntimeError::new_err(
+                    "no business-hours calendar configured for this handle",
+                ))
+            }
+        };
+        let start = chrono::NaiveDate::parse_from_str(&start, "%Y-%m-%d")
+            .map_err(|exc| PyValueError::new_err(format!("bad start date: {exc}")))?;
+        let end = chrono::NaiveDate::parse_from_str(&end, "%Y-%m-%d")
+            .map_err(|exc| PyValueError::new_err(format!("bad end date: {exc}")))?;
+        Ok(calendar.working_days(start, end))
+    }
+
     /// analysis.ballcourt.delivery_list: the triage list.
     ///
     /// `window=(start_us, end_us)` or `days=` (the route's

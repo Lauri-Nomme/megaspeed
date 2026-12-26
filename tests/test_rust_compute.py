@@ -274,9 +274,10 @@ class RustInsightsParityTests(unittest.TestCase):
         cls.tmp.cleanup()
 
     def python_body(self, days, level, repo=None, caps=None):
-        with app_module.store_conn(self.store) as con:
+        with app_module._store_inputs("del", self.store) as inputs, \
+                app_module.store_conn(self.store) as con:
             return app_module._insights_payload(
-                con, "del", self.store, days, level, repo,
+                inputs, con, "del", self.store, days, level, repo,
                 caps or rules.default_size_caps(),
             )
 

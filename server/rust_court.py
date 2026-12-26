@@ -63,6 +63,34 @@ class _CalendarShim:
             return 0.0
         return self._handle.business_hours(_micros(t1), _micros(t2), person)
 
+    def summary(self) -> dict:
+        """`Calendar.summary` over the extension's day table.
+
+        `annotation_view.calendar_spans` reads the holiday table and the
+        vacations; `overrides`/`sources` are not retained by the extension's
+        loader and come back empty (no reader on this path asks for them).
+        """
+        return self._handle.calendar_summary()
+
+    def vacation_list(self) -> list[dict]:
+        return self.summary().get("vacations") or []
+
+    def day_bounds(self, start, end):
+        """`Calendar.day_bounds` over the extension's day table."""
+        begin, finish = self._handle.day_bounds(
+            start.isoformat(), end.isoformat())
+        return _dt(begin), _dt(finish)
+
+    def working_days(self, person, start, end, ignore_vacations=False) -> int:
+        """`Calendar.working_days` over the shim's day table.
+
+        The sprint page's business-days-left and the digest's calendar math
+        both pass ``person=None``, which is the default window; the extension
+        prices that walk. A per-person day table (vacations) is not exposed
+        here — no caller on this path asks for one.
+        """
+        return self._handle.working_days(start.isoformat(), end.isoformat())
+
 
 def _events(columns) -> dict[str, list]:
     """The window cohort's events as the loader's dicts, per PR object id."""

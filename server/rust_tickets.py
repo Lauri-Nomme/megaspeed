@@ -67,7 +67,7 @@ class StoreInputs:
     """
 
     __slots__ = ("court", "_handle", "_lock", "_columns", "_jira", "_gaps",
-                 "_threads", "_open_threads", "_sizes", "_benchmarks",
+                 "_threads", "_open_threads", "_sizes", "_bots", "_benchmarks",
                  "_epic_actors")
 
     def __init__(self, court, handle) -> None:
@@ -81,6 +81,7 @@ class StoreInputs:
         self._threads = None
         self._open_threads = None
         self._sizes = None
+        self._bots = None
         self._benchmarks = None
         self._epic_actors = None
 
@@ -149,6 +150,19 @@ class StoreInputs:
                 self._open_threads = rust_jira.open_threads(
                     self._handle.open_thread_rows())
             return self._open_threads
+
+    #: The court/Jira layer came from the extension's columns (not the bundle):
+    #: the policy lab's own court build is redundant, and the routes hand it
+    #: this one instead of rebuilding it.
+    adapted = True
+
+    @property
+    def bots(self) -> set[str]:
+        """The store's bot pseudonyms (`ballcourt.load_bots`), from the court."""
+        with self._lock:
+            if self._bots is None:
+                self._bots = set(self._handle.bots)
+            return self._bots
 
     @property
     def sizes(self) -> dict[str, dict]:

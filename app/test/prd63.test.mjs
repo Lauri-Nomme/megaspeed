@@ -70,7 +70,8 @@ const DELIVERY = {
 test('prd/63 A1: /api/trend accepts the repo scope and the client keeps it', () => {
   const server = read('../server/app.py');
   assert.match(server, /"trend": \("metric", "bucket", "days", "repo"\)/);
-  assert.match(server, /court, jira = _repo_scope\(bundle\.court, jira, repo\)/);
+  // the trend route scopes whichever store-inputs layer it was given
+  assert.match(server, /court, jira = _repo_scope\((?:bundle|inputs)\.court, jira, repo\)/);
   assert.match(server, /"repo": repo,/);
   const main = read('main.js');
   // the repo is part of the trend cache key, not just the request string
