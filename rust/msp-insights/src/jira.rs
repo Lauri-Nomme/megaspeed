@@ -553,7 +553,7 @@ fn churn_items(rows: &mut rowpipe::RowSet, fold: &Churn<'_>) {
             true,
             rowpipe::Scope::Team,
             &wire,
-            rows::Row::PointChurn(row),
+            rows::RowBody::PointChurn(row),
             seq as u64,
         );
     }

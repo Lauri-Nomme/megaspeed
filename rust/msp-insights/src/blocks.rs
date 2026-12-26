@@ -298,7 +298,7 @@ fn tfr_items(rows: &mut rowpipe::RowSet, fold: &Tfr<'_>) {
             source.over,
             rowpipe::Order::Drill,
             0.0,
-            rows::Row::Tfr(row),
+            rows::RowBody::Tfr(row),
             seq as u64,
         );
     }
@@ -548,7 +548,7 @@ fn review_items(rows: &mut rowpipe::RowSet, sub: &Substrate, fold: &ReviewFold) 
         let id = rowpipe::pr_label(pr);
         let hours = pyr(entry.hours, 2);
         let affected = entry.longest_hours >= TARGET_FIRST_REVIEW_HOURS;
-        let row = rows::ReviewRow {
+        let body = rows::ReviewRow {
             kind: "pr",
             object_id: pr.object_id.clone(),
             repo: pr.repo.clone(),
@@ -568,25 +568,25 @@ fn review_items(rows: &mut rowpipe::RowSet, sub: &Substrate, fold: &ReviewFold) 
             to_ts: metrics::iso(entry.last_ts),
             affected,
         };
-        let item = rowpipe::Item {
-            render: rowpipe::RenderKey {
+        let item = rowpipe::Row::new(
+            rowpipe::RenderKey {
                 affected,
                 impact: hours,
             },
-            drill: rowpipe::DrillKey {
+            rowpipe::DrillKey {
                 hours,
                 affected,
                 id: &id,
                 person: &entry.person,
                 seq: seq as u64,
             },
-            scope: rowpipe::Scope::Person(&entry.person),
-            order: rowpipe::Order::Drill,
-            rank: 0.0,
-            wire: &[],
-            body: rows::Row::Review(row),
-        };
-        rows.feed(&item);
+            rowpipe::Scope::Person(entry.person.clone()),
+            rowpipe::Order::Drill,
+            0.0,
+            &[],
+            rows::RowBody::Review(body),
+        );
+        rows.feed(item);
     }
 }
 
@@ -1028,7 +1028,7 @@ fn flow_items(rows: &mut rowpipe::RowSet, fold: &Flow<'_>) {
             source.affected,
             rowpipe::Order::Ranked,
             source.efficiency.unwrap_or(2.0),
-            rows::Row::Flow(row),
+            rows::RowBody::Flow(row),
             seq as u64,
         );
     }

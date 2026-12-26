@@ -545,7 +545,7 @@ fn wtd_items(rows: &mut rowpipe::RowSet, fold: &Wtd<'_>) {
             source.affected,
             rowpipe::Scope::Team,
             &wire,
-            rows::Row::Wtd(row),
+            rows::RowBody::Wtd(row),
             seq as u64,
         );
     }

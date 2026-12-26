@@ -746,7 +746,7 @@ fn stack_items(rows: &mut crate::rowpipe::RowSet, sources: &[StackSource<'_>]) {
             crate::rowpipe::Order::Tuple,
             0.0,
             &wire,
-            rows::Row::Stack(row),
+            rows::RowBody::Stack(row),
             seq as u64,
         );
     }

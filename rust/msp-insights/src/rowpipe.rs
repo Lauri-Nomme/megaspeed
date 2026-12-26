@@ -1,17 +1,15 @@
-//! The push row pipeline: typed items, bounded sinks, emit at the cap.
+//! The push row pipeline: owned typed rows, bounded sinks, emit at the cap.
 //!
 //! The old shape built every metric's full drill-down list as `Json` and then
 //! threw away ~90 % of it in `cap_drill_down`. This module keeps the same
-//! selection semantics but never holds the list: a producer feeds typed items
-//! into sinks, the sinks retain only what a rendered prefix can need, and the
+//! selection semantics but never holds the list: a producer builds one owned
+//! row (keys computed once plus the typed schema from `rows`), feeds it into
+//! the sinks, the sinks retain only what a rendered prefix can need, and the
 //! emit step writes the survivors straight through `json::Out`.
 //!
-//! Steps 1 and 2 wire `reviewer_responsiveness` and `comment_tax`; the next
-//! unit added the PR-row family (`time_to_first_review`, `cycle_time`,
-//! `flow_efficiency`, `survival`, `rework_loops`, `pr_size`, `rebase_waste`,
-//! `conformance`); this one adds the story/Jira family. Only the cross-metric
-//! `delivery_list`/`stale_prs` pair still uses the value pass
-//! (docs/row-pipeline.md).
+//! The same row definition serves the uncapped value path: `RowSet::collect`
+//! keeps every row and sorts by the same wire order, so batch/digest/`--block`
+//! answers come from the same producer as `/api/insights`.
 //!
 //! The invariants from the reference (`analysis/rules.py` v0.57.1) live here,
 //! in one place:
@@ -31,30 +29,7 @@ use std::io;
 
 use crate::json::{Json, Out};
 use crate::model::Pr;
-use crate::rows::Row;
-
-/// What a sink says about one item: keep feeding it (`Continue`), or do not
-/// retain this item (`Enough`). It is a retention signal, not a traversal
-/// signal — an already-attached aggregate sink wants every item, so a producer
-/// never stops on `Enough`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Flow {
-    Continue,
-    Enough,
-}
-
-pub trait Sink {
-    fn feed(&mut self, item: &Item<'_>) -> Flow;
-
-    /// Aggregates answer `true`: they need every item, so a producer's scan
-    /// always runs to completion. Nothing reads it in step 1 because the one
-    /// streamed metric always attaches its count sink; it is the contract a
-    /// future producer reads before it considers stopping.
-    #[allow(dead_code)]
-    fn wants_all(&self) -> bool {
-        true
-    }
-}
+use crate::rows::RowBody;
 
 /// The page's selection key: `(not affected, -impact)` ascending.
 #[derive(Clone, Copy, Debug)]
@@ -104,17 +79,15 @@ impl DrillKey<'_> {
     }
 }
 
-/// The scope a row belongs to, as a rule's `scope` names it. Step 1 uses
-/// `Person`; `Team` and `Sprint` are the other two shapes the design names.
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug)]
-pub enum Scope<'a> {
+/// The scope a row belongs to, as a rule's `scope` names it.
+#[derive(Clone, Debug)]
+pub enum Scope {
     Team,
-    Person(&'a str),
-    Sprint(&'a str),
+    Person(String),
+    Sprint(String),
 }
 
-impl Scope<'_> {
+impl Scope {
     /// The reference's `rows_scopes` key (`"person:x"`), or `None` for team.
     pub fn key(&self) -> Option<String> {
         match self {
@@ -149,6 +122,7 @@ pub enum SortTerm<'a> {
     Bool(bool),
 }
 
+#[derive(Clone)]
 enum OwnedSortTerm {
     F64(f64),
     I64(i64),
@@ -163,18 +137,6 @@ impl OwnedSortTerm {
             SortTerm::I64(value) => OwnedSortTerm::I64(*value),
             SortTerm::Str(value) => OwnedSortTerm::Str(value.to_string()),
             SortTerm::Bool(value) => OwnedSortTerm::Bool(*value),
-        }
-    }
-
-    fn cmp_term(&self, other: &SortTerm<'_>) -> Ordering {
-        match (self, other) {
-            (OwnedSortTerm::F64(a), SortTerm::F64(b)) => {
-                a.partial_cmp(b).unwrap_or(Ordering::Equal)
-            }
-            (OwnedSortTerm::I64(a), SortTerm::I64(b)) => a.cmp(b),
-            (OwnedSortTerm::Str(a), SortTerm::Str(b)) => a.as_str().cmp(b),
-            (OwnedSortTerm::Bool(a), SortTerm::Bool(b)) => a.cmp(b),
-            _ => Ordering::Equal,
         }
     }
 
@@ -201,51 +163,45 @@ fn cmp_terms(left: &[OwnedSortTerm], right: &[OwnedSortTerm]) -> Ordering {
     left.len().cmp(&right.len())
 }
 
-/// A typed row body: the metric's schema from `rows`, built by the producer.
-pub type RowBody = Row;
-
-/// One drill-down item: the row's data plus the keys, computed once by the
-/// producer (never once per comparison).
-pub struct Item<'a> {
-    pub render: RenderKey,
-    pub drill: DrillKey<'a>,
-    pub scope: Scope<'a>,
-    pub order: Order,
-    /// The block's own order key when `order` is `Ranked`.
-    pub rank: f64,
-    /// The block's own sort tuple when `order` is `Tuple`.
-    pub wire: &'a [SortTerm<'a>],
-    pub body: RowBody,
-}
-
-/// A row a sink retained, owning everything it needs to be emitted later. The
-/// keys are the same for every metric; the body is the metric's typed row.
-pub struct KeptRow {
+/// One owned row: the producer's keys, computed once, plus the typed body.
+#[derive(Clone)]
+pub struct Row {
     render: RenderKey,
     hours: f64,
     affected: bool,
     id: String,
     person: String,
     seq: u64,
+    scope: Scope,
     order: Order,
     rank: f64,
     wire: Vec<OwnedSortTerm>,
     body: RowBody,
 }
 
-impl KeptRow {
-    fn from(item: &Item<'_>) -> KeptRow {
-        KeptRow {
-            render: item.render,
-            hours: item.drill.hours,
-            affected: item.drill.affected,
-            id: item.drill.id.to_string(),
-            person: item.drill.person.to_string(),
-            seq: item.drill.seq,
-            order: item.order,
-            rank: item.rank,
-            wire: item.wire.iter().map(OwnedSortTerm::from).collect(),
-            body: item.body.clone(),
+impl Row {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        render: RenderKey,
+        drill: DrillKey<'_>,
+        scope: Scope,
+        order: Order,
+        rank: f64,
+        wire: &[SortTerm<'_>],
+        body: RowBody,
+    ) -> Row {
+        Row {
+            render,
+            hours: drill.hours,
+            affected: drill.affected,
+            id: drill.id.to_string(),
+            person: drill.person.to_string(),
+            seq: drill.seq,
+            scope,
+            order,
+            rank,
+            wire: wire.iter().map(OwnedSortTerm::from).collect(),
+            body,
         }
     }
 
@@ -265,7 +221,7 @@ impl KeptRow {
 
     /// The block's own row order, used for the emit sort and for selection
     /// ties (the reference's sorts are stable).
-    fn wire_cmp(&self, other: &KeptRow) -> Ordering {
+    fn wire_cmp(&self, other: &Row) -> Ordering {
         match (self.order, other.order) {
             (Order::Ranked, Order::Ranked) => self
                 .rank
@@ -277,56 +233,29 @@ impl KeptRow {
         }
     }
 
-    /// Compare a retained row with a candidate without materialising the
-    /// candidate (the common case is a rejected item).
-    fn cmp_item(&self, item: &Item<'_>) -> Ordering {
-        let order = match (self.order, item.order) {
-            (Order::Ranked, Order::Ranked) => self
-                .rank
-                .partial_cmp(&item.rank)
-                .unwrap_or(Ordering::Equal)
-                .then(self.object_id().cmp(item.body.object_id())),
-            (Order::Tuple, Order::Tuple) => {
-                let mut order = Ordering::Equal;
-                for (a, b) in self.wire.iter().zip(item.wire.iter()) {
-                    order = a.cmp_term(b);
-                    if order != Ordering::Equal {
-                        break;
-                    }
-                }
-                if order == Ordering::Equal {
-                    order = self.wire.len().cmp(&item.wire.len());
-                }
-                order
-            }
-            _ => self.drill().cmp_drill(&item.drill),
-        };
-        self.render.cmp_key(&item.render).then(order)
-    }
-
     pub fn to_json(&self) -> Json {
         self.body.to_json()
     }
 }
 
-impl PartialEq for KeptRow {
-    fn eq(&self, other: &KeptRow) -> bool {
+impl PartialEq for Row {
+    fn eq(&self, other: &Row) -> bool {
         self.cmp(other) == Ordering::Equal
     }
 }
 
-impl Eq for KeptRow {}
+impl Eq for Row {}
 
-impl PartialOrd for KeptRow {
-    fn partial_cmp(&self, other: &KeptRow) -> Option<Ordering> {
+impl PartialOrd for Row {
+    fn partial_cmp(&self, other: &Row) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 /// Ascending selection order: `BinaryHeap`'s greatest element is the worst row,
 /// which is the one a new item competes with.
-impl Ord for KeptRow {
-    fn cmp(&self, other: &KeptRow) -> Ordering {
+impl Ord for Row {
+    fn cmp(&self, other: &Row) -> Ordering {
         self.render
             .cmp_key(&other.render)
             .then(self.wire_cmp(other))
@@ -354,7 +283,7 @@ pub fn feed_pr(
     rank: f64,
     body: RowBody,
     seq: u64,
-) -> Flow {
+) {
     feed_pr_ordered(
         rows, id, wire_hours, impact, affected, order, rank, &[], body, seq,
     )
@@ -374,23 +303,23 @@ pub fn feed_pr_ordered(
     wire: &[SortTerm<'_>],
     body: RowBody,
     seq: u64,
-) -> Flow {
-    let item = Item {
-        render: RenderKey { affected, impact },
-        drill: DrillKey {
+) {
+    let row = Row::new(
+        RenderKey { affected, impact },
+        DrillKey {
             hours: wire_hours,
             affected,
             id,
             person: "",
             seq,
         },
-        scope: Scope::Team,
+        Scope::Team,
         order,
         rank,
         wire,
         body,
-    };
-    rows.feed(&item)
+    );
+    rows.feed(row);
 }
 
 /// Feed one fields-only (story) row. `wire` is the block's own row order when
@@ -401,14 +330,14 @@ pub fn feed_fields(
     id: &str,
     impact: f64,
     affected: bool,
-    scope: Scope<'_>,
+    scope: Scope,
     wire: &[SortTerm<'_>],
     body: RowBody,
     seq: u64,
-) -> Flow {
-    let item = Item {
-        render: RenderKey { affected, impact },
-        drill: DrillKey {
+) {
+    let row = Row::new(
+        RenderKey { affected, impact },
+        DrillKey {
             hours: 0.0,
             affected,
             id,
@@ -416,12 +345,12 @@ pub fn feed_fields(
             seq,
         },
         scope,
-        order: Order::Tuple,
-        rank: 0.0,
+        Order::Tuple,
+        0.0,
         wire,
         body,
-    };
-    rows.feed(&item)
+    );
+    rows.feed(row);
 }
 
 /// Counts over the whole stream (never over the survivors).
@@ -431,17 +360,12 @@ pub struct AggregateSink {
     pub affected: i64,
 }
 
-impl Sink for AggregateSink {
-    fn feed(&mut self, item: &Item<'_>) -> Flow {
+impl AggregateSink {
+    fn feed(&mut self, row: &Row) {
         self.n += 1;
-        if item.render.affected {
+        if row.render.affected {
             self.affected += 1;
         }
-        Flow::Continue
-    }
-
-    fn wants_all(&self) -> bool {
-        true
     }
 }
 
@@ -452,24 +376,19 @@ pub struct CountSink {
     pub scopes: BTreeMap<String, AggregateSink>,
 }
 
-impl Sink for CountSink {
-    fn feed(&mut self, item: &Item<'_>) -> Flow {
-        self.total.feed(item);
-        if let Some(key) = item.scope.key() {
-            self.scopes.entry(key).or_default().feed(item);
+impl CountSink {
+    fn feed(&mut self, row: &Row) {
+        self.total.feed(row);
+        if let Some(key) = row.scope.key() {
+            self.scopes.entry(key).or_default().feed(row);
         }
-        Flow::Continue
-    }
-
-    fn wants_all(&self) -> bool {
-        true
     }
 }
 
 /// The team-scope drill: a bounded heap under the selection key.
 pub struct TopKSink {
     cap: usize,
-    heap: BinaryHeap<KeptRow>,
+    heap: BinaryHeap<Row>,
 }
 
 impl TopKSink {
@@ -480,36 +399,25 @@ impl TopKSink {
         }
     }
 
-    pub fn rows(&self) -> impl Iterator<Item = &KeptRow> {
+    pub fn rows(&self) -> impl Iterator<Item = &Row> {
         self.heap.iter()
     }
 
-}
-
-impl Sink for TopKSink {
-    fn feed(&mut self, item: &Item<'_>) -> Flow {
+    fn feed(&mut self, row: &Row) {
         if self.cap == 0 {
-            return Flow::Enough;
+            return;
         }
         if self.heap.len() < self.cap {
-            self.heap.push(KeptRow::from(item));
-            return Flow::Continue;
+            self.heap.push(row.clone());
+            return;
         }
         let worst = self.heap.peek().expect("a full heap is not empty");
-        match worst.cmp_item(item) {
+        if worst.cmp(row) == Ordering::Greater {
             // A new row that outranks the worst replaces it. A tie keeps the
             // earlier row, which is what the reference's stable prefix does.
-            Ordering::Greater => {
-                self.heap.pop();
-                self.heap.push(KeptRow::from(item));
-                Flow::Continue
-            }
-            Ordering::Equal | Ordering::Less => Flow::Enough,
+            self.heap.pop();
+            self.heap.push(row.clone());
         }
-    }
-
-    fn wants_all(&self) -> bool {
-        false
     }
 }
 
@@ -532,26 +440,17 @@ impl TopKPerScopeSink {
         self.heaps.get(key)
     }
 
-}
-
-impl Sink for TopKPerScopeSink {
-    fn feed(&mut self, item: &Item<'_>) -> Flow {
-        match item.scope.key() {
-            Some(key) => self
-                .heaps
+    fn feed(&mut self, row: &Row) {
+        if let Some(key) = row.scope.key() {
+            self.heaps
                 .entry(key)
                 .or_insert_with(|| TopKSink::new(self.cap))
-                .feed(item),
-            None => Flow::Continue,
+                .feed(row);
         }
-    }
-
-    fn wants_all(&self) -> bool {
-        false
     }
 }
 
-/// The registered sinks for one metric, fed one item at a time.
+/// The registered sinks for one metric, fed one row at a time.
 pub struct RowSet {
     /// The block's array key: `"rows"` or, for `flow_efficiency`, `"prs"`.
     key: &'static str,
@@ -560,7 +459,7 @@ pub struct RowSet {
     pub counts: CountSink,
     /// Unbounded collect mode (the batched/`--block` value path): every row
     /// retained, sorted by the same wire order at emit time, no cap.
-    collected: Option<Vec<KeptRow>>,
+    collected: Option<Vec<Row>>,
 }
 
 impl RowSet {
@@ -594,37 +493,30 @@ impl RowSet {
         }
     }
 
-    /// Feed every registered sink. The result is `Enough` only when every sink
-    /// refuses retention; the count sink never does, so the scan always runs to
-    /// the end.
-    pub fn feed(&mut self, item: &Item<'_>) -> Flow {
+    /// Feed one owned row to every registered sink and the counts.
+    pub fn feed(&mut self, row: Row) {
         if let Some(collected) = &mut self.collected {
-            collected.push(KeptRow::from(item));
-            return Flow::Continue;
+            collected.push(row);
+            return;
         }
-        let team = self.team.feed(item);
-        let scoped = self.per_scope.feed(item);
-        let counted = self.counts.feed(item);
-        if team == Flow::Enough && scoped == Flow::Enough && counted == Flow::Enough {
-            Flow::Enough
-        } else {
-            Flow::Continue
-        }
+        self.team.feed(&row);
+        self.per_scope.feed(&row);
+        self.counts.feed(&row);
     }
 
     /// The kept set: the team prefix union every named scope's prefix, in wire
     /// order. `names` are the `rows_scopes` keys a suggestion actually drills
     /// into; an unnamed scope's heap never reaches the wire.
-    fn kept(&self, names: Option<&BTreeSet<String>>) -> Vec<&KeptRow> {
+    fn kept(&self, names: Option<&BTreeSet<String>>) -> Vec<&Row> {
         // One sequence number per fed item, so the same row retained by the
         // team heap and by its scope heap is deduped exactly once.
-        fn keep<'a>(kept: &mut Vec<&'a KeptRow>, seen: &mut BTreeSet<u64>, row: &'a KeptRow) {
+        fn keep<'a>(kept: &mut Vec<&'a Row>, seen: &mut BTreeSet<u64>, row: &'a Row) {
             if seen.insert(row.seq) {
                 kept.push(row);
             }
         }
         let mut seen: BTreeSet<u64> = BTreeSet::new();
-        let mut kept: Vec<&KeptRow> = Vec::new();
+        let mut kept: Vec<&Row> = Vec::new();
         for row in self.team.rows() {
             keep(&mut kept, &mut seen, row);
         }
@@ -643,7 +535,10 @@ impl RowSet {
         kept
     }
 
-    fn named_scopes<'a>(&'a self, names: Option<&'a BTreeSet<String>>) -> Vec<(&'a String, &'a AggregateSink)> {
+    fn named_scopes<'a>(
+        &'a self,
+        names: Option<&'a BTreeSet<String>>,
+    ) -> Vec<(&'a String, &'a AggregateSink)> {
         let mut scopes: Vec<(&String, &AggregateSink)> = Vec::new();
         if let Some(names) = names {
             for name in names {
@@ -660,18 +555,18 @@ impl RowSet {
     /// The unbounded collection as the block's row array, sorted by the same
     /// wire order the capped path emits.
     pub fn collected_json(&self) -> Json {
-        let mut rows: Vec<&KeptRow> = self
+        let mut rows: Vec<&Row> = self
             .collected
             .as_ref()
             .map(|rows| rows.iter().collect())
             .unwrap_or_default();
         rows.sort_by(|left, right| left.wire_cmp(right));
-        Json::Array(rows.into_iter().map(KeptRow::to_json).collect())
+        Json::Array(rows.into_iter().map(Row::to_json).collect())
     }
 
     /// The kept rows in the block's own order (for a rule layer that needs
     /// evidence examples now that the block ships no row list).
-    pub fn rows_in_order(&self, names: Option<&BTreeSet<String>>) -> Vec<&KeptRow> {
+    pub fn rows_in_order(&self, names: Option<&BTreeSet<String>>) -> Vec<&Row> {
         self.kept(names)
     }
 
@@ -762,23 +657,23 @@ mod tests {
         affected: bool,
         seq: u64,
     ) {
-        let item = Item {
-            render: RenderKey {
+        let item = Row::new(
+            RenderKey {
                 affected,
                 impact: hours,
             },
-            drill: DrillKey {
+            DrillKey {
                 hours,
                 affected,
                 id: &id,
                 person,
                 seq,
             },
-            scope: Scope::Person(person),
-            order: Order::Drill,
-            rank: 0.0,
-            wire: &[],
-            body: rows::Row::Review(rows::ReviewRow {
+            Scope::Person(person.to_string()),
+            Order::Drill,
+            0.0,
+            &[],
+            rows::RowBody::Review(rows::ReviewRow {
                 kind: "pr",
                 object_id: pr.object_id.clone(),
                 repo: pr.repo.clone(),
@@ -798,8 +693,8 @@ mod tests {
                 to_ts: crate::metrics::iso(1),
                 affected,
             }),
-        };
-        rows.feed(&item);
+        );
+        rows.feed(item);
     }
 
     fn feed_comment(
@@ -810,23 +705,23 @@ mod tests {
         id: &str,
         wasted: bool,
     ) {
-        let item = Item {
-            render: RenderKey {
+        let item = Row::new(
+            RenderKey {
                 affected: wasted,
                 impact: if wasted { 1.0 } else { 0.0 },
             },
-            drill: DrillKey {
+            DrillKey {
                 hours: 0.0,
                 affected: wasted,
                 id,
                 person: "",
                 seq,
             },
-            scope: Scope::Team,
-            order: Order::Drill,
-            rank: 0.0,
-            wire: &[],
-            body: rows::Row::Comment(rows::CommentRow {
+            Scope::Team,
+            Order::Drill,
+            0.0,
+            &[],
+            rows::RowBody::Comment(rows::CommentRow {
                 kind: "thread",
                 object_id: object_id.to_string(),
                 repo: String::from("demo/widget"),
@@ -839,8 +734,8 @@ mod tests {
                 affected: wasted,
                 created_at: Some(crate::metrics::iso(1)),
             }),
-        };
-        rows.feed(&item);
+        );
+        rows.feed(item);
     }
 
     /// The kept set is the team prefix union each *named* scope's prefix, in
@@ -929,20 +824,20 @@ mod tests {
         assert_eq!(value["rows_affected"], Json::from(1));
         assert_eq!(value["rows"].as_array().unwrap().len(), 1);
         let mut aggregate = AggregateSink::default();
-        let item = Item {
-            render: RenderKey { affected: false, impact: 1.0 },
-            drill: DrillKey {
+        let item = Row::new(
+            RenderKey { affected: false, impact: 1.0 },
+            DrillKey {
                 hours: 1.0,
                 affected: false,
                 id: "widget#0",
                 person: "p1",
                 seq: 0,
             },
-            scope: Scope::Person("p1"),
-            order: Order::Drill,
-            rank: 0.0,
-            wire: &[],
-            body: rows::Row::Review(rows::ReviewRow {
+            Scope::Person(String::from("p1")),
+            Order::Drill,
+            0.0,
+            &[],
+            rows::RowBody::Review(rows::ReviewRow {
                 kind: "pr",
                 object_id: prs[0].object_id.clone(),
                 repo: prs[0].repo.clone(),
@@ -962,10 +857,13 @@ mod tests {
                 to_ts: crate::metrics::iso(1),
                 affected: false,
             }),
-        };
-        assert_eq!(aggregate.feed(&item), Flow::Continue);
-        assert!(aggregate.wants_all());
-        assert_eq!(rows.feed(&item), Flow::Continue, "the count sink always continues");
+        );
+        aggregate.feed(&item);
+        assert_eq!(aggregate.n, 1);
+        assert_eq!(aggregate.affected, 0);
+        rows.feed(item);
+        let value = rows.to_json(None);
+        assert_eq!(value["rows_total"], Json::from(7));
     }
 
     /// The streaming emit and the materialised value are the same document.
@@ -1062,7 +960,7 @@ mod tests {
         let mut rows = RowSet::new(2);
         for (seq, pr) in prs.iter().enumerate() {
             let id = pr_label(pr);
-            let body = rows::Row::Cycle(rows::CycleRow {
+            let body = rows::RowBody::Cycle(rows::CycleRow {
                 kind: "pr",
                 object_id: pr.object_id.clone(),
                 repo: pr.repo.clone(),
@@ -1119,7 +1017,7 @@ mod tests {
         let ranks = [0.5, 0.1, 0.9];
         for (seq, pr) in prs.iter().enumerate() {
             let id = pr_label(pr);
-            let body = rows::Row::Flow(rows::FlowRow {
+            let body = rows::RowBody::Flow(rows::FlowRow {
                 kind: "pr",
                 object_id: pr.object_id.clone(),
                 repo: pr.repo.clone(),
@@ -1175,7 +1073,7 @@ mod tests {
         let plan = [(0u64, "a", 10.0, 0i64), (1, "b", 9.0, 0), (2, "c", 1.0, 7)];
         for (seq, key, impact, sid) in plan {
             let sid_text = sid.to_string();
-            let body = rows::Row::Wtd(rows::WtdRow {
+            let body = rows::RowBody::Wtd(rows::WtdRow {
                 key: key.to_string(),
                 cycle_hours: 0.0,
                 segments: Json::Null,
@@ -1190,7 +1088,7 @@ mod tests {
                 key,
                 impact,
                 false,
-                Scope::Sprint(&sid_text),
+                Scope::Sprint(sid_text),
                 &wire,
                 body,
                 seq,
@@ -1227,7 +1125,7 @@ mod tests {
         let mut wire: Vec<SortTerm<'_>> = Vec::new();
         let plan = [(0u64, "a", "p1", 10.0), (1, "b", "p2", 9.0)];
         for (seq, key, person, impact) in plan {
-            let body = rows::Row::Wtd(rows::WtdRow {
+            let body = rows::RowBody::Wtd(rows::WtdRow {
                 key: key.to_string(),
                 cycle_hours: 0.0,
                 segments: Json::Null,
@@ -1242,7 +1140,7 @@ mod tests {
                 key,
                 impact,
                 false,
-                Scope::Person(person),
+                Scope::Person(person.to_string()),
                 &wire,
                 body,
                 seq,

@@ -22,7 +22,7 @@ pub fn pr_state(pr: &Pr) -> String {
 
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
-pub enum Row {
+pub enum RowBody {
     Tfr(TfrRow),
     Review(ReviewRow),
     Comment(CommentRow),
@@ -46,7 +46,7 @@ pub enum Row {
     Worklog(WorklogRow),
 }
 
-impl Row {
+impl RowBody {
     pub fn to_json(&self) -> Json {
         serde_json::to_value(self).expect("a row always serializes")
     }
@@ -54,27 +54,27 @@ impl Row {
     /// The PR object id the `Ranked` order compares after rank.
     pub fn object_id(&self) -> &str {
         match self {
-            Row::Flow(row) => &row.object_id,
-            Row::Tfr(row) => &row.object_id,
-            Row::Review(row) => &row.object_id,
-            Row::Comment(row) => &row.object_id,
-            Row::Cycle(row) => &row.object_id,
-            Row::Rework(row) => &row.object_id,
-            Row::Rebase(row) => &row.object_id,
-            Row::Conformance(row) => &row.object_id,
-            Row::PrSize(row) => &row.object_id,
-            Row::Survival(row) => &row.object_id,
-            Row::Stack(row) => &row.object_id,
-            Row::Sentinel(row) => &row.object_id,
-            Row::Stale(row) => &row.object_id,
-            Row::SprintDelivery(row) => &row.object_id,
-            Row::Carry(row) => &row.object_id,
-            Row::ConformStory(row) => &row.object_id,
-            Row::ConformChurn(row) => &row.object_id,
-            Row::ConformCarry(row) => &row.object_id,
-            Row::PointChurn(row) => &row.object_id,
-            Row::Worklog(row) => &row.object_id,
-            Row::Wtd(_) => "",
+            RowBody::Flow(row) => &row.object_id,
+            RowBody::Tfr(row) => &row.object_id,
+            RowBody::Review(row) => &row.object_id,
+            RowBody::Comment(row) => &row.object_id,
+            RowBody::Cycle(row) => &row.object_id,
+            RowBody::Rework(row) => &row.object_id,
+            RowBody::Rebase(row) => &row.object_id,
+            RowBody::Conformance(row) => &row.object_id,
+            RowBody::PrSize(row) => &row.object_id,
+            RowBody::Survival(row) => &row.object_id,
+            RowBody::Stack(row) => &row.object_id,
+            RowBody::Sentinel(row) => &row.object_id,
+            RowBody::Stale(row) => &row.object_id,
+            RowBody::SprintDelivery(row) => &row.object_id,
+            RowBody::Carry(row) => &row.object_id,
+            RowBody::ConformStory(row) => &row.object_id,
+            RowBody::ConformChurn(row) => &row.object_id,
+            RowBody::ConformCarry(row) => &row.object_id,
+            RowBody::PointChurn(row) => &row.object_id,
+            RowBody::Worklog(row) => &row.object_id,
+            RowBody::Wtd(_) => "",
         }
     }
 }
@@ -431,7 +431,7 @@ pub struct WorklogRow {
 mod tests {
     use super::*;
 
-    fn keys(row: &Row) -> Vec<String> {
+    fn keys(row: &RowBody) -> Vec<String> {
         match row.to_json() {
             Json::Object(map) => map.keys().cloned().collect(),
             other => panic!("a row is an object: {other}"),
@@ -440,7 +440,7 @@ mod tests {
 
     #[test]
     fn serde_keeps_the_wire_field_order() {
-        let tfr = Row::Tfr(TfrRow {
+        let tfr = RowBody::Tfr(TfrRow {
             kind: "pr",
             object_id: String::from("PR:demo/widget#1"),
             repo: String::from("demo/widget"),
@@ -473,7 +473,7 @@ mod tests {
         );
         let raw = serde_json::to_string(&tfr).unwrap();
         assert!(raw.contains(r#""reviewer":null"#), "{raw}");
-        let comment = Row::Comment(CommentRow {
+        let comment = RowBody::Comment(CommentRow {
             kind: "thread",
             object_id: String::from("THREAD:1"),
             repo: String::from("demo/widget"),
@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn optional_fields_serialise_only_when_present() {
-        let wtd = Row::Wtd(WtdRow {
+        let wtd = RowBody::Wtd(WtdRow {
             key: String::from("DEMO-1"),
             cycle_hours: 1.0,
             segments: Json::Array(Vec::new()),
@@ -518,7 +518,7 @@ mod tests {
             keys(&wtd),
             vec!["key", "cycle_hours", "segments", "largest_hours", "affected"]
         );
-        let delivery = Row::SprintDelivery(SprintDeliveryRow {
+        let delivery = RowBody::SprintDelivery(SprintDeliveryRow {
             kind: "story",
             object_id: String::from("STORY:1"),
             key: String::from("DEMO-1"),

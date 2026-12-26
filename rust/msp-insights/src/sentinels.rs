@@ -439,7 +439,7 @@ fn sentinel_items(rows: &mut rowpipe::RowSet, fold: &SentinelQueue<'_>) {
         let pr = &source.state.pr;
         let id = rowpipe::pr_label(pr);
         let affected = source.hours > TARGET_FIRST_REVIEW_HOURS;
-        let row = rows::SentinelRow {
+        let body = rows::SentinelRow {
             kind: "pr",
             object_id: pr.object_id.clone(),
             repo: pr.repo.clone(),
@@ -455,25 +455,25 @@ fn sentinel_items(rows: &mut rowpipe::RowSet, fold: &SentinelQueue<'_>) {
             to_ts: source.end.clone(),
             affected,
         };
-        let item = rowpipe::Item {
-            render: rowpipe::RenderKey {
+        let item = rowpipe::Row::new(
+            rowpipe::RenderKey {
                 affected,
                 impact: source.hours,
             },
-            drill: rowpipe::DrillKey {
+            rowpipe::DrillKey {
                 hours: source.hours,
                 affected,
                 id: &id,
                 person: &source.person,
                 seq: seq as u64,
             },
-            scope: rowpipe::Scope::Team,
-            order: rowpipe::Order::Drill,
-            rank: 0.0,
-            wire: &[],
-            body: rows::Row::Sentinel(row),
-        };
-        rows.feed(&item);
+            rowpipe::Scope::Team,
+            rowpipe::Order::Drill,
+            0.0,
+            &[],
+            rows::RowBody::Sentinel(body),
+        );
+        rows.feed(item);
     }
 }
 

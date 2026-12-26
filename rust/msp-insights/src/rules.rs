@@ -256,7 +256,7 @@ fn rework_items(rows: &mut rowpipe::RowSet, fold: &Rework<'_>) {
             source.affected,
             rowpipe::Order::Drill,
             0.0,
-            rows::Row::Rework(row),
+            rows::RowBody::Rework(row),
             seq as u64,
         );
     }
@@ -412,7 +412,7 @@ fn rebase_items(rows: &mut rowpipe::RowSet, fold: &Rebase<'_>) {
             true,
             rowpipe::Order::Drill,
             0.0,
-            rows::Row::Rebase(row),
+            rows::RowBody::Rebase(row),
             seq as u64,
         );
     }
@@ -578,7 +578,7 @@ fn conform_items(rows: &mut rowpipe::RowSet, fold: &Conform<'_>) {
             true,
             rowpipe::Order::Drill,
             0.0,
-            rows::Row::Conformance(row),
+            rows::RowBody::Conformance(row),
             seq as u64,
         );
     }
@@ -881,7 +881,7 @@ fn cycle_items(rows: &mut rowpipe::RowSet, fold: &Cycle<'_>) {
             source.over,
             rowpipe::Order::Drill,
             0.0,
-            rows::Row::Cycle(row),
+            rows::RowBody::Cycle(row),
             seq as u64,
         );
     }
@@ -1205,7 +1205,7 @@ fn pr_size_items(rows: &mut rowpipe::RowSet, fold: &Size<'_>) {
             source.large,
             rowpipe::Order::Drill,
             0.0,
-            rows::Row::PrSize(row),
+            rows::RowBody::PrSize(row),
             seq as u64,
         );
     }
@@ -1503,7 +1503,7 @@ fn comment_items(rows: &mut rowpipe::RowSet, fold: &CommentTax<'_>) {
             Some(pr) => pr.ticket_keys.clone(),
             None => Vec::new(),
         };
-        let row = rows::CommentRow {
+        let body = rows::CommentRow {
             kind: "thread",
             object_id: thread.object_id.clone(),
             repo: thread.repo.clone(),
@@ -1519,25 +1519,25 @@ fn comment_items(rows: &mut rowpipe::RowSet, fold: &CommentTax<'_>) {
                 .filter(|created| *created != 0)
                 .map(metrics::iso),
         };
-        let item = rowpipe::Item {
-            render: rowpipe::RenderKey {
+        let item = rowpipe::Row::new(
+            rowpipe::RenderKey {
                 affected: source.wasted,
                 impact: if source.wasted { 1.0 } else { 0.0 },
             },
-            drill: rowpipe::DrillKey {
+            rowpipe::DrillKey {
                 hours: 0.0,
                 affected: source.wasted,
                 id: &id,
                 person: "",
                 seq: seq as u64,
             },
-            scope: rowpipe::Scope::Team,
-            order: rowpipe::Order::Drill,
-            rank: 0.0,
-            wire: &[],
-            body: rows::Row::Comment(row),
-        };
-        rows.feed(&item);
+            rowpipe::Scope::Team,
+            rowpipe::Order::Drill,
+            0.0,
+            &[],
+            rows::RowBody::Comment(body),
+        );
+        rows.feed(item);
     }
 }
 

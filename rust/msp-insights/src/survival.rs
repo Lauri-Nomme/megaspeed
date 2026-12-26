@@ -424,7 +424,7 @@ fn survival_items(rows: &mut rowpipe::RowSet, fold: &SurvFold<'_>) {
             source.over,
             rowpipe::Order::Drill,
             0.0,
-            rows::Row::Survival(row),
+            rows::RowBody::Survival(row),
             seq as u64,
         );
     }

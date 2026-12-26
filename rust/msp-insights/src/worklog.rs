@@ -433,7 +433,7 @@ fn worklog_items(rows: &mut rowpipe::RowSet, fold: &Worklog<'_>) {
             source.affected,
             rowpipe::Scope::Team,
             &wire,
-            rows::Row::Worklog(row),
+            rows::RowBody::Worklog(row),
             seq as u64,
         );
     }

@@ -1375,7 +1375,7 @@ impl DeliveryConsumer for StaleSink<'_> {
             info.affected,
             Scope::Team,
             &wire,
-            rows::Row::Stale(body),
+            rows::RowBody::Stale(body),
             self.seq,
         );
         let created = self.created.get(info.object_id.as_str()).copied();

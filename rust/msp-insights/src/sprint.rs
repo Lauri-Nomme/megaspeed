@@ -742,9 +742,9 @@ fn delivery_items(rows: &mut rowpipe::RowSet, fold: &Delivery<'_>) {
             &story.key,
             source.slip.unwrap_or(0.0),
             true,
-            rowpipe::Scope::Sprint(&sid_text),
+            rowpipe::Scope::Sprint(sid_text.clone()),
             &wire,
-            rows::Row::SprintDelivery(row),
+            rows::RowBody::SprintDelivery(row),
             seq as u64,
         );
     }
@@ -1091,7 +1091,7 @@ fn carry_items(rows: &mut rowpipe::RowSet, fold: &Carry<'_>) {
             true,
             rowpipe::Scope::Team,
             &wire,
-            rows::Row::Carry(row),
+            rows::RowBody::Carry(row),
             seq as u64,
         );
     }
@@ -1336,7 +1336,7 @@ fn conform_items(rows: &mut rowpipe::RowSet, fold: &Conform<'_>) {
     let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(1);
     for (seq, row) in fold.rows.iter().enumerate() {
         let id: String;
-        let body: rows::Row;
+        let body: rows::RowBody;
         match row {
             ConformRow::Story {
                 story,
@@ -1346,7 +1346,7 @@ fn conform_items(rows: &mut rowpipe::RowSet, fold: &Conform<'_>) {
                 violations,
             } => {
                 id = story.key.clone();
-                body = rows::Row::ConformStory(rows::ConformStoryRow {
+                body = rows::RowBody::ConformStory(rows::ConformStoryRow {
                     kind: "story",
                     object_id: story.object_id.clone(),
                     key: story.key.clone(),
@@ -1368,7 +1368,7 @@ fn conform_items(rows: &mut rowpipe::RowSet, fold: &Conform<'_>) {
                 refined,
             } => {
                 id = key.clone();
-                body = rows::Row::ConformChurn(rows::ConformChurnRow {
+                body = rows::RowBody::ConformChurn(rows::ConformChurnRow {
                     kind: "story",
                     key: key.clone(),
                     tickets: vec![key.clone()],
@@ -1387,7 +1387,7 @@ fn conform_items(rows: &mut rowpipe::RowSet, fold: &Conform<'_>) {
                 sprints,
             } => {
                 id = key.clone();
-                body = rows::Row::ConformCarry(rows::ConformCarryRow {
+                body = rows::RowBody::ConformCarry(rows::ConformCarryRow {
                     kind: "story",
                     key: key.clone(),
                     tickets: vec![key.clone()],
