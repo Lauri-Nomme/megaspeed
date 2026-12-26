@@ -600,22 +600,28 @@ def query_session(tenant: str, path, metrics=(), paths: Paths | None = None):
     A document's metrics share one substrate and one sample build, so the
     session holds the batch the first metric asked for and the rest reuse it.
     ``metrics`` is the document's own list, so a single-metric document does not
-    pay for the others. Outside a session (tests, the flag off, another caller)
-    the hook answers ``None`` and the Python emitters run. ``paths`` is the
-    session's own copy of the service paths: the sample hook takes no arguments
+    pay for the others. Inside the session the extension is the only sample
+    source (`analysis.query_facts.IN_SESSION`): a refusal raises
+    :class:`EngineUnavailable` and the request answers 503 rather than computing
+    the metric in Python. Outside one (a unit caller) the hook answers ``None``
+    and the emitters run. ``paths`` is the session's own copy of the service
+    paths: the sample hook takes no arguments
     (`analysis.query_facts.SAMPLE_SOURCE`), so the session is where they travel.
     """
+    from analysis import query_facts
+
     token = _QUERY_SESSION.set({
         "tenant": str(tenant),
         "path": str(path),
         "metrics": tuple(metrics),
         "paths": paths or DEFAULT_PATHS,
         "batches": {},
-        "failed": False,
     })
+    engine = query_facts.IN_SESSION.set(True)
     try:
         yield
     finally:
+        query_facts.IN_SESSION.reset(engine)
         _QUERY_SESSION.reset(token)
 
 
@@ -691,23 +697,23 @@ def store_inputs(*, tenant: str, path: Path, paths: Paths | None = None):
     return adapted
 
 
-def done_keys(*, tenant: str, path: Path, paths: Paths | None = None) -> list[str] | None:
-    """`analysis.jira.done_keys` from the extension, or ``None``.
+def done_keys(*, tenant: str, path: Path, paths: Paths | None = None) -> list[str]:
+    """`analysis.jira.done_keys` from the extension.
 
     The story keys that reached their done boundary: the hygiene digest needs
     them from the ticket layer, and the extension already has it for the
-    batched blocks — so the route does not build the Python layer to ask.
+    batched blocks — so the route does not build the Python layer to ask. A
+    refusal raises :class:`EngineUnavailable`: the digest used to recompute the
+    keys through ``analysis.jira.done_keys`` and answer 200 from Python.
     """
     if _extension is None:
-        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
-        return None
+        raise _unavailable("the done keys")
     paths = paths or DEFAULT_PATHS
     try:
         handle = _handle(str(path), tenant, paths)
         return handle.done_keys()
-    except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
-        _fallback(f"the done keys refused: {exc}")
-        return None
+    except Exception as exc:  # noqa: BLE001 - a refusal is a 503
+        raise _refusal("the done keys", exc) from None
 
 
 def query_context(*, tenant: str, path: Path, paths: Paths | None = None) -> dict | None:
@@ -735,24 +741,30 @@ def query_context(*, tenant: str, path: Path, paths: Paths | None = None) -> dic
 
 
 def query_samples(metrics, window, paths: Paths | None = None) -> dict | None:
-    """analysis.query_facts' sample batch from the extension, or ``None``.
+    """analysis.query_facts' sample batch from the extension.
 
     ``(metrics, window) -> {metric: {samples, available, reason}}``; the batch
     is fetched once per window in the current :func:`query_session`, so a
     multi-metric document uses one substrate (analysis.query_facts installs
     this as its ``SAMPLE_SOURCE``).
+
+    ``None`` only outside a session: that caller is not a request the engine
+    owns, and the Python emitters are its answer. Inside a session the engine is
+    the only source — a refusal raises :class:`EngineUnavailable` (or
+    :class:`StoreLocked` for an ingest lock), so the request answers 503 and no
+    Python emitter runs. A session whose metrics the engine has no source for
+    gets the empty batch, which ``query_facts`` reads as a refusal naming the
+    metric.
     """
     session = _QUERY_SESSION.get()
-    if session is None or session["failed"]:
+    if session is None:
         return None
     key = (_micros(window[0]), _micros(window[1]))
     hit = session["batches"].get(key)
     if hit is not None:
         return hit
     if _extension is None:
-        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
-        session["failed"] = True
-        return None
+        raise _unavailable("the query sample batch")
     paths = paths or session["paths"]
     try:
         handle = _handle(
@@ -760,13 +772,11 @@ def query_samples(metrics, window, paths: Paths | None = None) -> dict | None:
         )
         wanted = [metric for metric in metrics if not session["metrics"]
                   or metric in session["metrics"]]
-        if not wanted:
-            return None
-        batch = handle.query_samples(wanted, key, None, None)
-    except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
-        _fallback(f"the query samples refused: {exc}")
-        session["failed"] = True
-        return None
+        batch = {} if not wanted else handle.query_samples(
+            wanted, key, None, None,
+        )
+    except Exception as exc:  # noqa: BLE001 - a refusal is a 503
+        raise _refusal("the query sample batch", exc) from None
     session["batches"][key] = batch
     return batch
 

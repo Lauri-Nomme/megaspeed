@@ -467,6 +467,7 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
                     &court.bots,
                     Some(window),
                     &std::collections::BTreeMap::new(),
+                    None,
                 ))
             }
             "insights" => {

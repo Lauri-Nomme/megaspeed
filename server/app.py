@@ -313,6 +313,11 @@ def _missing_store() -> JSONResponse:
 def _store_error(exc: Exception) -> JSONResponse:
     if isinstance(exc, FileNotFoundError):
         return _missing_store()
+    if isinstance(exc, query_facts.SampleRefused):
+        # prd/96: a query document asked for samples the extension did not
+        # answer. Same refusal as every analysis route — a stated 503, never a
+        # Python emitter's answer.
+        exc = rust_compute.EngineUnavailable(exc.detail)
     if isinstance(exc, (StoreBusy, rust_compute.StoreLocked)):
         return JSONResponse(
             status_code=503,
@@ -1812,11 +1817,12 @@ def digest_hygiene(request: Request):
             court = inputs.court
             # the done keys are the only part of the story events the view
             # reads; the extension has them, so the light layer serves the
-            # story loop and `store_gaps` and the 37k event dicts are skipped
+            # story loop and `store_gaps` and the 37k event dicts are skipped.
+            # A refusal raises: there is no Python `done_keys` fallback.
             done = rust_compute.done_keys(
                 tenant=tenant, path=path, paths=engine_paths(),
             )
-            jira = inputs.gaps if done is not None else inputs.jira
+            jira = inputs.gaps
             delivery = _delivery_payload(inputs, tenant, path, days, None)
             window = insights_rules.window_for(court, _days(days), jira)
             digest = digest_view.hygiene(
@@ -4425,6 +4431,24 @@ _SAMPLE_FORBIDDEN_DIMS = frozenset({"epic", "sprint"}) | frozenset(
 ) | frozenset(query_layer.COHORT_DIMENSIONS)
 
 
+def _document_metrics(document: dict) -> tuple[str, ...]:
+    """Every metric this document will ask the session for.
+
+    Its own metrics **and** its reference metric: a ``reference`` draws its
+    threshold from a metric of its own choosing, so the batch must carry that
+    one too — otherwise the engine is asked for a metric the session never
+    requested and the document would be refused for the route's own omission.
+    """
+    names = [
+        entry.get("name") for entry in document.get("metrics") or ()
+        if isinstance(entry, dict) and entry.get("name")
+    ]
+    reference = (document.get("reference") or {}).get("metric")
+    if isinstance(reference, str) and reference and reference not in names:
+        names.append(reference)
+    return tuple(names)
+
+
 def _sample_document(document: dict) -> bool:
     """Can the extension's samples answer this document with no bundle?
 
@@ -4457,11 +4481,12 @@ def _sample_document(document: dict) -> bool:
 
 
 def _query_sample_envelope(document: dict, tenant: str, path: Path,
-                           source: str, metric_names: list[str]):
+                           source: str):
     """The sample-only fast path: no DuckDB bundle when the extension answers.
 
     Returns ``None`` when the flag is off, the document needs the bundle, or the
-    extension refuses — the caller then runs the ordinary path unchanged.
+    sample batch is unavailable — the caller then runs the ordinary path
+    unchanged, and a refusal surfaces there as the 503 every route sends.
     """
     if not _sample_document(document):
         return None
@@ -4485,7 +4510,7 @@ def _query_sample_envelope(document: dict, tenant: str, path: Path,
     )
     deadline = time.monotonic() + QUERY_BUDGET_SECONDS
     with rust_compute.query_session(
-        tenant, path, tuple(metric_names), paths=engine_paths(),
+        tenant, path, _document_metrics(document), paths=engine_paths(),
     ):
         envelope = query_layer.execute(
             document, court=court, data=None, snapshot=snapshot, tenant=tenant,
@@ -4556,7 +4581,7 @@ async def query_run(request: Request):
         envelope = None
         try:
             envelope = _query_sample_envelope(
-                document, tenant, path, source, metric_names,
+                document, tenant, path, source,
             )
         except query_layer.QueryError as exc:
             ms = int((time.monotonic() - started) * 1000)
@@ -4600,10 +4625,7 @@ async def query_run(request: Request):
                         )
                         # the document's own metrics: a one-metric document builds
                         # one metric's samples, a multi-metric one shares a batch
-                        wanted = tuple(
-                            entry.get("name") for entry in document.get("metrics") or ()
-                            if isinstance(entry, dict) and entry.get("name")
-                        )
+                        wanted = _document_metrics(document)
                         with rust_compute.query_session(
                             tenant, path, wanted,
                             paths=engine_paths(),

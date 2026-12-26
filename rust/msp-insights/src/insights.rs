@@ -89,12 +89,19 @@ struct MetricsInput<'a> {
 }
 
 /// analysis.rules.metrics: every prd/17 metric, in one deterministic pass.
+///
+/// The fourth element is the flow-efficiency rule's excess hours, computed from
+/// the fold: `flow_efficiency_emit` moves the per-PR rows into the push
+/// pipeline, so the block the suggestions read has no `prs` array and the rule
+/// cannot sum it there (it reported impact 0 on the reference store at 1882
+/// once the pipeline landed).
 fn metrics(
     input: &MetricsInput,
 ) -> (
     Json,
     BTreeMap<String, rowpipe::RowSet>,
     BTreeMap<String, Vec<String>>,
+    f64,
 ) {
     let MetricsInput {
         court,
@@ -181,6 +188,12 @@ fn metrics(
         rules::cycle_time_emit(court, sub, calendar, peers.cycle, DRILL_CAP)
     );
     row_sets.insert(String::from("cycle_time"), cycle_time_rows);
+    // The rule's input is the fold's rows, in the block's own order: the push
+    // pipeline takes them out of the block below.
+    let flow_excess = timed!(
+        "flow_efficiency (excess)",
+        blocks::flow_excess(&peers.flow)
+    );
     let (flow_efficiency, flow_efficiency_rows) = timed!(
         "flow_efficiency (finish)",
         blocks::flow_efficiency_emit(peers.flow, DRILL_CAP)
@@ -236,6 +249,7 @@ fn metrics(
         "carry_over",
         sprint::carry_over_streamed(
             &carry,
+            data,
             sprint_facts,
             window,
             Some(&sprint_delivery),
@@ -357,7 +371,7 @@ fn metrics(
             jira::refinement_cost(data, window, calendar)
         ),
     );
-    (out, row_sets, example_keys)
+    (out, row_sets, example_keys, flow_excess)
 }
 
 /// analysis.rules._confidence: a sample-size ramp in [0.05, 1].
@@ -1086,7 +1100,7 @@ pub fn run(
         sprint_facts,
         policy_lab,
     };
-    let (computed, rows, example_keys) = metrics(&input);
+    let (computed, rows, example_keys, flow_excess) = metrics(&input);
     let round_hours = num_or(at(at(&computed, "review_cost"), "hours_per_round"), 24.0);
     let debug = std::env::var_os("MSP_BUILD_TIMING").is_some();
     let mark = |name: &str, started: &mut std::time::Instant| {
@@ -1103,6 +1117,7 @@ pub fn run(
         bots,
         Some(window),
         &example_keys,
+        Some(flow_excess),
     );
     rank(&mut suggestions, false);
     mark("templates + rank", &mut phase);

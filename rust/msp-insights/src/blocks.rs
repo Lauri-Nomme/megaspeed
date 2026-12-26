@@ -1106,6 +1106,40 @@ fn flow_rows(fold: &Flow<'_>) -> Json {
     Json::Array(rows)
 }
 
+/// The flow-efficiency rule's excess hours: the waiting each PR would lose at
+/// the target efficiency, read from the same two-decimal values the block's
+/// rows carry and summed in the block's row order (analysis.rules.templates
+/// sums ``fe["prs"]``, which is sorted by ``(efficiency, object_id)``).
+///
+/// `flow_efficiency_emit` moves those rows into the push pipeline, so the
+/// `metrics` tree the suggestions read has no `prs` array: this is computed
+/// from the fold instead of from the block.
+pub(crate) fn flow_excess(fold: &Flow<'_>) -> f64 {
+    /// The block's row order: `(efficiency, object_id)`, the Python's own key.
+    fn order_key<'a>(source: &FlowSource<'a>) -> (f64, &'a str) {
+        (source.efficiency.unwrap_or(2.0), source.pr.object_id.as_str())
+    }
+    let mut order: Vec<&FlowSource<'_>> = fold.sources.iter().collect();
+    order.sort_by(|left, right| {
+        let (left_efficiency, left_id) = order_key(left);
+        let (right_efficiency, right_id) = order_key(right);
+        left_efficiency
+            .partial_cmp(&right_efficiency)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(left_id.cmp(right_id))
+    });
+    crate::metrics::py_sum(order.into_iter().filter_map(|source| {
+        let elapsed = pyr(source.elapsed, 2);
+        if elapsed > 0.0 {
+            let waiting = pyr(source.waiting, 2);
+            // TARGET_FLOW_EFFICIENCY, as suggestions.rs spells it
+            Some((waiting - elapsed * (1.0 - 0.25)).max(0.0))
+        } else {
+            None
+        }
+    }))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn flow_efficiency(
     court: &Court,
@@ -1322,6 +1356,45 @@ mod tests {
         assert_eq!(row.get("active_hours"), Some(&Json::from(2.0)));
         assert_eq!(row.get("efficiency"), Some(&Json::from(0.1667)));
         assert_eq!(row.get("affected"), Some(&Json::from(true)));
+    }
+
+    #[test]
+    fn the_flow_excess_is_the_rules_sum_over_the_blocks_rows() {
+        // The push pipeline takes `prs` out of the body's block, so the rule
+        // reads this helper instead; it must equal the sum over the block's own
+        // two-decimal rows, in that order.
+        let court = court_with(
+            vec![
+                interval("PR:demo/widget#1", "BbBb", "review", 0, 1000, 6.0),
+                interval("PR:demo/widget#1", "AaAa", "active", 1000, 2000, 2.0),
+                interval("PR:demo/widget#1", "AaAa", "waiting", 2000, 3000, 4.0),
+                interval("PR:demo/widget#2", "AaAa", "active", 0, 4000, 20.0),
+            ],
+            2,
+        );
+        let sub = Substrate::build(&court, (0, 4000), None);
+        let window = (0, 4000);
+        let fold = fold_flow_efficiency(&court, &sub, None, window);
+        let block = flow_efficiency(&court, &sub, None, window);
+        let mut want = 0.0;
+        let rows = block
+            .get("prs")
+            .and_then(|value| value.as_array())
+            .expect("prs must be an array");
+        for row in rows {
+            let elapsed = row.get("elapsed_hours").and_then(|v| v.as_f64()).unwrap();
+            if elapsed > 0.0 {
+                let waiting = row.get("waiting_hours").and_then(|v| v.as_f64()).unwrap();
+                want += (waiting - elapsed * (1.0 - 0.25)).max(0.0);
+            }
+        }
+        assert!(want > 0.0);
+        assert!(
+            (flow_excess(&fold) - want).abs() < 1e-9,
+            "{} vs {}",
+            flow_excess(&fold),
+            want
+        );
     }
 
     /// One episode per (person, PR) run, not one per interval: two consecutive

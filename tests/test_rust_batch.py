@@ -145,6 +145,11 @@ class RustBatchMetricsTests(unittest.TestCase):
                 tenant=self.tenant, court=self.court, jira=self.jira,
                 threads=self.threads, delivery=self.delivery,
                 window=self.window, days=1882,
+                # the production caller passes the extension's keys; the Python
+                # function is the oracle here, so this comparison still checks
+                # the batched reads against it (and pins that the digest has no
+                # Python `done_keys` fallback of its own)
+                done=jira_analysis.done_keys(self.jira),
             )),
         ]
         for function, kwargs in cases:

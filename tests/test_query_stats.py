@@ -367,6 +367,28 @@ class ReferenceTests(StatsCase):
         self.assertEqual(row["over"], sum(1 for wait in values if wait >= value))
         self.assertAlmostEqual(row["share"], round(row["over"] / 9, 3))
 
+    def test_a_reference_metric_outside_the_documents_metric_list(self):
+        """The threshold's own metric travels to the sample session too.
+
+        A reference draws its threshold from a metric the document need not
+        list (here a ported one, `review_wait`, beside `cycle`). The session
+        carries both, so the engine is never asked for a metric it was not
+        given — which would refuse the whole document.
+        """
+        document = {
+            "shape": "aggregate",
+            "metrics": [{"name": "cycle", "aggs": ["count", "p50"]}],
+            "window": {"days": 28},
+            "reference": {"metric": "review_wait", "quantile": 0.85,
+                          "population": "previous"},
+        }
+        reply = self.post(document)
+        self.assertEqual(reply.status, 200, reply.text)
+        body = reply.json()
+        self.assertEqual(body["reference"]["metric"], "review_wait")
+        self.assertIsNotNone(body["reference"]["value"])
+        self.assertGreater(body["reference"]["n"], 0)
+
     def test_all_uses_the_whole_store_history(self):
         reply = self.post(self.document("all"))
         body = reply.json()

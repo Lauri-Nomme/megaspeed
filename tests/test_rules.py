@@ -2062,7 +2062,17 @@ class InsightsApiTests(unittest.TestCase):
         self.assertIn("generated_at", body)
         self.assertIn("as_of", body)
         self.assertTrue(body["suggestions"])
-        scores = [s["impact_score"] for s in body["suggestions"]]
+        # prd/46 §3: a rule the policy lab contradicts is demoted below every
+        # rule it does not, so the score order alone is not the order; the
+        # ranking key is (contradicted, -impact_score).
+        keys = [
+            (1 if (suggestion.get("policy_lab") or {}).get("contradiction")
+             else 0, -suggestion["impact_score"])
+            for suggestion in body["suggestions"]
+        ]
+        self.assertEqual(keys, sorted(keys))
+        scores = [s["impact_score"] for s in body["suggestions"]
+                  if not (s.get("policy_lab") or {}).get("contradiction")]
         self.assertEqual(scores, sorted(scores, reverse=True))
         self.assertEqual([s["rank"] for s in body["suggestions"]],
                          list(range(1, len(body["suggestions"]) + 1)))

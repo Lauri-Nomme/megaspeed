@@ -34,6 +34,7 @@ liveness pass, and a PR row never pays for a sprint membership.
 
 from __future__ import annotations
 
+import contextvars
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -2204,9 +2205,52 @@ RUST_SAMPLES = (
     "segment_hours", "throughput",
 )
 
+#: The metrics the extension has **no** sample source for: the story-sample
+#: surface (`story_count`) and the review-round surface (`rounds`,
+#: `first_review`) whose pinned pairs, histograms, cohorts and absence
+#: dimensions the extension does not serve yet. They are Python-only by
+#: design, and they are **not cross-engine**: nothing compares them with a
+#: Rust twin, so they must not be presented as an engine answer. The catalog's
+#: ``computes`` names the function that answers each one.
+#:
+#: They are not a silent fallback: when a request *does* have an engine source
+#: (a live :func:`server.rust_compute.query_session`) and that source refuses,
+#: :class:`SampleRefused` aborts the request instead of running an emitter
+#: below. A test pins this tuple to the registry, so a ported metric cannot
+#: stay listed here by accident.
+PYTHON_ONLY = ("rounds", "first_review", "story_count")
+
 #: The server installs a callable ``(metrics, window) -> {metric: block} | None``
-#: when the extension is available; ``None`` keeps every emitter Python.
+#: when the extension is available; ``None`` keeps every emitter Python. Inside
+#: an engine session (:data:`IN_SESSION`) a ``None`` return is a refusal, not a
+#: reason to run an emitter: only a caller outside a session may fall back.
 SAMPLE_SOURCE = None
+
+#: Set by ``server.rust_compute.query_session``: inside it the extension is the
+#: **only** sample source. A hook that answers ``None`` is a refusal there, not
+#: a reason to run an emitter — otherwise a request could silently compute a
+#: sample in Python, which is the second engine. (A metric in
+#: :data:`PYTHON_ONLY` has no engine source at all and stays Python; it is
+#: declared, not silently fallen back to.)
+IN_SESSION: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "query_facts_engine_session", default=False,
+)
+
+
+class SampleRefused(RuntimeError):
+    """A query request needs samples the analysis engine did not answer.
+
+    The engine is the only source for the ported metrics, so a refusal is not
+    a reason to run the Python emitter: ``server.app`` maps this to the same
+    stated 503 ``EngineUnavailable`` body the analysis routes send, naming the
+    metric. ``None`` from the source (no query session — a unit caller) is not
+    this case: those callers are choosing the Python emitters.
+    """
+
+    def __init__(self, metric: str, detail: str) -> None:
+        super().__init__(detail)
+        self.metric = metric
+        self.detail = detail
 
 
 def _epoch(micros):
@@ -2215,16 +2259,40 @@ def _epoch(micros):
 
 
 def _rust_result(metric: str, window, kind: str):
-    """The metric's samples from the extension, or ``None`` for the Python path."""
+    """The metric's samples from the extension, or ``None`` for the Python path.
+
+    ``None`` means this caller is not a request the engine owns (no engine
+    session): a unit caller. A metric from :data:`PYTHON_ONLY` — one the
+    extension has no source for — stays Python inside a session too, and is
+    named as such rather than presented as an engine answer. Every other
+    metric is the engine's inside a session: a refusal, a ``None`` batch, or a
+    batch that does not carry the metric raises :class:`SampleRefused`, and the
+    emitter below never runs.
+    """
+    if not IN_SESSION.get():
+        return None
+    if metric not in RUST_SAMPLES:
+        return None
     source = SAMPLE_SOURCE
-    if source is None or metric not in RUST_SAMPLES:
-        return None
+    if source is None:
+        raise SampleRefused(
+            metric,
+            "the analysis engine is not installed, so its samples are the only "
+            "source and there are none",
+        )
     batch = source(RUST_SAMPLES, window)
-    if not batch:
-        return None
+    if batch is None:
+        raise SampleRefused(
+            metric,
+            "the analysis engine answered no sample batch for this window",
+        )
     block = batch.get(metric)
     if block is None:
-        return None
+        raise SampleRefused(
+            metric,
+            f"the analysis engine did not return {metric}'s samples for this "
+            "window",
+        )
     # The extension sends parallel columns: 141k sample dicts cost more to
     # cross the seam than the emitter they replace. A metric can mix shapes
     # (`throughput` has PR rows and story rows), so each row names one.
@@ -2291,6 +2359,12 @@ def emit(metric: str, court, data, window, window_kind: str | None = None,
     ``clip`` prices only the intersection with the window on an ``overlapped``
     metric (``clip: true`` is refused for every other kind by the validator);
     the default keeps whole episodes, page-equal.
+
+    A live query session means the extension owns the samples: a refusal raises
+    :class:`SampleRefused` and the emitter below never runs. A :data:`PYTHON_ONLY`
+    metric has no engine source and is answered here — declared, not a silent
+    fallback. Without a session — a unit caller — the emitter is the answer,
+    which is what keeps the emitters themselves testable.
     """
     if metric not in EMITTERS:
         raise KeyError(metric)

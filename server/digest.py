@@ -2660,9 +2660,13 @@ def hygiene(*, tenant: str, court, jira, threads: list[dict], delivery: dict,
     decomposition's missing-boundary census, ``comment_tax``'s label counts),
     but no screen puts them together.
     """
-    # ``done`` is the ported ``done_keys`` when the caller has it (the
-    # extension's ticket layer); the Python layer is the fallback.
-    done = jira_analysis.done_keys(jira) if done is None else done
+    # One engine: ``done`` is the ported ``done_keys`` from the extension, and
+    # the route always passes it. A refusal is a stated 503 — the digest never
+    # recomputes the keys with ``analysis.jira.done_keys`` and answers 200 from
+    # Python (port review 2, §1 row 4).
+    if done is None:
+        raise rust_compute.EngineUnavailable(
+            "the hygiene digest needs the analysis engine's done keys")
     done_open = delivery.get("done_open") or {}
     merged_open_rows = list(done_open.get("rows") or ())
     merged_open_keys = {row.get("key") for row in merged_open_rows if row.get("key")}

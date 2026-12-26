@@ -1035,6 +1035,7 @@ pub(crate) fn carry_example_keys(fold: &Carry<'_>) -> Vec<String> {
 
 fn carry_block(
     fold: &Carry<'_>,
+    data: &JiraData,
     facts: &SprintFacts,
     window: (i64, i64),
     delivery: Option<&Json>,
@@ -1130,11 +1131,13 @@ fn carry_block(
         )
         .set(
             "note",
-            if fold.with_sprints > 0 {
-                Json::Null
-            } else {
-                jstr("no 'sprint_added' event in this window, so there is no sprint membership to check for carry-over")
-            },
+            // analysis.jira._note: the store's own reason wins ("no Jira data
+            // in this store" is true even when a local population is not empty)
+            crate::jira::note(
+                data,
+                "no 'sprint_added' event in this window, so there is no sprint membership to check for carry-over",
+                fold.with_sprints > 0,
+            ),
         );
     out
 }
@@ -1199,7 +1202,7 @@ pub fn carry_over(
     delivery: Option<&Json>,
 ) -> Json {
     let fold = fold_carry_over(court, calendar, data, facts, window);
-    let mut out = carry_block(&fold, facts, window, delivery);
+    let mut out = carry_block(&fold, data, facts, window, delivery);
     out.set("rows", carry_rows(&fold));
     out
 }
@@ -1207,12 +1210,13 @@ pub fn carry_over(
 /// The push producer: one fields-only story item per carried-over story.
 pub fn carry_over_streamed(
     fold: &Carry<'_>,
+    data: &JiraData,
     facts: &SprintFacts,
     window: (i64, i64),
     delivery: Option<&Json>,
     cap: usize,
 ) -> (Json, rowpipe::RowSet) {
-    let out = carry_block(fold, facts, window, delivery);
+    let out = carry_block(fold, data, facts, window, delivery);
     let mut rows = rowpipe::RowSet::new(cap);
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(15);
     let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(2);
@@ -1441,7 +1445,7 @@ fn fold_conformance<'a>(
     }
 }
 
-fn conform_block(fold: &Conform<'_>) -> Json {
+fn conform_block(fold: &Conform<'_>, data: &JiraData) -> Json {
     let churned = fold
         .rows
         .iter()
@@ -1504,11 +1508,7 @@ fn conform_block(fold: &Conform<'_>) -> Json {
         )
         .set(
             "note",
-            if fold.stories == 0 {
-                jstr("no story in this window")
-            } else {
-                Json::Null
-            },
+            crate::jira::note(data, "no story in this window", fold.stories > 0),
         );
     out
 }
@@ -1604,7 +1604,7 @@ pub fn conformance(
     churn: &crate::jira::Churn<'_>,
 ) -> Json {
     let fold = fold_conformance(court, sub, data, window, carry, churn);
-    let mut out = conform_block(&fold);
+    let mut out = conform_block(&fold, data);
     out.set("rows", conform_rows(&fold));
     out
 }
@@ -1621,7 +1621,7 @@ pub fn conformance_streamed(
     cap: usize,
 ) -> (Json, rowpipe::RowSet) {
     let fold = fold_conformance(court, sub, data, window, carry, churn);
-    let out = conform_block(&fold);
+    let out = conform_block(&fold, data);
     let mut rows = rowpipe::RowSet::new(cap);
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(10);
     let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(1);

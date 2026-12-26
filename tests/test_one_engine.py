@@ -18,6 +18,8 @@ Three things are pinned here:
 
 from __future__ import annotations
 
+import asyncio
+import json
 import tempfile
 import time
 import unittest
@@ -25,13 +27,54 @@ from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
+from analysis import jira as jira_analysis
+from analysis import query_facts
 from analysis import rules
 from server import app as app_module
+from server import digest as digest_module
 from server import rust_compute
 from tests.query_support import Fixture, T0
-from tests.test_rust_routes import get
+from tests.test_rust_routes import Reply, get
 
 EXTENSION = rust_compute.available()
+
+#: Loopback, because ``/api/query`` refuses a cross-origin request (SEC-2).
+QUERY_HOST = b"127.0.0.1:8766"
+
+
+async def _post_document(path: str, document: dict, *, tenant: str = "del",
+                         query: str = ""):
+    body = json.dumps(document).encode()
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+        "method": "POST", "scheme": "http", "path": path,
+        "raw_path": path.encode(), "query_string": query.encode(),
+        "root_path": "",
+        "headers": [(b"host", QUERY_HOST),
+                    (b"content-type", b"application/json")],
+        "client": ("127.0.0.1", 4321), "server": ("127.0.0.1", 8766),
+    }
+    sent: list[dict] = []
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    await app_module.app(scope, receive, send)
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    payload = b"".join(m.get("body", b"") for m in sent
+                       if m["type"] == "http.response.body")
+    return Reply(
+        start["status"],
+        {k.decode().lower(): v.decode() for k, v in start["headers"]},
+        payload,
+    )
+
+
+def post(document: dict, **kwargs) -> Reply:
+    return asyncio.run(_post_document("/api/query", document, **kwargs))
 
 
 def _fixture() -> Fixture:
@@ -282,6 +325,220 @@ class ArtefactFlowTests(unittest.TestCase):
             len(list((self.dir / ".cache" / "advice").glob("*.json"))),
             len(files),
         )
+
+
+class EngineSourceDeclarationTests(unittest.TestCase):
+    """Which query metrics the extension owns is declared, not inferred.
+
+    Three of the ten registry metrics have no sample source in the extension
+    and are Python-only (the story-sample and review-round surfaces). They are
+    named here — in code and in `docs/port-status.md` — because they are **not
+    cross-engine**: nothing compares them with a Rust twin, so they must never
+    be read as an engine answer.
+    """
+
+    def test_the_engine_owns_every_registry_metric_it_does_not_disown(self):
+        from analysis import query_registry as registry
+
+        owned = set(query_facts.RUST_SAMPLES)
+        python_only = set(query_facts.PYTHON_ONLY)
+        self.assertFalse(owned & python_only, "a metric cannot be both")
+        self.assertEqual(owned | python_only, set(registry.METRICS),
+                         "declare every registry metric as engine or Python-only")
+
+
+@unittest.skipUnless(EXTENSION, "the msp_insights extension is not installed")
+class QueryRefusalTests(unittest.TestCase):
+    """`/api/query`: a sample refusal is a 503, never a Python emitter.
+
+    The route used to answer **200** from `analysis/query_facts.EMITTERS` when
+    the extension's sample hook refused (port review 2, §1 row 4(a)). One
+    engine means the document's samples come from the extension or the request
+    fails.
+    """
+
+    DOCUMENT = {
+        "shape": "aggregate",
+        "metrics": [{"name": "cycle", "aggs": ["count", "p50"]}],
+        "window": {"days": 28},
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.dir = Path(cls.tmp.name).resolve()
+        cls.store = _fixture().write(cls.dir / "del.duckdb")
+        cls.patches = [
+            mock.patch.object(app_module, "TENANTS_DIR", cls.dir),
+            mock.patch.object(app_module, "DEFAULT_TENANT", ""),
+            mock.patch.object(app_module, "LOG", False),
+        ]
+        for patch in cls.patches:
+            patch.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        for patch in reversed(cls.patches):
+            patch.stop()
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        app_module._query_result_cache.clear()
+        app_module._query_bundle_cache.clear()
+        with rust_compute._lock:
+            rust_compute._handles.clear()
+        with rust_compute._inputs_lock:
+            rust_compute._store_inputs.clear()
+
+    def refuse(self, reply: Reply):
+        self.assertEqual(reply.status, 503, reply.body)
+        body = reply.json()
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["reason"], "EngineUnavailable")
+        self.assertFalse(body.get("retryable"), body)
+        # no Python-computed answer slipped through
+        for key in ("blocks", "metrics", "rows", "kpis", "caveats"):
+            self.assertNotIn(key, body)
+        return body
+
+    def python_emitter(self, *args, **kwargs):
+        raise AssertionError("a Python emitter answered a refused query")
+
+    def test_the_sample_source_refusing_is_a_503(self):
+        """The review's probe: patch `SAMPLE_SOURCE` itself."""
+        refusal = rust_compute.EngineUnavailable(
+            "simulated refusal from the extension")
+        with mock.patch.object(
+                query_facts, "SAMPLE_SOURCE", side_effect=refusal), \
+                mock.patch.dict(
+                    query_facts.EMITTERS,
+                    {"cycle": self.python_emitter}):
+            reply = post(self.DOCUMENT)
+        body = self.refuse(reply)
+        self.assertIn("simulated refusal", body["detail"])
+
+    def test_the_engine_sample_hook_refuses_inside_a_session(self):
+        """The installed hook raises; it never answers `None` inside a session.
+
+        `None` from the hook means "not a request the engine owns" (no
+        session), so a refusal *must* be an exception or the emitter below runs.
+        """
+        class RefusingHandle:
+            def query_samples(self, wanted, key, left, right):
+                raise RuntimeError("simulated refusal from the extension")
+
+        with mock.patch.object(
+                rust_compute, "_handle", return_value=RefusingHandle()), \
+                rust_compute.query_session(
+                    "del", self.store, ("cycle",),
+                    paths=app_module.engine_paths()):
+            with self.assertRaises(rust_compute.EngineUnavailable) as caught:
+                rust_compute.query_samples(("cycle",), (T0, T0 + timedelta(days=28)))
+        self.assertIn("query sample batch", caught.exception.reason)
+
+    def test_a_none_batch_inside_a_session_is_a_503(self):
+        """A hook that answers `None` inside a session is a refusal.
+
+        This is the shape the review measured: the source supplied no samples
+        and the route computed them in Python. `None` is only a fallback
+        *outside* a session.
+        """
+        with mock.patch.object(
+                query_facts, "SAMPLE_SOURCE", return_value=None), \
+                mock.patch.dict(
+                    query_facts.EMITTERS,
+                    {"cycle": self.python_emitter}):
+            reply = post(self.DOCUMENT)
+        body = self.refuse(reply)
+        self.assertIn("no sample batch", body["detail"])
+
+    def test_a_batch_without_the_metric_is_a_503_naming_it(self):
+        """The engine answered, but not this metric: no emitter, and say which."""
+        with mock.patch.object(
+                query_facts, "SAMPLE_SOURCE", return_value={}), \
+                mock.patch.dict(
+                    query_facts.EMITTERS,
+                    {"cycle": self.python_emitter}):
+            reply = post(self.DOCUMENT)
+        body = self.refuse(reply)
+        self.assertIn("cycle", body["detail"])
+
+    def test_a_python_only_metric_is_answered_and_named_as_such(self):
+        """`story_count` has no engine source; it is Python, and declared so."""
+        self.assertIn("story_count", query_facts.PYTHON_ONLY)
+        document = {
+            "shape": "aggregate",
+            "metrics": [{"name": "story_count", "aggs": ["count"]}],
+            "window": {"days": 28},
+        }
+        reply = post(document)
+        self.assertEqual(reply.status, 200, reply.body)
+        self.assertIn("blocks", reply.json())
+
+
+@unittest.skipUnless(EXTENSION, "the msp_insights extension is not installed")
+class HygieneDoneKeysTests(unittest.TestCase):
+    """`/api/digest/hygiene`: the done keys are the extension's, or a 503.
+
+    A refused `done_keys` used to be recomputed by `analysis.jira.done_keys`
+    and answered 200 with an identical body (port review 2, §1 row 4(b)).
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.dir = Path(cls.tmp.name).resolve()
+        cls.store = _fixture().write(cls.dir / "del.duckdb")
+        cls.patches = [
+            mock.patch.object(app_module, "TENANTS_DIR", cls.dir),
+            mock.patch.object(app_module, "DEFAULT_TENANT", ""),
+            mock.patch.object(app_module, "LOG", False),
+        ]
+        for patch in cls.patches:
+            patch.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        for patch in reversed(cls.patches):
+            patch.stop()
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        app_module._aging_cache.clear()
+        with rust_compute._lock:
+            rust_compute._handles.clear()
+
+    def refuse(self, reply: Reply) -> dict:
+        self.assertEqual(reply.status, 503, reply.body)
+        body = reply.json()
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["reason"], "EngineUnavailable")
+        for key in ("kpis", "rows", "metrics", "answer"):
+            self.assertNotIn(key, body)
+        return body
+
+    def test_a_done_keys_refusal_is_a_503(self):
+        refusal = rust_compute.EngineUnavailable(
+            "simulated refusal from the extension")
+        with mock.patch.object(rust_compute, "done_keys", side_effect=refusal):
+            reply = get("/api/digest/hygiene", days=28, tenant="del")
+        body = self.refuse(reply)
+        self.assertIn("simulated refusal", body["detail"])
+
+    def test_a_none_from_the_wrapper_is_still_a_503(self):
+        """Belt and braces: no digest if the keys are missing for any reason."""
+        with mock.patch.object(rust_compute, "done_keys", return_value=None):
+            reply = get("/api/digest/hygiene", days=28, tenant="del")
+        self.refuse(reply)
+
+    def test_the_digest_never_computes_the_done_keys_in_python(self):
+        with mock.patch.object(
+            digest_module.jira_analysis, "done_keys",
+            side_effect=AssertionError("the Python done_keys ran"),
+        ):
+            reply = get("/api/digest/hygiene", days=28, tenant="del")
+        self.assertEqual(reply.status, 200, reply.body)
+        self.assertIn("kpis", reply.json())
 
 
 if __name__ == "__main__":  # pragma: no cover - manual run

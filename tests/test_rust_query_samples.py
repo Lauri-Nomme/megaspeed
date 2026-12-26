@@ -164,7 +164,7 @@ class SampleOnlyQueryTests(unittest.TestCase):
         }
         app_module._query_result_cache.clear()
         fast = app_module._query_sample_envelope(
-            document, self.tenant, self.store, "request", ["wip"])
+            document, self.tenant, self.store, "request")
         full = query_layer.execute(
             document, court=self.court, data=self.jira,
             snapshot=self.court.snapshot, tenant=self.tenant,

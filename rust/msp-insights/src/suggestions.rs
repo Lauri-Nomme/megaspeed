@@ -109,6 +109,7 @@ pub fn templates(
     bots: &HashSet<String>,
     window: Option<(i64, i64)>,
     example_keys: &BTreeMap<String, Vec<String>>,
+    flow_excess: Option<f64>,
 ) -> Vec<Json> {
     let mut out: Vec<Json> = Vec::new();
 
@@ -276,16 +277,23 @@ pub fn templates(
                     other => other.to_string(),
                 };
                 let bucket_entry = at(at(fe, "waiting_breakdown"), &bucket);
-                let excess = crate::metrics::py_sum(
-                    list(at(fe, "prs"))
-                        .iter()
-                        .filter(|row| num_or(at(row, "elapsed_hours"), 0.0) > 0.0)
-                        .map(|row| {
-                            (num_or(at(row, "waiting_hours"), 0.0)
-                                - num_or(at(row, "elapsed_hours"), 0.0) * (1.0 - 0.25))
-                            .max(0.0)
-                        }),
-                );
+                // The body path supplies the excess from the fold: the push
+                // pipeline has already taken the per-PR rows out of this block,
+                // so summing `prs` here would price an empty list (a `--block
+                // templates` dump still carries them, hence the fallback).
+                let excess = match flow_excess {
+                    Some(value) => value,
+                    None => crate::metrics::py_sum(
+                        list(at(fe, "prs"))
+                            .iter()
+                            .filter(|row| num_or(at(row, "elapsed_hours"), 0.0) > 0.0)
+                            .map(|row| {
+                                (num_or(at(row, "waiting_hours"), 0.0)
+                                    - num_or(at(row, "elapsed_hours"), 0.0) * (1.0 - 0.25))
+                                .max(0.0)
+                            }),
+                    ),
+                };
                 let median_percent = round_int(num_or(at(fe, "median_efficiency"), 0.0) * 100.0);
                 let gap = if fnum(at(fe, "median_efficiency"))
                     .map(|value| value >= 0.25)
