@@ -97,7 +97,7 @@ pub fn load(db: &mut Duckdb, with_events: bool) -> Result<JiraAdapter, String> {
          where object_type in ('STORY','EPIC','SPRINT') order by object_type, object_id",
         &[Col::Text, Col::Text, Col::Text, Col::Text, Col::Text, Col::Int, Col::Int, Col::Text],
     )?;
-    while let Some(row) = query.next() {
+    for row in query.by_ref() {
         let kind = row[0].text();
         let object_id = row[1].text();
         let key = key_of(&object_id, &row[2].text());
@@ -171,7 +171,7 @@ pub fn load(db: &mut Duckdb, with_events: bool) -> Result<JiraAdapter, String> {
          order by event_key, object_id",
         &[Col::Text, Col::Text],
     )?;
-    while let Some(row) = query.next() {
+    for row in query.by_ref() {
         links
             .entry(row[0].text())
             .or_default()
@@ -189,7 +189,7 @@ pub fn load(db: &mut Duckdb, with_events: bool) -> Result<JiraAdapter, String> {
     for (index, epic) in epics.iter().enumerate() {
         epic_index.insert(epic.object_id.clone(), index);
     }
-    let mut query = db.query(
+    let query = db.query(
         "select e.event_key, epoch_us(e.ts), e.activity, e.actor, \
          coalesce(cast(e.attributes as varchar), ''), eo.object_type, eo.object_id \
          from events e join event_objects eo on eo.event_key = e.event_key \
@@ -198,7 +198,7 @@ pub fn load(db: &mut Duckdb, with_events: bool) -> Result<JiraAdapter, String> {
          order by e.ts asc, e.event_key asc",
         &[Col::Text, Col::Int, Col::Text, Col::Text, Col::Text, Col::Text, Col::Text],
     )?;
-    while let Some(row) = query.next() {
+    for row in query {
         let event_key = row[0].text();
         let owner_id = row[6].text();
         let event = AdapterEvent {
@@ -293,7 +293,7 @@ impl JiraAdapter {
             sprint_planned_end.push(jopt_str(sprint.planned_end.clone()));
             sprint_goal_class.push(jopt_str(sprint.goal_class.clone()));
         }
-        let mut events = |list: &[AdapterEvent]| -> Vec<Json> {
+        let events = |list: &[AdapterEvent]| -> Vec<Json> {
             let mut owner: Vec<Json> = Vec::new();
             let mut key: Vec<Json> = Vec::new();
             let mut ts: Vec<Json> = Vec::new();
@@ -310,7 +310,7 @@ impl JiraAdapter {
                 attributes.push(jstr(&event.attributes));
                 // joined: 45k events mostly carry none, and one string per
                 // event beats a Python list per event across the seam
-                sprints.push(jstr(&event.sprints.join("\u{1f}")));
+                sprints.push(jstr(event.sprints.join("\u{1f}")));
             }
             vec![
                 Json::Array(owner),

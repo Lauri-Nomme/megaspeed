@@ -282,7 +282,7 @@ impl<'a> Substrate<'a> {
 
 fn episodes<'a>(
     by_pr: &HashMap<&'a str, Vec<&'a Interval>>,
-    order: &[&'a str],
+    _order: &[&'a str],
     court: &Court,
     window: (i64, i64),
     kind: EpisodeKind,
@@ -327,7 +327,7 @@ fn episodes<'a>(
                     .collect(),
             };
             open.retain(|episode| {
-                let keep = people.iter().any(|person| *person == episode.person);
+                let keep = people.contains(&episode.person);
                 if !keep {
                     out.push(episode.clone());
                 }

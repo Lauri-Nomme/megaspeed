@@ -901,6 +901,7 @@ fn walk_delivery(
     parents.iter().cloned().collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn delivery_list(
     court: &Court,
     sub: &Substrate,

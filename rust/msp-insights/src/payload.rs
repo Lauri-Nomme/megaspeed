@@ -14,7 +14,6 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::blocks;
@@ -76,7 +75,7 @@ fn file_stamp(path: &str) -> String {
     match fs::metadata(path) {
         Ok(meta) => {
             use std::os::unix::fs::MetadataExt;
-            let modified = meta.mtime() as i64 * 1_000_000_000 + meta.mtime_nsec();
+            let modified = meta.mtime() * 1_000_000_000 + meta.mtime_nsec();
             format!("[{modified}, {}]", meta.len())
         }
         Err(_) => String::from("null"),
@@ -124,32 +123,8 @@ pub fn load_ordered(path: &str) -> Result<Option<Json>, String> {
         Ok(text) => text,
         Err(_) => return Ok(None),
     };
-    let value: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
-    Ok(Some(convert(&value)))
-}
-
-fn convert(value: &Value) -> Json {
-    match value {
-        Value::Null => Json::Null,
-        Value::Bool(flag) => Json::from(*flag),
-        Value::Number(number) => {
-            if let Some(int) = number.as_i64() {
-                Json::from(int)
-            } else if let Some(float) = number.as_f64() {
-                Json::from(float)
-            } else {
-                Json::Null
-            }
-        }
-        Value::String(text) => Json::from(text.clone()),
-        Value::Array(items) => Json::Array(items.iter().map(convert).collect()),
-        Value::Object(pairs) => jobject_of(
-            pairs
-                .iter()
-                .map(|(key, item)| (key.clone(), convert(item)))
-                .collect(),
-        ),
-    }
+    let value: Json = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    Ok(Some(value))
 }
 
 /// The store-scoped inputs a request reads but never changes: the ticket layer,
@@ -331,6 +306,7 @@ pub fn build<W: std::io::Write>(
 
 /// The body from already-scoped inputs: the extension passes a repo-scoped
 /// court and ticket layer with the store-wide threads and sizes.
+#[allow(clippy::too_many_arguments)]
 pub fn build_parts<W: std::io::Write>(
     out: &mut Out<W>,
     court: &Court,
@@ -392,7 +368,6 @@ pub fn build_parts<W: std::io::Write>(
 /// stamps every suggestion — so those two stay materialised until the pipeline
 /// returns; they are still written entry by entry and dropped before `rework`
 /// and `legend` are computed.
-#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn write_body<W: std::io::Write>(
     out: &mut Out<W>,

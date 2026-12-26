@@ -261,7 +261,7 @@ fn parse_list(value: &str) -> Vec<String> {
         .unwrap_or(value);
     inner
         .split(',')
-        .map(|item| unquote(item))
+        .map(unquote)
         .filter(|item| !item.is_empty())
         .collect()
 }
@@ -391,11 +391,10 @@ fn parse_calendar(text: &str, into: &mut Calendar, layer: &str) -> Result<(), St
                                 _ => HolidayKind::Full,
                             }
                         }
-                        "name" => {
-                            if !value.is_empty() {
+                        "name"
+                            if !value.is_empty() => {
                                 name = Some(value);
                             }
-                        }
                         _ => {}
                     }
                 }
@@ -555,13 +554,10 @@ impl Calendar {
                 out.push(',');
             }
             out.push_str(&format!(
-                "[{},{}]",
+                "[{},{},{}]",
                 json_string(&format!("{month:02}-{day:02}")),
-                format!(
-                    "{},{}",
-                    json_string(kind_name(*kind)),
-                    json_option(name.as_deref())
-                )
+                json_string(kind_name(*kind)),
+                json_option(name.as_deref())
             ));
         }
         out.push_str(&format!("],\"timezone\":{}", json_string(&self.timezone)));
@@ -719,10 +715,7 @@ impl Calendar {
     ) -> Option<(NaiveDateTime, NaiveDateTime)> {
         let window = match person {
             Some(person) if self.overrides.contains_key(person) => {
-                match *self.overrides.get(person)? {
-                    Some(window) => window,
-                    None => return None,
-                }
+                self.overrides.get(person).copied().flatten()?
             }
             _ => self.window?,
         };
@@ -730,7 +723,7 @@ impl Calendar {
         if !self.weekdays[weekday] {
             return None;
         }
-        let (mut start, mut end) = window;
+        let (start, mut end) = window;
         match self.holiday_kind(day) {
             Some(HolidayKind::Full) => return None,
             Some(HolidayKind::Half) => end = start + (end - start) / 2,

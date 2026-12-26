@@ -208,7 +208,7 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
          where object_type in ('STORY','EPIC','SPRINT') order by object_type, object_id",
         &[Col::Text, Col::Text, Col::Text, Col::Text, Col::Text, Col::Int, Col::Int, Col::Text],
     )?;
-    while let Some(row) = query.next() {
+    for row in query.by_ref() {
         let kind = row[0].text();
         match kind.as_str() {
             "SPRINT" => {
@@ -336,7 +336,7 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
         &[Col::Text, Col::Int, Col::Text, Col::Text, Col::Text, Col::Text],
     )?;
     let mut event_count = 0i64;
-    while let Some(row) = query.next() {
+    for row in query.by_ref() {
         let object_id = row[5].text();
         let index = match by_id.get(&object_id) {
             Some(index) => *index,
@@ -363,7 +363,7 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
         "select event_key, object_id from event_objects where object_type = 'SPRINT'          order by event_key, object_id",
         &[Col::Text, Col::Text],
     )?;
-    while let Some(row) = query.next() {
+    for row in query.by_ref() {
         sprint_links
             .entry(row[0].text())
             .or_default()
@@ -409,7 +409,7 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
 }
 
 /// analysis.jira.cohort: stories created in the window.
-pub fn cohort<'a>(data: &'a JiraData, window: (i64, i64)) -> Vec<&'a Story> {
+pub fn cohort(data: &JiraData, window: (i64, i64)) -> Vec<&Story> {
     data.stories
         .iter()
         .filter(|story| match story.start() {

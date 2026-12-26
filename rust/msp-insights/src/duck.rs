@@ -303,26 +303,23 @@ impl Iterator for Query {
                     duckdb_destroy_data_chunk(&mut old);
                     self.chunk = ptr::null_mut();
                 }
-                loop {
-                    let chunk = duckdb_fetch_chunk(self.result);
-                    if chunk.is_null() {
-                        self.done = true;
-                        return None;
-                    }
-                    let size = duckdb_data_chunk_get_size(chunk) as usize;
-                    if size == 0 {
-                        let mut empty = chunk;
-                        duckdb_destroy_data_chunk(&mut empty);
-                        self.done = true;
-                        return None;
-                    }
-                    self.chunk = chunk;
-                    self.size = size;
-                    self.row = 0;
-                    if let Err(err) = self.check_columns() {
-                        panic!("{err}");
-                    }
-                    break;
+                let chunk = duckdb_fetch_chunk(self.result);
+                if chunk.is_null() {
+                    self.done = true;
+                    return None;
+                }
+                let size = duckdb_data_chunk_get_size(chunk) as usize;
+                if size == 0 {
+                    let mut empty = chunk;
+                    duckdb_destroy_data_chunk(&mut empty);
+                    self.done = true;
+                    return None;
+                }
+                self.chunk = chunk;
+                self.size = size;
+                self.row = 0;
+                if let Err(err) = self.check_columns() {
+                    panic!("{err}");
                 }
             }
             let row = self.row;

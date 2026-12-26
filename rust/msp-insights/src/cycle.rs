@@ -116,7 +116,7 @@ pub fn bounds_for(key: &str) -> (&'static str, &'static str) {
 
 /// BallCourt.business_hours: the calendar's hours, or wall-clock without one.
 pub fn raw_hours(calendar: Option<&Calendar>, person: Option<&str>, t1: i64, t2: i64) -> f64 {
-    let hours = match calendar {
+    match calendar {
         Some(calendar) => calendar.business_hours(person, t1, t2),
         None => {
             if t2 <= t1 {
@@ -125,8 +125,7 @@ pub fn raw_hours(calendar: Option<&Calendar>, person: Option<&str>, t1: i64, t2:
                 (t2 - t1) as f64 / 1e6 / 3600.0
             }
         }
-    };
-    hours
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -294,7 +293,7 @@ fn between_pr_gaps(story: &Story, court: &Court) -> Vec<(i64, i64)> {
     prs.sort_by_key(|(created, _end, number)| (*created, *number));
     let mut gaps: Vec<(i64, i64)> = Vec::new();
     for pair in prs.windows(2) {
-        let (start, end, _number) = pair[0];
+        let (_start, end, _number) = pair[0];
         let (next_start, _next_end, _next_number) = pair[1];
         if next_start <= end {
             continue;

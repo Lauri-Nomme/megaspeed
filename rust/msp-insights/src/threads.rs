@@ -38,7 +38,7 @@ impl Thread {
 
 /// analysis.rules.load_threads: the THREAD objects with their closed labels.
 pub fn load(db: &mut Duckdb) -> Result<Vec<Thread>, String> {
-    let mut query = db.query(
+    let query = db.query(
         "SELECT object_id, coalesce(repo, ''), pr_id, state, epoch_us(created_at), \
          epoch_us(closed_at), CAST(attributes AS VARCHAR) FROM objects \
          WHERE object_type = 'THREAD' ORDER BY object_id",
@@ -53,7 +53,7 @@ pub fn load(db: &mut Duckdb) -> Result<Vec<Thread>, String> {
         ],
     )?;
     let mut out: Vec<Thread> = Vec::new();
-    while let Some(row) = query.next() {
+    for row in query {
         let attributes: Value = serde_json::from_str(&row[6].text()).unwrap_or(Value::Null);
         let field = |key: &str| -> Option<String> {
             attributes
@@ -100,7 +100,7 @@ pub fn thread_label_disclosure(versions: &BTreeMap<String, i64>) -> Json {
         .filter(|(_version, count)| **count != 0)
         .map(|(version, count)| (version.clone(), *count))
         .collect();
-    counts.sort_by(|left, right| (-left.1, left.0.clone()).cmp(&(-right.1, right.0.clone())));
+    counts.sort_by_key(|left| (-left.1, left.0.clone()));
     let total: i64 = counts.iter().map(|(_version, count)| *count).sum();
     let mut out = jobject();
     if total == 0 {
@@ -225,7 +225,7 @@ fn thousands(value: i64) -> String {
     let digits = value.abs().to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, character) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(character);

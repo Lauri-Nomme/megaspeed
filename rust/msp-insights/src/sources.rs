@@ -22,13 +22,13 @@ pub fn load(db: &mut Duckdb) -> Result<SourceFacts, String> {
     // The C API wrapper builds the SQL text directly; the column probe is one
     // information_schema read with the table name inlined from a constant.
     let counters = {
-        let mut query = db.query(
+        let query = db.query(
             "select column_name from information_schema.columns \
              where table_schema = 'main' and table_name = 'ingest_runs'",
             &[Col::Text],
         )?;
         let mut found = false;
-        while let Some(row) = query.next() {
+        for row in query {
             if row[0].text() == "pushes_without_dismissal" {
                 found = true;
             }
@@ -59,12 +59,12 @@ pub fn load(db: &mut Duckdb) -> Result<SourceFacts, String> {
     } else {
         &[Col::Text, Col::Int, Col::Int]
     };
-    let mut query = match db.query(sql, types) {
+    let query = match db.query(sql, types) {
         Ok(query) => query,
         // a store predating `ingest_runs`: no sources, no facts
         Err(_) => return Ok(out),
     };
-    while let Some(row) = query.next() {
+    for row in query {
         let source = row[0].text();
         if source.is_empty() {
             continue;

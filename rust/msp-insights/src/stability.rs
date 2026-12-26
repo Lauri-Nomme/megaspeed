@@ -358,7 +358,7 @@ pub fn payload(
         "sprint" => sprint_bounds(court, data),
         other => return Err(format!("bucket must be one of ['sprint', 'week'], not {other:?}")),
     };
-    bounds.sort_by(|left, right| (left.start, left.sprint_id.unwrap_or(0)).cmp(&(right.start, right.sprint_id.unwrap_or(0))));
+    bounds.sort_by_key(|left| (left.start, left.sprint_id.unwrap_or(0)));
     let points = series(court, window, &bounds);
     let settled: Vec<&Point> = points.iter().filter(|point| !point.in_progress).collect();
     let mut active: Vec<&Point> = settled.clone();

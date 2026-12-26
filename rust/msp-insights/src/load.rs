@@ -123,7 +123,7 @@ pub fn load(
          order by event_key, object_id",
         &[Col::Text, Col::Text],
     )?;
-    while let Some(row) = people_query.next() {
+    for row in people_query.by_ref() {
         let key = text(&row[0]);
         if let Some(person) = person_of(&text(&row[1])) {
             if !person.is_empty() {
@@ -146,7 +146,7 @@ pub fn load(
          where object_type = 'THREAD' order by object_id",
         &[Col::Text, Col::Text, Col::Text],
     )?;
-    while let Some(row) = thread_query.next() {
+    for row in thread_query.by_ref() {
         let object_id = text(&row[0]);
         if let Some(outcome) = opt_text(&row[1]) {
             thread_outcome.insert(object_id.clone(), interner.intern(&outcome));
@@ -164,7 +164,7 @@ pub fn load(
              order by event_key, object_id",
             &[Col::Text, Col::Text],
         )?;
-        while let Some(row) = link_query.next() {
+        for row in link_query.by_ref() {
             let key = text(&row[0]);
             let object_id = text(&row[1]);
             if let Some(outcome) = thread_outcome.get(&object_id) {
@@ -195,7 +195,7 @@ pub fn load(
             Col::Int, Col::Text,
         ],
     )?;
-    while let Some(row) = object_query.next() {
+    for row in object_query.by_ref() {
         let object_type = text(&row[0]);
         if object_type == "PR" {
             let object_id = text(&row[1]);
@@ -247,7 +247,7 @@ pub fn load(
          from objects where object_type = 'PERSON'",
         &[Col::Text, Col::Text],
     )?;
-    while let Some(row) = bot_query.next() {
+    for row in bot_query.by_ref() {
         if text(&row[1]) == "bot" {
             if let Some(person) = person_of(&text(&row[0])) {
                 bots.insert(person);
@@ -279,7 +279,7 @@ pub fn load(
         &[Col::Text, Col::Int, Col::Text, Col::Text, Col::Text, Col::Int, Col::Text],
     )?;
     let mut event_count = 0i64;
-    while let Some(row) = query.next() {
+    for row in query.by_ref() {
         let key = text(&row[0]);
         let attributes = parse_event_attributes(&row[6]);
         let activity = interner.intern(&text(&row[2]));
@@ -421,13 +421,6 @@ fn price(intervals: &mut [Interval], calendar: Option<&Calendar>, interner: &mut
     }
 }
 
-fn reviewers_of(state: &Option<Status>) -> BTreeSet<String> {
-    state
-        .as_ref()
-        .map(|state| state.reviewers.clone())
-        .unwrap_or_default()
-}
-
 fn derive(state: &mut Status, sentinels: &BTreeSet<String>, sentinel_after_peers: bool) {
     let pending_all: BTreeSet<String> = state
         .reviewers
@@ -479,7 +472,7 @@ pub fn state_after(
     let author = pr.actor.as_str();
     let since = event.ts;
 
-    let mut enlist = |state: &mut Status, person: &str| {
+    let enlist = |state: &mut Status, person: &str| {
         if !person.is_empty() && person != author {
             state.reviewers.insert(person.to_string());
             state
@@ -596,7 +589,7 @@ pub fn state_after(
         } else if event.attr_str("severity") == Some("mandatory") {
             enlist(&mut state, actor);
             state.answered.insert(actor.to_string());
-            if event.thread_outcome.as_deref() == Some("walked_back") {
+            if event.thread_outcome == Some("walked_back") {
                 state.status.insert(actor.to_string(), String::from(STATUS_NONE));
                 state.debt.remove(actor);
                 kind = String::from("blocker_comment_withdrawn");
@@ -620,9 +613,9 @@ pub fn state_after(
     } else if in_list(
         &["pr_approved", "pr_needs_work", "pr_unapproved", "reviewer_changed"],
         activity,
-    ) {
-        kind = String::from(activity);
-    } else if activity == "question_raised" || activity == "question_answered" {
+    ) || activity == "question_raised"
+        || activity == "question_answered"
+    {
         kind = String::from(activity);
     } else {
         let by = if state.by.is_empty() {
@@ -834,6 +827,7 @@ impl Interner {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn interval_bound(
     pr: &Pr,
     object_id: &'static str,
@@ -884,6 +878,7 @@ fn interval_bound(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tail_interval(
     pr: &Pr,
     object_id: &'static str,
@@ -939,6 +934,7 @@ fn tail_interval(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn timeline(
     state: &mut PrState,
     intervals: &mut Vec<Interval>,
@@ -1020,7 +1016,7 @@ pub fn counts_as_review(event: &Event, pr: &Pr, bots: &HashSet<String>) -> bool 
     if event.activity == "pr_approved" {
         return true;
     }
-    event.activity == "comment_added" && event.comment_kind.as_deref() == Some("review")
+    event.activity == "comment_added" && event.comment_kind == Some("review")
 }
 
 pub fn first_review<'a>(state: &'a PrState, bots: &HashSet<String>) -> Option<&'a Event> {

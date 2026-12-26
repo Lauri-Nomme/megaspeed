@@ -519,7 +519,7 @@ fn story_thresholds(
     let mut cycle = entry(
         STORY_CYCLE,
         "Story cycle",
-        &cycle_values,
+        cycle_values,
         BASIS_STORY_CYCLE,
         false,
     );
@@ -546,7 +546,7 @@ fn story_thresholds(
         let mut block = entry(
             &key,
             &format!("Time in {}", stage.replace('_', " ")),
-            &values,
+            values,
             BASIS_STAGE,
             false,
         );

@@ -130,7 +130,7 @@ pub fn kaplan_meier(observations: &[Observation]) -> Json {
     let mut curve: Vec<Step> = Vec::new();
     let mut events_total = 0i64;
     let mut censored_total = 0i64;
-    for (_bits, (hours, events, censored)) in &grouped {
+    for (hours, events, censored) in grouped.values() {
         events_total += events;
         censored_total += censored;
         if *events > 0 {
@@ -436,7 +436,6 @@ pub fn time_to_merge(
 }
 
 /// The push producer: one typed PR item per survival row.
-
 pub(crate) fn time_to_merge_emit(
     fold: SurvFold<'_>,
     cap: usize,

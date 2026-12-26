@@ -64,7 +64,7 @@ pub struct RenderKey {
 }
 
 impl RenderKey {
-    pub fn cmp(&self, other: &RenderKey) -> Ordering {
+    pub fn cmp_key(&self, other: &RenderKey) -> Ordering {
         (!self.affected)
             .cmp(&(!other.affected))
             .then(
@@ -92,7 +92,7 @@ pub struct DrillKey<'a> {
 }
 
 impl DrillKey<'_> {
-    pub fn cmp(&self, other: &DrillKey<'_>) -> Ordering {
+    pub fn cmp_drill(&self, other: &DrillKey<'_>) -> Ordering {
         other
             .hours
             .partial_cmp(&self.hours)
@@ -704,7 +704,7 @@ impl KeptRow {
                 .unwrap_or(Ordering::Equal)
                 .then(self.object_id().cmp(other.object_id())),
             (Order::Tuple, Order::Tuple) => cmp_terms(&self.wire, &other.wire),
-            _ => self.drill().cmp(&other.drill()),
+            _ => self.drill().cmp_drill(&other.drill()),
         }
     }
 
@@ -730,9 +730,9 @@ impl KeptRow {
                 }
                 order
             }
-            _ => self.drill().cmp(&item.drill),
+            _ => self.drill().cmp_drill(&item.drill),
         };
-        self.render.cmp(&item.render).then(order)
+        self.render.cmp_key(&item.render).then(order)
     }
 
     fn write<W: io::Write>(&self, out: &mut Out<W>) -> io::Result<()> {
@@ -921,7 +921,7 @@ impl PartialOrd for KeptRow {
 impl Ord for KeptRow {
     fn cmp(&self, other: &KeptRow) -> Ordering {
         self.render
-            .cmp(&other.render)
+            .cmp_key(&other.render)
             .then(self.wire_cmp(other))
     }
 }

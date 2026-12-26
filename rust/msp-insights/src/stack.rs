@@ -146,10 +146,7 @@ fn can_be_parent(parent: &Pr, child: &Pr) -> bool {
     if parent.created_ts > child.created_ts {
         return false;
     }
-    match parent.closed_ts {
-        Some(closed) if closed <= child.created_ts => false,
-        _ => true,
-    }
+    !matches!(parent.closed_ts, Some(closed) if closed <= child.created_ts)
 }
 
 fn build<'a>(court: &'a Court) -> StackGraph<'a> {
@@ -188,8 +185,7 @@ fn build<'a>(court: &'a Court) -> StackGraph<'a> {
             None => continue,
         };
         let mut candidates: Vec<&'a str> = by_source
-            .get(target)
-            .map(|list| list.clone())
+            .get(target).cloned()
             .unwrap_or_default();
         candidates.sort_unstable();
         for parent in candidates {
@@ -357,7 +353,7 @@ fn compute<'a>(
                 .iter()
                 .copied()
                 .filter(|child| {
-                    let pr = graph.pr(*child).unwrap();
+                    let pr = graph.pr(child).unwrap();
                     pr.created_ts <= event.ts
                         && pr.closed_ts.map(|closed| closed > event.ts).unwrap_or(true)
                 })
@@ -575,7 +571,7 @@ fn compute<'a>(
             metrics::py_g(day_hours)
         ));
     }
-    let critical_repo = best_ids.last().and_then(|object_id| graph.pr(*object_id)).map(|pr| pr.repo.clone());
+    let critical_repo = best_ids.last().and_then(|object_id| graph.pr(object_id)).map(|pr| pr.repo.clone());
     let mut critical = jobject();
     critical
         .set("repo", jopt_str(critical_repo))

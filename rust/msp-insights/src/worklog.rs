@@ -385,11 +385,11 @@ fn worklog_block(data: &JiraData, fold: &Worklog<'_>) -> Json {
         )
         .set(
             "median_delay_days",
-            jopt_float(metrics::median(&delays_days)),
+            jopt_float(metrics::median(delays_days)),
         )
         .set(
             "p90_delay_days",
-            jopt_float(metrics::p90(&delays_days)),
+            jopt_float(metrics::p90(delays_days)),
         )
         .set("delay_target_days", Json::from(WORKLOG_DELAY_TARGET_DAYS))
         .set("late_share_target", Json::from(WORKLOG_LATE_SHARE_TARGET))

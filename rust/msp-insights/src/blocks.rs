@@ -54,6 +54,9 @@ pub fn pr_row(pr: &Pr) -> Vec<(String, Json)> {
     row
 }
 
+type Row = Vec<(String, Json)>;
+type DrillKey = (f64, bool, String, String);
+
 fn row_get<'a>(row: &'a [(String, Json)], key: &str) -> Option<&'a Json> {
     row.iter().find(|(name, _value)| name == key).map(|(_name, value)| value)
 }
@@ -74,11 +77,11 @@ fn row_str(row: &[(String, Json)], key: &str) -> Option<String> {
 /// row's stable identity, then the person. The key must be total: a per-person
 /// row that ties on the object id was ordered by insertion until the fix, and
 /// that would make the same request answer in a different order.
-pub fn drill_order(rows: Vec<Vec<(String, Json)>>) -> Vec<Vec<(String, Json)>> {
+pub fn drill_order(rows: Vec<Row>) -> Vec<Row> {
     // The key is computed once per row (a comparison used to rebuild the
     // identity string on every one of the n log n comparisons): 5,686 rows go
     // from 0.019 s to a few hundred microseconds on cycle_time.
-    let mut keyed: Vec<((f64, bool, String, String), Vec<(String, Json)>)> = rows
+    let mut keyed: Vec<(DrillKey, Row)> = rows
         .into_iter()
         .map(|row| {
             let impact: f64 = {
@@ -120,7 +123,7 @@ pub fn drill_order(rows: Vec<Vec<(String, Json)>>) -> Vec<Vec<(String, Json)>> {
     keyed.into_iter().map(|(_key, row)| row).collect()
 }
 
-pub fn rows_json(rows: Vec<Vec<(String, Json)>>) -> Json {
+pub fn rows_json(rows: Vec<Row>) -> Json {
     Json::Array(
         rows.into_iter()
             .map(jobject_of)
@@ -199,7 +202,7 @@ impl<'a> Tfr<'a> {
                 return;
             }
         };
-        let hours = span_hours(calendar, Some(&first.actor), pr.created_ts, first.ts);
+        let hours = span_hours(calendar, Some(first.actor), pr.created_ts, first.ts);
         self.samples.push(hours);
         if !bots.contains(first.actor) {
             self.by_reviewer
@@ -210,7 +213,7 @@ impl<'a> Tfr<'a> {
         let over = hours > TARGET_FIRST_REVIEW_HOURS;
         self.sources.push(TfrSource {
             pr,
-            reviewer: Some(&first.actor),
+            reviewer: Some(first.actor),
             hours: Some(hours),
             over,
             missing: false,
@@ -308,7 +311,6 @@ pub fn time_to_first_review(
 }
 
 /// The push producer: the same fold and numbers, one typed PR item per row.
-
 pub(crate) fn time_to_first_review_emit(
     court: &Court,
     fold: Tfr<'_>,
@@ -380,10 +382,6 @@ pub fn dataset(court: &Court, window: (i64, i64), first_story: Option<i64>) -> J
     out
 }
 
-/// Suppress unused warnings for the helpers the later blocks will read.
-pub fn _unused(interval: &Interval) -> f64 {
-    interval.hours()
-}
 // --------------------------------------------------------------------------- #
 // reviewer responsiveness (analysis.rules:1351): a fold over the substrate
 // --------------------------------------------------------------------------- #
@@ -884,7 +882,11 @@ impl<'a> Flow<'a> {
             working,
             waiting,
             efficiency,
-            measured: Some(pyr(scan.active / scan.elapsed, 4)).filter(|_| scan.elapsed > 0.0),
+            measured: if scan.elapsed > 0.0 {
+                Some(pyr(scan.active / scan.elapsed, 4))
+            } else {
+                None
+            },
             touches: scan.touches,
             credited: scan.credited,
             commits: scan.commits,
@@ -942,7 +944,7 @@ fn flow_block(fold: &Flow<'_>) -> Json {
         .set("n", Json::from(efficiencies.len() as i64))
         .set(
             "median_efficiency",
-            jopt_float(metrics::median_digits(&efficiencies, 4)),
+            jopt_float(metrics::median_digits(efficiencies, 4)),
         )
         .set(
             "mean_efficiency",
@@ -957,16 +959,16 @@ fn flow_block(fold: &Flow<'_>) -> Json {
         )
         .set(
             "p10_efficiency",
-            jopt_float(metrics::percentile_digits(&efficiencies, 0.1, 4)),
+            jopt_float(metrics::percentile_digits(efficiencies, 0.1, 4)),
         )
         .set(
             "p90_efficiency",
-            jopt_float(metrics::percentile_digits(&efficiencies, 0.9, 4)),
+            jopt_float(metrics::percentile_digits(efficiencies, 0.9, 4)),
         )
         .set("aggregate_efficiency", jopt_float(aggregate))
         .set(
             "measured_median_efficiency",
-            jopt_float(metrics::median_digits(&measured, 4)),
+            jopt_float(metrics::median_digits(measured, 4)),
         )
         .set("elapsed_hours", Json::from(pyr(elapsed_total, 1)))
         .set("active_hours", Json::from(pyr(active_total, 1)))
@@ -976,15 +978,15 @@ fn flow_block(fold: &Flow<'_>) -> Json {
         .set("waiting_hours", Json::from(pyr(waiting_total_acc, 1)))
         .set(
             "median_elapsed_hours",
-            jopt_float(metrics::median(&elapsed_all)),
+            jopt_float(metrics::median(elapsed_all)),
         )
         .set(
             "median_active_hours",
-            jopt_float(metrics::median(&active_all)),
+            jopt_float(metrics::median(active_all)),
         )
         .set(
             "median_waiting_hours",
-            jopt_float(metrics::median(&waiting_all)),
+            jopt_float(metrics::median(waiting_all)),
         )
         .set("touches", Json::from(touches_total))
         .set("credited_touches", Json::from(credited_total))

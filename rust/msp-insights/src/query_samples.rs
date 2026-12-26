@@ -192,7 +192,7 @@ fn dim_value(dims: &Dims, key: &str) -> Json {
         "epic" => dims.epic.as_ref(),
         _ => None,
     };
-    jopt_str(text.map(|text| text.clone()))
+    jopt_str(text.cloned())
 }
 
 /// One metric's block as parallel columns (the Python side zips them).
@@ -342,8 +342,7 @@ pub fn samples(
             _ => continue,
         };
         for (key, item) in value
-            .as_object()
-            .map(|map| map.clone())
+            .as_object().cloned()
             .unwrap_or_default()
         {
             out.set(&key, item);

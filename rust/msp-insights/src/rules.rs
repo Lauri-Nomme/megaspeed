@@ -1009,12 +1009,12 @@ fn diff_size(attributes: &Value) -> Option<i64> {
 /// analysis.rules.load_pr_sizes: `object_id -> {diff_size}` when captured.
 pub fn load_pr_sizes(db: &mut Duckdb) -> Result<HashMap<String, SizeInfo>, String> {
     let mut out: HashMap<String, SizeInfo> = HashMap::new();
-    let mut query = db.query(
+    let query = db.query(
         "select object_id, cast(attributes as varchar) from objects \
          where object_type = 'PR' order by object_id",
         &[Col::Text, Col::Text],
     )?;
-    while let Some(row) = query.next() {
+    for row in query {
         let object_id = row[0].text();
         let attributes: Value = serde_json::from_str(&row[1].text()).unwrap_or(Value::Null);
         let size = diff_size(&attributes);
@@ -1534,7 +1534,7 @@ determined, so wasted_share is a floor, not a flattering estimate"
         .iter()
         .map(|(kind, count)| (kind.clone(), *count))
         .collect();
-    kinds_sorted.sort_by(|left, right| (-left.1, left.0.clone()).cmp(&(-right.1, right.0.clone())));
+    kinds_sorted.sort_by_key(|left| (-left.1, left.0.clone()));
     let mut kinds_json = jobject();
     for (kind, count) in &kinds_sorted {
         kinds_json.set(kind, Json::from(*count));

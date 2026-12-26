@@ -5,7 +5,7 @@
 //!   --court-dump  one line per interval, for diffing the reconstruction
 //!   --json        the response body, byte for byte
 
-use msp_insights::{aging, blocks, calendar, cycle, delivery, duck, facts, insights, jira, json, legend, load, metrics, payload, prpass, rowpipe, rules, sentinels, sprint, stack, suggestions, substrate, survival, threads, worklog, wtd, yield_block};
+use msp_insights::{aging, batch, blocks, calendar, delivery, duck, insights, jira, json, legend, load, metrics, payload, rules, sentinels, sprint, stack, suggestions, substrate, survival, threads, worklog, wtd, yield_block};
 
 use std::env;
 use std::io::Write;
@@ -271,16 +271,16 @@ fn court_dump(args: &Args) -> Result<(), String> {
             .map(|(person, hours)| format!("{person}={hours:.6}"))
             .collect();
         println!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.6}\t{}\t{}",
             interval.object_id,
             metrics::iso(interval.start),
             metrics::iso(interval.end),
             interval.phase,
             interval.ball,
-            interval.ball_person.clone().unwrap_or_default(),
+            interval.ball_person.unwrap_or_default(),
             interval.by,
             interval.kind,
-            interval.evidence.clone().unwrap_or_default(),
+            interval.evidence.unwrap_or_default(),
             interval.commits,
             interval.open,
             interval.ball_people.join(","),
@@ -292,7 +292,7 @@ fn court_dump(args: &Args) -> Result<(), String> {
             interval.ci,
             interval.abandoned,
             interval.activity,
-            format!("{:.6}", interval.hours()),
+            interval.hours(),
             interval.person_holders().join(","),
             holders.join(","),
         );
@@ -312,204 +312,165 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
     let window = metrics::window_for(&court, args.days, first_story);
     let mut block = Json::Null;
     let mut seconds: Vec<f64> = Vec::new();
+    let empty_sizes: std::collections::HashMap<String, rules::SizeInfo> =
+        std::collections::HashMap::new();
     for run in 0..args.repeat.max(1) {
         let started = Instant::now();
-        block = match name {
-            "point_churn" => jira::point_churn(&data, window),
-            "refinement_cost" => jira::refinement_cost(&data, window, calendar.as_ref()),
-            "reviewer_responsiveness" => {
-            let sub = substrate::Substrate::build(&court, window, Some(&data));
-            blocks::reviewer_responsiveness(&court, &sub)
-        }
-        "flow_efficiency" => {
-            let sub = substrate::Substrate::build(&court, window, Some(&data));
-            blocks::flow_efficiency(&court, &sub, calendar.as_ref(), window)
-        }
-            "stale_prs" => {
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                let done = jira::done_keys(&data);
-                delivery::stale_prs(&court, &sub, calendar.as_ref(), &done, None, window)
-            }
-            "delivery_list" => {
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                let done = jira::done_keys(&data);
-                delivery::delivery_list(
-                    &court,
-                    &sub,
-                    calendar.as_ref(),
-                    window,
-                    delivery::STALE_BUSINESS_DAYS,
-                    &done,
-                    None,
-                    "owes",
-                )
-            }
-            "sprint_delivery" => {
-                let facts = sprint::SprintFacts::build(&data, &court);
-                sprint::sprint_delivery(&court, calendar.as_ref(), &data, &facts)
-            }
-            "carry_over" => {
-                let facts = sprint::SprintFacts::build(&data, &court);
-                let delivery = sprint::sprint_delivery(&court, calendar.as_ref(), &data, &facts);
-                sprint::carry_over(&court, calendar.as_ref(), &data, &facts, window, Some(&delivery))
-            }
-            "jira_conformance" => {
-                let facts = sprint::SprintFacts::build(&data, &court);
-                let carry = sprint::fold_carry_over(
-                    &court,
-                    calendar.as_ref(),
-                    &data,
-                    &facts,
-                    window,
-                );
-                let churn = jira::fold_point_churn(&data, window);
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                sprint::conformance(&court, &sub, &data, window, &carry, &churn)
-            }
-            "waiting_time_decomposition" => {
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                wtd::waiting_time_decomposition(
-                    &court,
-                    &sub,
-                    calendar.as_ref(),
-                    &data,
-                    window,
-                )
-            }
-            "rework_loops" => {
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                rules::rework_loops(&court, &sub, calendar.as_ref(), window)
-            }
-            "rebase_waste" => rules::rebase_waste(&court, window),
-            "conformance" => {
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                rules::conformance(&court, &sub, calendar.as_ref(), window)
-            }
-            "review_cost" => {
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                rules::review_cost(&court, &sub, calendar.as_ref(), window)
-            }
-            "cycle_time" => {
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                rules::cycle_time(&court, &sub, calendar.as_ref(), window)
-            }
-            "survival" => {
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                survival::time_to_merge(&court, &sub, calendar.as_ref())
-            }
-            "pr_size" => {
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                let sizes = rules::load_pr_sizes(&mut db)?;
-                rules::pr_size(
-                    &court,
-                    &sub,
-                    calendar.as_ref(),
-                    window,
-                    &sizes,
-                    (None, None),
-                )
-            }
-            "time_to_first_review" => {
-                blocks::time_to_first_review(&court, calendar.as_ref(), window)
-            }
-            "worklog_cross_check" => {
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                worklog::worklog_cross_check(
-                    &court,
-                    &data,
-                    &sub,
-                    calendar.as_ref(),
-                    window,
-                )
-            }
-            "yield" => {
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                yield_block::first_pass_yield(
-                    &court,
-                    &sub,
-                    &data,
-                    calendar.as_ref(),
-                    window,
-                    &Json::Null,
-                )
-            }
-            "comment_tax" => {
-                let threads = threads::load(&mut db)?;
-                rules::comment_tax(&court, &threads, window)
-            }
-            "stability" => {
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                jira::stability(&court, &data, &sub, window)
-            }
-            "sentinel_queue" => {
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                sentinels::sentinel_queue(&court, &sub, calendar.as_ref(), window)
-            }
-            "sentinel_tail" => {
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                sentinels::sentinel_tail(&court, &sub, calendar.as_ref(), window, None)
-            }
-            "vacation_blocking" => sentinels::vacation_blocking(&court, calendar.as_ref(), window),
-            "stacked_cascade" => stack::metrics(&court, calendar.as_ref(), window),
-            "aging" => {
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                aging::rule_thresholds(&court, &sub, calendar.as_ref(), &data, window)
-            }
-            "legend" => legend::person_legend(&court, &data, window),
-            "templates" => {
-                let path = args
-                    .metrics_file
-                    .clone()
-                    .ok_or_else(|| String::from("--block templates needs --metrics-file"))?;
-                let metrics = payload::load_ordered(&path)?
-                    .ok_or_else(|| format!("no metrics at {path}"))?;
-                let round_hours = insights::num_or(
-                    insights::at(insights::at(&metrics, "review_cost"), "hours_per_round"),
-                    24.0,
-                );
-                Json::Array(suggestions::templates(
-                    &metrics,
-                    &args.level,
-                    round_hours,
-                    &court.bots,
-                    Some(window),
-                    &std::collections::BTreeMap::new(),
-                    None,
-                ))
-            }
-            "insights" => {
-                let threads = threads::load(&mut db)?;
-                let sizes = rules::load_pr_sizes(&mut db)?;
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                let facts = sprint::SprintFacts::build(&data, &court);
-                let caps = rules::size_caps(None, None);
-                let mut pipeline = insights::run(
-                    &court,
-                    &sub,
-                    calendar.as_ref(),
-                    &data,
-                    &threads,
-                    &sizes,
-                    caps,
-                    window,
-                    &facts,
-                    &args.level,
-                    &court.bots,
-                    &Json::Null,
-                );
-                pipeline.materialise_rows();
-                let mut out = jobject();
-                out.set("metrics", pipeline.metrics)
-                    .set("suggestions", Json::Array(pipeline.suggestions))
-                    .set("at_stake", pipeline.at_stake);
-                out
-            }
-            "jira" => jira::summary(&data),
-            "rework" => {
-                let sub = substrate::Substrate::build(&court, window, Some(&data));
-                jira::rework(&court, &data, &sub, calendar.as_ref())
-            }
-            other => return Err(format!("unknown or unported block {other}")),
+        let threads: Vec<threads::Thread> = if name == "comment_tax" {
+            threads::load(&mut db)?
+        } else {
+            Vec::new()
+        };
+        let sizes: std::collections::HashMap<String, rules::SizeInfo> = if name == "pr_size" {
+            rules::load_pr_sizes(&mut db)?
+        } else {
+            std::collections::HashMap::new()
+        };
+        let sizes = if name == "pr_size" {
+            &sizes
+        } else {
+            &empty_sizes
+        };
+        let dispatch = batch::Dispatch::new(
+            &court,
+            calendar.as_ref(),
+            &data,
+            &threads,
+            sizes,
+            window,
+            (None, None),
+            true,
+        );
+        block = match dispatch.metric(name) {
+            Some(value) => value,
+            None => match name {
+                "reviewer_responsiveness" => {
+                    let sub = substrate::Substrate::build(&court, window, Some(&data));
+                    blocks::reviewer_responsiveness(&court, &sub)
+                }
+                "stale_prs" => {
+                    let sub = substrate::Substrate::build(&court, window, Some(&data));
+                    let done = jira::done_keys(&data);
+                    delivery::stale_prs(&court, &sub, calendar.as_ref(), &done, None, window)
+                }
+                "delivery_list" => {
+                    let sub = substrate::Substrate::build(&court, window, Some(&data));
+                    let done = jira::done_keys(&data);
+                    delivery::delivery_list(
+                        &court,
+                        &sub,
+                        calendar.as_ref(),
+                        window,
+                        delivery::STALE_BUSINESS_DAYS,
+                        &done,
+                        None,
+                        "owes",
+                    )
+                }
+                "carry_over" => {
+                    let facts = sprint::SprintFacts::build(&data, &court);
+                    let delivery = sprint::sprint_delivery(&court, calendar.as_ref(), &data, &facts);
+                    sprint::carry_over(
+                        &court,
+                        calendar.as_ref(),
+                        &data,
+                        &facts,
+                        window,
+                        Some(&delivery),
+                    )
+                }
+                "jira_conformance" => {
+                    let facts = sprint::SprintFacts::build(&data, &court);
+                    let carry = sprint::fold_carry_over(
+                        &court,
+                        calendar.as_ref(),
+                        &data,
+                        &facts,
+                        window,
+                    );
+                    let churn = jira::fold_point_churn(&data, window);
+                    let sub = substrate::Substrate::build(&court, window, Some(&data));
+                    sprint::conformance(&court, &sub, &data, window, &carry, &churn)
+                }
+                "yield" => {
+                    let sub = substrate::Substrate::build(&court, window, Some(&data));
+                    yield_block::first_pass_yield(
+                        &court,
+                        &sub,
+                        &data,
+                        calendar.as_ref(),
+                        window,
+                        &Json::Null,
+                    )
+                }
+                "sentinel_queue" => {
+                    let sub = substrate::Substrate::build(&court, window, Some(&data));
+                    sentinels::sentinel_queue(&court, &sub, calendar.as_ref(), window)
+                }
+                "sentinel_tail" => {
+                    let sub = substrate::Substrate::build(&court, window, Some(&data));
+                    sentinels::sentinel_tail(&court, &sub, calendar.as_ref(), window, None)
+                }
+                "vacation_blocking" => {
+                    sentinels::vacation_blocking(&court, calendar.as_ref(), window)
+                }
+                "stacked_cascade" => stack::metrics(&court, calendar.as_ref(), window),
+                "legend" => legend::person_legend(&court, &data, window),
+                "templates" => {
+                    let path = args
+                        .metrics_file
+                        .clone()
+                        .ok_or_else(|| String::from("--block templates needs --metrics-file"))?;
+                    let metrics = payload::load_ordered(&path)?
+                        .ok_or_else(|| format!("no metrics at {path}"))?;
+                    let round_hours = insights::num_or(
+                        insights::at(insights::at(&metrics, "review_cost"), "hours_per_round"),
+                        24.0,
+                    );
+                    Json::Array(suggestions::templates(
+                        &metrics,
+                        &args.level,
+                        round_hours,
+                        &court.bots,
+                        Some(window),
+                        &std::collections::BTreeMap::new(),
+                        None,
+                    ))
+                }
+                "insights" => {
+                    let threads = threads::load(&mut db)?;
+                    let sizes = rules::load_pr_sizes(&mut db)?;
+                    let sub = substrate::Substrate::build(&court, window, Some(&data));
+                    let facts = sprint::SprintFacts::build(&data, &court);
+                    let caps = rules::size_caps(None, None);
+                    let mut pipeline = insights::run(
+                        &court,
+                        &sub,
+                        calendar.as_ref(),
+                        &data,
+                        &threads,
+                        &sizes,
+                        caps,
+                        window,
+                        &facts,
+                        &args.level,
+                        &court.bots,
+                        &Json::Null,
+                    );
+                    pipeline.materialise_rows();
+                    let mut out = jobject();
+                    out.set("metrics", pipeline.metrics)
+                        .set("suggestions", Json::Array(pipeline.suggestions))
+                        .set("at_stake", pipeline.at_stake);
+                    out
+                }
+                "jira" => jira::summary(&data),
+                "rework" => {
+                    let sub = substrate::Substrate::build(&court, window, Some(&data));
+                    jira::rework(&court, &data, &sub, calendar.as_ref())
+                }
+                other => return Err(format!("unknown or unported block {other}")),
+            },
         };
         let elapsed = started.elapsed().as_secs_f64();
         seconds.push(elapsed);
@@ -701,10 +662,10 @@ fn all_blocks(args: &Args) -> Result<(), String> {
     total += block_seconds;
 
     eprintln!("{:-<28} {:>8}", "", "--------");
-    eprintln!("{}{:8.4}s", "blocks (shared substrate)   ", block_seconds);
-    eprintln!("{}{:8.4}s", "substrate build             ", sub_seconds);
-    eprintln!("{}{:8.4}s", "court + jira load           ", load_seconds);
-    eprintln!("{}{:8.4}s", "blocks + substrate          ", total + sub_seconds);
+    eprintln!("blocks (shared substrate)   {:8.4}s", block_seconds);
+    eprintln!("substrate build             {:8.4}s", sub_seconds);
+    eprintln!("court + jira load           {:8.4}s", load_seconds);
+    eprintln!("blocks + substrate          {:8.4}s", total + sub_seconds);
 
     let mut out = jobject();
     out.set("reviewer_responsiveness", responsiveness)

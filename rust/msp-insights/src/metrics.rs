@@ -32,7 +32,7 @@ pub fn py_g(value: f64) -> String {
         return format!("{value}");
     }
     let exponent = value.abs().log10().floor() as i32;
-    if exponent < -4 || exponent >= 6 {
+    if !(-4..6).contains(&exponent) {
         let text = format!("{value:.5e}");
         let (mantissa, power) = text.split_once('e').unwrap_or((&text, "0"));
         let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
@@ -184,7 +184,7 @@ pub fn window_for(court: &Court, days: Option<f64>, first_story: Option<i64>) ->
     window_bounds(court.snapshot, days, first)
 }
 
-pub fn cohort<'a>(court: &'a Court, window: (i64, i64)) -> Vec<&'a crate::model::PrState> {
+pub fn cohort(court: &Court, window: (i64, i64)) -> Vec<&crate::model::PrState> {
     court
         .prs
         .iter()

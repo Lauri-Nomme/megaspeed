@@ -12,7 +12,7 @@ use crate::cycle::raw_hours;
 use crate::delivery::{bench_contrast, bench_stats, Cohort};
 use crate::json::*;
 use crate::metrics::{self, pyr};
-use crate::model::{Court, Event, Interval, PrState};
+use crate::model::{Court, Interval};
 use crate::substrate::Substrate;
 
 const CI: &str = "CI";
@@ -87,13 +87,6 @@ fn max_rounded(values: &[f64]) -> Option<f64> {
         .copied()
         .reduce(f64::max)
         .map(|value| pyr(value, 2))
-}
-
-fn iso_opt(value: Option<i64>) -> Json {
-    match value {
-        Some(value) => jstr(metrics::iso(value)),
-        None => Json::Null,
-    }
 }
 
 // --------------------------------------------------------------------------- //
@@ -586,7 +579,7 @@ pub fn series(
     bucket_hours: Option<f64>,
 ) -> Result<Json, String> {
     if level != "person" && level != "queue" {
-        return Err(format!("level must be 'queue' or 'person'"));
+        return Err("level must be 'queue' or 'person'".to_string());
     }
     let (start, end) = window;
     let span_seconds = ((end - start) as f64) / 1e6;
@@ -737,8 +730,8 @@ pub fn series(
         if let Some(stream_index) = index.get(name) {
             let entry = &mut streams[*stream_index];
             let mut running = 0i64;
-            for bucket in 0..buckets as usize {
-                running += diff[bucket];
+            for (bucket, value) in diff.iter().enumerate().take(buckets as usize) {
+                running += *value;
                 entry.wip[bucket] = running;
             }
         }

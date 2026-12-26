@@ -94,19 +94,19 @@ pub(crate) fn scan_events<'a>(
 }
 
 /// The eight folds after the shared walk.
-pub struct Peers<'a> {
-    pub tfr: blocks::Tfr<'a>,
-    pub cycle: rules::Cycle<'a>,
-    pub flow: blocks::Flow<'a>,
-    pub survival: survival::SurvFold<'a>,
-    pub rework: rules::Rework<'a>,
-    pub size: rules::Size<'a>,
-    pub rebase: rules::Rebase<'a>,
-    pub conform: rules::Conform<'a>,
+pub(crate) struct Peers<'a> {
+    pub(crate) tfr: blocks::Tfr<'a>,
+    pub(crate) cycle: rules::Cycle<'a>,
+    pub(crate) flow: blocks::Flow<'a>,
+    pub(crate) survival: survival::SurvFold<'a>,
+    pub(crate) rework: rules::Rework<'a>,
+    pub(crate) size: rules::Size<'a>,
+    pub(crate) rebase: rules::Rebase<'a>,
+    pub(crate) conform: rules::Conform<'a>,
 }
 
 /// Walk the window's cohort once and feed all eight folds.
-pub fn run<'a>(
+pub(crate) fn run<'a>(
     court: &'a Court,
     sub: &Substrate,
     calendar: Option<&Calendar>,

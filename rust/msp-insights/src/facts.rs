@@ -84,7 +84,7 @@ pub fn facts_for(state: &PrState, court: &Court, calendar: Option<&Calendar>) ->
         )),
     };
     let first_review_hours = first.map(|event| {
-        span_hours(calendar, Some(&event.actor), state.pr.created_ts, event.ts)
+        span_hours(calendar, Some(event.actor), state.pr.created_ts, event.ts)
     });
     PrFacts {
         first_review_hours,

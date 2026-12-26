@@ -315,9 +315,9 @@ pub fn event_columns(
             out.sentinel.push(attributes.sentinel);
             out.approvals_lost.push(attributes.approvals_lost);
             out.thread_outcome
-                .push(text_opt(event.thread_outcome.as_deref()));
+                .push(text_opt(event.thread_outcome));
             out.comment_kind
-                .push(text_opt(event.comment_kind.as_deref()));
+                .push(text_opt(event.comment_kind));
         }
     }
     out

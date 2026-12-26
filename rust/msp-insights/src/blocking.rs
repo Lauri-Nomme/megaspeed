@@ -53,7 +53,7 @@ pub fn graph(
     window: (i64, i64),
 ) -> Result<Json, String> {
     if level != "queue" && level != "person" {
-        return Err(format!("level must be 'queue' or 'person'"));
+        return Err("level must be 'queue' or 'person'".to_string());
     }
     let (start, end) = window;
     let mut by_id: HashMap<&str, &crate::model::Pr> = HashMap::new();

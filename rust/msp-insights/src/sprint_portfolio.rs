@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::{DateTime, NaiveDate};
 
 use crate::calendar::Calendar;
-use crate::jira::{self, JiraData, SprintRow, Story, StoryEvent};
+use crate::jira::JiraData;
 use crate::json::*;
 use crate::metrics::{self, pyr};
 use crate::model::Court;
@@ -85,7 +85,6 @@ fn sprint_state(band: &crate::sprint_lens::Band, snapshot: i64) -> &'static str 
 struct Length {
     start: Option<i64>,
     end: Option<i64>,
-    planned_end: Option<i64>,
     closed_on: Option<i64>,
     calendar_days: Option<i64>,
     business_days: Option<i64>,
@@ -120,7 +119,6 @@ fn sprint_window(
     Length {
         start,
         end: planned_to,
-        planned_end: planned,
         closed_on: match state {
             "closed" => stored_end,
             _ => None,
@@ -225,10 +223,7 @@ pub fn portfolio(
             if began > high {
                 return false;
             }
-            match band.band_end {
-                Some(finished) if finished < low => false,
-                _ => true,
-            }
+            !matches!(band.band_end, Some(finished) if finished < low)
         });
     }
 

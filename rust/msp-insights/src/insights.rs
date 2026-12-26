@@ -117,9 +117,10 @@ fn metrics(
     } = *input;
     // prd/59: the two stale constants are supplied by the aging helper, so the
     // rule, the delivery list and the aging tab quote one threshold.
+    let debug = std::env::var_os("MSP_BUILD_TIMING").is_some();
     let build_started = std::time::Instant::now();
     let thresholds = aging::rule_thresholds(court, sub, calendar, data, window);
-    if std::env::var_os("MSP_BUILD_TIMING").is_some() {
+    if debug {
         eprintln!(
             "{:28} {:8.4}s",
             "aging",
@@ -142,7 +143,7 @@ fn metrics(
         ($name:expr, $body:expr) => {{
             let started = std::time::Instant::now();
             let value = $body;
-            if std::env::var_os("MSP_BUILD_TIMING").is_some() {
+            if debug {
                 eprintln!("{:28} {:8.4}s", $name, started.elapsed().as_secs_f64());
             }
             value
@@ -384,6 +385,7 @@ pub fn confidence(sample: i64) -> f64 {
 }
 
 /// analysis.rules._suggestion.
+#[allow(clippy::too_many_arguments)]
 pub fn suggestion(
     id: &str,
     metric: &str,
@@ -433,7 +435,7 @@ fn id_of(suggestion: &Json) -> &str {
 }
 
 /// analysis.rules.rank: impact x confidence, then severity, then a stable id.
-pub fn rank(suggestions: &mut Vec<Json>, lab_aware: bool) {
+pub fn rank(suggestions: &mut [Json], lab_aware: bool) {
     let contradicted = |suggestion: &Json| -> i64 {
         if !lab_aware {
             return 0;
@@ -850,7 +852,7 @@ fn sprint_matches(row: &Json, value: &str) -> bool {
         },
         Some(Json::String(text)) => text == value,
         Some(Json::Null) | None => false,
-        Some(other) => other.to_string() == value,
+        Some(other) => other == value,
     }
 }
 
@@ -957,7 +959,8 @@ pub fn cap_drill_down(
 /// analysis.advice.POLICIES: the lab presets, the rules each one bears on, and
 /// the per-rule evidence guard (the refine note rides only the created → ready
 /// card, never a review-rounds card that happens to share the rule id).
-const ADVICE_POLICIES: [(&str, &[&str], &[(&str, &str)]); 5] = [
+type AdvicePolicy = (&'static str, &'static [&'static str], &'static [(&'static str, &'static str)]);
+const ADVICE_POLICIES: [AdvicePolicy; 5] = [
     (
         "refine",
         &["jira-waiting-time", "jira-conformance"],
@@ -1074,6 +1077,7 @@ impl Pipeline {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     court: &Court,
     sub: &Substrate,

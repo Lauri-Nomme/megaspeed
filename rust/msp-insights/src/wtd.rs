@@ -445,7 +445,7 @@ fn wtd_block(court: &Court, data: &JiraData, fold: &Wtd<'_>) -> Json {
         .set("tied", Json::from(tied))
         .set(
             "largest_per_story_hours",
-            jopt_float(metrics::median(&per_story_largest)),
+            jopt_float(metrics::median(per_story_largest)),
         )
         .set(
             "largest_per_story_mean_hours",
