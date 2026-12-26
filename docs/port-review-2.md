@@ -394,3 +394,70 @@ fallback for them are gone.
 |---|---|---|
 | Rec 6, §1 row 4(c) — "port `rounds`/`first_review`/`story_count`, delete the `EMITTERS` fallback" | `rust/msp-insights/src/query_samples.rs` gains `emit_first_review` (opened → first human review, priced on the reviewer's calendar, right-censored at close or the snapshot), `emit_rounds` (closed PRs only; `load::review_round_events`, the definition `rules.rework_loops` uses) and `emit_story_count` (`jira::cohort` + `sprint::done_at`). `analysis/query_facts.py` loses the three emitters, `PYTHON_ONLY` and their `EMITTERS` entries: inside a session `SampleRefused` is the only answer to a refusal, and outside one an `emit` of the three raises instead of computing a second answer. The retired emitters move to `tests/support/query_reference.py` — the moved-reference pattern of §7 — together with a block encoder, so a whole document can be executed on the reference's samples or the extension's. `query_registry.METRICS[...]["computes"]` names `msp_insights.query_samples.emit_*` for the three; `query_registry.PAGE_COMPUTES` keeps `rules.time_to_first_review`/`rules.rework_loops`/`jira.cohort` in the `page_equal` note, so the note still names the page. | Samples equal on the fixture and both `data/` stores at 28/1882 — `del.duckdb`: rounds 33/124, first_review 39/131, story_count unavailable (no Jira layer); `del-combined.duckdb`: 29/123, 35/131 and 16/100 — with an empty window and a no-Jira fixture too. The whole envelope is equal with the reference's samples vs the extension's at 28/1882, team and person (one document layer, two sample engines), and the sample-only fast path equals the bundle path for the three at both levels. `/api/query`: **24/24** bodies equal to the pre-change server (2 stores × 3 metrics × 2 windows × team/person) and a refusing source answers 503 `EngineUnavailable` for each of the three. The sweep's two `(fallback)` labels are gone (123 recorded / 123 matched after a restart, now including a `story_count` document); `--court-dump` identical (957 lines); body diff 0 at four configs. |
 | The one surface that stays Python | The pinned pairs (`rounds_cycle`, `size_wait`) and the `pr_size_lines`/`pr_size_commits` histograms are not emitters: they read `rules.pr_size_distribution`'s own edges/counts and the PR-size capture (`load_pr_sizes`), which the sample batch does not carry, and that function is the equality source. They still run in `server/query_layer.py` over the same samples (`query_facts.emit_pair`, `query_facts.pr_size_histogram`), and their documented numbers are unchanged. | `test_query_stats` (r/slope/exclusions/coverage/histogram) passes unchanged; the sweep's `corr`/`histogram` documents are not in its matrix (they never were), and the three ported metric documents are. |
+
+---
+
+## 10. Follow-up: the Python court is lazy (`this unit`)
+
+Added after §9; the review text is unchanged. This is rec 9 / §1 row 9 —
+"stop building the Python court for routes that do not walk it" — done as the
+laziness the unit's own measurement pointed to, not as an optional path.
+
+**What the measurement found first.** The reviewer's headline example
+(`/api/blocking`: 80.6 ms + 72.2 ms court for a 3.6 ms graph) was measured on
+the 3,000-PR store; re-run on the reference store (2,758 PRs) the court is
+376 ms of a 729 ms cold request. But the premise "these routes read only the
+extension" holds for three of the 29 `_store_inputs` routes, not the five in
+the recommendation: `/api/queues`, `/api/trend` and `/api/forecast` compute
+their Python views from `court.prs`/`court.intervals` (and the ticket layer),
+and the page routes (`/api/ticket`, `/api/epic`, `/api/sprints`, the sprint
+page) walk the whole graph. Only `/api/delivery`, `/api/insights` and a
+windowed `/api/blocking` read nothing from the graph; `/api/aging` reads it
+only for `thresholds=fixed` or a repo scope. The rest still build it, and the
+report says which read forces it.
+
+**What is lazy now.** `StoreInputs.court` is a build-on-first-read proxy like
+`jira`:
+
+* the cheap half — snapshot, calendar shim, sentinel and bot sets, forge
+  facts, event count, and the members derived from those (`calendar_id`,
+  `hours_mode`, `assumption`, `calendar_warning()`, `business_hours()`,
+  `role_of()`) — is `rust_court.shell`, the in-memory handle getters;
+* the first graph read (`prs`, `intervals`, `repos`, `open_prs`, …) builds the
+  real `BallCourt` once under the inputs' lock, from that same shell, and every
+  later read returns that cached object (`_LazyCourt.resolve()` is
+  `_full_court()`);
+* `build(handle)` in `store_inputs` now does no graph work: it records the
+  window `(floor, snapshot)` and the handle. The per-store cache
+  (`rust_compute._store_inputs`) still holds one `StoreInputs`, so the object a
+  route reads is the object the previous request built.
+
+`ballcourt.window_from_events`, `rules.window_for` and `aging.window_for` read
+the first-observation floor only when the window is all-time: with an explicit
+`days` the floor was already discarded (`window_bounds` returns
+`snapshot - days`), so the reads and the Jira story scan behind them were work
+with no reader. That is the change that lets `/api/blocking?days=…` and
+`/api/aging?days=…` stay on the cheap half; no route body changed.
+
+**The shell is one implementation.** `rust_court.build` starts from
+`shell(handle)` and fills `prs`/`intervals`/`events` into it, so the cheap
+values a lazy reader sees are the ones the built court carries — pinned field
+by field in `tests/test_lazy_court.py`. The lock classification (`StoreLocked`
+→ retryable 503) moved into both lazy builders, so a lazy `jira`/court/shell
+build inside a route body still answers the retryable shape rather than the
+generic "store read failed".
+
+| review item | what changed | how it was checked |
+|---|---|---|
+| Rec 9, §1 row 9 — "routes that read only the extension still build the whole Python court first" | `server/rust_tickets.py`: `_LazyCourt`, `_full_court`, a cached shell, `_CHEAP_COURT`, and every internal court read (`_full_jira`, `gaps`, `benchmarks`) uses the graph; `server/rust_court.py`: `shell(handle)` + `build(..., base=shell)`; `server/app.py`: `_repo_scope` resolves a court proxy before `dataclasses.replace`; `analysis/ballcourt.py`, `analysis/rules.py`, `analysis/aging.py`: the floor read only for an all-time window | Cold (fresh process, median of 5), reference store 2,758 PRs / 34.7k intervals: `/api/blocking?days=28` **729.3 → 378.0 ms**, `/api/aging?days=28` **927.6 → 576.3**, `/api/delivery?days=28` **896.8 → 522.4**, `/api/insights?days=28` **1011.6 → 657.3**; the `_store_inputs` half 724 → 346 ms (the handle only) and the court build 376 → 0. On the 720-PR generated store: 143.6 → 90.9, 201.3 → 155.8, 199.3 → 128.6, 258.4 → 173.5. Warm totals unchanged (delivery 15.8 → 15.7 ms, insights 125.0 → 124.6). Still building, unchanged: all-time `/api/blocking` 740.2 → 745.9 (`court.intervals` for the floor), `/api/queues` 1042.1 → 1041.9 and `/api/trend` 1233.1 → 1232.7 and `/api/forecast` 1323.1 → 1317.5 (`court.prs`/`intervals` for their Python views); the graph build itself is ~28 ms cheaper because the shell is built once instead of twice |
+| "prove the answers are identical" | no route body changed; the gate, the body oracle and the court dump are the proof | `bash tools/parity_gate.sh`: **122 matched, 0 failed**, twice across a restart; `tests/test_rust_compute.py` (four configurations + repo scope) and `tests/test_rust_large_fixture.py` (court dump, 17 blocks, 22-key body, ticket page) pass; `--court-dump` identical on the reference store (34,723 lines) and the large store (5,538); suite **2,894 passed / 48 skipped / 826 subtests** (main `a3318db` in the same environment: 2,908 / 26 / 821, the 22 extra skips the Jira lab); scrape 126; `cargo test --release` 52; 8 new tests (`tests/test_lazy_court.py`) |
+
+Suite note: this tree is **2,894 / 48 / 826** with the Jira lab down. The new
+tests are `tests/test_lazy_court.py` (8 tests, 19 subtests): a patched builder
+proves `/api/delivery`, `/api/blocking?days=…` and `/api/aging?days=…` never
+call it and answer byte-identically, an all-time `/api/blocking` does call it
+once, two requests share one build and `inputs.court.resolve()` is that
+`BallCourt` (and the per-store cache returns the same `StoreInputs`), the shell
+equals the built court's cheap members field for field, the window helpers read
+no floor at an explicit `days` and do at all-time, and both lazy paths classify
+a lock as the retryable 503 with no driver text in the body.

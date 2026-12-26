@@ -6,19 +6,24 @@ dicts `_analysis_bundle` builds, only from columns instead of the DuckDB
 loader. The inputs are cached per store version by the wrapper, like the
 bundle they replace.
 
-Every part after the court is lazy, because the routes ask for different
-halves and the loader's slots are lazy too: `/api/blocking` reads only the
-court, `/api/delivery` only the court until its fallback needs the ticket
-layer, and the digests that name a story pay the Jira layer once.
+Every part is lazy, because the routes ask for different halves and the
+loader's slots are lazy too: `/api/delivery` and the Rust insights body read
+no field of the court at all, so they never build it; `/api/blocking` and
+`/api/aging` read only its cheap half (the snapshot and the calendar), which
+`rust_court.shell` answers without the object graph; and the digests that name
+a story pay the Jira layer once.
 
 Honest cost, reference store (2,758 PRs / 34.7k intervals / 37.5k story
 events / 2,363 stories), first request in a fresh process:
 
 * the extension's court load (the handle): ~345 ms — the same scan the loader
-  does, priced by the same calendar;
-* the Python side of `rust_court.build`: ~330 ms (the columns cross as lists;
+  does, priced by the same calendar; every route pays it;
+* the Python side of `rust_court.build`: ~348 ms (the columns cross as lists;
   the object graph is what the loader builds too), against the loader's court
-  ~695 ms all in;
+  ~695 ms all in — paid by the first *graph* field read of `inputs.court`
+  (`prs`, `intervals`, …), not by `store_inputs`;
+* the cheap half (`rust_court.shell`): the handle's in-memory getters plus one
+  `source_facts` read, well under a millisecond;
 * the Jira layer: ~285 ms (the extension's scan ~135, the attribute JSON parse
   ~150) against `load_jira`'s ~257;
 * the open threads, on first use: ~35 ms against `load_threads`' ~48; the
@@ -46,6 +51,47 @@ def _dt(micros):
     return None if micros is None else _EPOCH + timedelta(microseconds=int(micros))
 
 
+#: The court members a route can read without the object graph: the shell's
+#: own fields plus what `BallCourt` derives from them. Reading one of these
+#: costs the handle's in-memory getters, never the row materialisation.
+_CHEAP_COURT = frozenset({
+    # fields `rust_court.shell` fills
+    "snapshot", "sentinels", "bots", "sources", "source_facts", "events",
+    "calendar", "calendar_error", "sentinel_after_peers",
+    # members derived from those fields alone
+    "calendar_id", "hours_mode", "assumption", "calendar_warning",
+    "business_hours", "role_of",
+})
+
+
+class _LazyCourt:
+    """The `BallCourt`, built when a view first reads a field the shell lacks.
+
+    A route that only hands the court to a call it never makes (`_repo_scope`
+    with no repo, a Rust call that scopes itself) pays nothing: passing the
+    proxy reads no field. The cheap members above come from `rust_court.shell`
+    — the snapshot, the calendar, the sentinel set, the forge facts, the event
+    count — so a route that reads only those (the window's snapshot, the
+    payload's `calendar_id`) never builds the graph. The first graph read
+    builds the real court once, under `StoreInputs._lock`, and every later read
+    gets that same object.
+    """
+
+    __slots__ = ("_inputs",)
+
+    def __init__(self, inputs) -> None:
+        self._inputs = inputs
+
+    def __getattr__(self, name):
+        if name in _CHEAP_COURT:
+            return getattr(self._inputs._cheap_court(), name)
+        return getattr(self._inputs._full_court(), name)
+
+    def resolve(self):
+        """The real `BallCourt` (a proxy cannot be `dataclasses.replace`d)."""
+        return self._inputs._full_court()
+
+
 class _LazyJira:
     """The `JiraData`, built when a view first reads a field off it."""
 
@@ -70,15 +116,18 @@ class StoreInputs:
     `open_threads`, `sizes`, `benchmarks()`, `epic_actors`.
     """
 
-    __slots__ = ("court", "_handle", "_lock", "_columns", "_jira", "_gaps",
-                 "_threads", "_open_threads", "_sizes", "_bots", "_benchmarks",
-                 "_epic_actors")
+    __slots__ = ("_handle", "_window", "_lock", "_shell", "_court", "_columns",
+                 "_jira", "_gaps", "_threads", "_open_threads", "_sizes",
+                 "_bots", "_benchmarks", "_epic_actors")
 
-    def __init__(self, court, handle) -> None:
-        self.court = court
+    def __init__(self, handle, window) -> None:
         self._handle = handle
-        # reentrant: `benchmarks()` holds it while reading the lazy `jira`
+        self._window = window
+        # reentrant: `benchmarks()` holds it while reading the lazy `jira`,
+        # and `_full_jira` holds it while reading the lazy court
         self._lock = threading.RLock()
+        self._shell = None
+        self._court = None
         self._columns = None
         self._jira = None
         self._gaps = None
@@ -88,6 +137,55 @@ class StoreInputs:
         self._bots = None
         self._benchmarks = None
         self._epic_actors = None
+
+    @property
+    def court(self):
+        """The loader's `BallCourt`, built on the first graph field read.
+
+        A proxy for the same reason `jira` is: routes read different parts of
+        the court and several hand it to a Rust call that scopes itself, so
+        building the 2,758-PR object graph before the route has read anything
+        would be the duplicate this unit removes.
+        """
+        return _LazyCourt(self)
+
+    def _cheap_court(self):
+        """The court's cheap half (`rust_court.shell`), built once.
+
+        Once the graph exists the shell *is* the court (the build fills the same
+        object), so a cheap read after a graph read reads the built court.
+        """
+        with self._lock:
+            if self._court is not None:
+                return self._court
+            if self._shell is None:
+                try:
+                    self._shell = rust_court.shell(self._handle)
+                except Exception as exc:  # noqa: BLE001 - classified below
+                    from server import rust_compute
+
+                    if rust_compute._is_locked(exc):
+                        raise rust_compute.StoreLocked(str(exc)) from exc
+                    raise
+            return self._shell
+
+    def _full_court(self):
+        with self._lock:
+            if self._court is None:
+                try:
+                    self._court = rust_court.build(
+                        self._handle, self._window, base=self._shell)
+                    self._shell = self._court
+                except Exception as exc:  # noqa: BLE001 - classified below
+                    # The court's own column reads open the store, so a lazy
+                    # build can hit the ingest lock *inside a route body*; the
+                    # wrapper's classifier has already returned by then.
+                    from server import rust_compute
+
+                    if rust_compute._is_locked(exc):
+                        raise rust_compute.StoreLocked(str(exc)) from exc
+                    raise
+            return self._court
 
     def _jira_columns(self) -> dict:
         if self._columns is None:
@@ -109,7 +207,8 @@ class StoreInputs:
         with self._lock:
             if self._jira is None:
                 try:
-                    self._jira = rust_jira.build(self._jira_columns(), self.court)
+                    self._jira = rust_jira.build(
+                        self._jira_columns(), self._full_court())
                 except Exception as exc:  # noqa: BLE001 - classified below
                     # The lazy build can hit the ingest lock *inside a route
                     # body*, after the wrapper's classifier has returned: the
@@ -130,7 +229,7 @@ class StoreInputs:
             if self._gaps is None:
                 columns = self._handle.jira_adapter(False)
                 self._gaps = rust_jira.build(
-                    columns, self.court, with_events=False)
+                    columns, self._full_court(), with_events=False)
             return self._gaps
 
     @property
@@ -192,17 +291,20 @@ class StoreInputs:
         with self._lock:
             if self._benchmarks is None:
                 self._benchmarks = ticket_view.benchmark_cohorts(
-                    self.court, self._full_jira())
+                    self._full_court(), self._full_jira())
             return self._benchmarks
 
 
 def build(handle) -> StoreInputs:
-    """The court now; the Jira layer, threads, sizes and benchmarks on demand."""
+    """The handle and its window now; court, Jira, threads, sizes on demand.
+
+    The window is the floor/snapshot pair the court is built over, and reading
+    the handle's two boundary stamps costs nothing next to the object graph.
+    """
     floor = min(
         (stamp for stamp in (handle.first_pr, handle.first_interval)
          if stamp is not None),
         default=handle.snapshot,
     )
     snapshot = _dt(handle.snapshot)
-    court = rust_court.build(handle, (_dt(floor), snapshot))
-    return StoreInputs(court, handle)
+    return StoreInputs(handle, (_dt(floor), snapshot))

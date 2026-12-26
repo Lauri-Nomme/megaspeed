@@ -842,8 +842,12 @@ def window_for(court: ballcourt.BallCourt, data: jira.JiraData | None,
 
     The rule itself is :func:`ballcourt.window_bounds` (prd/96 11.2), so the
     Aging page, the Rules page and the query layer cannot disagree about where
-    the window starts.
+    the window starts. The floor is only read for an all-time window
+    (port-review-2 rec 9): an explicit ``days`` anchors at the snapshot and
+    discards it.
     """
+    if days:
+        return ballcourt.window_bounds(court.snapshot, days, None)
     first_pr = min((state.pr["created_ts"] for state in court.prs), default=None)
     first_interval = min((interval.start for interval in court.intervals), default=None)
     first_story = min(

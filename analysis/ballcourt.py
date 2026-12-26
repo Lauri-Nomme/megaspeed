@@ -2326,6 +2326,13 @@ def window_bounds(snapshot: datetime, days: float | None,
 
 
 def window_from_events(bc: BallCourt, days: float | None) -> tuple[datetime, datetime]:
-    """Turn a timeframe (days, or None for everything) into the shared window."""
-    first = min((i.start for i in bc.intervals), default=bc.snapshot)
+    """Turn a timeframe (days, or None for everything) into the shared window.
+
+    The first-interval floor is only read for an all-time window: an explicit
+    ``days`` anchors at the snapshot and discards the floor, so reading it (and
+    the object graph behind it) would be work with no reader (port-review-2
+    rec 9).
+    """
+    first = None if days else min(
+        (i.start for i in bc.intervals), default=bc.snapshot)
     return window_bounds(bc.snapshot, days, first)

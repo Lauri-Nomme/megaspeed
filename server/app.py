@@ -2050,8 +2050,10 @@ def _repo_scope(court, jira, repo: str | None):
     """The court and ticket layer narrowed to one repo (prd/49)."""
     if not repo:
         return court, jira
-    # `StoreInputs.jira` is a build-on-first-read proxy; `scope_to_repo`
-    # clones a dataclass, so it needs the real object
+    # `StoreInputs.court`/`.jira` are build-on-first-read proxies; a proxy has
+    # no fields to read, and `scope_to_repo` clones a dataclass, so both need
+    # the real objects (which also keeps a no-repo request from building them)
+    court = court.resolve() if hasattr(court, "resolve") else court
     jira = jira.resolve() if hasattr(jira, "resolve") else jira
     scoped_court = analyse.scope_to_repo(court, repo)
     scoped_jira = jira_analysis.scope_to_repo(jira, repo) if jira is not None else None
