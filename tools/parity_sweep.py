@@ -190,6 +190,14 @@ def cases(base: dict, repo: str | None, person: str | None,
         yield f"/api/sprint/{base['sprint']}", {}
     if base.get("epic"):
         yield f"/api/epic/{base['epic']}", {}
+    # the ticket/epic pages: a story and an epic the store itself holds
+    if base.get("ticket"):
+        yield f"/api/ticket/{base['ticket']}", {}
+        for days in windows:
+            yield f"/api/digest/ticket/{base['ticket']}", {"days": days}
+    if base.get("epic"):
+        for days in windows:
+            yield f"/api/digest/epic/{base['epic']}", {"days": days}
     # the sprint page's all-time answer takes a different path: no `days`, so
     # the bands are unfiltered and the portfolio has no window to apply
     yield "/api/sprints", {}
@@ -210,6 +218,13 @@ def discover(base: str, timeout: float) -> dict:
         rows = body.get("rows") or body.get("epics") or []
         if rows and rows[0].get("key"):
             found["epic"] = rows[0]["key"]
+    # a real story key: the aging page lists the store's own tickets
+    status, body = fetch(base, "/api/aging", {"days": 1882, "kind": "story"},
+                         timeout)
+    if status == 200 and isinstance(body, dict):
+        rows = body.get("rows") or []
+        if rows and rows[0].get("key"):
+            found["ticket"] = rows[0]["key"]
     status, body = fetch(base, "/api/sprints", {}, timeout)
     if status == 200 and isinstance(body, dict):
         ids = [
@@ -496,20 +511,32 @@ def cold_fetch(base: str, route: str, params: dict, timeout: float) -> tuple[int
 
 
 def cold_report(routes: list[str], ports: tuple[int, int], params: dict,
-                timeout: float, log_dir: Path) -> None:
+                timeout: float, log_dir: Path, named: dict | None = None) -> None:
     """A fresh pair of servers per route: first request vs warm, side by side."""
     print("\ncold process (first request after a restart, then warm):")
     for route in routes:
+        try:
+            route = route.format(**(named or {}))
+        except KeyError:
+            # a store without that object (no story, no epic) has no such page
+            continue
+        # the keyed pages take no query string; `days` would be a 400
+        route_params = (
+            {} if route.startswith(("/api/ticket/", "/api/epic/",
+                                    "/api/digest/ticket/", "/api/digest/epic/"))
+            else params
+        )
         with two_servers(ports, timeout, log_dir) as (python, rust):
             row = []
             for base in (python, rust):
                 started = time.perf_counter()
-                status, body = cold_fetch(base, route, params, timeout)
+                status, body = cold_fetch(base, route, route_params, timeout)
                 first = (time.perf_counter() - started) * 1000.0
                 warm = []
                 for _ in range(3):
                     tick = time.perf_counter()
-                    warm_status, warm_body = cold_fetch(base, route, params, timeout)
+                    warm_status, warm_body = cold_fetch(
+                        base, route, route_params, timeout)
                     warm.append((time.perf_counter() - tick) * 1000.0)
                     if warm_status != status or canon(warm_body) != canon(body):
                         warm.append(float("nan"))
@@ -681,7 +708,10 @@ def main() -> int:
     ap.add_argument("--cold-ports", default="8795,8796")
     ap.add_argument(
         "--cold-routes",
-        default="/api/delivery,/api/query,/api/digest/sprints,/api/insights",
+        default=(
+            "/api/delivery,/api/query,/api/digest/sprints,/api/insights,"
+            "/api/ticket/{ticket},/api/epic/{epic}"
+        ),
     )
     ap.add_argument("--cold-params", default="days=1882")
     ap.add_argument("--query", action="store_true",
@@ -711,11 +741,16 @@ def main() -> int:
     stack = contextlib.ExitStack()
     started: tuple[str, str] | None = None
     if args.cold:
+        routes = [route for route in args.cold_routes.split(",") if route]
+        cold_base: dict = {}
         try:
-            cold_report(
-                [route for route in args.cold_routes.split(",") if route],
-                ports, cold_params, args.timeout, log_dir,
-            )
+            # The keyed cold routes need a real key, and discovery needs a
+            # server: read it off one short-lived pair first.
+            if any("{" in route for route in routes):
+                with two_servers(ports, args.timeout, log_dir) as (python, _):
+                    cold_base = discover(python, args.timeout)
+            cold_report(routes, ports, cold_params, args.timeout, log_dir,
+                        named=cold_base)
             # The cold report starts a pair per route; the matrix runs against
             # one pair that stays up.
             started = stack.enter_context(

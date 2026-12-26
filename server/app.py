@@ -914,8 +914,8 @@ def ticket_detail(key: str, request: Request):
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
-        with store_conn(path) as con:
-            payload = _ticket_payload(con, tenant, path, wanted)
+        with _ticket_inputs(tenant, path) as inputs:
+            payload = _ticket_payload(inputs, tenant, path, wanted)
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
     if payload is None:
@@ -944,21 +944,72 @@ _ticket_cache: dict[tuple, dict | None] = {}
 TICKET_CACHE_SIZE = 256
 
 
-def _ticket_payload(con, tenant: str, path: Path, key: str) -> dict | None:
+class _BundleInputs:
+    """The bundle behind the ticket pages (the fallback, or the flag off)."""
+
+    __slots__ = ("_bundle", "_con")
+
+    def __init__(self, bundle, con) -> None:
+        self._bundle = bundle
+        self._con = con
+
+    @property
+    def court(self):
+        return self._bundle.court
+
+    @property
+    def jira(self):
+        return self._bundle.jira(self._con)
+
+    @property
+    def threads(self):
+        return self._bundle.threads(self._con)
+
+    @property
+    def open_threads(self):
+        # `ticket_view.ticket` filters the closed ones itself; the bundle has
+        # the whole list already built.
+        return self.threads
+
+    def benchmarks(self):
+        return self._bundle.benchmarks(self._con)
+
+    @property
+    def epic_actors(self):
+        return _epic_actors(self._con)
+
+
+@contextlib.contextmanager
+def _ticket_inputs(tenant: str, path: Path):
+    """The ticket pages' court/Jira layer: the adapters, else the bundle.
+
+    Both expose ``court``, ``jira``, ``threads``, ``benchmarks()`` and
+    ``epic_actors``; `analysis.tickets` cannot tell them apart. The adapter
+    path opens no DuckDB connection at all once it is cached: that is the
+    point — the bundle is what the cold request stops paying.
+    """
+    adapted = rust_compute.ticket_adapters(tenant=tenant, path=path)
+    if adapted is not None:
+        yield adapted
+        return
+    with store_conn(path) as con:
+        yield _BundleInputs(_analysis_bundle(con, tenant, path), con)
+
+
+def _ticket_payload(inputs, tenant: str, path: Path, key: str) -> dict | None:
     """One ticket's payload (``None`` when the key is unknown), cached by version."""
     cache_key = (tenant, _file_stamp(path), _calendar_key(tenant), key)
     with _ticket_lock:
         if cache_key in _ticket_cache:
             return _ticket_cache[cache_key]
-    bundle = _analysis_bundle(con, tenant, path)
     payload = ticket_view.ticket(
-        bundle.court, bundle.jira(con), key, threads=bundle.threads(con),
-        benchmarks=bundle.benchmarks(con),
+        inputs.court, inputs.jira, key, threads=inputs.open_threads,
+        benchmarks=inputs.benchmarks(),
     )
     if payload is not None:
         payload["tenant"] = tenant
         # prd/44 DES-5: the ticket's business-hour segments name their calendar.
-        payload["calendar_id"] = bundle.court.calendar_id
+        payload["calendar_id"] = inputs.court.calendar_id
     with _ticket_lock:
         if len(_ticket_cache) >= TICKET_CACHE_SIZE:
             _ticket_cache.clear()
@@ -1001,21 +1052,20 @@ def _epic_actors(con) -> dict[str, str]:
     }
 
 
-def _epic_payload(con, tenant: str, path: Path, key: str) -> dict | None:
+def _epic_payload(inputs, tenant: str, path: Path, key: str) -> dict | None:
     """One epic's payload (``None`` when neither an EPIC nor a child names it)."""
     cache_key = (tenant, _file_stamp(path), _calendar_key(tenant), key)
     with _epic_lock:
         if cache_key in _epic_cache:
             return _epic_cache[cache_key]
-    bundle = _analysis_bundle(con, tenant, path)
     payload = ticket_view.epic(
-        bundle.court, bundle.jira(con), key, benchmarks=bundle.benchmarks(con),
-        actors=_epic_actors(con),
+        inputs.court, inputs.jira, key, benchmarks=inputs.benchmarks(),
+        actors=inputs.epic_actors,
     )
     if payload is not None:
         payload["tenant"] = tenant
         # prd/44 DES-5: the epic's business-hour ages name their calendar.
-        payload["calendar_id"] = bundle.court.calendar_id
+        payload["calendar_id"] = inputs.court.calendar_id
     with _epic_lock:
         if len(_epic_cache) >= EPIC_CACHE_SIZE:
             _epic_cache.clear()
@@ -1023,27 +1073,26 @@ def _epic_payload(con, tenant: str, path: Path, key: str) -> dict | None:
     return payload
 
 
-def _epics_payload(con, tenant: str, path: Path) -> dict:
+def _epics_payload(inputs, tenant: str, path: Path) -> dict:
     """The portfolio index, cached per store version (it is the whole census)."""
     cache_key = f"{tenant}|{_file_stamp(path)}|{_calendar_key(tenant)}"
     with _epics_lock:
         hit = _epics_cache.get(cache_key)
     if hit is not None:
         return hit
-    bundle = _analysis_bundle(con, tenant, path)
     payload = ticket_view.epics_index(
-        bundle.court, bundle.jira(con), benchmarks=bundle.benchmarks(con),
-        actors=_epic_actors(con),
+        inputs.court, inputs.jira, benchmarks=inputs.benchmarks(),
+        actors=inputs.epic_actors,
     )
     payload["tenant"] = tenant
-    payload["calendar_id"] = bundle.court.calendar_id
+    payload["calendar_id"] = inputs.court.calendar_id
     with _epics_lock:
         _epics_cache.clear()
         _epics_cache[cache_key] = payload
     return payload
 
 
-def _epic_activity(con, tenant: str, path: Path) -> dict:
+def _epic_activity(inputs, tenant: str, path: Path) -> dict:
     """Epic key -> its activity instants, cached per store version (UI-18).
 
     The portfolio's window is "activity inside it" — an epic, child-story or
@@ -1058,8 +1107,7 @@ def _epic_activity(con, tenant: str, path: Path) -> dict:
         hit = _epic_activity_cache.get(cache_key)
     if hit is not None:
         return hit
-    bundle = _analysis_bundle(con, tenant, path)
-    data = bundle.jira(con)
+    data = inputs.jira
     activity: dict[str, list] = {}
 
     def add(key: str, instants) -> None:
@@ -1131,8 +1179,8 @@ def epic_detail(key: str, request: Request):
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
-        with store_conn(path) as con:
-            payload = _epic_payload(con, tenant, path, wanted)
+        with _ticket_inputs(tenant, path) as inputs:
+            payload = _epic_payload(inputs, tenant, path, wanted)
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
     if payload is None:
@@ -1179,13 +1227,11 @@ def epics_index(request: Request):
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
-        with store_conn(path) as con:
-            payload = _epics_payload(con, tenant, path)
+        with _ticket_inputs(tenant, path) as inputs:
+            payload = _epics_payload(inputs, tenant, path)
             if days:
-                activity = _epic_activity(con, tenant, path)
-                window = analyse.window_from_events(
-                    _analysis_bundle(con, tenant, path).court, _days(days),
-                )
+                activity = _epic_activity(inputs, tenant, path)
+                window = analyse.window_from_events(inputs.court, _days(days))
                 payload = epic_window(payload, activity, window)
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -1435,17 +1481,15 @@ def digest_epics(request: Request):
     if error is not None:
         return error
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
-            jira = bundle.jira(con)
-            payload = _epics_payload(con, tenant, path)
+        with _ticket_inputs(tenant, path) as inputs:
+            payload = _epics_payload(inputs, tenant, path)
             if days:
-                activity = _epic_activity(con, tenant, path)
-                window = analyse.window_from_events(bundle.court, _days(days))
+                activity = _epic_activity(inputs, tenant, path)
+                window = analyse.window_from_events(inputs.court, _days(days))
                 payload = epic_window(payload, activity, window)
             digest = digest_view.epics(
-                tenant=tenant, court=bundle.court, payload=payload, jira=jira,
-                days=days,
+                tenant=tenant, court=inputs.court, payload=payload,
+                jira=inputs.jira, days=days,
             )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -1468,13 +1512,12 @@ def digest_epic(key: str, request: Request):
     if error is not None:
         return error
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
-            payload = _epic_payload(con, tenant, path, wanted)
+        with _ticket_inputs(tenant, path) as inputs:
+            payload = _epic_payload(inputs, tenant, path, wanted)
             if payload is None:
                 # M-2: the key may be a story the store *does* hold. Answer the
                 # entity the caller passed, with the route that serves it.
-                other = _ticket_payload(con, tenant, path, wanted)
+                other = _ticket_payload(inputs, tenant, path, wanted)
                 if other is not None and str(other.get("kind") or "") == "story":
                     return _bad_request(
                         f"{wanted} is a story; use /api/digest/ticket/{wanted}",
@@ -1486,8 +1529,8 @@ def digest_epic(key: str, request: Request):
                              "tenant": tenant},
                 )
             digest = digest_view.epic(
-                tenant=tenant, court=bundle.court, payload=payload,
-                jira=bundle.jira(con), key=wanted,
+                tenant=tenant, court=inputs.court, payload=payload,
+                jira=inputs.jira, key=wanted,
             )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -1581,9 +1624,8 @@ def digest_ticket(key: str, request: Request):
     if error is not None:
         return error
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
-            payload = _ticket_payload(con, tenant, path, wanted)
+        with _ticket_inputs(tenant, path) as inputs:
+            payload = _ticket_payload(inputs, tenant, path, wanted)
             if payload is None:
                 return JSONResponse(
                     status_code=404,
@@ -1598,8 +1640,8 @@ def digest_ticket(key: str, request: Request):
                     valid=[f"/api/digest/epic/{wanted}"],
                 )
             digest = digest_view.ticket(
-                tenant=tenant, court=bundle.court, payload=payload,
-                jira=bundle.jira(con), key=wanted,
+                tenant=tenant, court=inputs.court, payload=payload,
+                jira=inputs.jira, key=wanted,
             )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)

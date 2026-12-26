@@ -34,6 +34,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 from urllib.parse import urlencode
 
@@ -653,7 +654,8 @@ class EpicIndexTests(StoreCase):
         """UI-18: the window's unit is activity, from all three sources."""
         con, court, data = self.load()
         try:
-            activity = app_module._epic_activity(con, self.tenant, self.path)
+            activity = app_module._epic_activity(
+                SimpleNamespace(jira=data), self.tenant, self.path)
         finally:
             con.close()
         self.assertIn(EPIC, activity)
@@ -687,7 +689,8 @@ class EpicIndexTests(StoreCase):
         con, court, data = self.load()
         try:
             payload = tickets.epics_index(court, data)
-            activity = app_module._epic_activity(con, self.tenant, self.path)
+            activity = app_module._epic_activity(
+                SimpleNamespace(jira=data), self.tenant, self.path)
         finally:
             con.close()
         inside = app_module.epic_window(
