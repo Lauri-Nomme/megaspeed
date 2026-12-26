@@ -94,6 +94,26 @@ jobs:
           MSP_SERVICE_PYTHON="$(command -v python)" \
             bash rust/msp-insights-py/build.sh
 
+      - name: The installed engine's identity is this checkout
+        # build.rs bakes the git SHA, the dirty flag and the build time into the
+        # module (docs/port-review.md §6.1). A checkout with no `.git` would bake
+        # `unknown` and still build; here `.git` exists (`fetch-depth: 0`), so a
+        # build that reports anything but this commit is a broken identity, not a
+        # stale engine, and the suite would then warn on every import.
+        run: |
+          python - <<'PY'
+          import json, os
+          import msp_insights
+
+          info = msp_insights.build_info()
+          expected = os.environ["GITHUB_SHA"][:8]
+          assert info["sha"] == expected, (info, expected)
+          assert info["dirty"] is False, info
+          assert info["duckdb"], info
+          assert msp_insights.__version__.endswith(f"+{expected}"), msp_insights.__version__
+          print(json.dumps({"__version__": msp_insights.__version__, **info}))
+          PY
+
       - name: Rust tests
         env:
           MSP_DUCKDB_DIR: ${{ runner.temp }}/duckdb

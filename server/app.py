@@ -653,8 +653,13 @@ def meta(request: Request):
     just the SHA before the first release tag), ``tag``/``sha`` are that string
     split for a UI that wants to render ``v0.9.0 · 88f72bb``, and
     ``build_time`` is when the build was made (HEAD commit / VERSION file),
-    not when the process started. A store-less server still answers: the
-    version is a code identity, not tenant data.
+    not when the process started. ``engine`` is the Rust extension's own
+    identity (version, built-from SHA, dirty flag, build time, DuckDB version)
+    beside the repository's HEAD and whether they match: the analysis engine
+    ships inside the package, so "which build" means two artifacts, and a stale
+    module must be visible without `strings` (docs/port-review.md §6.1).
+    A store-less server still answers: the version is a code identity, not
+    tenant data.
     """
     # prd/63 F14: every other endpoint takes `?tenant=`; refusing it here meant
     # the build identity could not be asked for beside a named dataset. The
@@ -670,7 +675,12 @@ def meta(request: Request):
             name, _path = _tenant_of(request)
         except UnknownTenant as exc:
             return _tenant_error(exc.args[0])
-    return {"ok": True, **build.VERSION_INFO, "tenant": name}
+    return {
+        "ok": True,
+        **build.VERSION_INFO,
+        "engine": rust_compute.ENGINE,
+        "tenant": name,
+    }
 
 
 @app.get("/api/health")

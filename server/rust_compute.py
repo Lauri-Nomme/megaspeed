@@ -64,6 +64,201 @@ def import_error() -> str | None:
     return _IMPORT_ERROR
 
 
+# --------------------------------------------------------------------------- #
+# the engine's build identity (docs/port-review.md §6.1)
+# --------------------------------------------------------------------------- #
+# The module bakes its version, git SHA, dirty flag and build time at build
+# time (`rust/msp-insights-py/build.rs`); this side compares that SHA with the
+# repository's HEAD. The comparison reads `.git/HEAD` and the ref file directly
+# — no `git` subprocess at import — and skips when there is no `.git` (an
+# airgapped deployment, a tarball), because a build identity that cannot be
+# placed is not a reason to refuse to run.
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+STRICT_ENV = "MEGASPEED_STRICT_ENGINE"
+_TRUTHY = {"1", "true", "yes", "on"}
+_HEX = frozenset("0123456789abcdef")
+
+
+def strict_requested(value: str | None = None) -> bool:
+    """Whether ``MEGASPEED_STRICT_ENGINE`` makes an identity mismatch fatal."""
+    if value is None:
+        value = os.environ.get(STRICT_ENV, "")
+    return value.strip().lower() in _TRUTHY
+
+
+def engine_build_info() -> dict | None:
+    """What the installed module says about itself (``None`` when unavailable).
+
+    A module built before this identity existed has no ``build_info``; that is
+    itself a stale build, and the caller reports it rather than guessing.
+    """
+    if _extension is None:
+        return None
+    reader = getattr(_extension, "build_info", None)
+    if reader is None:
+        return None
+    try:
+        info = reader()
+    except Exception as exc:  # noqa: BLE001 - an old build must not break startup
+        LOG.warning("engine identity: build_info() failed: %s", exc)
+        return None
+    return dict(info) if info else None
+
+
+def _git_dir(root: Path) -> Path | None:
+    """The repository's git directory: ``.git`` is a dir in a clone and a
+    ``gitdir:`` pointer file in a linked worktree."""
+    dot = root / ".git"
+    try:
+        if dot.is_dir():
+            return dot
+        if dot.is_file():
+            text = dot.read_text(encoding="utf-8", errors="replace").strip()
+            if text.startswith("gitdir:"):
+                target = Path(text[len("gitdir:"):].strip())
+                return target if target.is_absolute() else (root / target).resolve()
+    except OSError:
+        return None
+    return None
+
+
+def _read_ref(gitdir: Path, reference: str) -> str | None:
+    """A ref's SHA: the worktree's own file, the shared ref, or ``packed-refs``."""
+    common = gitdir
+    try:
+        pointer = (gitdir / "commondir").read_text(encoding="utf-8").strip()
+    except OSError:
+        pointer = ""
+    if pointer:
+        common = (gitdir / pointer).resolve()
+    for base in (gitdir, common):
+        try:
+            text = (base / reference).read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if text:
+            return text
+    try:
+        lines = (common / "packed-refs").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        if not line or line.startswith(("#", "^")):
+            continue
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == reference:
+            return parts[0]
+    return None
+
+
+def repo_head(root: Path | str | None = None) -> str | None:
+    """The repository's current short HEAD SHA, read from ``.git``.
+
+    ``None`` when there is no repository (or its HEAD cannot be resolved), which
+    the check treats as "nothing to compare against", not as a mismatch.
+    """
+    base = Path(root) if root is not None else REPO_ROOT
+    gitdir = _git_dir(base)
+    if gitdir is None:
+        return None
+    try:
+        head = (gitdir / "HEAD").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if head.startswith("ref:"):
+        sha = _read_ref(gitdir, head[len("ref:"):].strip())
+    else:  # a detached HEAD holds the object id itself
+        sha = head
+    if not sha:
+        return None
+    sha = sha.strip().lower()
+    if len(sha) < 7 or any(char not in _HEX for char in sha):
+        return None
+    return sha[:8]
+
+
+def engine_status(root: Path | str | None = None) -> dict:
+    """The module's identity beside the repository's HEAD.
+
+    ``problems`` is empty when the two agree (or there is nothing to compare);
+    ``match`` is ``None`` when no comparison was possible.
+    """
+    info = engine_build_info()
+    sha = str((info or {}).get("sha") or "unknown")
+    head = repo_head(root)
+    dirty = bool((info or {}).get("dirty"))
+    problems: list[str] = []
+    match: bool | None = None
+    if info is None:
+        problems.append(
+            "the installed engine reports no build identity (it predates "
+            "`build_info`, or was built without git): rebuild and reinstall it "
+            "with `cd rust/msp-insights-py && ./build.sh`"
+        )
+    elif head is None:
+        pass  # no repository to compare against: a tarball deployment
+    elif sha in ("", "unknown"):
+        problems.append(
+            f"the installed engine has no git identity (built without git or "
+            f"from a source copy); the repository is at {head}"
+        )
+    else:
+        match = head.startswith(sha) or sha.startswith(head)
+        if not match:
+            problems.append(
+                f"the installed engine was built from {sha}, the repository is "
+                f"at {head}: the module is stale, rebuild it with "
+                f"`cd rust/msp-insights-py && ./build.sh`"
+            )
+    if dirty:
+        problems.append(
+            f"the installed engine was built from a dirty tree ({sha}): the "
+            f"running code is not the committed source"
+        )
+    return {
+        "installed": info is not None,
+        "version": (info or {}).get("version"),
+        "engine_version": (info or {}).get("engine_version"),
+        "sha": sha,
+        "dirty": dirty,
+        "built_at": (info or {}).get("built_at"),
+        "duckdb": (info or {}).get("duckdb"),
+        "head": head,
+        "match": match,
+        "problems": problems,
+    }
+
+
+def check_engine(
+    root: Path | str | None = None, *, strict: bool | None = None,
+) -> dict:
+    """Warn about a stale or dirty engine, or refuse under the strict flag.
+
+    ``MEGASPEED_STRICT_ENGINE=1`` turns every problem into a ``RuntimeError``
+    (so the service does not start); otherwise each one is logged and the
+    process runs, because a deliberate hotfix build must be possible — it just
+    must never be silent.
+    """
+    status = engine_status(root)
+    if strict is None:
+        strict = strict_requested()
+    for problem in status["problems"]:
+        if strict:
+            raise RuntimeError(
+                f"{STRICT_ENV}=1: {problem}"
+            )
+        LOG.warning("engine identity: %s", problem)
+    return status
+
+
+# The identity this process started with. `/api/meta` answers with it, so a
+# screenshot or a health check says which engine was live without `strings`.
+ENGINE = check_engine()
+
+
+
 def _stamp(path) -> tuple[int, int] | None:
     """Cheap identity for a file: any rewrite (or touch) changes it."""
     try:

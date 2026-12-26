@@ -1594,10 +1594,31 @@ fn open(
     })
 }
 
+/// The build identity `build.rs` baked: the crate version, the engine crate's
+/// version, the git SHA the build came from (`unknown` without git), whether
+/// the source tree was dirty, the build time, and the DuckDB the module links.
+///
+/// Everything here is a *build-time* fact except `duckdb`, which is read from
+/// the linked C library. A stale module cannot lie about where it came from;
+/// `server/rust_compute.py` compares `sha` with the repository's HEAD.
+#[pyfunction]
+fn build_info(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let info = PyDict::new(py);
+    info.set_item("version", env!("MSP_BUILD_VERSION"))?;
+    info.set_item("engine_version", env!("MSP_BUILD_ENGINE_VERSION"))?;
+    info.set_item("sha", env!("MSP_BUILD_SHA"))?;
+    info.set_item("dirty", env!("MSP_BUILD_DIRTY") == "1")?;
+    info.set_item("built_at", env!("MSP_BUILD_AT"))?;
+    info.set_item("duckdb", port::duck::library_version())?;
+    Ok(info.into_any().unbind())
+}
+
 #[pymodule]
 fn msp_insights(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(open, module)?)?;
+    module.add_function(wrap_pyfunction!(build_info, module)?)?;
     module.add_class::<Handle>()?;
     module.add("__doc__", "The insights port: one court, coarse column queries.")?;
+    module.add("__version__", env!("MSP_BUILD_IDENTITY"))?;
     Ok(())
 }

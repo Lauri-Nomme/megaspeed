@@ -167,7 +167,12 @@ test('F14: every silent fallback has a one-line notice, and meta takes a tenant'
   const server = read('../server/app.py');
   assert.match(server, /export function|def meta/);
   assert.match(server, /# prd\/63 F14: every other endpoint takes `\?tenant=`/);
-  assert.match(server, /return \{?"ok": True, \*\*build\.VERSION_INFO, "tenant": name\}/);
+  // The answer echoes the tenant, beside the app's identity and the engine's
+  // (docs/port-review.md §6.1).
+  assert.match(
+    server,
+    /return \{\s*"ok": True,\s*\*\*build\.VERSION_INFO,\s*"engine": rust_compute\.ENGINE,\s*"tenant": name,\s*\}/,
+  );
 });
 
 /* -------------------------------------------------------------------- F15 */
