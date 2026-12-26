@@ -433,35 +433,58 @@ fn sentinel_queue_empty() -> Json {
     out
 }
 
-fn sentinel_queue_rows(fold: &SentinelQueue<'_>) -> Json {
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
-    for source in &fold.sources {
-        let mut row = crate::blocks::pr_row(&source.state.pr);
-        row.push((String::from("person"), Json::from(source.person.clone())));
-        row.push((String::from("hours"), Json::from(source.hours)));
-        row.push((String::from("waits"), Json::from(1)));
-        row.push((String::from("longest_hours"), Json::from(source.hours)));
-        row.push((
-            String::from("from_ts"),
-            match &source.start {
-                Some(text) => Json::from(text.clone()),
-                None => Json::Null,
+fn sentinel_items(rows: &mut rowpipe::RowSet, fold: &SentinelQueue<'_>) {
+    for (seq, source) in fold.sources.iter().enumerate() {
+        let id = rowpipe::pr_label(&source.state.pr);
+        let affected = source.hours > TARGET_FIRST_REVIEW_HOURS;
+        let item = rowpipe::Item {
+            render: rowpipe::RenderKey {
+                affected,
+                impact: source.hours,
             },
-        ));
-        row.push((
-            String::from("to_ts"),
-            match &source.end {
-                Some(text) => Json::from(text.clone()),
-                None => Json::Null,
+            drill: rowpipe::DrillKey {
+                hours: source.hours,
+                affected,
+                id: &id,
+                person: &source.person,
+                seq: seq as u64,
             },
-        ));
-        row.push((
-            String::from("affected"),
-            Json::from(source.hours > TARGET_FIRST_REVIEW_HOURS),
-        ));
-        rows.push(row);
+            scope: rowpipe::Scope::Team,
+            order: rowpipe::Order::Drill,
+            rank: 0.0,
+            wire: &[],
+            body: rowpipe::ItemBody::Pr(rowpipe::PrBody {
+                pr: &source.state.pr,
+                fields: &[
+                    (rowpipe::FieldId::Person, rowpipe::Scalar::Str(&source.person)),
+                    (
+                        rowpipe::FieldId::Hours,
+                        rowpipe::Scalar::F64(source.hours),
+                    ),
+                    (rowpipe::FieldId::Waits, rowpipe::Scalar::I64(1)),
+                    (
+                        rowpipe::FieldId::LongestHours,
+                        rowpipe::Scalar::F64(source.hours),
+                    ),
+                    (
+                        rowpipe::FieldId::FromTs,
+                        match &source.start {
+                            Some(text) => rowpipe::Scalar::Str(text),
+                            None => rowpipe::Scalar::Null,
+                        },
+                    ),
+                    (
+                        rowpipe::FieldId::ToTs,
+                        match &source.end {
+                            Some(text) => rowpipe::Scalar::Str(text),
+                            None => rowpipe::Scalar::Null,
+                        },
+                    ),
+                ],
+            }),
+        };
+        rows.feed(&item);
     }
-    crate::blocks::rows_json(crate::blocks::drill_order(rows))
 }
 
 pub fn sentinel_queue(
@@ -475,7 +498,9 @@ pub fn sentinel_queue(
     }
     let fold = fold_sentinel_queue(court, sub, calendar, window);
     let mut out = sentinel_queue_block(court, &fold);
-    out.set("rows", sentinel_queue_rows(&fold));
+    let mut rows = rowpipe::RowSet::collect();
+    sentinel_items(&mut rows, &fold);
+    out.set("rows", rows.collected_json());
     out
 }
 
@@ -495,51 +520,7 @@ pub fn sentinel_queue_streamed(
     let fold = fold_sentinel_queue(court, sub, calendar, window);
     let out = sentinel_queue_block(court, &fold);
     let mut rows = rowpipe::RowSet::new(cap);
-    let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(6);
-    for (seq, source) in fold.sources.iter().enumerate() {
-        let id = rowpipe::pr_label(&source.state.pr);
-        let affected = source.hours > TARGET_FIRST_REVIEW_HOURS;
-        fields.clear();
-        fields.push((
-            rowpipe::FieldId::Person,
-            rowpipe::Scalar::Str(&source.person),
-        ));
-        fields.push((
-            rowpipe::FieldId::Hours,
-            rowpipe::Scalar::F64(source.hours),
-        ));
-        fields.push((rowpipe::FieldId::Waits, rowpipe::Scalar::I64(1)));
-        fields.push((
-            rowpipe::FieldId::LongestHours,
-            rowpipe::Scalar::F64(source.hours),
-        ));
-        fields.push((
-            rowpipe::FieldId::FromTs,
-            match &source.start {
-                Some(text) => rowpipe::Scalar::Str(text),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        fields.push((
-            rowpipe::FieldId::ToTs,
-            match &source.end {
-                Some(text) => rowpipe::Scalar::Str(text),
-                None => rowpipe::Scalar::Null,
-            },
-        ));
-        rowpipe::feed_pr(
-            &mut rows,
-            &source.state.pr,
-            &id,
-            source.hours,
-            source.hours,
-            affected,
-            rowpipe::Order::Drill,
-            0.0,
-            &fields,
-            seq as u64,
-        );
-    }
+    sentinel_items(&mut rows, &fold);
     (out, rows)
 }
 

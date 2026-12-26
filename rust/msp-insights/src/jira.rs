@@ -527,45 +527,7 @@ fn churn_block(data: &JiraData, fold: &Churn<'_>) -> Json {
     out
 }
 
-fn churn_rows(fold: &Churn<'_>) -> Json {
-    let mut rows: Vec<Json> = Vec::new();
-    for source in &fold.sources {
-        let story = source.story;
-        let mut row = jobject();
-        row.set("kind", jstr("story"))
-            .set("object_id", Json::from(story.object_id.clone()))
-            .set("key", Json::from(story.key.clone()))
-            .set(
-                "tickets",
-                Json::Array(vec![Json::from(story.key.clone())]),
-            )
-            .set("events", Json::from(source.events))
-            .set("started", Json::from(source.started.clone()))
-            .set("last_pointed", Json::from(source.last.clone()))
-            .set("points", jopt_int(source.points))
-            .set("object_points", jopt_int(source.object_points))
-            .set("affected", Json::from(true));
-        rows.push(row);
-    }
-    Json::Array(rows)
-}
-
-pub fn point_churn(data: &JiraData, window: (i64, i64)) -> Json {
-    let fold = fold_point_churn(data, window);
-    let mut out = churn_block(data, &fold);
-    out.set("rows", churn_rows(&fold));
-    out
-}
-
-/// The push producer: one fields-only story item per churned story, in the
-/// block's insertion order.
-pub fn point_churn_streamed(
-    data: &JiraData,
-    fold: &Churn<'_>,
-    cap: usize,
-) -> (Json, rowpipe::RowSet) {
-    let out = churn_block(data, fold);
-    let mut rows = rowpipe::RowSet::new(cap);
+fn churn_items(rows: &mut rowpipe::RowSet, fold: &Churn<'_>) {
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(10);
     let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(1);
     for (seq, source) in fold.sources.iter().enumerate() {
@@ -614,7 +576,7 @@ pub fn point_churn_streamed(
         wire.clear();
         wire.push(rowpipe::SortTerm::I64(seq as i64));
         rowpipe::feed_fields(
-            &mut rows,
+            rows,
             &story.key,
             source.events as f64,
             true,
@@ -624,6 +586,27 @@ pub fn point_churn_streamed(
             seq as u64,
         );
     }
+}
+
+pub fn point_churn(data: &JiraData, window: (i64, i64)) -> Json {
+    let fold = fold_point_churn(data, window);
+    let mut out = churn_block(data, &fold);
+    let mut rows = rowpipe::RowSet::collect();
+    churn_items(&mut rows, &fold);
+    out.set("rows", rows.collected_json());
+    out
+}
+
+/// The push producer: one fields-only story item per churned story, in the
+/// block's insertion order.
+pub fn point_churn_streamed(
+    data: &JiraData,
+    fold: &Churn<'_>,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let out = churn_block(data, fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    churn_items(&mut rows, fold);
     (out, rows)
 }
 

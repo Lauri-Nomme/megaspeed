@@ -269,55 +269,9 @@ fn tfr_block(court: &Court, fold: &Tfr<'_>) -> Json {
     out
 }
 
-/// The value pass's rows, drill-ordered.
-fn tfr_rows(fold: &Tfr<'_>) -> Json {
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
-    for source in &fold.sources {
-        let mut row = pr_row(source.pr);
-        row.push((
-            String::from("reviewer"),
-            match source.reviewer {
-                Some(reviewer) => Json::from(reviewer.to_string()),
-                None => Json::Null,
-            },
-        ));
-        row.push((
-            String::from("first_review_hours"),
-            match source.hours {
-                Some(hours) => Json::from(hours),
-                None => Json::Null,
-            },
-        ));
-        row.push((String::from("over_target"), Json::from(source.over)));
-        row.push((
-            String::from("missing_review"),
-            Json::from(source.missing),
-        ));
-        row.push((String::from("affected"), Json::from(source.over)));
-        rows.push(row);
-    }
-    rows_json(drill_order(rows))
-}
-
-pub fn time_to_first_review(
-    court: &Court,
-    calendar: Option<&Calendar>,
-    window: (i64, i64),
-) -> Json {
-    let fold = fold_time_to_first_review(court, calendar, window);
-    let mut out = tfr_block(court, &fold);
-    out.set("rows", tfr_rows(&fold));
-    out
-}
-
-/// The push producer: the same fold and numbers, one typed PR item per row.
-pub(crate) fn time_to_first_review_emit(
-    court: &Court,
-    fold: Tfr<'_>,
-    cap: usize,
-) -> (Json, rowpipe::RowSet) {
-    let out = tfr_block(court, &fold);
-    let mut rows = rowpipe::RowSet::new(cap);
+/// The one row definition for time_to_first_review: fed into a capped RowSet
+/// for `/api/insights` or into a collected RowSet for the value path.
+fn tfr_items(rows: &mut rowpipe::RowSet, fold: &Tfr<'_>) {
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(4);
     for (seq, source) in fold.sources.iter().enumerate() {
         let id = rowpipe::pr_label(source.pr);
@@ -345,7 +299,7 @@ pub(crate) fn time_to_first_review_emit(
             rowpipe::Scalar::Bool(source.missing),
         ));
         rowpipe::feed_pr(
-            &mut rows,
+            rows,
             source.pr,
             &id,
             0.0,
@@ -357,6 +311,30 @@ pub(crate) fn time_to_first_review_emit(
             seq as u64,
         );
     }
+}
+
+pub fn time_to_first_review(
+    court: &Court,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+) -> Json {
+    let fold = fold_time_to_first_review(court, calendar, window);
+    let mut out = tfr_block(court, &fold);
+    let mut rows = rowpipe::RowSet::collect();
+    tfr_items(&mut rows, &fold);
+    out.set("rows", rows.collected_json());
+    out
+}
+
+/// The push producer: the same fold and numbers, one typed PR item per row.
+pub(crate) fn time_to_first_review_emit(
+    court: &Court,
+    fold: Tfr<'_>,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let out = tfr_block(court, &fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    tfr_items(&mut rows, &fold);
     (out, rows)
 }
 
@@ -569,66 +547,14 @@ fn review_block(court: &Court, fold: &ReviewFold) -> Json {
     out
 }
 
-/// The value pass: every row, drill-ordered. Kept as the `--block` oracle while
-/// the streaming producer below is the body's path (docs/row-pipeline.md).
-pub fn reviewer_responsiveness(court: &Court, sub: &Substrate) -> Json {
-    let fold = fold_review(court, sub);
-    let mut out = review_block(court, &fold);
-    out.set("rows", review_rows(sub, &fold));
-    out
-}
-
-fn review_rows(sub: &Substrate, fold: &ReviewFold) -> Json {
-    let pr_meta = &sub.pr_meta;
-    let waits = &fold.waits;
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
-    for entry in waits {
-        let pr = match pr_meta.get(entry.object_id.as_str()) {
-            Some(pr) => *pr,
-            None => continue,
-        };
-        let mut row = pr_row(pr);
-        row.push((String::from("person"), Json::from(entry.person.clone())));
-        row.push((String::from("ball"), jstr(crate::model::REVIEW)));
-        row.push((String::from("hours"), Json::from(pyr(entry.hours, 2))));
-        row.push((String::from("waits"), Json::from(entry.waits)));
-        row.push((String::from("required_hours"), Json::from(pyr(entry.required_hours, 2))));
-        row.push((
-            String::from("unrequired_hours"),
-            Json::from(pyr(entry.unrequired_hours, 2)),
-        ));
-        row.push((String::from("unrequired"), Json::from(entry.required_waits == 0)));
-        row.push((String::from("longest_hours"), Json::from(pyr(entry.longest_hours, 2))));
-        row.push((String::from("from_ts"), Json::from(metrics::iso(entry.first_ts))));
-        row.push((String::from("to_ts"), Json::from(metrics::iso(entry.last_ts))));
-        row.push((
-            String::from("affected"),
-            Json::from(entry.longest_hours >= TARGET_FIRST_REVIEW_HOURS),
-        ));
-        rows.push(row);
-    }
-
-    rows_json(drill_order(rows))
-}
-
-/// The push producer: the same fold and the same block numbers, but the rows
-/// are typed items fed into the sinks instead of collected. Only the retained
-/// prefixes are ever materialised.
-pub fn reviewer_responsiveness_streamed(
-    court: &Court,
-    sub: &Substrate,
-    cap: usize,
-) -> (Json, rowpipe::RowSet) {
-    let fold = fold_review(court, sub);
-    let out = review_block(court, &fold);
-    let mut rows = rowpipe::RowSet::new(cap);
+/// The one row definition for reviewer_responsiveness.
+fn review_items(rows: &mut rowpipe::RowSet, sub: &Substrate, fold: &ReviewFold) {
     for (seq, entry) in fold.waits.iter().enumerate() {
         let pr = match sub.pr_meta.get(entry.object_id.as_str()) {
             Some(pr) => *pr,
             None => continue,
         };
-        let short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
-        let id = format!("{short}#{}", pr.pr_id);
+        let id = rowpipe::pr_label(pr);
         let hours = pyr(entry.hours, 2);
         let affected = entry.longest_hours >= TARGET_FIRST_REVIEW_HOURS;
         let item = rowpipe::Item {
@@ -660,6 +586,28 @@ pub fn reviewer_responsiveness_streamed(
         };
         rows.feed(&item);
     }
+}
+
+/// The value pass: every row, in the block's wire order.
+pub fn reviewer_responsiveness(court: &Court, sub: &Substrate) -> Json {
+    let fold = fold_review(court, sub);
+    let mut out = review_block(court, &fold);
+    let mut rows = rowpipe::RowSet::collect();
+    review_items(&mut rows, sub, &fold);
+    out.set("rows", rows.collected_json());
+    out
+}
+
+/// The push producer: the same fold and numbers, typed items into the sinks.
+pub fn reviewer_responsiveness_streamed(
+    court: &Court,
+    sub: &Substrate,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let fold = fold_review(court, sub);
+    let out = review_block(court, &fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    review_items(&mut rows, sub, &fold);
     (out, rows)
 }
 
@@ -1042,120 +990,9 @@ otherwise waiting, so it is added to active without being removed from the queue
 }
 
 
-/// The value pass's rows, in the block's own (efficiency, object_id) order.
-fn flow_rows(fold: &Flow<'_>) -> Json {
-    let mut rows: Vec<Json> = Vec::new();
-    for source in &fold.sources {
-        let pr = source.pr;
-        let short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
-        let mut row = jobject();
-        row.set("kind", jstr("pr"))
-            .set("object_id", Json::from(pr.object_id.clone()))
-            .set("id", Json::from(format!("{short}#{}", pr.pr_id)))
-            .set("repo", Json::from(pr.repo.clone()))
-            .set("number", Json::from(pr.pr_id))
-            .set(
-                "tickets",
-                Json::Array(pr.ticket_keys.iter().cloned().map(Json::from).collect()),
-            )
-            .set("author", Json::from(pr.actor.to_string()))
-            .set(
-                "state",
-                Json::from(if pr.closed_ts.is_some() {
-                    pr.state.clone()
-                } else {
-                    String::from("open")
-                }),
-            )
-            .set("elapsed_hours", Json::from(pyr(source.elapsed, 2)))
-            .set("active_hours", Json::from(pyr(source.active, 2)))
-            .set("rework_hours", Json::from(pyr(source.rework, 2)))
-            .set("touch_hours", Json::from(pyr(source.touch_hours, 2)))
-            .set("working_hours", Json::from(pyr(source.working, 2)))
-            .set("waiting_hours", Json::from(pyr(source.waiting, 2)))
-            .set("efficiency", jopt_float(source.efficiency))
-            .set("measured_efficiency", jopt_float(source.measured))
-            .set("touches", Json::from(source.touches))
-            .set("credited_touches", Json::from(source.credited))
-            .set("commits", Json::from(source.commits))
-            .set("affected", Json::from(source.affected));
-        rows.push(row);
-    }
-    rows.sort_by(|left, right| {
-        let key = |row: &Json| -> (f64, String) {
-            let efficiency = row
-                .get("efficiency")
-                .and_then(|value| value.as_f64())
-                .unwrap_or(2.0);
-            let object_id = match row.get("object_id") {
-                Some(Json::String(text)) => text.clone(),
-                _ => String::new(),
-            };
-            (efficiency, object_id)
-        };
-        key(left)
-            .0
-            .partial_cmp(&key(right).0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(key(left).1.cmp(&key(right).1))
-    });
-    Json::Array(rows)
-}
-
-/// The flow-efficiency rule's excess hours: the waiting each PR would lose at
-/// the target efficiency, read from the same two-decimal values the block's
-/// rows carry and summed in the block's row order (analysis.rules.templates
-/// sums ``fe["prs"]``, which is sorted by ``(efficiency, object_id)``).
-///
-/// `flow_efficiency_emit` moves those rows into the push pipeline, so the
-/// `metrics` tree the suggestions read has no `prs` array: this is computed
-/// from the fold instead of from the block.
-pub(crate) fn flow_excess(fold: &Flow<'_>) -> f64 {
-    /// The block's row order: `(efficiency, object_id)`, the Python's own key.
-    fn order_key<'a>(source: &FlowSource<'a>) -> (f64, &'a str) {
-        (source.efficiency.unwrap_or(2.0), source.pr.object_id.as_str())
-    }
-    let mut order: Vec<&FlowSource<'_>> = fold.sources.iter().collect();
-    order.sort_by(|left, right| {
-        let (left_efficiency, left_id) = order_key(left);
-        let (right_efficiency, right_id) = order_key(right);
-        left_efficiency
-            .partial_cmp(&right_efficiency)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(left_id.cmp(right_id))
-    });
-    crate::metrics::py_sum(order.into_iter().filter_map(|source| {
-        let elapsed = pyr(source.elapsed, 2);
-        if elapsed > 0.0 {
-            let waiting = pyr(source.waiting, 2);
-            // TARGET_FLOW_EFFICIENCY, as suggestions.rs spells it
-            Some((waiting - elapsed * (1.0 - 0.25)).max(0.0))
-        } else {
-            None
-        }
-    }))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn flow_efficiency(
-    court: &Court,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-    window: (i64, i64),
-) -> Json {
-    let fold = fold_flow_efficiency(court, sub, calendar, window);
-    let mut out = flow_block(&fold);
-    out.set("prs", flow_rows(&fold));
-    out
-}
-
-
-pub(crate) fn flow_efficiency_emit(
-    fold: Flow<'_>,
-    cap: usize,
-) -> (Json, rowpipe::RowSet) {
-    let out = flow_block(&fold);
-    let mut rows = rowpipe::RowSet::prs(cap);
+/// The one row definition for flow_efficiency: PR rows in the block's own
+/// `(efficiency, object_id)` order.
+fn flow_items(rows: &mut rowpipe::RowSet, fold: &Flow<'_>) {
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(12);
     for (seq, source) in fold.sources.iter().enumerate() {
         let id = rowpipe::pr_label(source.pr);
@@ -1215,7 +1052,7 @@ pub(crate) fn flow_efficiency_emit(
             rowpipe::Scalar::I64(source.commits),
         ));
         rowpipe::feed_pr(
-            &mut rows,
+            rows,
             source.pr,
             &id,
             0.0,
@@ -1227,6 +1064,64 @@ pub(crate) fn flow_efficiency_emit(
             seq as u64,
         );
     }
+}
+
+/// The flow-efficiency rule's excess hours: the waiting each PR would lose at
+/// the target efficiency, read from the same two-decimal values the block's
+/// rows carry and summed in the block's row order (analysis.rules.templates
+/// sums ``fe["prs"]``, which is sorted by ``(efficiency, object_id)``).
+///
+/// `flow_efficiency_emit` moves those rows into the push pipeline, so the
+/// `metrics` tree the suggestions read has no `prs` array: this is computed
+/// from the fold instead of from the block.
+pub(crate) fn flow_excess(fold: &Flow<'_>) -> f64 {
+    /// The block's row order: `(efficiency, object_id)`, the Python's own key.
+    fn order_key<'a>(source: &FlowSource<'a>) -> (f64, &'a str) {
+        (source.efficiency.unwrap_or(2.0), source.pr.object_id.as_str())
+    }
+    let mut order: Vec<&FlowSource<'_>> = fold.sources.iter().collect();
+    order.sort_by(|left, right| {
+        let (left_efficiency, left_id) = order_key(left);
+        let (right_efficiency, right_id) = order_key(right);
+        left_efficiency
+            .partial_cmp(&right_efficiency)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(left_id.cmp(right_id))
+    });
+    crate::metrics::py_sum(order.into_iter().filter_map(|source| {
+        let elapsed = pyr(source.elapsed, 2);
+        if elapsed > 0.0 {
+            let waiting = pyr(source.waiting, 2);
+            // TARGET_FLOW_EFFICIENCY, as suggestions.rs spells it
+            Some((waiting - elapsed * (1.0 - 0.25)).max(0.0))
+        } else {
+            None
+        }
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn flow_efficiency(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+) -> Json {
+    let fold = fold_flow_efficiency(court, sub, calendar, window);
+    let mut out = flow_block(&fold);
+    let mut rows = rowpipe::RowSet::collect();
+    flow_items(&mut rows, &fold);
+    out.set("prs", rows.collected_json());
+    out
+}
+
+pub(crate) fn flow_efficiency_emit(
+    fold: Flow<'_>,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let out = flow_block(&fold);
+    let mut rows = rowpipe::RowSet::prs(cap);
+    flow_items(&mut rows, &fold);
     (out, rows)
 }
 

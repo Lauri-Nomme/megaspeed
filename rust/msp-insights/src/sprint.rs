@@ -709,72 +709,7 @@ fn delivery_block(fold: &Delivery<'_>) -> Json {
     out
 }
 
-fn delivery_rows(fold: &Delivery<'_>) -> Json {
-    let mut sources: Vec<&DeliverySource<'_>> = fold.sources.iter().collect();
-    sources.sort_by(|left, right| {
-        let slip = |source: &DeliverySource<'_>| source.slip.unwrap_or(0.0);
-        slip(right)
-            .partial_cmp(&slip(left))
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(left.story.key.cmp(&right.story.key))
-            .then(left.sid.cmp(&right.sid))
-    });
-    let mut rows: Vec<Json> = Vec::new();
-    for source in sources {
-        let story = source.story;
-        let mut row = jobject();
-        row.set("kind", jstr("story"))
-            .set("object_id", jstr(&story.object_id))
-            .set("key", jstr(&story.key))
-            .set("tickets", Json::Array(vec![jstr(&story.key)]))
-            .set("sprint_id", Json::from(source.sid))
-            .set("sprint_no", jopt_int(source.sprint_no))
-            .set("status", jstr(source.status))
-            .set("points", jopt_int(source.points))
-            .set("slip_hours", jopt_float(source.slip))
-            .set(
-                "done_at",
-                match &source.done_at {
-                    Some(done) => jstr(done),
-                    None => Json::Null,
-                },
-            );
-        if source.unmerged {
-            row.set(
-                "unmerged_prs",
-                Json::Array(source.unmerged_prs.iter().cloned().map(Json::from).collect()),
-            );
-        }
-        row.set("affected", Json::from(true));
-        rows.push(row);
-    }
-    Json::Array(rows)
-}
-
-pub fn sprint_delivery(
-    court: &Court,
-    calendar: Option<&Calendar>,
-    data: &JiraData,
-    facts: &SprintFacts,
-) -> Json {
-    let fold = fold_sprint_delivery(court, calendar, data, facts);
-    let mut out = delivery_block(&fold);
-    out.set("rows", delivery_rows(&fold));
-    out
-}
-
-/// The push producer: one fields-only (story, sprint) item per row, with the
-/// sprint scope a `sprint-on-time` rule drills into.
-pub fn sprint_delivery_streamed(
-    court: &Court,
-    calendar: Option<&Calendar>,
-    data: &JiraData,
-    facts: &SprintFacts,
-    cap: usize,
-) -> (Json, rowpipe::RowSet) {
-    let fold = fold_sprint_delivery(court, calendar, data, facts);
-    let out = delivery_block(&fold);
-    let mut rows = rowpipe::RowSet::new(cap);
+fn delivery_items(rows: &mut rowpipe::RowSet, fold: &Delivery<'_>) {
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(11);
     let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(3);
     for (seq, source) in fold.sources.iter().enumerate() {
@@ -842,7 +777,7 @@ pub fn sprint_delivery_streamed(
         wire.push(rowpipe::SortTerm::Str(&story.key));
         wire.push(rowpipe::SortTerm::I64(source.sid));
         rowpipe::feed_fields(
-            &mut rows,
+            rows,
             &story.key,
             source.slip.unwrap_or(0.0),
             true,
@@ -852,6 +787,35 @@ pub fn sprint_delivery_streamed(
             seq as u64,
         );
     }
+}
+
+pub fn sprint_delivery(
+    court: &Court,
+    calendar: Option<&Calendar>,
+    data: &JiraData,
+    facts: &SprintFacts,
+) -> Json {
+    let fold = fold_sprint_delivery(court, calendar, data, facts);
+    let mut out = delivery_block(&fold);
+    let mut rows = rowpipe::RowSet::collect();
+    delivery_items(&mut rows, &fold);
+    out.set("rows", rows.collected_json());
+    out
+}
+
+/// The push producer: one fields-only (story, sprint) item per row, with the
+/// sprint scope a `sprint-on-time` rule drills into.
+pub fn sprint_delivery_streamed(
+    court: &Court,
+    calendar: Option<&Calendar>,
+    data: &JiraData,
+    facts: &SprintFacts,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let fold = fold_sprint_delivery(court, calendar, data, facts);
+    let out = delivery_block(&fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    delivery_items(&mut rows, &fold);
     (out, rows)
 }
 
@@ -1134,82 +1098,7 @@ fn carry_block(
     out
 }
 
-fn carry_rows(fold: &Carry<'_>) -> Json {
-    let mut rows: Vec<Json> = Vec::new();
-    for source in sorted_carry_sources(fold) {
-        let story = source.story;
-        let mut row = jobject();
-        row.set("kind", jstr("story"))
-            .set("object_id", jstr(&story.object_id))
-            .set("key", jstr(&story.key))
-            .set("tickets", Json::Array(vec![jstr(&story.key)]))
-            .set(
-                "sprints",
-                Json::Array(source.sprints.iter().map(|sid| Json::from(*sid)).collect()),
-            )
-            .set("sprint_nos", source.sprint_nos.clone())
-            .set(
-                "missed_sprints",
-                Json::Array(source.missed.iter().map(|sid| Json::from(*sid)).collect()),
-            )
-            .set("status", jstr(source.status))
-            .set(
-                "done_at",
-                match &source.done_at {
-                    Some(done) => jstr(done),
-                    None => Json::Null,
-                },
-            )
-            .set("added_events", Json::from(source.added_events))
-            .set(
-                "first_added",
-                match &source.first_added {
-                    Some(text) => jstr(text),
-                    None => Json::Null,
-                },
-            )
-            .set(
-                "started",
-                match &source.started {
-                    Some(text) => jstr(text),
-                    None => Json::Null,
-                },
-            )
-            .set("wait_hours", Json::from(source.wait))
-            .set("slip_hours", Json::from(source.wait))
-            .set("points", jopt_int(source.points))
-            .set("affected", Json::from(true));
-        rows.push(row);
-    }
-    Json::Array(rows)
-}
-
-/// analysis.jira.carry_over: the value pass (`--block` oracle).
-pub fn carry_over(
-    court: &Court,
-    calendar: Option<&Calendar>,
-    data: &JiraData,
-    facts: &SprintFacts,
-    window: (i64, i64),
-    delivery: Option<&Json>,
-) -> Json {
-    let fold = fold_carry_over(court, calendar, data, facts, window);
-    let mut out = carry_block(&fold, data, facts, window, delivery);
-    out.set("rows", carry_rows(&fold));
-    out
-}
-
-/// The push producer: one fields-only story item per carried-over story.
-pub fn carry_over_streamed(
-    fold: &Carry<'_>,
-    data: &JiraData,
-    facts: &SprintFacts,
-    window: (i64, i64),
-    delivery: Option<&Json>,
-    cap: usize,
-) -> (Json, rowpipe::RowSet) {
-    let out = carry_block(fold, data, facts, window, delivery);
-    let mut rows = rowpipe::RowSet::new(cap);
+fn carry_items(rows: &mut rowpipe::RowSet, fold: &Carry<'_>) {
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(15);
     let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(2);
     for (seq, source) in fold.sources.iter().enumerate() {
@@ -1289,7 +1178,7 @@ pub fn carry_over_streamed(
         wire.push(rowpipe::SortTerm::F64(-source.wait));
         wire.push(rowpipe::SortTerm::Str(&story.key));
         rowpipe::feed_fields(
-            &mut rows,
+            rows,
             &story.key,
             source.wait,
             true,
@@ -1299,6 +1188,37 @@ pub fn carry_over_streamed(
             seq as u64,
         );
     }
+}
+
+/// analysis.jira.carry_over: the value pass with every row collected.
+pub fn carry_over(
+    court: &Court,
+    calendar: Option<&Calendar>,
+    data: &JiraData,
+    facts: &SprintFacts,
+    window: (i64, i64),
+    delivery: Option<&Json>,
+) -> Json {
+    let fold = fold_carry_over(court, calendar, data, facts, window);
+    let mut out = carry_block(&fold, data, facts, window, delivery);
+    let mut rows = rowpipe::RowSet::collect();
+    carry_items(&mut rows, &fold);
+    out.set("rows", rows.collected_json());
+    out
+}
+
+/// The push producer: one fields-only story item per carried-over story.
+pub fn carry_over_streamed(
+    fold: &Carry<'_>,
+    data: &JiraData,
+    facts: &SprintFacts,
+    window: (i64, i64),
+    delivery: Option<&Json>,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let out = carry_block(fold, data, facts, window, delivery);
+    let mut rows = rowpipe::RowSet::new(cap);
+    carry_items(&mut rows, fold);
     (out, rows)
 }
 
@@ -1505,116 +1425,7 @@ fn conform_block(fold: &Conform<'_>, data: &JiraData) -> Json {
     out
 }
 
-fn conform_rows(fold: &Conform<'_>) -> Json {
-    let mut rows: Vec<Json> = Vec::new();
-    for row in &fold.rows {
-        let mut out = jobject();
-        match row {
-            ConformRow::Story {
-                story,
-                started,
-                in_review,
-                refined,
-                violations,
-            } => {
-                out.set("kind", jstr("story"))
-                    .set("object_id", jstr(&story.object_id))
-                    .set("key", jstr(&story.key))
-                    .set("tickets", Json::Array(vec![jstr(&story.key)]))
-                    .set("state", jopt_str(story.state.clone()))
-                    .set("points", jopt_int(story.points))
-                    .set(
-                        "started",
-                        match started {
-                            Some(text) => jstr(text),
-                            None => Json::Null,
-                        },
-                    );
-                if let Some(text) = in_review {
-                    out.set("in_review", jstr(text));
-                }
-                if let Some(text) = refined {
-                    out.set("refined", jstr(text));
-                }
-                out.set(
-                    "violations",
-                    Json::Array(violations.iter().map(|text| jstr(*text)).collect()),
-                )
-                .set("affected", Json::from(true));
-            }
-            ConformRow::Churn {
-                key,
-                object_id,
-                points,
-                started,
-                refined,
-            } => {
-                out.set("kind", jstr("story"))
-                    .set("key", jstr(key))
-                    .set("tickets", Json::Array(vec![jstr(key)]))
-                    .set("object_id", jstr(object_id))
-                    .set("points", jopt_int(*points))
-                    .set("started", jstr(started))
-                    .set("refined", jstr(refined))
-                    .set(
-                        "violations",
-                        Json::Array(vec![jstr("re_pointed_after_start")]),
-                    )
-                    .set("affected", Json::from(true));
-            }
-            ConformRow::Carry {
-                key,
-                object_id,
-                points,
-                sprints,
-            } => {
-                out.set("kind", jstr("story"))
-                    .set("key", jstr(key))
-                    .set("tickets", Json::Array(vec![jstr(key)]))
-                    .set("object_id", jstr(object_id))
-                    .set("points", jopt_int(*points))
-                    .set(
-                        "sprints",
-                        Json::Array(sprints.iter().map(|sid| Json::from(*sid)).collect()),
-                    )
-                    .set("violations", Json::Array(vec![jstr("carried_over")]))
-                    .set("affected", Json::from(true));
-            }
-        }
-        rows.push(out);
-    }
-    Json::Array(rows)
-}
-
-/// analysis.jira.conformance: the ticket-layer order check.
-pub fn conformance(
-    court: &Court,
-    sub: &crate::substrate::Substrate,
-    data: &JiraData,
-    window: (i64, i64),
-    carry: &Carry<'_>,
-    churn: &crate::jira::Churn<'_>,
-) -> Json {
-    let fold = fold_conformance(court, sub, data, window, carry, churn);
-    let mut out = conform_block(&fold, data);
-    out.set("rows", conform_rows(&fold));
-    out
-}
-
-/// The push producer: one fields-only story item per violation, in the
-/// reference's merge order (story rows, churn rows, carry rows).
-pub fn conformance_streamed(
-    court: &Court,
-    sub: &crate::substrate::Substrate,
-    data: &JiraData,
-    window: (i64, i64),
-    carry: &Carry<'_>,
-    churn: &crate::jira::Churn<'_>,
-    cap: usize,
-) -> (Json, rowpipe::RowSet) {
-    let fold = fold_conformance(court, sub, data, window, carry, churn);
-    let out = conform_block(&fold, data);
-    let mut rows = rowpipe::RowSet::new(cap);
+fn conform_items(rows: &mut rowpipe::RowSet, fold: &Conform<'_>) {
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(10);
     let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(1);
     for (seq, row) in fold.rows.iter().enumerate() {
@@ -1681,10 +1492,7 @@ pub fn conformance_streamed(
             } => {
                 id = key.clone();
                 fields.push((rowpipe::FieldId::Kind, rowpipe::Scalar::Str("story")));
-                fields.push((
-                    rowpipe::FieldId::Key,
-                    rowpipe::Scalar::Str(key),
-                ));
+                fields.push((rowpipe::FieldId::Key, rowpipe::Scalar::Str(key)));
                 fields.push((
                     rowpipe::FieldId::Tickets,
                     rowpipe::Scalar::StrArray(std::slice::from_ref(key)),
@@ -1722,10 +1530,7 @@ pub fn conformance_streamed(
             } => {
                 id = key.clone();
                 fields.push((rowpipe::FieldId::Kind, rowpipe::Scalar::Str("story")));
-                fields.push((
-                    rowpipe::FieldId::Key,
-                    rowpipe::Scalar::Str(key),
-                ));
+                fields.push((rowpipe::FieldId::Key, rowpipe::Scalar::Str(key)));
                 fields.push((
                     rowpipe::FieldId::Tickets,
                     rowpipe::Scalar::StrArray(std::slice::from_ref(key)),
@@ -1755,7 +1560,7 @@ pub fn conformance_streamed(
         wire.clear();
         wire.push(rowpipe::SortTerm::I64(seq as i64));
         rowpipe::feed_fields(
-            &mut rows,
+            rows,
             &id,
             0.0,
             true,
@@ -1765,5 +1570,39 @@ pub fn conformance_streamed(
             seq as u64,
         );
     }
+}
+
+/// analysis.jira.conformance: the ticket-layer order check (value pass).
+pub fn conformance(
+    court: &Court,
+    sub: &crate::substrate::Substrate,
+    data: &JiraData,
+    window: (i64, i64),
+    carry: &Carry<'_>,
+    churn: &crate::jira::Churn<'_>,
+) -> Json {
+    let fold = fold_conformance(court, sub, data, window, carry, churn);
+    let mut out = conform_block(&fold, data);
+    let mut rows = rowpipe::RowSet::collect();
+    conform_items(&mut rows, &fold);
+    out.set("rows", rows.collected_json());
+    out
+}
+
+/// The push producer: one fields-only story item per violation, in the
+/// reference's merge order (story rows, churn rows, carry rows).
+pub fn conformance_streamed(
+    court: &Court,
+    sub: &crate::substrate::Substrate,
+    data: &JiraData,
+    window: (i64, i64),
+    carry: &Carry<'_>,
+    churn: &crate::jira::Churn<'_>,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let fold = fold_conformance(court, sub, data, window, carry, churn);
+    let out = conform_block(&fold, data);
+    let mut rows = rowpipe::RowSet::new(cap);
+    conform_items(&mut rows, &fold);
     (out, rows)
 }

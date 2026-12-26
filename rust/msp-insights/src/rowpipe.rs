@@ -519,44 +519,6 @@ impl OwnedScalar {
         }
     }
 
-    fn write<W: io::Write>(&self, out: &mut Out<W>) -> io::Result<()> {
-        match self {
-            OwnedScalar::Str(text) => {
-                out.string(text)?;
-            }
-            OwnedScalar::I64(value) => {
-                out.int(*value)?;
-            }
-            OwnedScalar::F64(value) => {
-                out.number(*value)?;
-            }
-            OwnedScalar::Bool(value) => {
-                out.bool(*value)?;
-            }
-            OwnedScalar::Null => {
-                out.null()?;
-            }
-            OwnedScalar::StrArray(items) => {
-                out.begin_array()?;
-                for item in items {
-                    out.string(item)?;
-                }
-                out.end_array()?;
-            }
-            OwnedScalar::I64Array(items) => {
-                out.begin_array()?;
-                for item in items {
-                    out.int(*item)?;
-                }
-                out.end_array()?;
-            }
-            OwnedScalar::Value(value) => {
-                out.value(value)?;
-            }
-        }
-        Ok(())
-    }
-
     fn to_json(&self) -> Json {
         match self {
             OwnedScalar::Str(text) => Json::from(text.clone()),
@@ -733,93 +695,6 @@ impl KeptRow {
             _ => self.drill().cmp_drill(&item.drill),
         };
         self.render.cmp_key(&item.render).then(order)
-    }
-
-    fn write<W: io::Write>(&self, out: &mut Out<W>) -> io::Result<()> {
-        match &self.body {
-            KeptBody::Review(row) => {
-                out.begin_object()?;
-                out.key("kind")?.string("pr")?;
-                out.key("object_id")?.string(&row.object_id)?;
-                out.key("repo")?.string(&row.repo)?;
-                out.key("number")?.int(row.number)?;
-                out.key("id")?.string(&self.id)?;
-                out.key("tickets")?.begin_array()?;
-                for ticket in &row.tickets {
-                    out.string(ticket)?;
-                }
-                out.end_array()?;
-                out.key("state")?.string(&row.state)?;
-                out.key("person")?.string(&self.person)?;
-                out.key("ball")?.string(crate::model::REVIEW)?;
-                out.key("hours")?.number(self.hours)?;
-                out.key("waits")?.int(row.waits)?;
-                out.key("required_hours")?.number(row.required_hours)?;
-                out.key("unrequired_hours")?.number(row.unrequired_hours)?;
-                out.key("unrequired")?.bool(row.unrequired)?;
-                out.key("longest_hours")?.number(row.longest_hours)?;
-                out.key("from_ts")?.string(&row.from_ts)?;
-                out.key("to_ts")?.string(&row.to_ts)?;
-                out.key("affected")?.bool(self.affected)?;
-                out.end_object()?;
-            }
-            KeptBody::Comment(row) => {
-                out.begin_object()?;
-                out.key("kind")?.string("thread")?;
-                out.key("object_id")?.string(&row.object_id)?;
-                out.key("repo")?.string(&row.repo)?;
-                out.key("number")?;
-                match row.number {
-                    Some(number) => out.int(number)?,
-                    None => out.null()?,
-                };
-                out.key("id")?.string(&self.id)?;
-                out.key("tickets")?.begin_array()?;
-                for ticket in &row.tickets {
-                    out.string(ticket)?;
-                }
-                out.end_array()?;
-                out.key("comment_type")?.string(&row.comment_type)?;
-                out.key("outcome")?.string(&row.outcome)?;
-                out.key("wasted")?.bool(row.wasted)?;
-                out.key("affected")?.bool(self.affected)?;
-                out.key("created_at")?;
-                match row.created_at {
-                    Some(created) => out.string(&iso(created))?,
-                    None => out.null()?,
-                };
-                out.end_object()?;
-            }
-            KeptBody::Pr(row) => {
-                out.begin_object()?;
-                out.key("kind")?.string("pr")?;
-                out.key("object_id")?.string(&row.object_id)?;
-                out.key("repo")?.string(&row.repo)?;
-                out.key("number")?.int(row.number)?;
-                out.key("id")?.string(&self.id)?;
-                out.key("tickets")?.begin_array()?;
-                for ticket in &row.tickets {
-                    out.string(ticket)?;
-                }
-                out.end_array()?;
-                out.key("state")?.string(&row.state)?;
-                for (field, value) in &row.fields {
-                    out.key(field.key())?;
-                    value.write(out)?;
-                }
-                out.key("affected")?.bool(self.affected)?;
-                out.end_object()?;
-            }
-            KeptBody::Fields(fields) => {
-                out.begin_object()?;
-                for (field, value) in fields {
-                    out.key(field.key())?;
-                    value.write(out)?;
-                }
-                out.end_object()?;
-            }
-        }
-        Ok(())
     }
 
     pub fn to_json(&self) -> Json {
@@ -1162,6 +1037,9 @@ pub struct RowSet {
     pub team: TopKSink,
     pub per_scope: TopKPerScopeSink,
     pub counts: CountSink,
+    /// Unbounded collect mode (the batched/`--block` value path): every row
+    /// retained, sorted by the same wire order at emit time, no cap.
+    collected: Option<Vec<KeptRow>>,
 }
 
 impl RowSet {
@@ -1179,6 +1057,19 @@ impl RowSet {
             team: TopKSink::new(cap),
             per_scope: TopKPerScopeSink::new(cap),
             counts: CountSink::default(),
+            collected: None,
+        }
+    }
+
+    /// An unbounded collection (the value path): the same row definition and
+    /// wire order, every row retained, and no cap or scope heaps.
+    pub fn collect() -> RowSet {
+        RowSet {
+            key: "rows",
+            team: TopKSink::new(0),
+            per_scope: TopKPerScopeSink::new(0),
+            counts: CountSink::default(),
+            collected: Some(Vec::new()),
         }
     }
 
@@ -1186,6 +1077,10 @@ impl RowSet {
     /// refuses retention; the count sink never does, so the scan always runs to
     /// the end.
     pub fn feed(&mut self, item: &Item<'_>) -> Flow {
+        if let Some(collected) = &mut self.collected {
+            collected.push(KeptRow::from(item));
+            return Flow::Continue;
+        }
         let team = self.team.feed(item);
         let scoped = self.per_scope.feed(item);
         let counted = self.counts.feed(item);
@@ -1241,6 +1136,18 @@ impl RowSet {
         scopes
     }
 
+    /// The unbounded collection as the block's row array, sorted by the same
+    /// wire order the capped path emits.
+    pub fn collected_json(&self) -> Json {
+        let mut rows: Vec<&KeptRow> = self
+            .collected
+            .as_ref()
+            .map(|rows| rows.iter().collect())
+            .unwrap_or_default();
+        rows.sort_by(|left, right| left.wire_cmp(right));
+        Json::Array(rows.into_iter().map(KeptRow::to_json).collect())
+    }
+
     /// The kept rows in the block's own order (for a rule layer that needs
     /// evidence examples now that the block ships no row list).
     pub fn rows_in_order(&self, names: Option<&BTreeSet<String>>) -> Vec<&KeptRow> {
@@ -1266,7 +1173,7 @@ impl RowSet {
             .int(self.counts.total.affected)?;
         out.key(self.key)?.begin_array()?;
         for row in self.kept(names) {
-            row.write(out)?;
+            out.value(&row.to_json())?;
         }
         out.end_array()?;
         let scopes = self.named_scopes(names);
@@ -1289,37 +1196,17 @@ impl RowSet {
     /// The same values as `write`, materialised (used by `--block insights`,
     /// which prints one JSON value rather than streaming a body).
     pub fn to_json(&self, names: Option<&BTreeSet<String>>) -> Json {
-        let mut out = crate::json::jobject();
-        let total = self.counts.total.n;
-        if total == 0 {
-            out.set(self.key, Json::Array(Vec::new()));
-            return out;
+        let mut buf: Vec<u8> = Vec::new();
+        {
+            let mut out = Out::new(&mut buf);
+            out.begin_object()
+                .and_then(|out| {
+                    self.write(out, names)?;
+                    out.end_object()
+                })
+                .expect("writing a Value to memory cannot fail");
         }
-        out.set(
-            &format!("{}_total", self.key),
-            Json::from(total),
-        )
-        .set(
-            &format!("{}_affected", self.key),
-            Json::from(self.counts.total.affected),
-        )
-        .set(
-            self.key,
-            Json::Array(self.kept(names).iter().map(|row| row.to_json()).collect()),
-        );
-        let scopes = self.named_scopes(names);
-        if !scopes.is_empty() {
-            let mut block = crate::json::jobject();
-            for (name, counts) in scopes {
-                let mut entry = crate::json::jobject();
-                entry
-                    .set("total", Json::from(counts.n))
-                    .set("affected", Json::from(counts.affected));
-                block.set(name, entry);
-            }
-            out.set("rows_scopes", block);
-        }
-        out
+        serde_json::from_slice(&buf).expect("the writer emits valid JSON")
     }
 }
 

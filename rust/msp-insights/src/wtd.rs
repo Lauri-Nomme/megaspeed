@@ -524,58 +524,10 @@ hours of the story assignee's calendar",
     out
 }
 
-fn wtd_rows(fold: &Wtd<'_>) -> Json {
-    let mut rows: Vec<Json> = Vec::new();
-    for source in &fold.sources {
-        let mut row = jobject();
-        row.set("key", jstr(source.key))
-            .set("cycle_hours", Json::from(source.cycle_hours))
-            .set("segments", source.segments.clone());
-        if let Some(no_pr_open) = &source.no_pr_open {
-            row.set("no_pr_open", no_pr_open.clone());
-        }
-        row.set(
-            "largest_hours",
-            match source.largest_hours {
-                Some(hours) => Json::from(hours),
-                None => Json::Null,
-            },
-        )
-        .set("affected", Json::from(source.affected));
-        rows.push(row);
-    }
-    Json::Array(rows)
-}
-
-pub fn waiting_time_decomposition(
-    court: &Court,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-    data: &JiraData,
-    window: (i64, i64),
-) -> Json {
-    let fold = fold_wtd(court, sub, calendar, data, window);
-    let mut out = wtd_block(court, data, &fold);
-    out.set("rows", wtd_rows(&fold));
-    out
-}
-
-/// The push producer: one fields-only story item per decomposed story, in the
-/// block's insertion order.
-pub fn waiting_time_decomposition_streamed(
-    court: &Court,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-    data: &JiraData,
-    window: (i64, i64),
-    cap: usize,
-) -> (Json, rowpipe::RowSet) {
-    let fold = fold_wtd(court, sub, calendar, data, window);
-    let out = wtd_block(court, data, &fold);
-    let mut rows = rowpipe::RowSet::new(cap);
+fn wtd_items(rows: &mut rowpipe::RowSet, fold: &Wtd<'_>) {
     let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(1);
     for (seq, source) in fold.sources.iter().enumerate() {
-        let fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = vec![
+        let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = vec![
             (rowpipe::FieldId::Key, rowpipe::Scalar::Str(source.key)),
             (
                 rowpipe::FieldId::CycleHours,
@@ -586,7 +538,6 @@ pub fn waiting_time_decomposition_streamed(
                 rowpipe::Scalar::Value(&source.segments),
             ),
         ];
-        let mut fields = fields;
         if let Some(no_pr_open) = &source.no_pr_open {
             fields.push((
                 rowpipe::FieldId::NoPrOpen,
@@ -607,7 +558,7 @@ pub fn waiting_time_decomposition_streamed(
         wire.clear();
         wire.push(rowpipe::SortTerm::I64(seq as i64));
         rowpipe::feed_fields(
-            &mut rows,
+            rows,
             source.key,
             source.largest_hours.unwrap_or(0.0),
             source.affected,
@@ -617,5 +568,36 @@ pub fn waiting_time_decomposition_streamed(
             seq as u64,
         );
     }
+}
+
+pub fn waiting_time_decomposition(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    data: &JiraData,
+    window: (i64, i64),
+) -> Json {
+    let fold = fold_wtd(court, sub, calendar, data, window);
+    let mut out = wtd_block(court, data, &fold);
+    let mut rows = rowpipe::RowSet::collect();
+    wtd_items(&mut rows, &fold);
+    out.set("rows", rows.collected_json());
+    out
+}
+
+/// The push producer: one fields-only story item per decomposed story, in the
+/// block's insertion order.
+pub fn waiting_time_decomposition_streamed(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    data: &JiraData,
+    window: (i64, i64),
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let fold = fold_wtd(court, sub, calendar, data, window);
+    let out = wtd_block(court, data, &fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    wtd_items(&mut rows, &fold);
     (out, rows)
 }

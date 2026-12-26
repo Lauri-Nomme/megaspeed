@@ -12,7 +12,6 @@ use crate::calendar::Calendar;
 use crate::facts::PrFacts;
 use crate::json::*;
 use crate::metrics::{self, pyr};
-use crate::blocks::{drill_order, pr_row, rows_json};
 use crate::model::Court;
 use crate::rowpipe;
 use crate::substrate::Substrate;
@@ -397,52 +396,7 @@ their close time",
     out
 }
 
-fn rows(fold: &SurvFold<'_>) -> Json {
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
-    for source in &fold.sources {
-        let mut row = pr_row(source.pr);
-        row.push((String::from("hours"), Json::from(source.hours)));
-        row.push((String::from("event"), Json::from(source.event)));
-        row.push((String::from("censored"), Json::from(source.censored)));
-        row.push((String::from("declined"), Json::from(source.declined)));
-        row.push((String::from("over_target"), Json::from(source.over)));
-        row.push((String::from("affected"), Json::from(source.over)));
-        rows.push(row);
-    }
-    rows_json(drill_order(rows))
-}
-
-/// The cached fit: numbers only, no rows. The body streams the rows; the
-/// `--block` oracle rebuilds them from the same fold.
-pub fn compute(
-    court: &Court,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-    window: (i64, i64),
-) -> Json {
-    let fold = fold(court, sub, calendar, window);
-    block(&fold)
-}
-
-/// analysis.rules.time_to_merge, the value pass (the `--block` oracle).
-pub fn time_to_merge(
-    court: &Court,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-) -> Json {
-    let fold = fold(court, sub, calendar, sub.window);
-    let mut out = block(&fold);
-    out.set("rows", rows(&fold));
-    out
-}
-
-/// The push producer: one typed PR item per survival row.
-pub(crate) fn time_to_merge_emit(
-    fold: SurvFold<'_>,
-    cap: usize,
-) -> (Json, rowpipe::RowSet) {
-    let out = block(&fold);
-    let mut rows = rowpipe::RowSet::new(cap);
+fn survival_items(rows: &mut rowpipe::RowSet, fold: &SurvFold<'_>) {
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(5);
     for (seq, source) in fold.sources.iter().enumerate() {
         let id = rowpipe::pr_label(source.pr);
@@ -468,7 +422,7 @@ pub(crate) fn time_to_merge_emit(
             rowpipe::Scalar::Bool(source.over),
         ));
         rowpipe::feed_pr(
-            &mut rows,
+            rows,
             source.pr,
             &id,
             source.hours,
@@ -480,6 +434,42 @@ pub(crate) fn time_to_merge_emit(
             seq as u64,
         );
     }
+}
+
+/// The cached fit: numbers only, no rows. The body streams the rows; the
+/// `--block` oracle rebuilds them from the same fold.
+pub fn compute(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+) -> Json {
+    let fold = fold(court, sub, calendar, window);
+    block(&fold)
+}
+
+/// analysis.rules.time_to_merge, the value pass (the `--block` oracle).
+pub fn time_to_merge(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+) -> Json {
+    let fold = fold(court, sub, calendar, sub.window);
+    let mut out = block(&fold);
+    let mut rows = rowpipe::RowSet::collect();
+    survival_items(&mut rows, &fold);
+    out.set("rows", rows.collected_json());
+    out
+}
+
+/// The push producer: one typed PR item per survival row.
+pub(crate) fn time_to_merge_emit(
+    fold: SurvFold<'_>,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let out = block(&fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    survival_items(&mut rows, &fold);
     (out, rows)
 }
 

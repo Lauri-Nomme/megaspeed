@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::Value;
 
-use crate::blocks::{drill_order, pr_row, rows_json};
 use crate::calendar::Calendar;
 use crate::duck::{Col, Duckdb};
 use crate::facts::{self, PrFacts};
@@ -229,41 +228,7 @@ the excluded events are counted above"),
     out
 }
 
-fn rework_rows(fold: &Rework<'_>) -> Json {
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
-    for source in &fold.sources {
-        let mut row = pr_row(source.pr);
-        row.push((String::from("rounds"), Json::from(source.rounds)));
-        row.push((String::from("pushes"), Json::from(source.pushes)));
-        row.push((String::from("unapprovals"), Json::from(source.unapprovals)));
-        row.push((
-            String::from("push_classes"),
-            Json::Array(source.classes.iter().cloned().map(Json::from).collect()),
-        ));
-        row.push((
-            String::from("over_max_rounds"),
-            Json::from(source.over_max),
-        ));
-        row.push((String::from("affected"), Json::from(source.affected)));
-        rows.push(row);
-    }
-    rows_json(drill_order(rows))
-}
-
-pub fn rework_loops(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, window: (i64, i64)) -> Json {
-    let fold = fold_rework_loops(court, sub, calendar, window);
-    let mut out = rework_block(&fold);
-    out.set("rows", rework_rows(&fold));
-    out
-}
-
-
-pub(crate) fn rework_loops_emit(
-    fold: Rework<'_>,
-    cap: usize,
-) -> (Json, rowpipe::RowSet) {
-    let out = rework_block(&fold);
-    let mut rows = rowpipe::RowSet::new(cap);
+fn rework_items(rows: &mut rowpipe::RowSet, fold: &Rework<'_>) {
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(5);
     for (seq, source) in fold.sources.iter().enumerate() {
         let id = rowpipe::pr_label(source.pr);
@@ -289,7 +254,7 @@ pub(crate) fn rework_loops_emit(
             rowpipe::Scalar::Bool(source.over_max),
         ));
         rowpipe::feed_pr(
-            &mut rows,
+            rows,
             source.pr,
             &id,
             0.0,
@@ -301,6 +266,24 @@ pub(crate) fn rework_loops_emit(
             seq as u64,
         );
     }
+}
+
+pub fn rework_loops(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, window: (i64, i64)) -> Json {
+    let fold = fold_rework_loops(court, sub, calendar, window);
+    let mut out = rework_block(&fold);
+    let mut rows = rowpipe::RowSet::collect();
+    rework_items(&mut rows, &fold);
+    out.set("rows", rows.collected_json());
+    out
+}
+
+pub(crate) fn rework_loops_emit(
+    fold: Rework<'_>,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let out = rework_block(&fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    rework_items(&mut rows, &fold);
     (out, rows)
 }
 
@@ -410,36 +393,7 @@ fn rebase_block(fold: &Rebase<'_>) -> Json {
     out
 }
 
-fn rebase_rows(fold: &Rebase<'_>) -> Json {
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
-    for source in &fold.sources {
-        let mut row = pr_row(source.pr);
-        row.push((String::from("unapprovals"), Json::from(source.unapprovals)));
-        row.push((String::from("lost"), source.lost.clone()));
-        row.push((
-            String::from("lost_on_pure_rebase"),
-            Json::from(source.lost_on_pure_rebase),
-        ));
-        row.push((String::from("affected"), Json::from(true)));
-        rows.push(row);
-    }
-    rows_json(drill_order(rows))
-}
-
-pub fn rebase_waste(court: &Court, window: (i64, i64)) -> Json {
-    let fold = fold_rebase_waste(court, window);
-    let mut out = rebase_block(&fold);
-    out.set("rows", rebase_rows(&fold));
-    out
-}
-
-
-pub(crate) fn rebase_waste_emit(
-    fold: Rebase<'_>,
-    cap: usize,
-) -> (Json, rowpipe::RowSet) {
-    let out = rebase_block(&fold);
-    let mut rows = rowpipe::RowSet::new(cap);
+fn rebase_items(rows: &mut rowpipe::RowSet, fold: &Rebase<'_>) {
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(3);
     for (seq, source) in fold.sources.iter().enumerate() {
         let id = rowpipe::pr_label(source.pr);
@@ -457,7 +411,7 @@ pub(crate) fn rebase_waste_emit(
             rowpipe::Scalar::I64(source.lost_on_pure_rebase),
         ));
         rowpipe::feed_pr(
-            &mut rows,
+            rows,
             source.pr,
             &id,
             0.0,
@@ -469,6 +423,24 @@ pub(crate) fn rebase_waste_emit(
             seq as u64,
         );
     }
+}
+
+pub fn rebase_waste(court: &Court, window: (i64, i64)) -> Json {
+    let fold = fold_rebase_waste(court, window);
+    let mut out = rebase_block(&fold);
+    let mut rows = rowpipe::RowSet::collect();
+    rebase_items(&mut rows, &fold);
+    out.set("rows", rows.collected_json());
+    out
+}
+
+pub(crate) fn rebase_waste_emit(
+    fold: Rebase<'_>,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let out = rebase_block(&fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    rebase_items(&mut rows, &fold);
     (out, rows)
 }
 
@@ -586,38 +558,7 @@ fn conform_block(fold: &Conform<'_>) -> Json {
     out
 }
 
-fn conform_rows(fold: &Conform<'_>) -> Json {
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
-    for source in &fold.sources {
-        let mut row = pr_row(source.pr);
-        row.push((String::from("merged"), Json::from(source.merged)));
-        row.push((String::from("approvals"), Json::from(source.approvals)));
-        row.push((String::from("rounds"), Json::from(source.rounds)));
-        row.push((
-            String::from("merged_without_approval"),
-            Json::from(source.unapproved),
-        ));
-        row.push((String::from("over_max_rounds"), Json::from(source.over_max)));
-        row.push((String::from("affected"), Json::from(true)));
-        rows.push(row);
-    }
-    rows_json(drill_order(rows))
-}
-
-pub fn conformance(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, window: (i64, i64)) -> Json {
-    let fold = fold_conformance(court, sub, calendar, window);
-    let mut out = conform_block(&fold);
-    out.set("rows", conform_rows(&fold));
-    out
-}
-
-
-pub(crate) fn conformance_emit(
-    fold: Conform<'_>,
-    cap: usize,
-) -> (Json, rowpipe::RowSet) {
-    let out = conform_block(&fold);
-    let mut rows = rowpipe::RowSet::new(cap);
+fn conform_items(rows: &mut rowpipe::RowSet, fold: &Conform<'_>) {
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(5);
     for (seq, source) in fold.sources.iter().enumerate() {
         let id = rowpipe::pr_label(source.pr);
@@ -643,7 +584,7 @@ pub(crate) fn conformance_emit(
             rowpipe::Scalar::Bool(source.over_max),
         ));
         rowpipe::feed_pr(
-            &mut rows,
+            rows,
             source.pr,
             &id,
             0.0,
@@ -655,6 +596,24 @@ pub(crate) fn conformance_emit(
             seq as u64,
         );
     }
+}
+
+pub fn conformance(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, window: (i64, i64)) -> Json {
+    let fold = fold_conformance(court, sub, calendar, window);
+    let mut out = conform_block(&fold);
+    let mut rows = rowpipe::RowSet::collect();
+    conform_items(&mut rows, &fold);
+    out.set("rows", rows.collected_json());
+    out
+}
+
+pub(crate) fn conformance_emit(
+    fold: Conform<'_>,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let out = conform_block(&fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    conform_items(&mut rows, &fold);
     (out, rows)
 }
 
@@ -909,38 +868,7 @@ metrics.survival is the censoring-aware estimate"),
     out
 }
 
-fn cycle_rows(fold: &Cycle<'_>) -> Json {
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
-    for source in &fold.sources {
-        let mut row = pr_row(source.pr);
-        row.push((String::from("hours"), Json::from(source.hours)));
-        row.push((String::from("censored"), Json::from(source.censored)));
-        row.push((String::from("declined"), Json::from(source.declined)));
-        row.push((String::from("merged"), Json::from(source.merged)));
-        row.push((String::from("over_target"), Json::from(source.over)));
-        row.push((String::from("affected"), Json::from(source.over)));
-        rows.push(row);
-    }
-    rows_json(drill_order(rows))
-}
-
-pub fn cycle_time(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, window: (i64, i64)) -> Json {
-    let fold = fold_cycle_time(court, sub, calendar, window);
-    let mut out = cycle_block(court, sub, calendar, &fold);
-    out.set("rows", cycle_rows(&fold));
-    out
-}
-
-
-pub(crate) fn cycle_time_emit(
-    court: &Court,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-    fold: Cycle<'_>,
-    cap: usize,
-) -> (Json, rowpipe::RowSet) {
-    let out = cycle_block(court, sub, calendar, &fold);
-    let mut rows = rowpipe::RowSet::new(cap);
+fn cycle_items(rows: &mut rowpipe::RowSet, fold: &Cycle<'_>) {
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(6);
     for (seq, source) in fold.sources.iter().enumerate() {
         let id = rowpipe::pr_label(source.pr);
@@ -963,7 +891,7 @@ pub(crate) fn cycle_time_emit(
             rowpipe::Scalar::Bool(source.over),
         ));
         rowpipe::feed_pr(
-            &mut rows,
+            rows,
             source.pr,
             &id,
             source.hours,
@@ -975,6 +903,27 @@ pub(crate) fn cycle_time_emit(
             seq as u64,
         );
     }
+}
+
+pub fn cycle_time(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, window: (i64, i64)) -> Json {
+    let fold = fold_cycle_time(court, sub, calendar, window);
+    let mut out = cycle_block(court, sub, calendar, &fold);
+    let mut rows = rowpipe::RowSet::collect();
+    cycle_items(&mut rows, &fold);
+    out.set("rows", rows.collected_json());
+    out
+}
+
+pub(crate) fn cycle_time_emit(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    fold: Cycle<'_>,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let out = cycle_block(court, sub, calendar, &fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    cycle_items(&mut rows, &fold);
     (out, rows)
 }
 
@@ -1247,45 +1196,7 @@ fn pr_size_block(fold: &Size<'_>) -> Json {
     out
 }
 
-fn pr_size_rows(fold: &Size<'_>) -> Json {
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
-    for source in &fold.sources {
-        let mut row = pr_row(source.pr);
-        row.push((String::from("commits"), Json::from(source.commits)));
-        row.push((String::from("diff_size"), jopt_int(source.diff_size)));
-        row.push((String::from("large"), Json::from(source.large)));
-        row.push((
-            String::from("first_review_hours"),
-            jopt_float(source.first_review_hours),
-        ));
-        row.push((String::from("rounds"), Json::from(source.rounds)));
-        row.push((String::from("affected"), Json::from(source.large)));
-        rows.push(row);
-    }
-    rows_json(drill_order(rows))
-}
-
-pub fn pr_size(
-    court: &Court,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-    window: (i64, i64),
-    sizes: &HashMap<String, SizeInfo>,
-    caps: (Option<i64>, Option<i64>),
-) -> Json {
-    let fold = fold_pr_size(court, sub, calendar, window, sizes, caps);
-    let mut out = pr_size_block(&fold);
-    out.set("rows", pr_size_rows(&fold));
-    out
-}
-
-
-pub(crate) fn pr_size_emit(
-    fold: Size<'_>,
-    cap: usize,
-) -> (Json, rowpipe::RowSet) {
-    let out = pr_size_block(&fold);
-    let mut rows = rowpipe::RowSet::new(cap);
+fn pr_size_items(rows: &mut rowpipe::RowSet, fold: &Size<'_>) {
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(5);
     for (seq, source) in fold.sources.iter().enumerate() {
         let id = rowpipe::pr_label(source.pr);
@@ -1317,7 +1228,7 @@ pub(crate) fn pr_size_emit(
             rowpipe::Scalar::I64(source.rounds),
         ));
         rowpipe::feed_pr(
-            &mut rows,
+            rows,
             source.pr,
             &id,
             0.0,
@@ -1329,23 +1240,37 @@ pub(crate) fn pr_size_emit(
             seq as u64,
         );
     }
+}
+
+pub fn pr_size(
+    court: &Court,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+    sizes: &HashMap<String, SizeInfo>,
+    caps: (Option<i64>, Option<i64>),
+) -> Json {
+    let fold = fold_pr_size(court, sub, calendar, window, sizes, caps);
+    let mut out = pr_size_block(&fold);
+    let mut rows = rowpipe::RowSet::collect();
+    pr_size_items(&mut rows, &fold);
+    out.set("rows", rows.collected_json());
+    out
+}
+
+pub(crate) fn pr_size_emit(
+    fold: Size<'_>,
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let out = pr_size_block(&fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    pr_size_items(&mut rows, &fold);
     (out, rows)
 }
 
 // --------------------------------------------------------------------------- #
 // comment_tax (analysis.rules:2163)
 // --------------------------------------------------------------------------- #
-
-pub fn comment_tax(
-    court: &Court,
-    threads: &[crate::threads::Thread],
-    window: (i64, i64),
-) -> Json {
-    let fold = fold_comment_tax(court, threads, window);
-    let mut out = comment_block(&fold);
-    out.set("rows", comment_rows(&fold));
-    out
-}
 
 /// One classified thread as a row source: enough to build either the value row
 /// or a typed item, with the thread and its PR held by reference.
@@ -1592,76 +1517,14 @@ determined, so wasted_share is a floor, not a flattering estimate"
     out
 }
 
-/// The value pass: every row, drill-ordered. Kept as the `--block` oracle while
-/// the push producer below is the body's path.
-fn comment_rows(fold: &CommentTax<'_>) -> Json {
-    let mut rows: Vec<Vec<(String, Json)>> = Vec::new();
-    for source in &fold.sources {
-        let thread = source.thread;
-        let tickets: Vec<Json> = match source.pr {
-            Some(pr) => pr.ticket_keys.iter().cloned().map(Json::from).collect(),
-            None => Vec::new(),
-        };
-        let short = thread.repo.rsplit('/').next().unwrap_or(&thread.repo);
-        let mut row: Vec<(String, Json)> = Vec::new();
-        row.push((String::from("kind"), jstr("thread")));
-        row.push((
-            String::from("object_id"),
-            Json::from(thread.object_id.clone()),
-        ));
-        row.push((String::from("repo"), Json::from(thread.repo.clone())));
-        row.push(("number".to_string(), jopt_int(thread.pr_id)));
-        row.push((
-            String::from("id"),
-            Json::from(format!(
-                "{short}#{}",
-                thread
-                    .pr_id
-                    .map(|number| number.to_string())
-                    .unwrap_or_default()
-            )),
-        ));
-        row.push((String::from("tickets"), Json::Array(tickets)));
-        row.push((
-            String::from("comment_type"),
-            Json::from(source.comment_type.to_string()),
-        ));
-        row.push((
-            String::from("outcome"),
-            Json::from(source.outcome.to_string()),
-        ));
-        row.push((String::from("wasted"), Json::from(source.wasted)));
-        row.push((String::from("affected"), Json::from(source.wasted)));
-        row.push((
-            String::from("created_at"),
-            match thread.created_at {
-                Some(created) if created != 0 => Json::from(metrics::iso(created)),
-                _ => Json::Null,
-            },
-        ));
-        rows.push(row);
-    }
-    rows_json(drill_order(rows))
-}
-
-/// The push producer: the same fold and the same block numbers, but one typed
-/// item per classified thread is fed into the sinks. `seq` is the thread's
-/// position in the reference's row list, the final tiebreak for the many rows
-/// that share `id` (the PR's label) and have no `person`.
-pub fn comment_tax_streamed(
-    court: &Court,
-    threads: &[crate::threads::Thread],
-    window: (i64, i64),
-    cap: usize,
-) -> (Json, rowpipe::RowSet) {
-    let fold = fold_comment_tax(court, threads, window);
-    let out = comment_block(&fold);
-    let mut rows = rowpipe::RowSet::new(cap);
+/// The one row definition for comment_tax: a thread row per classified
+/// thread, in the reference's insertion order.
+fn comment_items(rows: &mut rowpipe::RowSet, fold: &CommentTax<'_>) {
     for (seq, source) in fold.sources.iter().enumerate() {
         let thread = source.thread;
-        let short = thread.repo.rsplit('/').next().unwrap_or(&thread.repo);
         let id = format!(
-            "{short}#{}",
+            "{}#{}",
+            thread.repo.rsplit('/').next().unwrap_or(&thread.repo),
             thread
                 .pr_id
                 .map(|number| number.to_string())
@@ -1677,8 +1540,6 @@ pub fn comment_tax_streamed(
                 impact: if source.wasted { 1.0 } else { 0.0 },
             },
             drill: rowpipe::DrillKey {
-                // A thread row carries no hours: the reference's impact term
-                // is `wasted` (1.0 / 0.0) and its wire key has 0 hours.
                 hours: 0.0,
                 affected: source.wasted,
                 id: &id,
@@ -1702,6 +1563,35 @@ pub fn comment_tax_streamed(
         };
         rows.feed(&item);
     }
+}
+
+pub fn comment_tax(
+    court: &Court,
+    threads: &[crate::threads::Thread],
+    window: (i64, i64),
+) -> Json {
+    let fold = fold_comment_tax(court, threads, window);
+    let mut out = comment_block(&fold);
+    let mut rows = rowpipe::RowSet::collect();
+    comment_items(&mut rows, &fold);
+    out.set("rows", rows.collected_json());
+    out
+}
+
+/// The push producer: the same fold and block numbers, one typed item per
+/// classified thread fed into the sinks. `seq` is the thread's position in
+/// the reference's row list, the final tiebreak for the many rows that share
+/// `id` (the PR's label) and have no `person`.
+pub fn comment_tax_streamed(
+    court: &Court,
+    threads: &[crate::threads::Thread],
+    window: (i64, i64),
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let fold = fold_comment_tax(court, threads, window);
+    let out = comment_block(&fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    comment_items(&mut rows, &fold);
     (out, rows)
 }
 

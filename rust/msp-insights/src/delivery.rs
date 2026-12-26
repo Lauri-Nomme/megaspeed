@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::blocks::{drill_order, rows_json};
 use crate::calendar::Calendar;
 use crate::jira::JiraData;
 use crate::json::*;
@@ -1327,52 +1326,6 @@ fn stale_block(
     out
 }
 
-/// The stale rule as a consumer of the delivery walk: its own rows and its own
-/// counters, over the same stream.
-struct StaleCollect<'a> {
-    limit_hours: f64,
-    limit_days: f64,
-    created: &'a HashMap<&'a str, i64>,
-    rows: Vec<Vec<(String, Json)>>,
-    meta: StaleMeta,
-}
-
-impl DeliveryConsumer for StaleCollect<'_> {
-    fn consume(&mut self, _pr: &Pr, row: &Json) {
-        let info = stale_info(row, self.limit_hours, self.limit_days);
-        let mut out = jobject();
-        out.set("kind", jstr("pr"))
-            .set("object_id", jstr(&info.object_id))
-            .set("repo", jopt_str(info.repo.clone()))
-            .set("number", jopt_int(info.number))
-            .set("id", jopt_str(info.id.clone()))
-            .set(
-                "tickets",
-                Json::Array(info.tickets.iter().cloned().map(Json::from).collect()),
-            )
-            .set("state", jopt_str(info.state.clone()))
-            .set("hours", Json::from(info.hours))
-            .set("age_hours", Json::from(pyr(info.age_hours, 2)))
-            .set("age_business_days", jopt_float(info.age_business_days))
-            .set("waiting_hours", Json::from(pyr(info.waiting_hours, 2)))
-            .set("limit_days", Json::from(info.limit_days))
-            .set("ticket_done", Json::from(info.ticket_done))
-            .set(
-                "reasons",
-                Json::Array(info.reasons.iter().cloned().map(Json::from).collect()),
-            )
-            .set("affected", Json::from(info.affected));
-        self.rows.push(
-            match out {
-                Json::Object(map) => map.into_iter().collect(),
-                _ => Vec::new(),
-            },
-        );
-        let created = self.created.get(info.object_id.as_str()).copied();
-        self.meta.add(&info, created);
-    }
-}
-
 /// The body's consumer: the same stream, only the typed rows a drill-down can
 /// render, written through `json::Out`.
 struct StaleSink<'a> {
@@ -1486,12 +1439,13 @@ pub fn stale_prs(
         .iter()
         .map(|state| (state.pr.object_id.as_str(), state.pr.created_ts))
         .collect();
-    let mut collect = StaleCollect {
+    let mut sink = StaleSink {
         limit_hours,
         limit_days,
         created: &created,
-        rows: Vec::new(),
+        rows: RowSet::collect(),
         meta: StaleMeta::default(),
+        seq: 0,
     };
     walk_delivery(
         court,
@@ -1500,11 +1454,11 @@ pub fn stale_prs(
         window,
         limit_days,
         done_tickets,
-        &mut [&mut collect],
+        &mut [&mut sink],
     );
-    let StaleCollect { rows, meta, .. } = collect;
+    let StaleSink { rows, meta, .. } = sink;
     let mut out = stale_block(&meta, limit_hours, limit_days, &threshold_source, min_n);
-    out.set("rows", rows_json(drill_order(rows)));
+    out.set("rows", rows.collected_json());
     out
 }
 

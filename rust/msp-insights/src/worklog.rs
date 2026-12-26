@@ -404,75 +404,7 @@ fn worklog_block(data: &JiraData, fold: &Worklog<'_>) -> Json {
     out
 }
 
-/// The block's own row order: affected first, then the late worklogs, the mean
-/// delay and the story key (the reference's sort).
-fn sorted_sources<'f, 'a>(fold: &'f Worklog<'a>) -> Vec<&'f WorklogSource<'a>> {
-    let mut sources: Vec<&WorklogSource<'a>> = fold.sources.iter().collect();
-    sources.sort_by(|left, right| {
-        (!left.affected)
-            .cmp(&(!right.affected))
-            .then(right.late.cmp(&left.late))
-            .then(
-                right
-                    .mean_delay
-                    .unwrap_or(0.0)
-                    .partial_cmp(&left.mean_delay.unwrap_or(0.0))
-                    .unwrap_or(std::cmp::Ordering::Equal),
-            )
-            .then(left.story.key.cmp(&right.story.key))
-    });
-    sources
-}
-
-fn worklog_rows(fold: &Worklog<'_>) -> Json {
-    let mut rows: Vec<Json> = Vec::new();
-    for source in sorted_sources(fold) {
-        let story = source.story;
-        let mut row = jobject();
-        row.set("kind", jstr("story"))
-            .set("object_id", Json::from(story.object_id.clone()))
-            .set("key", Json::from(story.key.clone()))
-            .set(
-                "tickets",
-                Json::Array(vec![Json::from(story.key.clone())]),
-            )
-            .set("state", jopt_str(story.state.clone()))
-            .set("worklogs", Json::from(source.worklogs))
-            .set("logged_hours", Json::from(source.logged_hours))
-            .set("late_worklogs", Json::from(source.late))
-            .set("mean_delay_days", jopt_float(source.mean_delay))
-            .set("affected", Json::from(source.affected));
-        rows.push(row);
-    }
-    Json::Array(rows)
-}
-
-pub fn worklog_cross_check(
-    court: &Court,
-    data: &JiraData,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-    window: (i64, i64),
-) -> Json {
-    let fold = fold_worklog(court, data, sub, calendar, window);
-    let mut out = worklog_block(data, &fold);
-    out.set("rows", worklog_rows(&fold));
-    out
-}
-
-/// The push producer: one fields-only story item per story with worklogs, in
-/// the block's own (affected, late, delay, key) order.
-pub fn worklog_cross_check_streamed(
-    court: &Court,
-    data: &JiraData,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-    window: (i64, i64),
-    cap: usize,
-) -> (Json, rowpipe::RowSet) {
-    let fold = fold_worklog(court, data, sub, calendar, window);
-    let out = worklog_block(data, &fold);
-    let mut rows = rowpipe::RowSet::new(cap);
+fn worklog_items(rows: &mut rowpipe::RowSet, fold: &Worklog<'_>) {
     let mut fields: Vec<(rowpipe::FieldId, rowpipe::Scalar<'_>)> = Vec::with_capacity(10);
     let mut wire: Vec<rowpipe::SortTerm<'_>> = Vec::with_capacity(4);
     for (seq, source) in fold.sources.iter().enumerate() {
@@ -524,7 +456,7 @@ pub fn worklog_cross_check_streamed(
         wire.push(rowpipe::SortTerm::F64(-source.mean_delay.unwrap_or(0.0)));
         wire.push(rowpipe::SortTerm::Str(&story.key));
         rowpipe::feed_fields(
-            &mut rows,
+            rows,
             &story.key,
             source.logged_hours,
             source.affected,
@@ -534,6 +466,37 @@ pub fn worklog_cross_check_streamed(
             seq as u64,
         );
     }
+}
+
+pub fn worklog_cross_check(
+    court: &Court,
+    data: &JiraData,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+) -> Json {
+    let fold = fold_worklog(court, data, sub, calendar, window);
+    let mut out = worklog_block(data, &fold);
+    let mut rows = rowpipe::RowSet::collect();
+    worklog_items(&mut rows, &fold);
+    out.set("rows", rows.collected_json());
+    out
+}
+
+/// The push producer: one fields-only story item per story with worklogs, in
+/// the block's own (affected, late, delay, key) order.
+pub fn worklog_cross_check_streamed(
+    court: &Court,
+    data: &JiraData,
+    sub: &Substrate,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+    cap: usize,
+) -> (Json, rowpipe::RowSet) {
+    let fold = fold_worklog(court, data, sub, calendar, window);
+    let out = worklog_block(data, &fold);
+    let mut rows = rowpipe::RowSet::new(cap);
+    worklog_items(&mut rows, &fold);
     (out, rows)
 }
 #[cfg(test)]

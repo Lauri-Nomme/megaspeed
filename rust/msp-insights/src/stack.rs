@@ -713,54 +713,7 @@ fn compute<'a>(
     (out, sources)
 }
 
-fn stack_rows(sources: &[StackSource<'_>]) -> Json {
-    let mut rows: Vec<Json> = Vec::new();
-    for source in sources {
-        let pr = source.pr;
-        let repo_short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
-        let mut row = jobject();
-        row.set("kind", jstr("pr"))
-            .set("object_id", Json::from(pr.object_id.clone()))
-            .set("repo", Json::from(pr.repo.clone()))
-            .set("number", Json::from(pr.pr_id))
-            .set("id", Json::from(format!("{repo_short}#{}", pr.pr_id)))
-            .set(
-                "tickets",
-                Json::Array(pr.ticket_keys.iter().cloned().map(Json::from).collect()),
-            )
-            .set(
-                "state",
-                Json::from(match pr.closed_ts {
-                    Some(_) => pr.state.clone(),
-                    None => String::from("open"),
-                }),
-            )
-            .set("depth", Json::from(source.depth))
-            .set("re_review_hours", Json::from(source.re_review))
-            .set("rebases", Json::from(source.rebases))
-            .set("hours", Json::from(source.hours))
-            .set("affected", Json::from(source.affected));
-        rows.push(row);
-    }
-    Json::Array(rows)
-}
-
-pub fn metrics(court: &Court, calendar: Option<&Calendar>, window: (i64, i64)) -> Json {
-    let (mut out, sources) = compute(court, calendar, window);
-    out.set("rows", stack_rows(&sources));
-    out
-}
-
-/// The push producer: one PR item per stacked PR, in the block's own
-/// (hours, depth, object id) order.
-pub fn metrics_streamed(
-    court: &Court,
-    calendar: Option<&Calendar>,
-    window: (i64, i64),
-    cap: usize,
-) -> (Json, crate::rowpipe::RowSet) {
-    let (out, sources) = compute(court, calendar, window);
-    let mut rows = crate::rowpipe::RowSet::new(cap);
+fn stack_items(rows: &mut crate::rowpipe::RowSet, sources: &[StackSource<'_>]) {
     let mut fields: Vec<(crate::rowpipe::FieldId, crate::rowpipe::Scalar<'_>)> =
         Vec::with_capacity(4);
     let mut wire: Vec<crate::rowpipe::SortTerm<'_>> = Vec::with_capacity(3);
@@ -788,7 +741,7 @@ pub fn metrics_streamed(
         wire.push(crate::rowpipe::SortTerm::I64(-source.depth));
         wire.push(crate::rowpipe::SortTerm::Str(&source.pr.object_id));
         crate::rowpipe::feed_pr_ordered(
-            &mut rows,
+            rows,
             source.pr,
             &id,
             source.hours,
@@ -801,5 +754,26 @@ pub fn metrics_streamed(
             seq as u64,
         );
     }
+}
+
+pub fn metrics(court: &Court, calendar: Option<&Calendar>, window: (i64, i64)) -> Json {
+    let (mut out, sources) = compute(court, calendar, window);
+    let mut rows = crate::rowpipe::RowSet::collect();
+    stack_items(&mut rows, &sources);
+    out.set("rows", rows.collected_json());
+    out
+}
+
+/// The push producer: one PR item per stacked PR, in the block's own
+/// (hours, depth, object id) order.
+pub fn metrics_streamed(
+    court: &Court,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+    cap: usize,
+) -> (Json, crate::rowpipe::RowSet) {
+    let (out, sources) = compute(court, calendar, window);
+    let mut rows = crate::rowpipe::RowSet::new(cap);
+    stack_items(&mut rows, &sources);
     (out, rows)
 }
