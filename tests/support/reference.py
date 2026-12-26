@@ -10,6 +10,8 @@ Nothing in `analysis/` or `server/` imports this module.
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 from analysis import calendar as workcal
 from analysis import rules as insights_rules
 from analysis import tickets as ticket_view
@@ -82,6 +84,6 @@ def build(con, *, with_threads: bool = True, with_sizes: bool = True,
     court = court_fixture.load(
         con, calendar=calendar(tenant) if with_calendar else None)
     jira = court_fixture.load_jira(con, court)
-    threads = insights_rules.load_threads(con) if with_threads else None
+    threads = insights_reference.load_threads(con) if with_threads else None
     sizes = insights_rules.load_pr_sizes(con) if with_sizes else None
     return ReferenceInputs(court, jira, threads, sizes)

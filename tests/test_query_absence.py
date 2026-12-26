@@ -9,6 +9,8 @@ count **plus** a gap and ``block.pending`` — never a bare negative (§5.5).
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import unittest
 
 from analysis import aging, ballcourt, jira, rules
@@ -27,7 +29,7 @@ class AbsenceCase(ApiCase):
         try:
             court = court_fixture.load(con)
             data = court_fixture.load_jira(con, court)
-            threads = rules.load_threads(con)
+            threads = insights_reference.load_threads(con)
         finally:
             con.close()
         return court, data, threads

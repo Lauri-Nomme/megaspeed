@@ -21,6 +21,8 @@ still produce today's eight segments, byte for byte.
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import contextlib
 import hashlib
 import io
@@ -265,7 +267,7 @@ class StoreCase(unittest.TestCase):
 
     def metric(self, fixture: Fixture, name: str):
         _con, court, data, window = self.load(fixture)
-        return rules.metrics(court, [], window, {}, data)[name]
+        return insights_reference.metrics(court, [], window, {}, data)[name]
 
 
 # --------------------------------------------------------------------------- #
@@ -434,7 +436,7 @@ class WorkflowLifecycleTests(StoreCase):
         self.assertNotIn("in_review", metric["missing_boundaries"])
         # the segment still has its own advice (prd/17: not "wait less")
         for key in ("merge_verification", "verification_done"):
-            self.assertIn(key, rules.SEGMENT_ADVICE)
+            self.assertIn(key, insights_reference.SEGMENT_ADVICE)
 
     def test_the_ticket_detail_renders_the_verification_segment(self):
         con, court, data, _window = self.load(workflow_fixture())

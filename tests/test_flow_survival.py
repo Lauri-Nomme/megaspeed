@@ -22,6 +22,8 @@ with the exact number that moved.
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import hashlib
 import tempfile
 import unittest
@@ -178,12 +180,12 @@ class StoreCase(unittest.TestCase):
     def metric(self, fixture: Fixture, name: str, calendar=None):
         court = self.court(fixture, calendar)
         window = rules.window_for(court)
-        return rules.metrics(court, [], window)[name]
+        return insights_reference.metrics(court, [], window)[name]
 
     def insights(self, fixture: Fixture, calendar=None, level: str = "team"):
         court = self.court(fixture, calendar)
         window = rules.window_for(court)
-        return rules.insights(court, [], window, level=level)
+        return insights_reference.insights(court, [], window, level=level)
 
 
 def by_id(payload: dict, suggestion_id: str) -> dict | None:

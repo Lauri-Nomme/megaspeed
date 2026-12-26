@@ -1,7 +1,7 @@
 """The ported delivery list and aging payload, and the views they feed.
 
 Compares `ballcourt.delivery_list` (including the prd/102 person/direction
-filter) and `aging.payload` (both kinds, a stage, the mode and the limit) with
+filter) and `aging_reference.payload` (both kinds, a stage, the mode and the limit) with
 the extension on the synthetic fixture, pins the wrapper's fallback, and checks
 the two digests read the same payloads. Skips when the extension is absent.
 
@@ -9,6 +9,10 @@ the two digests read the same payloads. Skips when the extension is absent.
 """
 
 from __future__ import annotations
+
+from tests.support import insights_reference
+
+from tests.support import aging_reference
 
 import importlib.util
 import os
@@ -41,7 +45,7 @@ def python_page(court, jira, store, window):
     payload["done_open"] = app_module.ticket_view.done_but_open(
         court, jira, payload)
     with app_module.store_conn(store) as con:
-        rows = app_module.insights_rules.load_threads(con)
+        rows = insights_reference.load_threads(con)
     open_threads = {}
     for thread in rows:
         if thread.get("closed_at") is not None:
@@ -153,7 +157,7 @@ class RustDeliveryAgingTests(unittest.TestCase):
         return python_page(self.court, self.jira, self.store, window)
 
     def test_the_aging_payload_matches_python(self):
-        stages = aging_view.stages_for(
+        stages = aging_reference.stages_for(
             "story", self.court, self.jira, self.aging_window)
         stage = next(
             (name for name in stages if name not in ("cycle", "story_cycle")),
@@ -171,7 +175,7 @@ class RustDeliveryAgingTests(unittest.TestCase):
         for kind, wanted_stage, only, limit, mode in cases:
             with self.subTest(kind=kind, stage=wanted_stage, only=only,
                               limit=limit, mode=mode):
-                want = aging_view.payload(
+                want = aging_reference.payload(
                     self.court, self.jira, kind=kind, stage=wanted_stage,
                     only=only, limit=limit, window=self.aging_window,
                     mode=mode,
@@ -209,7 +213,7 @@ class RustDeliveryAgingTests(unittest.TestCase):
         )
         self.assertEqual(page["rows"], ballcourt.delivery_list(
             self.court, self.window, done_tickets=self.done)["rows"])
-        python_aging = aging_view.payload(
+        python_aging = aging_reference.payload(
             self.court, self.jira, kind="story", only="live",
             window=self.aging_window,
         )

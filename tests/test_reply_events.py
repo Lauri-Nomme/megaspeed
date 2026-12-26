@@ -15,6 +15,8 @@ before the feature can gain the missing rows, and a second run inserts nothing.
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import json
 import shutil
 import tempfile
@@ -352,9 +354,9 @@ class MetricsUnchangedTests(unittest.TestCase):
         )
         # and the two derived counts the store writes on the merge event
         self.assertEqual(
-            rules.metrics(full, rules.load_threads(self.with_replies),
+            insights_reference.metrics(full, insights_reference.load_threads(self.with_replies),
                           rules.window_for(full))["rework_loops"]["total_rounds"],
-            rules.metrics(stripped, rules.load_threads(self.without),
+            insights_reference.metrics(stripped, insights_reference.load_threads(self.without),
                           rules.window_for(stripped))["rework_loops"]["total_rounds"],
         )
 
@@ -362,9 +364,9 @@ class MetricsUnchangedTests(unittest.TestCase):
         full = court_fixture.load(self.with_replies)
         stripped = court_fixture.load(self.without)
         self.assertEqual(
-            rules.comment_tax(full, rules.load_threads(self.with_replies),
+            rules.comment_tax(full, insights_reference.load_threads(self.with_replies),
                               rules.window_for(full)),
-            rules.comment_tax(stripped, rules.load_threads(self.without),
+            rules.comment_tax(stripped, insights_reference.load_threads(self.without),
                               rules.window_for(stripped)),
         )
 

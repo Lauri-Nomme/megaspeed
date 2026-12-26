@@ -19,6 +19,8 @@ lives in ``app/test/prd49.test.mjs``.
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import os
 import tempfile
 import unittest
@@ -82,7 +84,7 @@ class RepoScopeCohortTests(unittest.TestCase):
             court = court_fixture.load(con)
             data = court_fixture.load_jira(con, court)
             window = rules.window_for(court, None, data)
-            threads = rules.load_threads(con)
+            threads = insights_reference.load_threads(con)
             bots = rules.load_bots(con)
             sizes = rules.load_pr_sizes(con)
         finally:
@@ -113,12 +115,12 @@ class RepoScopeCohortTests(unittest.TestCase):
 
     def test_a_repo_scoped_rule_uses_the_repo_cohort(self):
         court, data, window, threads, bots, sizes = self.analyse()
-        whole = rules.insights(
+        whole = insights_reference.insights(
             court, threads, window, bots=bots, sizes=sizes, jira=data,
         )
         scoped_court = ballcourt.scope_to_repo(court, REPO_B)
         scoped_jira = jira.scope_to_repo(data, REPO_B)
-        scoped = rules.insights(
+        scoped = insights_reference.insights(
             scoped_court, threads, window, bots=bots, sizes=sizes, jira=scoped_jira,
         )
         # the cohort, not only the rows: whole store 2 PRs, repo B 1 PR

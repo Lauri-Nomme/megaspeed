@@ -20,6 +20,8 @@ evidence chips and the Markdown guard) are pinned in
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import unittest
 
 from analysis import rules
@@ -95,7 +97,7 @@ class AttributeAtStakeTests(unittest.TestCase):
             self.suggestion("jira-worklog-mismatch", 0.0, sample=85, rank=7),
             self.suggestion("jira-worklog-noise", 0.0, sample=85, rank=8),
         ]
-        rules.attribute_at_stake(suggestions)
+        insights_reference.attribute_at_stake(suggestions)
         for suggestion in suggestions:
             stake = suggestion["at_stake"]
             # nothing was priced, so there is nothing to redirect and no owner
@@ -108,7 +110,7 @@ class AttributeAtStakeTests(unittest.TestCase):
             self.suggestion("rebase-waste", 100.0, sample=5, rank=2),
             self.suggestion("rework-loops", 60.0, sample=10, rank=1),
         ]
-        rules.attribute_at_stake(suggestions)
+        insights_reference.attribute_at_stake(suggestions)
         absorbed = next(s for s in suggestions if s["id"] == "rework-loops")
         # the pool is counted at its broadest estimate; the narrower rule owns
         # all of it, so the broader one says where its hours were counted

@@ -16,6 +16,8 @@ Pinned here:
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import json
 import unittest
 from datetime import datetime, timedelta
@@ -333,7 +335,7 @@ class ReferenceTests(StatsCase):
             values.append(court.business_hours(
                 first["actor"], pr["created_ts"], first["_ts"],
             ))
-        return rules._percentile(values, 0.85), len(values)
+        return insights_reference._percentile(values, 0.85), len(values)
 
     def test_previous_is_the_default_and_names_both_populations(self):
         reply = self.post(self.document())

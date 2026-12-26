@@ -23,6 +23,8 @@ Cases pinned (prd/19):
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import asyncio
 import hashlib
 import json
@@ -418,7 +420,7 @@ class RulesHoursTests(AnalysisCase):
     def test_insights_report_the_mode(self):
         court = self.court(self.weekend_fixture())
         window = rules.window_for(court)
-        payload = rules.insights(court, [], window)
+        payload = insights_reference.insights(court, [], window)
         self.assertEqual(payload["hours_mode"], "business")
         self.assertIn("business hours", payload["assumption"])
         self.assertIn("business", payload["note"])
@@ -426,7 +428,7 @@ class RulesHoursTests(AnalysisCase):
     def test_without_a_calendar_the_insights_stay_wall_clock(self):
         court = self.court(self.weekend_fixture(), calendar=False)
         window = rules.window_for(court)
-        payload = rules.insights(court, [], window)
+        payload = insights_reference.insights(court, [], window)
         self.assertEqual(payload["hours_mode"], "wall-clock")
         self.assertEqual(payload["metrics"]["time_to_first_review"]["median_hours"], 66.0)
         self.assertFalse(payload["metrics"]["vacation_blocking"]["available"])
@@ -454,7 +456,7 @@ class VacationBlockingTests(AnalysisCase):
             "RrRr:\n    - {start: 2026-07-06, end: 2026-07-17}",
         )))
         court = self.court(self.vacation_fixture())
-        metric = rules.vacation_blocking(court, rules.window_for(court))
+        metric = insights_reference.vacation_blocking(court, rules.window_for(court))
         self.assertTrue(metric["available"])
         self.assertEqual(metric["n"], 1)
         self.assertEqual(metric["blocked_items"], 1)
@@ -471,11 +473,11 @@ class VacationBlockingTests(AnalysisCase):
             "RrRr:\n    - {start: 2026-07-06, end: 2026-07-17}",
         )))
         court = self.court(self.vacation_fixture(delegated=True))
-        metric = rules.vacation_blocking(court, rules.window_for(court))
+        metric = insights_reference.vacation_blocking(court, rules.window_for(court))
         self.assertEqual(metric["delegated_items"], 1)
         self.assertEqual(metric["blocked_items"], 0)
         self.assertEqual(metric["blocked_hours"], 0.0)
-        payload = rules.insights(court, [], rules.window_for(court))
+        payload = insights_reference.insights(court, [], rules.window_for(court))
         self.assertIsNone(next(
             (s for s in payload["suggestions"] if s["metric"] == "vacation_blocking"), None
         ))
@@ -487,7 +489,7 @@ class VacationBlockingTests(AnalysisCase):
         )))
         court = self.court(self.vacation_fixture())
         window = rules.window_for(court)
-        team = rules.insights(court, [], window, level="team")
+        team = insights_reference.insights(court, [], window, level="team")
         suggestion = next(s for s in team["suggestions"] if s["id"] == "vacation-blocking")
         self.assertEqual(suggestion["metric"], "vacation_blocking")
         self.assertEqual(suggestion["severity"], "critical")     # 80 h >= 40 h
@@ -498,7 +500,7 @@ class VacationBlockingTests(AnalysisCase):
         self.assertNotIn("RrRr", json.dumps(suggestion))
         self.assertIn("delegat", suggestion["suggestion"])
 
-        person = rules.insights(court, [], window, level="person")
+        person = insights_reference.insights(court, [], window, level="person")
         named = next(
             s for s in person["suggestions"] if s["metric"] == "vacation_blocking"
         )

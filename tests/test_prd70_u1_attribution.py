@@ -24,6 +24,8 @@ already reviewed and ready; ``#88``/``#95`` wait on nobody in particular.
 
 from __future__ import annotations
 
+from tests.support import aging_reference
+
 import unittest
 from datetime import timedelta
 
@@ -138,7 +140,7 @@ class AttributionSurfacesTests(StoreCase):
             row["number"]: row for row in self.delivery_payload["rows"]
         }
         self.aging = {
-            row["pr"]: row for row in aging.payload(
+            row["pr"]: row for row in aging_reference.payload(
                 self.court, self.data, kind="pr", stage="review",
             )["rows"]
         }
@@ -240,7 +242,7 @@ class AttributionSurfacesTests(StoreCase):
                       people=("ReVw",), change="added")
         _, court, data = self.load(fixture)
         row = next(
-            row for row in aging.payload(court, data, kind="pr", stage="review")["rows"]
+            row for row in aging_reference.payload(court, data, kind="pr", stage="review")["rows"]
             if row["pr"] == "#70"
         )
         self.assertEqual([holder["person"] for holder in row["holder"]], ["ReVw"])

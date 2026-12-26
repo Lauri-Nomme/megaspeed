@@ -10,6 +10,8 @@ Python calls on the synthetic fixture and skip when the extension is absent.
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import importlib.util
 import os
 import tempfile
@@ -106,8 +108,8 @@ class RustBatchMetricsTests(unittest.TestCase):
                 self.court, self.threads, self.window),
             "worklog_cross_check": jira_analysis.worklog_cross_check(
                 self.court, self.jira, self.window),
-            "conformance": rules.conformance(self.court, self.window),
-            "rebase_waste": rules.rebase_waste(self.court, self.window),
+            "conformance": insights_reference.conformance(self.court, self.window),
+            "rebase_waste": insights_reference.rebase_waste(self.court, self.window),
         }
         for name, want in python.items():
             self.assertEqual(blocks[name], want, name)

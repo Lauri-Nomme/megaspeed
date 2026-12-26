@@ -29,6 +29,8 @@ name) is pinned in ``tests/test_ref_digest.py``.
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import asyncio
 import hashlib
 import json
@@ -198,13 +200,13 @@ class StoreCase(unittest.TestCase):
         court = self.court(fixture)
         con = connect(self.path, read_only=True)
         try:
-            threads = rules.load_threads(con)
+            threads = insights_reference.load_threads(con)
             sizes = rules.load_pr_sizes(con)
             bots = rules.load_bots(con)
         finally:
             con.close()
         window = rules.window_for(court, None)
-        return rules.insights(court, threads, window, bots=bots, sizes=sizes)
+        return insights_reference.insights(court, threads, window, bots=bots, sizes=sizes)
 
 
 def by_id(payload: dict, suggestion_id: str) -> dict | None:
@@ -228,7 +230,7 @@ class StackDagTests(StoreCase):
         """A parent only needs its source, a child only its target."""
         graph = stack.build(self.court(stack_fixture(partial_refs=True)))
         self.assertEqual(graph.edges, [(f"PR:{REPO}#1", f"PR:{REPO}#2")])
-        metric = rules.metrics(*self.metric_args(stack_fixture(partial_refs=True)))["stacked_cascade"]
+        metric = insights_reference.metrics(*self.metric_args(stack_fixture(partial_refs=True)))["stacked_cascade"]
         self.assertTrue(metric["available"])
         self.assertEqual(metric["prs_with_refs"], 2)
 
@@ -236,7 +238,7 @@ class StackDagTests(StoreCase):
         """A window holding only the base must not report edges without stacks."""
         court = self.court(stack_fixture())
         window = (T0, T0 + timedelta(minutes=30))     # only PR #1 is in the cohort
-        metric = rules.metrics(court, [], window, {})["stacked_cascade"]
+        metric = insights_reference.metrics(court, [], window, {})["stacked_cascade"]
         self.assertTrue(metric["available"])          # the store can derive stacks
         self.assertEqual(metric["stacks"], 0)         # but none is in this window
         self.assertEqual(metric["edges"], 0)
@@ -267,7 +269,7 @@ class StackDagTests(StoreCase):
         self.assertEqual(graph.edges, [])
         self.assertEqual(graph.ignored_shared_branch_edges, 5)
         self.assertEqual(set(graph.depth.values()), {0})
-        metric = rules.metrics(court, [], rules.window_for(court, None), {})["stacked_cascade"]
+        metric = insights_reference.metrics(court, [], rules.window_for(court, None), {})["stacked_cascade"]
         self.assertTrue(metric["available"])
         self.assertEqual(metric["stacks"], 0)
         self.assertEqual(metric["stacked_prs"], 0)
@@ -294,7 +296,7 @@ class StackDagTests(StoreCase):
         self.assertEqual(graph.ignored_temporal_edges, 1)
 
     def test_depth_distribution_is_median_and_max_over_stacked_prs(self):
-        metric = rules.metrics(*self.metric_args(stack_fixture()))["stacked_cascade"]
+        metric = insights_reference.metrics(*self.metric_args(stack_fixture()))["stacked_cascade"]
         self.assertTrue(metric["available"])
         self.assertEqual(metric["stacks"], 1)
         self.assertEqual(metric["stacked_prs"], 2)          # B and C, not the base
@@ -317,7 +319,7 @@ class StackDagTests(StoreCase):
 class CascadeCostTests(StoreCase):
     def metric(self, fixture: Fixture) -> dict:
         court = self.court(fixture)
-        return rules.metrics(court, [], rules.window_for(court, None), {})["stacked_cascade"]
+        return insights_reference.metrics(court, [], rules.window_for(court, None), {})["stacked_cascade"]
 
     def test_one_bottom_merge_prices_every_rebase_above_it(self):
         metric = self.metric(stack_fixture())

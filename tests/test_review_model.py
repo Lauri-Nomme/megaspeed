@@ -28,6 +28,8 @@ the number that moved:
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import hashlib
 import tempfile
 import unittest
@@ -423,7 +425,7 @@ class S7Tests(Case):
         self.assertEqual(
             ballcourt.pending_at_close(court)[f"PR:{REPO}#1"], frozenset({"ROrO"})
         )
-        metric = rules.reviewer_responsiveness(court, rules.window_for(court))
+        metric = insights_reference.reviewer_responsiveness(court, rules.window_for(court))
         self.assertEqual(metric["unrequired_hours"], 4.0)
         row = next(r for r in metric["rows"] if r["person"] == "ROrO")
         self.assertTrue(row["unrequired"])
@@ -485,7 +487,7 @@ class S12Tests(Case):
 
     def test_responsiveness_samples_per_episode_not_per_interval(self):
         court = self.load(self.store())
-        metric = rules.reviewer_responsiveness(court, rules.window_for(court))
+        metric = insights_reference.reviewer_responsiveness(court, rules.window_for(court))
         person = next(p for p in metric["people"] if p["person"] == "RCrC")
         self.assertEqual(person["review_n"], 1)
         self.assertEqual(person["review_median_hours"], 30.0)
@@ -552,7 +554,7 @@ class SentinelGateTests(Case):
 
     def test_the_sentinel_queue_reports_the_policy(self):
         court = self.load(self.store())
-        metric = rules.sentinel_queue(court, rules.window_for(court))
+        metric = insights_reference.sentinel_queue(court, rules.window_for(court))
         self.assertTrue(metric["sentinel_after_peers"])
         self.assertEqual(metric["n"], 1)
         self.assertEqual(metric["median_hours"], 3.0)

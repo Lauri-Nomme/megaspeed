@@ -9,6 +9,8 @@ catalog projections fit the 4 KB ``describe`` budget.
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import json
 import unittest
 

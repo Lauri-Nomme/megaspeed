@@ -5,7 +5,7 @@ remarks, author debts and stories, no fixture generator and no calendar (so a
 business hour equals one elapsed hour and the recompute is exact). The
 equality assertion is against the page function named in the registry:
 
-* ``review_wait`` / ``author_wait`` — ``rules.reviewer_responsiveness``
+* ``review_wait`` / ``author_wait`` — ``insights_reference.reviewer_responsiveness``
 * ``wip`` — ``ballcourt.queue_series``' per-person mean WIP
 * ``in_flight_age`` — ``aging.in_flight``'s row ages
 * ``cycle`` — ``rules.cycle_time``
@@ -20,6 +20,8 @@ store; it never writes and never hard-codes an operator path.
 """
 
 from __future__ import annotations
+
+from tests.support import insights_reference
 
 import os
 import statistics
@@ -101,7 +103,7 @@ class EmitterCase(unittest.TestCase):
 
     # -- equality against the page functions -------------------------------- #
     def test_review_wait_equals_reviewer_responsiveness(self):
-        page = rules.reviewer_responsiveness(self.court, self.window)
+        page = insights_reference.reviewer_responsiveness(self.court, self.window)
         samples = self.emit("review_wait", cohort="completed")
         # the default filter is required: unrequired episodes are not blame
         samples = [s for s in samples if s.dims.get("required")]
@@ -112,7 +114,7 @@ class EmitterCase(unittest.TestCase):
         )
 
     def test_author_wait_equals_the_author_side(self):
-        page = rules.reviewer_responsiveness(self.court, self.window)
+        page = insights_reference.reviewer_responsiveness(self.court, self.window)
         samples = self.emit("author_wait", cohort="completed")
         self.assertEqual(len(samples), page["author_n"])
         self.assertAlmostEqual(
@@ -266,7 +268,7 @@ class LiveEmitterTests(unittest.TestCase):
                 self.assertTrue(result.reason, name)
 
     def test_review_wait_matches_the_live_page_number(self):
-        page = rules.reviewer_responsiveness(self.court, self.window)
+        page = insights_reference.reviewer_responsiveness(self.court, self.window)
         result = query_facts.emit("review_wait", self.court, self.data, self.window)
         required = [
             s for s in result.samples

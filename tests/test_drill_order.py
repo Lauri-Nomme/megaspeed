@@ -10,7 +10,7 @@ different order under a different `PYTHONHASHSEED`.
 import itertools
 import unittest
 
-from analysis.rules import _drill_order
+from tests.support.insights_reference import _drill_order
 
 
 def row(person: str, object_id: str = "PR:demo/widget#1", hours: float = 4.0,

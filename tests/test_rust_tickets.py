@@ -16,6 +16,8 @@ Skips when the extension is absent.
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import tempfile
 import unittest
 from pathlib import Path
@@ -88,7 +90,7 @@ class RustTicketAdapterTests(unittest.TestCase):
             cls.court = court_fixture.load(
                 con, calendar=reference.calendar(cls.tenant))
             cls.jira = court_fixture.load_jira(con, cls.court)
-            cls.threads = insights_rules.load_threads(con)
+            cls.threads = insights_reference.load_threads(con)
             cls.sizes = insights_rules.load_pr_sizes(con)
             cls.benchmarks = ticket_view.benchmark_cohorts(cls.court, cls.jira)
             cls.key = cls.jira.stories[0].key

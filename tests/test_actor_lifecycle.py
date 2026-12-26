@@ -27,6 +27,8 @@ prd/36
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import json
 import tempfile
 import unittest
@@ -126,11 +128,11 @@ class BotExclusionTests(StoreCase):
 
     def test_a_bot_is_not_a_reviewer_in_the_diagnosis(self):
         court = self.court(self.store())
-        metric = rules.reviewer_responsiveness(court, rules.window_for(court))
+        metric = insights_reference.reviewer_responsiveness(court, rules.window_for(court))
         self.assertNotIn(BOT, {person["person"] for person in metric["people"]})
         self.assertNotIn(BOT, metric["flagged"])
         self.assertEqual(metric["bots_excluded"], [BOT])
-        payload = rules.insights(court, [], rules.window_for(court), level="person",
+        payload = insights_reference.insights(court, [], rules.window_for(court), level="person",
                                  bots={BOT})
         ids = {suggestion["id"] for suggestion in payload["suggestions"]}
         self.assertNotIn(f"reviewer-{BOT}", ids)
@@ -174,7 +176,7 @@ class BotExclusionTests(StoreCase):
         queues = ballcourt.queue_series(court, level="person")
         self.assertEqual(queues["totals"]["abandoned_hours"], 100.0)
         self.assertEqual(queues["streams"], [])
-        metric = rules.reviewer_responsiveness(court, rules.window_for(court))
+        metric = insights_reference.reviewer_responsiveness(court, rules.window_for(court))
         person = next((p for p in metric["people"] if p["person"] == "RArA"), None)
         self.assertTrue(person is None or person["review_n"] == 0)
 
@@ -398,7 +400,7 @@ class LifecycleHonestyTests(StoreCase):
     def test_the_review_rounds_rule_surfaces_the_no_pr_open_share(self):
         """prd/41 B4(c): "cap review rounds" is partly advice about no PR open."""
         court, data, window = self.jira_store(self.gap_fixture())
-        payload = rules.insights(court, [], window, jira=data)
+        payload = insights_reference.insights(court, [], window, jira=data)
         suggestion = next(
             item for item in payload["suggestions"]
             if item["id"] == "jira-waiting-time"
@@ -495,7 +497,7 @@ class CountsAndDefinitionsTests(StoreCase):
         self.assertEqual(metric["largest_per_story_hours"], 10.0)
         self.assertEqual(metric["largest_per_story_basis"],
                          "median across the stories that measured it")
-        payload = rules.insights(court, [], window, jira=data)
+        payload = insights_reference.insights(court, [], window, jira=data)
         suggestion = next(
             item for item in payload["suggestions"]
             if item["id"] == "jira-waiting-time"

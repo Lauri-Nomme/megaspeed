@@ -19,6 +19,8 @@ The endpoint half lives in ``tests/test_server.py`` (``VerdictEndpointTests``).
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import hashlib
 import json
 import os
@@ -679,7 +681,7 @@ class LadderTests(unittest.TestCase):
         self.assertEqual(verdict.rung_for("vacation-AaAa-2026-01-01"), "subordinate")
 
     def test_every_templates_rule_id_appears_exactly_once(self):
-        source = (REPO_ROOT / "analysis" / "rules.py").read_text()
+        source = (REPO_ROOT / "tests" / "support" / "insights_reference.py").read_text()
         ids = re.findall(r'_suggestion\(\s*\n?\s*(f?"[^"]+")', source)
         static = [value.strip('"') for value in set(ids) if not value.startswith('f"')]
         families = [value for value in set(ids) if value.startswith('f"')]
@@ -799,7 +801,7 @@ class DelCombinedVerdictTests(unittest.TestCase):
             cls.cross = app_module._advice_payload(
                 con, path.stem, path, cls.court, cls.data, cls.window,
             )
-            cls.insights = rules.insights(
+            cls.insights = insights_reference.insights(
                 cls.court, [], cls.window, jira=cls.data,
                 policy_lab=cls.cross,
             )

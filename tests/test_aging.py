@@ -25,6 +25,10 @@ endpoints.
 
 from __future__ import annotations
 
+from tests.support import aging_reference
+
+from tests.support import insights_reference
+
 import hashlib
 import os
 import tempfile
@@ -280,9 +284,9 @@ class BandTests(StoreCase):
             "insufficient",
         )
         # the vocabulary is closed and "stale" is not one of its words
-        self.assertEqual(aging.BANDS,
+        self.assertEqual(aging_reference.BANDS,
                          ("normal", "watch", "aging", "very_old", "insufficient"))
-        self.assertNotIn("stale", aging.BANDS)
+        self.assertNotIn("stale", aging_reference.BANDS)
 
     def test_rows_carry_the_band_rank_and_multiple(self):
         fixture, court, data = self.load(review_store())
@@ -307,7 +311,7 @@ class ChaseTests(StoreCase):
     def test_chase_order_is_hours_at_risk_desc_and_excludes_dead(self):
         fixture, court, data = self.load(review_store())
         rows = aging.in_flight(court, data, "pr")
-        chase = aging.chase_order(rows)
+        chase = aging_reference.chase_order(rows)
         self.assertEqual([row["pr"] for row in chase], ["#6", "#4", "#5", "#3"])
         risks = [row["hours_at_risk"] for row in chase]
         self.assertEqual(risks, sorted(risks, reverse=True))
@@ -318,7 +322,7 @@ class ChaseTests(StoreCase):
                     live="dead", band="very_old", hours_at_risk=900.0,
                     open_prs=[], age_hours=1000.0)
         self.assertEqual(
-            [row["pr"] for row in aging.chase_order(rows + [dead])],
+            [row["pr"] for row in aging_reference.chase_order(rows + [dead])],
             ["#6", "#4", "#5", "#3"],
         )
         self.assertEqual([row["object_id"] for row in aging.replan(rows + [dead])],
@@ -326,7 +330,7 @@ class ChaseTests(StoreCase):
 
     def test_the_feed_is_the_same_ranked_list(self):
         fixture, court, data = self.load(review_store())
-        payload = aging.payload(court, data, kind="pr")
+        payload = aging_reference.payload(court, data, kind="pr")
         self.assertEqual(
             payload["feed"]["chase"],
             ["PR:ENG/platform#6", "PR:ENG/platform#4",
@@ -368,7 +372,7 @@ class InsufficientTests(StoreCase):
         self.assertIsNone(block["p85"])
         self.assertIsNone(block["p75"])
         self.assertIn("insufficient history", block["note"])
-        payload = aging.payload(court, data, kind="pr")
+        payload = aging_reference.payload(court, data, kind="pr")
         row = payload["rows"][0]
         self.assertEqual(row["band"], "insufficient")
         self.assertIsNone(row["multiple"])
@@ -444,7 +448,7 @@ class RuleThresholdTests(StoreCase):
         from analysis import rules
         fixture, court, data = self.load(review_store())
         window = rules.window_for(court, None, data)
-        computed = rules.metrics(court, [], window, jira=data)
+        computed = insights_reference.metrics(court, [], window, jira=data)
         self.assertEqual(computed["aging"]["stale_prs"]["threshold_hours"], 17.0)
         self.assertEqual(computed["stale_prs"]["limit_hours"], 17.0)
         self.assertEqual(computed["stale_prs"]["threshold_source"],
@@ -497,7 +501,7 @@ class StoryTests(StoreCase):
         self.assertEqual(in_review["p85"], 24.0)
         self.assertEqual(in_review["min_n"], aging.MIN_N)
         # a stage the store never completed is absent from the selector
-        self.assertEqual(aging.stages_for("story", court, data), ["cycle", "in_review"])
+        self.assertEqual(aging_reference.stages_for("story", court, data), ["cycle", "in_review"])
 
     def test_story_rows_use_the_story_clock_and_the_stage_clock(self):
         fixture, court, data = self.load(self.story_store())
@@ -531,7 +535,7 @@ class StoryTests(StoreCase):
 
     def test_chase_keeps_the_live_story_and_replans_the_rest(self):
         fixture, court, data = self.load(self.story_store())
-        payload = aging.payload(court, data, kind="story")
+        payload = aging_reference.payload(court, data, kind="story")
         self.assertEqual(payload["feed"]["chase"], ["STORY:DEL-300"])
         self.assertEqual(payload["counts"]["dead"], 1)
         self.assertEqual(
@@ -541,7 +545,7 @@ class StoryTests(StoreCase):
         # prd/68 F-06: `only=live` hides the abandoned rows from the *table* but
         # not from the re-plan feed — the hidden note says "see re-plan", so the
         # section has to be there. The feed is window-scoped, not `only`-scoped.
-        live_only = aging.payload(court, data, kind="story", only="live")
+        live_only = aging_reference.payload(court, data, kind="story", only="live")
         self.assertEqual([row["ticket"] for row in live_only["rows"]], ["DEL-300"])
         self.assertEqual([item["ticket"] for item in live_only["feed"]["replan"]],
                          ["DEL-301", "DEL-302"])
@@ -559,7 +563,7 @@ class StoryTests(StoreCase):
 class PayloadTests(StoreCase):
     def test_payload_shape_and_counts(self):
         fixture, court, data = self.load(review_store())
-        payload = aging.payload(court, data, kind="pr")
+        payload = aging_reference.payload(court, data, kind="pr")
         for key in ("ok", "as_of", "hours_mode", "window", "thresholds", "rows",
                     "counts", "review_p75", "feed", "note", "bands", "min_n",
                     "stages", "active_threshold"):
@@ -569,7 +573,7 @@ class PayloadTests(StoreCase):
         self.assertEqual(payload["counts"]["over_p85"], 4)      # #6, #4, #5, #3
         self.assertEqual(payload["review_p75"]["value"], 15.0)
         self.assertEqual(payload["review_p75"]["n"], 20)
-        self.assertEqual(payload["bands"], list(aging.BANDS))
+        self.assertEqual(payload["bands"], list(aging_reference.BANDS))
         self.assertEqual(payload["feed"]["replan"], [])
         row = payload["rows"][0]
         for key in ("kind", "object_id", "ticket", "stage", "entered",
@@ -582,15 +586,15 @@ class PayloadTests(StoreCase):
     def test_an_unknown_stage_is_a_stated_error_listing_the_stages(self):
         fixture, court, data = self.load(review_store())
         with self.assertRaises(ValueError) as caught:
-            aging.payload(court, data, kind="pr", stage="nope")
+            aging_reference.payload(court, data, kind="pr", stage="nope")
         self.assertIn("review", str(caught.exception))
         with self.assertRaises(ValueError):
-            aging.payload(court, data, kind="bogus")
+            aging_reference.payload(court, data, kind="bogus")
 
     def test_the_pr_cycle_is_a_second_clock_not_a_sum(self):
         fixture, court, data = self.load(review_store())
-        review = aging.payload(court, data, kind="pr", stage="review")
-        cycle = aging.payload(court, data, kind="pr", stage="cycle")
+        review = aging_reference.payload(court, data, kind="pr", stage="review")
+        cycle = aging_reference.payload(court, data, kind="pr", stage="cycle")
         self.assertEqual(review["active_threshold"], "review_time")
         self.assertEqual(cycle["active_threshold"], "pr_cycle")
         review_row = next(row for row in review["rows"] if row["pr"] == "#7")
@@ -602,7 +606,7 @@ class PayloadTests(StoreCase):
 
     def test_limit_truncates_the_table_but_not_the_counts(self):
         fixture, court, data = self.load(review_store())
-        payload = aging.payload(court, data, kind="pr", limit=2)
+        payload = aging_reference.payload(court, data, kind="pr", limit=2)
         self.assertEqual(len(payload["rows"]), 2)
         self.assertEqual(payload["counts"]["open"], 7)
         self.assertEqual(len(payload["feed"]["items"]), 4)

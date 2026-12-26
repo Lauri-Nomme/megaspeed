@@ -22,6 +22,8 @@ hidden. The percentile cohort is untouched (it already used the window).
 
 from __future__ import annotations
 
+from tests.support import aging_reference
+
 import unittest
 from datetime import timedelta
 
@@ -79,7 +81,7 @@ class WindowScopeTests(StoreCase):
     def test_the_payload_counts_and_the_replan_feed_follow_the_window(self):
         fixture, court, data = self.load(window_store())
         window = aging.window_for(court, data, 30)
-        payload = aging.payload(court, data, kind="story", window=window)
+        payload = aging_reference.payload(court, data, kind="story", window=window)
         self.assertEqual([row["ticket"] for row in payload["rows"]],
                          ["DEL-400", "DEL-402", "DEL-403"])
         self.assertEqual(payload["counts"]["open"], 3)
@@ -101,7 +103,7 @@ class WindowScopeTests(StoreCase):
         fixture, court, data = self.load(window_store())
         for days in (None, 0):
             with self.subTest(days=days):
-                payload = aging.payload(
+                payload = aging_reference.payload(
                     court, data, kind="story", window=aging.window_for(court, data, days),
                 )
                 self.assertEqual([row["ticket"] for row in payload["rows"]],
@@ -117,7 +119,7 @@ class WindowScopeTests(StoreCase):
     def test_only_live_filters_after_the_window_and_counts_what_it_hides(self):
         fixture, court, data = self.load(window_store())
         window = aging.window_for(court, data, 30)
-        live = aging.payload(court, data, kind="story", only="live", window=window)
+        live = aging_reference.payload(court, data, kind="story", only="live", window=window)
         self.assertEqual([row["ticket"] for row in live["rows"]], ["DEL-400"])
         self.assertEqual(live["counts"]["open"], 1)
         self.assertEqual(live["counts"]["dead"], 0)
@@ -144,14 +146,14 @@ class WindowScopeTests(StoreCase):
 
 class HiddenNoteTests(unittest.TestCase):
     def test_the_sentence_is_grammatical_and_absent_when_nothing_is_hidden(self):
-        self.assertIsNone(aging.hidden_note(0, 0))
-        self.assertEqual(aging.hidden_note(1, 0),
+        self.assertIsNone(aging_reference.hidden_note(0, 0))
+        self.assertEqual(aging_reference.hidden_note(1, 0),
                          "1 open item is outside this window — see re-plan")
-        self.assertEqual(aging.hidden_note(0, 1),
+        self.assertEqual(aging_reference.hidden_note(0, 1),
                          "1 open item has no live PR — see re-plan")
-        self.assertEqual(aging.hidden_note(0, 2),
+        self.assertEqual(aging_reference.hidden_note(0, 2),
                          "2 open items have no live PR — see re-plan")
-        self.assertEqual(aging.hidden_note(2, 0),
+        self.assertEqual(aging_reference.hidden_note(2, 0),
                          "2 open items are outside this window — see re-plan")
 
 

@@ -9,6 +9,8 @@ people digest reads the same streams. Skips when the extension is absent.
 
 from __future__ import annotations
 
+from tests.support import aging_reference
+
 import importlib.util
 import os
 import tempfile
@@ -93,7 +95,7 @@ class RustQueueSeriesTests(unittest.TestCase):
             None, "person", None, None,
         )
         self.assertEqual(rust_queues, python_queues)
-        aging = aging_view.payload(
+        aging = aging_reference.payload(
             self.court, self.jira, kind="story", only="live",
             window=aging_view.window_for(self.court, self.jira, 1882.0),
         )

@@ -16,6 +16,8 @@ ticket.
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import asyncio
 import hashlib
 import json
@@ -280,7 +282,7 @@ class StoreCase(unittest.TestCase):
             court = court_fixture.load(con)
             data = court_fixture.load_jira(con, court)
             window = rules.window_for(court, days, data)
-            threads = rules.load_threads(con)
+            threads = insights_reference.load_threads(con)
             bots = rules.load_bots(con)
             sizes = rules.load_pr_sizes(con)
             return court, data, window, threads, bots, sizes
@@ -289,11 +291,11 @@ class StoreCase(unittest.TestCase):
 
     def metric(self, fixture: Fixture, name: str, days: float | None = None):
         court, data, window, threads, _bots, sizes = self.load(fixture, days)
-        return rules.metrics(court, threads, window, sizes, data)[name]
+        return insights_reference.metrics(court, threads, window, sizes, data)[name]
 
     def payload(self, fixture: Fixture, level: str = "team", days: float | None = None):
         court, data, window, threads, bots, sizes = self.load(fixture, days)
-        return rules.insights(
+        return insights_reference.insights(
             court, threads, window, level=level, bots=bots, sizes=sizes, jira=data
         )
 
@@ -1381,8 +1383,8 @@ class CombinedFixtureTests(unittest.TestCase):
         cls.court = court_fixture.load(cls.con, calendar=cls.calendar)
         cls.data = court_fixture.load_jira(cls.con, cls.court)
         cls.window = rules.window_for(cls.court, None, cls.data)
-        cls.payload = rules.insights(
-            cls.court, rules.load_threads(cls.con), cls.window,
+        cls.payload = insights_reference.insights(
+            cls.court, insights_reference.load_threads(cls.con), cls.window,
             bots=rules.load_bots(cls.con), sizes=rules.load_pr_sizes(cls.con),
             jira=cls.data,
         )
@@ -1476,7 +1478,7 @@ class FirstReviewIsHumanTests(StoreCase):
         court, data, window, threads, bots, sizes = self.load(fx)
         story = jira.story_for(data, "ENG-1")
         self.assertIsNotNone(story)
-        return court, jira._cycle(story), window, rules.metrics(
+        return court, jira._cycle(story), window, insights_reference.metrics(
             court, threads, window, sizes, data
         )
 

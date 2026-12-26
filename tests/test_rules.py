@@ -14,6 +14,8 @@ The API half runs the real ASGI app against a temp tenant directory, like
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import asyncio
 import hashlib
 import json
@@ -226,7 +228,7 @@ class Fixture:
     def threads(self, path: Path) -> list[dict]:
         con = connect(path, read_only=True)
         try:
-            return rules.load_threads(con)
+            return insights_reference.load_threads(con)
         finally:
             con.close()
 
@@ -246,13 +248,13 @@ class StoreCase(unittest.TestCase):
                caps: dict | None = None):
         court, threads, sizes, _bots = self.load(fixture)
         window = rules.window_for(court, days)
-        return rules.metrics(court, threads, window, sizes, caps=caps)[name]
+        return insights_reference.metrics(court, threads, window, sizes, caps=caps)[name]
 
     def insights(self, fixture: Fixture, level: str = "team", days: float | None = None,
                  caps: dict | None = None, policy_lab: dict | None = None):
         court, threads, sizes, bots = self.load(fixture)
         window = rules.window_for(court, days)
-        return rules.insights(
+        return insights_reference.insights(
             court, threads, window, level=level, bots=bots, sizes=sizes, caps=caps,
             policy_lab=policy_lab,
         )
@@ -263,7 +265,7 @@ class StoreCase(unittest.TestCase):
         try:
             return (
                 court_fixture.load(con),
-                rules.load_threads(con),
+                insights_reference.load_threads(con),
                 rules.load_pr_sizes(con),
                 rules.load_bots(con),
             )
@@ -1073,7 +1075,7 @@ class SentinelQueueTests(StoreCase):
         """prd/46 §2: one canonical clock; the two surfaces cannot drift."""
         court = self.load(self.fixture())[0]
         response = ballcourt.response_times(court)
-        metric = rules.sentinel_queue(court, rules.window_for(court))
+        metric = insights_reference.sentinel_queue(court, rules.window_for(court))
         self.assertEqual(metric["median_hours"],
                          response["sentinel_wait"]["median_hours"])
         self.assertEqual(metric["n"], response["sentinel_wait"]["n"])
@@ -1135,7 +1137,7 @@ class StaleAndSentinelTailTests(StoreCase):
         fx.write(self.path)
         court = fx.court(self.path)
         window = rules.window_for(court, None)
-        metric = rules.stale_prs(court, window, done_tickets={"ENG-2"})
+        metric = insights_reference.stale_prs(court, window, done_tickets={"ENG-2"})
         row = next(row for row in metric["rows"] if row["id"] == "platform#2")
         # the ticket is Done but the PR is open: the whole current wait is
         # finished work that was never delivered
@@ -1151,7 +1153,7 @@ class StaleAndSentinelTailTests(StoreCase):
         self.assertEqual(metric["tail_items"], 1)
         self.assertEqual(metric["rows"][0]["id"], "platform#3")
         self.assertEqual(metric["rows"][0]["person"], "FrMo")
-        self.assertGreater(metric["rows"][0]["hours"], rules.SENTINEL_TAIL_HOURS)
+        self.assertGreater(metric["rows"][0]["hours"], insights_reference.SENTINEL_TAIL_HOURS)
         suggestion = by_id(self.insights(self.fixture()), "sentinel-tail")
         self.assertIsNotNone(suggestion)
         self.assertEqual(suggestion["metric"], "sentinel_tail")
@@ -1190,10 +1192,10 @@ class OnePrOneSetOfNumbersTests(StoreCase):
         state = court.prs[0]
         self.assertEqual(len(state.commits), 3)
         # the size rule reads the same canonical count
-        pr_size = rules.metrics(court, threads, window, sizes)["pr_size"]
+        pr_size = insights_reference.metrics(court, threads, window, sizes)["pr_size"]
         self.assertEqual(pr_size["rows"][0]["commits"], 3)
         # and flow efficiency no longer sums the intervals either
-        flow = rules.metrics(court, threads, window, sizes)["flow_efficiency"]
+        flow = insights_reference.metrics(court, threads, window, sizes)["flow_efficiency"]
         self.assertEqual(flow["prs"][0]["commits"], 3)
 
     def test_the_delivery_row_carries_the_business_hour_phase_spans(self):
@@ -1317,7 +1319,7 @@ class PolicyLabCrossCheckTests(unittest.TestCase):
              "impact_hours": 50.0, "severity": "warning", "sample": 10},
         ]
         advice.attach(suggestions, self.report())
-        ordered = rules.rank(suggestions, lab_aware=True)
+        ordered = insights_reference.rank(suggestions, lab_aware=True)
         self.assertEqual(ordered[0]["id"], "round-cap")
         self.assertTrue(ordered[0]["policy_lab"]["best"])
         self.assertIn("−13 % cycle", ordered[0]["policy_lab"]["note"])
@@ -1376,7 +1378,7 @@ class AtStakeTests(unittest.TestCase):
             self.suggestion("jira-carry-over", 70.0, 20),
             self.suggestion("sprint-on-time", 70.0, 20),
         ]
-        at_stake = rules.attribute_at_stake(suggestions)
+        at_stake = insights_reference.attribute_at_stake(suggestions)
         # the PR-wait pool is counted at its broadest estimate (160), not
         # 100 + 40 + 160; the sprint pool once (70), not 140
         self.assertEqual(at_stake["hours"], 230.0)
@@ -1403,7 +1405,7 @@ class AtStakeTests(unittest.TestCase):
                             {"kind": "person", "person": "BbBb"}),
             self.suggestion("reviewer-spread", 100.0, 20),
         ]
-        at_stake = rules.attribute_at_stake(suggestions)
+        at_stake = insights_reference.attribute_at_stake(suggestions)
         attributed = {s["id"]: s["at_stake"]["attributed_hours"] for s in suggestions}
         self.assertEqual(attributed["reviewer-AaAa"], 30.0)
         self.assertEqual(attributed["reviewer-BbBb"], 20.0)
@@ -1860,7 +1862,7 @@ class RankingTests(StoreCase):
 
     def test_severity_breaks_ties_in_the_rank(self):
         """prd/42 P2: severity ≠ rank, but equal impact is ordered by severity."""
-        ordered = rules.rank([
+        ordered = insights_reference.rank([
             {"id": "warn", "severity": "warning", "impact_score": 10.0,
              "impact_hours": 10.0, "sample": 1},
             {"id": "crit", "severity": "critical", "impact_score": 10.0,
@@ -2353,14 +2355,14 @@ class InsightPayloadCapTests(StoreCase):
         return fx
 
     def test_the_drill_rows_are_capped_and_every_total_is_honest(self):
-        total = rules.DRILL_CAP + 37
+        total = insights_reference.DRILL_CAP + 37
         fx = self.wide_fixture(total)
         payload = self.insights(fx)
         tax = payload["metrics"]["comment_tax"]
         suggestion = by_id(payload, "comment-tax")
         self.assertIsNotNone(suggestion)
         # the rows the page renders are present, and no more
-        self.assertEqual(len(tax["rows"]), rules.DRILL_CAP)
+        self.assertEqual(len(tax["rows"]), insights_reference.DRILL_CAP)
         # the honest totals are the metric's, not the page's
         self.assertEqual(tax["rows_total"], total)
         self.assertEqual(tax["rows_affected"], total // 2)
@@ -2373,7 +2375,7 @@ class InsightPayloadCapTests(StoreCase):
             full["rows"],
             key=lambda row: (not row["affected"], -float(row["wasted"])),
         )
-        expected = [row["object_id"] for row in page_order[:rules.DRILL_CAP]]
+        expected = [row["object_id"] for row in page_order[:insights_reference.DRILL_CAP]]
         # the wire keeps the metric's own order, and the page's sort of the
         # shipped rows is the same prefix it would have drawn from the full list
         self.assertEqual(
@@ -2395,12 +2397,12 @@ class InsightPayloadCapTests(StoreCase):
         payload = self.insights(self.wide_fixture(4, prs=250))
         self.assertIsNone(by_id(payload, "review-sla"))
         metric = payload["metrics"]["time_to_first_review"]
-        self.assertEqual(len(metric["rows"]), rules.DRILL_CAP)
+        self.assertEqual(len(metric["rows"]), insights_reference.DRILL_CAP)
         self.assertEqual(metric["rows_total"], 250)
         self.assertEqual(metric["median_hours"], 5.0)
         # flow efficiency carries its per-PR list under `prs`; same contract
         flow = payload["metrics"]["flow_efficiency"]
-        self.assertEqual(len(flow["prs"]), rules.DRILL_CAP)
+        self.assertEqual(len(flow["prs"]), insights_reference.DRILL_CAP)
         self.assertEqual(flow["prs_total"], 250)
         self.assertEqual(payload["metrics"]["comment_tax"]["rows_total"], 4)
 

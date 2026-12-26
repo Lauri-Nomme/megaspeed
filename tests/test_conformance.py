@@ -7,7 +7,7 @@ product renders. This module is the *enforcement* the doc points at:
   (8 business hours, concepts.md §1);
 * duration *strings* are built only by the shared formatters
   (``app/format.js`` ``fmtDuration``/``fmtCalendarDuration`` and Python
-  ``analysis.rules._human_hours``), never by an ad-hoc ``hours / 24`` or
+  ``analysis.insights_reference._human_hours``), never by an ad-hoc ``hours / 24`` or
   ``hours / 8``;
 * the queue diagnosis's ``per_day`` is a business-day rate
   (``analysis/ballcourt.py``), pinned to the value the old ``/24`` got wrong.
@@ -19,6 +19,8 @@ if no behavioural test happens to exercise that line.
 """
 
 from __future__ import annotations
+
+from tests.support import insights_reference
 
 import hashlib
 import re
@@ -171,7 +173,7 @@ class SourceConformanceTests(unittest.TestCase):
         self.assertEqual(offenders, [], "a business duration divides by 24: " + "\n".join(offenders))
 
     def test_python_duration_strings_come_from_human_hours(self):
-        """The only ``… d`` string in Python is ``rules._human_hours``."""
+        """The only ``… d`` string in Python is ``insights_reference._human_hours``."""
         offenders = []
         for path in self.python_sources():
             for number, line in enumerate(path.read_text().splitlines(), 1):
@@ -183,7 +185,7 @@ class SourceConformanceTests(unittest.TestCase):
                     continue
                 offenders.append(f"{self.relative(path)}:{number}: {line.strip()}")
         self.assertEqual(offenders, [], "an ad-hoc day label in Python: " + "\n".join(offenders))
-        rules_text = (REPO_ROOT / "analysis" / "rules.py").read_text()
+        rules_text = (REPO_ROOT / "tests" / "support" / "insights_reference.py").read_text()
         self.assertIn("def _human_hours", rules_text)
 
     def test_js_divides_for_a_day_only_in_the_shared_formatter(self):
@@ -215,7 +217,7 @@ class SourceConformanceTests(unittest.TestCase):
         module constant) and quote the source, and the aging view prints the
         source + n next to every tick.
         """
-        rules_text = (REPO_ROOT / "analysis" / "rules.py").read_text()
+        rules_text = (REPO_ROOT / "tests" / "support" / "insights_reference.py").read_text()
         self.assertIn('2 * sp["limit_hours"]', rules_text)
         self.assertIn('3 * st["threshold_hours"]', rules_text)
         self.assertIn('"limit_hours": sp["limit_hours"]', rules_text)
@@ -224,8 +226,10 @@ class SourceConformanceTests(unittest.TestCase):
         aging_text = (REPO_ROOT / "analysis" / "aging.py").read_text()
         self.assertIn("MIN_N = 20", aging_text)
         self.assertIn('"insufficient history', aging_text)
-        # the band vocabulary is closed and never reuses "stale" (prd/34 owns it)
-        self.assertNotIn("stale", aging_text.split("BANDS = (")[1].split(")")[0])
+        # the band vocabulary is closed and never reuses "stale" (prd/34 owns
+        # it). `BANDS` lives with the Python aging reference (test support).
+        bands_text = (REPO_ROOT / "tests" / "support" / "aging_reference.py").read_text()
+        self.assertNotIn("stale", bands_text.split("BANDS = (")[1].split(")")[0])
         ui = (REPO_ROOT / "app" / "aging.js").read_text()
         self.assertIn("block.source", ui)
         self.assertIn("n = ${block.n}", ui)

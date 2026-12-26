@@ -27,6 +27,8 @@ abandoned-only ``dead`` count. Each test fails on `fb046ec`:
 
 from __future__ import annotations
 
+from tests.support import aging_reference
+
 import unittest
 from datetime import timedelta
 
@@ -125,7 +127,7 @@ class ReplanTests(StoreCase):
 
     def test_only_live_keeps_the_window_scoped_replan_feed(self):
         fixture, court, data = self.load(prless_store())
-        live = aging.payload(court, data, kind="story", only="live",
+        live = aging_reference.payload(court, data, kind="story", only="live",
                              window=self.window(court, data))
         self.assertEqual(live["rows"], [])
         # the feed is window-scoped: DEL-700 (outside) is not an item here
@@ -138,7 +140,7 @@ class ReplanTests(StoreCase):
 
     def test_the_replan_items_carry_the_holder_the_rows_do(self):
         fixture, court, data = self.load(prless_store())
-        live = aging.payload(court, data, kind="story", only="live",
+        live = aging_reference.payload(court, data, kind="story", only="live",
                              window=self.window(court, data))
         by_ticket = {item["ticket"]: item for item in live["feed"]["replan"]}
         self.assertEqual(by_ticket["DEL-701"]["holder"], [{
@@ -153,7 +155,7 @@ class ReplanTests(StoreCase):
         window = self.window(court, data)
         for only in ("all", "live"):
             with self.subTest(only=only):
-                payload = aging.payload(court, data, kind="story", only=only,
+                payload = aging_reference.payload(court, data, kind="story", only=only,
                                         window=window)
                 counts = payload["counts"]
                 on_screen = payload["rows"]
@@ -166,7 +168,7 @@ class ReplanTests(StoreCase):
                     counts["dead"],
                     len([row for row in on_screen if row["live"] == "dead"]),
                 )
-        everything = aging.payload(court, data, kind="story", only="all",
+        everything = aging_reference.payload(court, data, kind="story", only="all",
                                    window=window)
         self.assertEqual(everything["counts"]["dead"], 1)          # DEL-702
         self.assertEqual(
@@ -178,7 +180,7 @@ class ReplanTests(StoreCase):
     def test_only_all_is_unchanged_by_the_feed_fix(self):
         fixture, court, data = self.load(prless_store())
         window = self.window(court, data)
-        payload = aging.payload(court, data, kind="story", only="all",
+        payload = aging_reference.payload(court, data, kind="story", only="all",
                                 window=window)
         self.assertEqual([row["ticket"] for row in payload["rows"]],
                          ["DEL-701", "DEL-702", "DEL-703"])

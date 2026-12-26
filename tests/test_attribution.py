@@ -17,6 +17,8 @@ Pinned here, each against a hand-built store (no fixture generator):
 
 from __future__ import annotations
 
+from tests.support import insights_reference
+
 import hashlib
 import tempfile
 import unittest
@@ -124,7 +126,7 @@ class Store:
     def threads(self, path: Path) -> list[dict]:
         con = connect(path, read_only=True)
         try:
-            return rules.load_threads(con)
+            return insights_reference.load_threads(con)
         finally:
             con.close()
 
@@ -193,7 +195,7 @@ class MultiReviewerAttributionTests(Case):
     def test_responsiveness_sees_the_non_responder(self):
         court = self.load(self.store())
         window = rules.window_for(court)
-        metric = rules.reviewer_responsiveness(court, window)
+        metric = insights_reference.reviewer_responsiveness(court, window)
         people = {p["person"]: p for p in metric["people"]}
         self.assertEqual(people["RrRr"]["review_median_hours"], 30.0)
         # the reviewer who never answered is now visible, with the same wait
@@ -371,7 +373,7 @@ class CycleTimeCensoringTests(Case):
     def test_the_suggestion_carries_the_censoring(self):
         court = self.load(self.store())
         window = rules.window_for(court)
-        payload = rules.insights(court, [], window)
+        payload = insights_reference.insights(court, [], window)
         suggestion = next(s for s in payload["suggestions"] if s["id"] == "cycle-time")
         self.assertEqual(suggestion["evidence"]["merged_prs"], 4)
         self.assertEqual(suggestion["evidence"]["cohort_prs"], 6)

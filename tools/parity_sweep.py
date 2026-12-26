@@ -473,7 +473,6 @@ def run_query_cases(base: str, catalog: dict, person: str | None,
 # cold process: the first request after a restart, on both sides
 # --------------------------------------------------------------------------- #
 @contextlib.contextmanager
-@contextlib.contextmanager
 def one_server(port: int, timeout: float, log_dir: Path):
     """Start one server ourselves and stop it on exit.
 
@@ -507,6 +506,15 @@ def one_server(port: int, timeout: float, log_dir: Path):
             process.wait(timeout=30)
         except subprocess.TimeoutExpired:
             process.kill()
+COLD_DOCUMENTS: dict[str, dict] = {
+    "/api/query": {
+        "shape": "aggregate",
+        "metrics": [{"name": "wip", "aggs": ["count", "mean"]}],
+        "window": {"days": 1882},
+    },
+}
+
+
 def cold_fetch(base: str, route: str, params: dict, timeout: float) -> tuple[int, Any]:
     document = COLD_DOCUMENTS.get(route)
     if document is None:
@@ -532,6 +540,8 @@ def cold_report(routes: list[str], port: int, params: dict,
             )) or route == "/api/pr-size"
             else params
         )
+        # a POST answer carries its own query id and timings
+        normalise = drop_query if route in COLD_DOCUMENTS else drop_clock
         with one_server(port, timeout, log_dir) as base:
             started = time.perf_counter()
             status, body = cold_fetch(base, route, route_params, timeout)
@@ -542,7 +552,8 @@ def cold_report(routes: list[str], port: int, params: dict,
                 tick = time.perf_counter()
                 warm_status, warm_body = cold_fetch(base, route, route_params, timeout)
                 warm.append((time.perf_counter() - tick) * 1000.0)
-                if warm_status != status or canon(warm_body) != canon(body):
+                if warm_status != status or \
+                        canon(normalise(warm_body)) != canon(normalise(body)):
                     stable = False
             print(
                 f"  {route:24} first {first:8.1f} ms   warm {min(warm):6.1f} ms"
