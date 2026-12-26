@@ -1,14 +1,18 @@
-"""The digest and page routes on the adapters (no `_analysis_bundle`).
+"""The digest and page routes on the extension's store adapters.
 
-Every route that used to build the store's analysis bundle for its own inputs
-now reads the same court/Jira layer from the extension's columns when
-`MEGASPEED_RUST_INSIGHTS` is on. These tests pin the two properties that
-matter: the body is byte-identical to the bundle path's, and the bundle is
-never built on the adapter path (the patch makes it raise).
+Every analysis route reads the extension's court/Jira layer; there is no
+Python bundle to compare against (the deletion is final here). These tests pin
+the properties that remain meaningful:
 
-`/api/digest/overview` and `/api/digest/sprint/{id}` are not here: they call
-`_verdict_payload`/`_sprint_payload`, which still build the bundle (the next
-unit). Skips when the extension is absent.
+* every route answers on a real store (and the 400/404 paths still say what
+  they said);
+* the four light routes (`reviews`, `worklog`, `hygiene`, `aging`) never build
+  the full `JiraData` — the stories-only layer plus the ported `done_keys` and
+  `thresholds` are everything they read;
+* a refusing extension is a 503, not a silent Python path.
+
+The cross-engine body parity lives in the sweep (two servers, same tree) and in
+the `test_rust_*` reference tests. Skips when the extension is absent.
 
     python -m pytest tests/test_rust_routes.py
 """
@@ -16,7 +20,6 @@ unit). Skips when the extension is absent.
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import json
 import os
 import tempfile
@@ -27,16 +30,9 @@ from urllib.parse import urlencode
 
 from server import app as app_module
 from server import rust_compute
+from tests.support.store_fixture import build_store
 
 EXTENSION = rust_compute.available()
-
-
-def _fixture():
-    path = Path(__file__).with_name("test_analysis_cache.py")
-    spec = importlib.util.spec_from_file_location("_analysis_cache_fixture", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 class Reply:
@@ -91,8 +87,7 @@ class RustRouteInputTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.dir = Path(cls.tmp.name).resolve()
-        fixture = _fixture()
-        cls.store = fixture.build_store(cls.dir / "del.duckdb")
+        cls.store = build_store(cls.dir / "del.duckdb")
         cls.patches = [
             mock.patch.object(app_module, "TENANTS_DIR", cls.dir),
             mock.patch.object(app_module, "DEFAULT_TENANT", ""),
@@ -120,8 +115,7 @@ class RustRouteInputTests(unittest.TestCase):
 
     @staticmethod
     def forget() -> None:
-        """Drop every per-store cache, so both paths build from scratch."""
-        app_module._analysis_cache = None
+        """Drop every per-store cache, so each case builds from scratch."""
         app_module._aging_cache.clear()
         app_module._aging_threshold_cache.clear()
         app_module._ticket_cache.clear()
@@ -131,8 +125,6 @@ class RustRouteInputTests(unittest.TestCase):
         app_module._verdict_cache.clear()
         app_module._advice_cache.clear()
         app_module._calendar_cache.clear()
-        with app_module._query_bundle_lock:
-            app_module._query_bundle_cache.clear()
         with rust_compute._lock:
             rust_compute._handles.clear()
         with rust_compute._inputs_lock:
@@ -143,7 +135,7 @@ class RustRouteInputTests(unittest.TestCase):
         ("/api/digest/flow", {}),
         ("/api/digest/sprints", {}),
         ("/api/digest/people", {}),
-        ("/api/digest/person/DEL-167", {}),
+        ("/api/digest/person/AaAa", {}),
         ("/api/digest/reviews", {}),
         ("/api/digest/worklog", {}),
         ("/api/digest/hygiene", {}),
@@ -154,66 +146,16 @@ class RustRouteInputTests(unittest.TestCase):
         ("/api/aging", {}),
     )
 
-    def test_the_bodies_match_and_the_bundle_is_not_built(self):
-        for route, query in self.ROUTES:
-            for days in (1882, 28):
-                params = dict(query, days=days)
-                with self.subTest(route=route, days=days):
-                    self.forget()
-                    with mock.patch.dict(os.environ,
-                                         {rust_compute.FLAG: "0"}):
-                        expected = get(route, **params)
-                    self.forget()
-
-                    def refuse(*args, **kwargs):
-                        raise AssertionError(
-                            f"the bundle was built for {route}")
-
-                    with mock.patch.dict(os.environ,
-                                         {rust_compute.FLAG: "1"}), \
-                            mock.patch.object(app_module, "_analysis_bundle",
-                                              refuse):
-                        got = get(route, **params)
-                    self.assertEqual(got.status, expected.status, route)
-                    self.assertEqual(got.json(), expected.json(), route)
-                    if route != "/api/delivery":
-                        # byte-identical too; the delivery page's
-                        # `phase_benchmarks` order comes from its own builder
-                        # (the Rust page vs the Python fallback), a difference
-                        # the delivery port has always had and canon ignores
-                        self.assertEqual(got.body, expected.body, route)
-
-    def test_the_delivery_body_matches_as_a_dict(self):
-        """`/api/delivery` compares as a dict: its phase keys are ordered per builder."""
-        self.forget()
-        with mock.patch.dict(os.environ, {rust_compute.FLAG: "0"}):
-            expected = get("/api/delivery", days=28)
-        self.forget()
-
-        def refuse(*args, **kwargs):
-            raise AssertionError("the bundle was built for /api/delivery")
-
-        with mock.patch.dict(os.environ, {rust_compute.FLAG: "1"}), \
-                mock.patch.object(app_module, "_analysis_bundle", refuse):
-            got = get("/api/delivery", days=28)
-        self.assertEqual(got.status, 200)
-        self.assertEqual(got.json(), expected.json())
-
-    #: the routes the last unit moved off the bundle: they read the whole
-    #: court/ticket layer (insights, the verdict ladder, the lab, the sprint
-    #: page, trends) but through `_store_inputs`, never `_analysis_bundle`
-    #: `/api/insights` is deliberately absent: its Rust path reads the persisted
-    #: policy-lab artefact, and when the lab's report is not cacheable (a small
-    #: fixture store) the Python path is the correct answer — so "the bundle must
-    #: raise" is not a claim that route can make here. With the artefact present
-    #: it is covered by ``tests/test_rust_compute.py``.
+    #: the routes the last unit moved: they read the whole court/ticket layer
+    #: (insights, the verdict ladder, the lab, the sprint page, trends).
+    #: `/api/insights` is covered by `test_rust_compute` (it needs the policy-lab
+    #: artefact and its own comparison).
     HEAVY_ROUTES = (
         ("/api/verdict", {"days": 1882}),
         ("/api/verdict", {"days": 28}),
         ("/api/digest/overview", {"days": 1882}),
         ("/api/digest/overview", {"days": 28}),
-        ("/api/pr-size", {"days": 1882}),
-        ("/api/pr-size", {"days": 28}),
+        ("/api/pr-size", {}),
         ("/api/sprints", {"days": 1882}),
         ("/api/sprints", {"days": 28}),
         ("/api/sprints", {}),
@@ -229,24 +171,21 @@ class RustRouteInputTests(unittest.TestCase):
         ("/api/simulate", {"days": 28}),
     )
 
-    def test_the_heavy_routes_answer_without_the_bundle(self):
+    def test_every_route_answers(self):
+        for route, query in self.ROUTES:
+            for days in (1882, 28):
+                with self.subTest(route=route, days=days):
+                    self.forget()
+                    got = get(route, **dict(query, days=days))
+                    self.assertEqual(got.status, 200, got.body)
         for route, params in self.HEAVY_ROUTES:
             with self.subTest(route=route, params=params):
                 self.forget()
-                with mock.patch.dict(os.environ, {rust_compute.FLAG: "0"}):
-                    expected = get(route, **params)
-                self.forget()
-
-                def refuse(*args, **kwargs):
-                    raise AssertionError(f"the bundle was built for {route}")
-
-                with mock.patch.dict(os.environ,
-                                     {rust_compute.FLAG: "1"}), \
-                        mock.patch.object(app_module, "_analysis_bundle",
-                                          refuse):
-                    got = get(route, **params)
-                self.assertEqual(got.status, expected.status, route)
-                self.assertEqual(got.json(), expected.json(), route)
+                got = get(route, **params)
+                # a fixture store has no sprint in flight: the sprint page's
+                # 404 is its own answer, not a failure
+                expected = 404 if "active" in route else 200
+                self.assertEqual(got.status, expected, got.body)
 
     def test_the_four_light_routes_never_build_the_full_layer(self):
         """reviews/worklog/hygiene/aging read stories, gaps and the Rust blocks.
@@ -272,29 +211,24 @@ class RustRouteInputTests(unittest.TestCase):
             for days in (1882, 28):
                 with self.subTest(route=route, days=days):
                     self.forget()
-                    with mock.patch.dict(os.environ,
-                                         {rust_compute.FLAG: "0"}):
-                        expected = get(route, days=days)
+                    expected = get(route, days=days)
                     self.forget()
-                    with mock.patch.dict(os.environ,
-                                         {rust_compute.FLAG: "1"}), \
-                            mock.patch.object(rust_tickets.StoreInputs,
-                                              "_full_jira", refuse):
+                    with mock.patch.object(rust_tickets.StoreInputs,
+                                           "_full_jira", refuse):
                         got = get(route, days=days)
                     self.assertEqual(got.status, 200, route)
                     self.assertEqual(got.json(), expected.json(), route)
 
     def test_the_error_paths_are_unchanged(self):
         self.forget()
-        with mock.patch.dict(os.environ, {rust_compute.FLAG: "0"}):
-            expected = get("/api/aging", days=28, kind="bogus")
-        self.forget()
-
-        def refuse(*args, **kwargs):
-            raise AssertionError("the bundle was built for the 400 path")
-
-        with mock.patch.dict(os.environ, {rust_compute.FLAG: "1"}), \
-                mock.patch.object(app_module, "_analysis_bundle", refuse):
-            got = get("/api/aging", days=28, kind="bogus")
+        got = get("/api/aging", days=28, kind="bogus")
         self.assertEqual(got.status, 400)
-        self.assertEqual(got.body, expected.body)
+        self.assertIn("kind must be one of", got.json()["error"])
+
+    def test_a_refusing_extension_is_a_503(self):
+        self.forget()
+        with mock.patch.object(rust_compute, "store_inputs",
+                               return_value=None):
+            got = get("/api/digest/flow", days=28)
+        self.assertEqual(got.status, 503)
+        self.assertEqual(got.json()["reason"], "StoreUnavailable")

@@ -35,6 +35,8 @@ from urllib.parse import urlencode
 
 from analysis import query_registry
 from server import app as app_module
+from server import rust_compute
+from tests.support import court_fixture
 from server import query_layer
 from tests.query_support import AS_OF, REPO, T0, Fixture
 
@@ -169,6 +171,12 @@ class ApiCase(unittest.TestCase):
             # numbers in this file are exact
             mock.patch.object(app_module, "CALENDAR_CONFIG",
                               self.root / "missing-calendar.yaml"),
+            # the extension reads its own config dict; keep the two in sync
+            mock.patch.dict(rust_compute._CONFIG, {
+                "calendar": self.root / "missing-calendar.yaml",
+                "data_dir": self.root,
+                "service_root": app_module.REPO_ROOT,
+            }),
         ]
         for patch in self.patches:
             patch.start()
@@ -891,8 +899,8 @@ class BudgetTests(ApiCase):
         from ingest.store import connect
         con = connect(self.root / "demo.duckdb", read_only=True)
         try:
-            court = __import__("analysis.ballcourt", fromlist=["load"]).load(con)
-            data = __import__("analysis.jira", fromlist=["load"]).load(con, court)
+            court = court_fixture.load(con)
+            data = court_fixture.load_jira(con, court)
         finally:
             con.close()
         with self.assertRaises(query_layer.QueryError) as caught:

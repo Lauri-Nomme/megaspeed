@@ -30,6 +30,7 @@ from pathlib import Path
 
 from analysis import ballcourt, jira, rules, verdict
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
+from tests.support import court_fixture
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REPO = "ENG/platform"
@@ -234,8 +235,8 @@ class StoreCase(unittest.TestCase):
         fixture.write(self.path)
         con = connect(self.path, read_only=True)
         try:
-            court = ballcourt.load(con, calendar=None)
-            data = jira.load(con, court)
+            court = court_fixture.load(con, calendar=None)
+            data = court_fixture.load_jira(con, court)
         finally:
             con.close()
         return fixture, court, data
@@ -781,8 +782,8 @@ class DelCombinedVerdictTests(unittest.TestCase):
                 tenant=path.stem, tenants_dir=path.parent,
                 config_path=REPO_ROOT / "config" / "calendar.default.yaml",
             )
-            cls.court = ballcourt.load(con, calendar=calendar)
-            cls.data = jira.load(con, cls.court)
+            cls.court = court_fixture.load(con, calendar=calendar)
+            cls.data = court_fixture.load_jira(con, cls.court)
         finally:
             con.close()
         cls.window = rules.window_for(cls.court, None, cls.data)

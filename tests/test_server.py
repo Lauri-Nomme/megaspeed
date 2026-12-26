@@ -47,6 +47,7 @@ from ingest.pipeline import run
 from ingest.store import connect, ensure_schema, iso, summary, write_events, write_run
 from ingest.transport import FixtureTransport
 from server import app as app_module
+from server import rust_compute
 from server import query as query_views
 from server.harness import BrowserBridge
 
@@ -934,19 +935,19 @@ class AgingEndpointTests(unittest.TestCase):
         self.assertEqual(limited["counts"]["open"], unlimited["counts"]["open"])
 
     def test_a_repeated_request_is_served_from_cache(self):
-        real = app_module.aging_view.payload
+        real = rust_compute.aging
         with mock.patch.object(
-            app_module.aging_view, "payload", side_effect=real,
-        ) as payload:
+            rust_compute, "aging", side_effect=real,
+        ) as aging:
             first = self.aging(tenant="alpha", kind="pr", days=30)
             second = self.aging(tenant="alpha", kind="pr", days=30)
             self.assertEqual(first.status, 200, first.text)
             self.assertEqual(second.body, first.body)
-            self.assertEqual(payload.call_count, 1)     # one build, not two
+            self.assertEqual(aging.call_count, 1)     # one build, not two
             # a different clock is a different answer (and a different key)
             third = self.aging(tenant="alpha", kind="pr", stage="cycle", days=30)
             self.assertEqual(third.status, 200, third.text)
-            self.assertEqual(payload.call_count, 2)
+            self.assertEqual(aging.call_count, 2)
 
     def test_the_fixed_threshold_source_restores_the_constants(self):
         payload = self.aging(tenant="alpha", kind="pr", thresholds="fixed").json()

@@ -57,6 +57,10 @@ class _LazyJira:
     def __getattr__(self, name):
         return getattr(self._inputs._full_jira(), name)
 
+    def resolve(self):
+        """The real `JiraData` (a proxy cannot be `dataclasses.replace`d)."""
+        return self._inputs._full_jira()
+
 
 class StoreInputs:
     """What the read surface reads, from the adapters.

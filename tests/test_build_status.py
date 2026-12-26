@@ -32,6 +32,7 @@ from ingest.scrape import scrape
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from ingest.taxonomy import PR_ACTIVITY_MAP
 from ingest.transport import FixtureTransport
+from tests.support import court_fixture
 
 T0 = 1_790_000_000_000                  # epoch ms (a Monday)
 AS_OF = datetime(2026, 11, 15, 12, 0)
@@ -133,7 +134,7 @@ class BuildStatusTests(unittest.TestCase):
                 "prs_seen": 1, "prs_kept": 1, "prs_dropped": 0,
                 "events_written": len(self.stats.events), "events_skipped": 0,
             })
-            court = ballcourt.load(con)
+            court = court_fixture.load(con)
         finally:
             con.close()
 

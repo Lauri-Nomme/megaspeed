@@ -42,6 +42,7 @@ from ingest.pseudonym import IdentityTable
 from ingest.scrape_jira import scrape
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from ingest.transport import FixtureJiraTransport
+from tests.support import court_fixture
 
 REPO = Path(__file__).resolve().parent.parent
 REGEX = r"\b[A-Z]+-\d+\b"
@@ -342,8 +343,8 @@ class CombinedStoreQaTests(unittest.TestCase):
 
             con = connect(store, read_only=True)
             try:
-                court = ballcourt.load(con)
-                data = jira.load(con, court)
+                court = court_fixture.load(con)
+                data = court_fixture.load_jira(con, court)
                 payload = tickets.ticket(court, data, "DEL-100")
                 sources = {row[0] for row in con.execute(
                     "SELECT DISTINCT source FROM ingest_runs").fetchall()}

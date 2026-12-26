@@ -27,6 +27,7 @@ from ingest.store import connect, write_run
 from ingest.transport import FixtureTransport
 from server import digest as digest_view
 from server import query_layer  # noqa: F401  (ensures the import graph loads)
+from tests.support import court_fixture
 
 
 def _store(root: Path, *, github_run: bool) -> Path:
@@ -66,7 +67,7 @@ class SourceCaveatTests(unittest.TestCase):
             db = _store(Path(tmp), github_run=True)
             con = connect(db, read_only=True)
             try:
-                court = ballcourt.load(con)
+                court = court_fixture.load(con)
             finally:
                 con.close()
         self.assertEqual(set(court.sources), {"fixture", "github"})
@@ -76,7 +77,7 @@ class SourceCaveatTests(unittest.TestCase):
             db = _store(Path(tmp), github_run=False)
             con = connect(db, read_only=True)
             try:
-                court = ballcourt.load(con)
+                court = court_fixture.load(con)
             finally:
                 con.close()
         self.assertEqual(set(court.sources), {"fixture"})
@@ -87,7 +88,7 @@ class SourceCaveatTests(unittest.TestCase):
             db = _store(Path(tmp), github_run=True)
             con = connect(db, read_only=True)
             try:
-                court = ballcourt.load(con)
+                court = court_fixture.load(con)
             finally:
                 con.close()
         fields = {gap["field"] for gap in digest_view.source_gaps(court)}
@@ -112,7 +113,7 @@ class SourceCaveatTests(unittest.TestCase):
             db = _store(Path(tmp), github_run=True)
             con = connect(db, read_only=True)
             try:
-                court = ballcourt.load(con)
+                court = court_fixture.load(con)
             finally:
                 con.close()
         facts = court.source_facts["github"]
@@ -143,7 +144,7 @@ class SourceCaveatTests(unittest.TestCase):
                 con.close()
             con = connect(db, read_only=True)
             try:
-                court = ballcourt.load(con)
+                court = court_fixture.load(con)
             finally:
                 con.close()
         self.assertEqual(set(court.sources), {"fixture", "hans", "jira-cloud"})

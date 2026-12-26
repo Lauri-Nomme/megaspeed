@@ -31,7 +31,9 @@ from ingest.store import (
     ALLOWED, CANARY, connect, ensure_schema, verify,
 )
 from server import app as app_module
+from server import rust_compute
 from tests.test_before_after import comparison_fixture
+from tests.support import court_fixture
 
 
 # --------------------------------------------------------------------------- #
@@ -162,7 +164,7 @@ class SpanTests(unittest.TestCase):
         Fixture().write(path)
         con = connect(path, read_only=True)
         try:
-            court = ballcourt.load(con, calendar=cal)
+            court = court_fixture.load(con, calendar=cal)
         finally:
             con.close()
         window = (datetime(2026, 8, 1), datetime(2026, 11, 30))
@@ -190,7 +192,7 @@ class SpanTests(unittest.TestCase):
         Fixture().write(path)
         con = connect(path, read_only=True)
         try:
-            court = ballcourt.load(con, calendar=cal)
+            court = court_fixture.load(con, calendar=cal)
         finally:
             con.close()
         spans = annotations.calendar_spans(court, None)
@@ -278,6 +280,11 @@ class AnnotationApiTests(unittest.TestCase):
             mock.patch.object(app_module, "LOG", False),
             mock.patch.object(app_module, "CALENDAR_CONFIG",
                               cls.dir / "no-calendar.yaml"),
+            mock.patch.dict(rust_compute._CONFIG, {
+                "calendar": cls.dir / "no-calendar.yaml",
+                "data_dir": cls.dir,
+                "service_root": app_module.REPO_ROOT,
+            }),
         ]
         for patch in cls.env:
             patch.start()

@@ -32,6 +32,7 @@ from ingest.store import (
     connect, ensure_schema, write_events, write_objects, write_run,
 )
 from server import app as app_module
+from tests.support import court_fixture
 
 REPO = "NOJ/only"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday, no calendar attached
@@ -149,8 +150,8 @@ class PrOnlyCase(unittest.TestCase):
 
     def load(self):
         con = connect(self.path, read_only=True)
-        court = ballcourt.load(con)
-        data = jira.load(con, court)
+        court = court_fixture.load(con)
+        data = court_fixture.load_jira(con, court)
         window = rules.window_for(court, None, data)
         return con, court, data, window
 
@@ -462,8 +463,8 @@ class SprintOutcomeTests(unittest.TestCase):
     def load(self):
         sprint_fixture().write(self.path)
         con = connect(self.path, read_only=True)
-        court = ballcourt.load(con)
-        data = jira.load(con, court)
+        court = court_fixture.load(con)
+        data = court_fixture.load_jira(con, court)
         return con, court, data
 
     def test_still_open_counts_as_affected_and_keeps_its_label(self):
@@ -541,8 +542,8 @@ class DelCombinedRefinementTests(unittest.TestCase):
                     / "config" / "calendar.default.yaml"
                 ),
             )
-            cls.court = ballcourt.load(con, calendar=calendar)
-            cls.data = jira.load(con, cls.court)
+            cls.court = court_fixture.load(con, calendar=calendar)
+            cls.data = court_fixture.load_jira(con, cls.court)
         finally:
             con.close()
         cls.window = rules.window_for(cls.court, None, cls.data)

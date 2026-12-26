@@ -25,6 +25,7 @@ from server import query_layer
 from ingest.store import connect
 from tests.query_support import AS_OF, REPO, T0, Fixture
 from tests.test_query_api import ApiCase
+from tests.support import court_fixture
 
 #: The reference window (previous 28 days) ends here; the current window starts
 #: here, so the hand-computed p85 thresholds have an exact boundary.
@@ -101,7 +102,7 @@ class StatsCase(ApiCase):
         path = self.root / "demo.duckdb"
         con = connect(path, read_only=True)
         try:
-            court = ballcourt.load(con)
+            court = court_fixture.load(con)
             sizes = rules.load_pr_sizes(con)
         finally:
             con.close()

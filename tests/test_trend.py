@@ -32,6 +32,7 @@ from analysis import ballcourt, calendar, jira, rules, trend
 from ingest.store import connect, to_naive_utc
 from server import app as app_module
 from tests.test_jira_analysis import Fixture, T0, AS_OF
+from tests.support import court_fixture
 
 MICROSECOND = timedelta(microseconds=1)
 
@@ -118,8 +119,8 @@ class StoreCase(unittest.TestCase):
     def load(self, fx: Fixture | None = None):
         (fx or three_week_fixture()).write(self.path)
         con = connect(self.path, read_only=True)
-        court = ballcourt.load(con)          # wall-clock: exact hours
-        data = jira.load(con, court)
+        court = court_fixture.load(con)          # wall-clock: exact hours
+        data = court_fixture.load_jira(con, court)
         window = rules.window_for(court, None, data)
         return con, court, data, window
 
@@ -241,7 +242,7 @@ class TrendValueTests(StoreCase):
         # every measured point equals the metric evaluated on its own window
         con = connect(self.path, read_only=True)
         try:
-            court = ballcourt.load(con)
+            court = court_fixture.load(con)
             for point in payload["points"]:
                 if point["value"] is None:
                     continue
@@ -261,7 +262,7 @@ class TrendValueTests(StoreCase):
         self.assertEqual(flow["points"][0]["n"], 5)
         con = connect(self.path, read_only=True)
         try:
-            court = ballcourt.load(con)
+            court = court_fixture.load(con)
             for point in flow["points"]:
                 if not point["available"]:
                     continue
@@ -646,8 +647,8 @@ class Prd61TrendTests(StoreCase):
             / "calendar.default.yaml"
         )
         con = connect(self.path, read_only=True)
-        court = ballcourt.load(con, calendar=cal)
-        data = jira.load(con, court)
+        court = court_fixture.load(con, calendar=cal)
+        data = court_fixture.load_jira(con, court)
         window = rules.window_for(court, None, data)
         return con, court, data, window
 

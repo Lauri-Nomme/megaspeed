@@ -34,6 +34,7 @@ from analysis import ballcourt, jira
 from ingest.store import connect
 from server import app as app_module
 from tests.test_review_model import AS_OF, Store
+from tests.support import court_fixture
 
 WINDOW = (datetime(2026, 2, 1), AS_OF)
 
@@ -144,8 +145,8 @@ class LegendCase(unittest.TestCase):
         store = self.fixture()
         con = connect(store.write(self.path), read_only=True)
         try:
-            court = ballcourt.load(con)
-            data = jira.load(con, court)
+            court = court_fixture.load(con)
+            data = court_fixture.load_jira(con, court)
         finally:
             con.close()
         # SsSs is the sentinel; SeSe is a sentinel with no activity at all, so

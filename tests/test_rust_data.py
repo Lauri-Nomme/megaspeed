@@ -22,17 +22,14 @@ from analysis import jira as jira_analysis
 from analysis import rules
 from server import app as app_module
 from server import rust_compute
+from tests.support import reference
 
 EXTENSION = rust_compute.available()
 
 
 def _build_store():
-    """The synthetic analysis fixture, without duplicating it here."""
-    path = Path(__file__).with_name("test_analysis_cache.py")
-    spec = importlib.util.spec_from_file_location("_analysis_cache_fixture", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.build_store
+    from tests.support.store_fixture import build_store
+    return build_store
 
 
 def micros(value):
@@ -60,9 +57,9 @@ class RustDataSurfaceTests(unittest.TestCase):
         for patch in cls.patches:
             patch.start()
         with app_module.store_conn(cls.store) as con:
-            bundle = app_module._analysis_bundle(con, cls.tenant, cls.store)
-            cls.court = bundle.court
-            cls.data = bundle.jira(con)
+            inputs = reference.build(con)
+            cls.court = inputs.court
+            cls.data = inputs.jira
         cls.calendar = workcal.load(
             tenant=cls.tenant,
             tenants_dir=cls.dir,

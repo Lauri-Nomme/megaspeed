@@ -21,6 +21,7 @@ from pathlib import Path
 from analysis import ballcourt, before_after, jira, rules
 from ingest.store import connect
 from tests.test_jira_analysis import Fixture
+from tests.support import court_fixture
 
 SPLIT = datetime(2026, 2, 2)  # the Monday of the fifth settled week
 START = datetime(2026, 1, 5, 9)
@@ -64,8 +65,8 @@ class StoreCase(unittest.TestCase):
     def load(self, fx: Fixture):
         fx.write(self.path)
         con = connect(self.path, read_only=True)
-        court = ballcourt.load(con)
-        data = jira.load(con, court)
+        court = court_fixture.load(con)
+        data = court_fixture.load_jira(con, court)
         window = rules.window_for(court, None, data)
         return con, court, data, window
 

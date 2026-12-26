@@ -1289,6 +1289,7 @@ mod tests {
             sentinels: Default::default(),
             bots: Default::default(),
             sentinel_after_peers: true,
+            calendar_error: None,
         }
     }
 

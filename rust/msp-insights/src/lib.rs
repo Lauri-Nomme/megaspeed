@@ -14,6 +14,7 @@ pub mod duck;
 pub mod facts;
 pub mod insights;
 pub mod jira;
+pub mod sources;
 pub mod jira_adapter;
 pub mod json;
 pub mod legend;

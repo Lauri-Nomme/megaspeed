@@ -26,6 +26,7 @@ from urllib.parse import urlencode
 from analysis import aging, ballcourt, query_registry, rules
 from ingest.timeutil import iso, iso_precise
 from server import app as app_module
+from server import rust_compute
 from tests.query_support import AS_OF, Fixture, T0
 
 HOST = b"127.0.0.1:8766"
@@ -143,6 +144,11 @@ class WindowCase(unittest.TestCase):
             mock.patch.object(app_module, "LOG", False),
             mock.patch.object(app_module, "CALENDAR_CONFIG",
                               self.root / "missing-calendar.yaml"),
+            mock.patch.dict(rust_compute._CONFIG, {
+                "calendar": self.root / "missing-calendar.yaml",
+                "data_dir": self.root,
+                "service_root": app_module.REPO_ROOT,
+            }),
         ]
         for patch in self.patches:
             patch.start()

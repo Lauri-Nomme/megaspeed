@@ -63,10 +63,21 @@ fn active_spans(court: &Court, state: &crate::model::PrState) -> Vec<(i64, i64)>
     spans
 }
 
-pub fn pr_columns(court: &Court, calendar: Option<&Calendar>, days: Option<f64>) -> PrColumns {
-    let window = metrics::window_for(court, days, None);
+pub fn pr_columns(
+    court: &Court,
+    calendar: Option<&Calendar>,
+    days: Option<f64>,
+    all_prs: bool,
+) -> PrColumns {
     let all_facts = facts::build(court, calendar);
-    let cohort = metrics::cohort(court, window);
+    // `all_prs`: every PR object the store holds (the loader's `prs` list),
+    // not the window's cohort — the court adapter needs the former, because a
+    // PR created after the snapshot still exists as an object.
+    let cohort = if all_prs {
+        court.prs.iter().collect()
+    } else {
+        metrics::cohort(court, metrics::window_for(court, days, None))
+    };
     let mut out = PrColumns {
         object_id: Vec::with_capacity(cohort.len()),
         repo: Vec::with_capacity(cohort.len()),

@@ -35,6 +35,7 @@ from unittest import mock
 
 from analysis import aging, ballcourt, jira
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
+from tests.support import court_fixture
 
 REPO = "ENG/platform"
 T0 = datetime(2026, 1, 5, 9, 0)
@@ -186,8 +187,8 @@ class StoreCase(unittest.TestCase):
         fixture.write(self.path)
         con = connect(self.path, read_only=True)
         try:
-            court = ballcourt.load(con, calendar=None)
-            data = jira.load(con, court)
+            court = court_fixture.load(con, calendar=None)
+            data = court_fixture.load_jira(con, court)
         finally:
             con.close()
         return fixture, court, data

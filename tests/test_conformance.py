@@ -29,6 +29,7 @@ from pathlib import Path
 
 from analysis import ballcourt
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
+from tests.support import court_fixture
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REPO = "ENG/platform"
@@ -105,7 +106,7 @@ class QueueRateTests(unittest.TestCase):
 
         con = connect(self.path, read_only=True)
         try:
-            court = ballcourt.load(con)
+            court = court_fixture.load(con)
         finally:
             con.close()
 

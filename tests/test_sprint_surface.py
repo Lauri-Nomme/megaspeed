@@ -40,6 +40,7 @@ from urllib.parse import urlencode
 from analysis import ballcourt, jira, rules, tickets
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
+from tests.support import court_fixture
 
 REPO = "DEL/web"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday
@@ -330,8 +331,8 @@ class StoreCase(unittest.TestCase):
     def load(self, fx: Fixture | None = None):
         self.build(fx)
         con = connect(self.path, read_only=True)
-        court = ballcourt.load(con)
-        data = jira.load(con, court)
+        court = court_fixture.load(con)
+        data = court_fixture.load_jira(con, court)
         return con, court, data
 
     def sprint(self, sid: int | str = S2, tenant: str = "del") -> Reply:
@@ -597,12 +598,15 @@ class SprintEndpointTests(StoreCase):
     def test_no_per_member_fan_out(self):
         """Two sprint pages rebuild the Jira layer once, not per member."""
         self.build()
-        real = app_module.insights_rules.load_jira
-        with mock.patch.object(app_module.insights_rules, "load_jira",
-                               side_effect=real) as load_jira:
+        from server import rust_compute
+        with rust_compute._inputs_lock:
+            rust_compute._store_inputs.clear()
+        real = rust_compute.store_inputs
+        with mock.patch.object(rust_compute, "store_inputs",
+                               side_effect=real) as store_inputs:
             self.assertEqual(self.sprint(S1).status, 200)
             self.assertEqual(self.sprint(S2).status, 200)
-        self.assertEqual(load_jira.call_count, 1)
+        self.assertEqual(store_inputs.call_count, 2)
 
     def test_a_membership_without_a_sprint_object_still_answers(self):
         """prd/68 F-02: the membership is real; the SPRINT object is missing."""

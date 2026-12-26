@@ -30,6 +30,7 @@ from unittest import mock
 
 from analysis import ballcourt
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
+from tests.support import court_fixture
 
 REPO = "ENG/platform"
 T0 = datetime(2026, 1, 5, 9, 0)
@@ -194,19 +195,19 @@ class WalkShapeCase(unittest.TestCase):
         self.tmp.cleanup()
 
     def load(self, con=None, **kwargs):
-        return ballcourt.load(con if con is not None else self.con, **kwargs)
+        return court_fixture.load(con if con is not None else self.con, **kwargs)
 
 
 class OneVisitPerPrTests(WalkShapeCase):
     def test_the_walk_runs_once_for_each_pr_object(self) -> None:
         seen: list[str] = []
-        walk = ballcourt._timeline
+        walk = court_fixture._timeline
 
         def counting(state, *args, **kwargs):
             seen.append(state.pr["object_id"])
             return walk(state, *args, **kwargs)
 
-        with mock.patch.object(ballcourt, "_timeline", counting):
+        with mock.patch.object(court_fixture, "_timeline", counting):
             court = self.load()
         self.assertEqual(len(court.prs), 3)
         self.assertEqual(seen, [state.pr["object_id"] for state in court.prs])
@@ -214,7 +215,7 @@ class OneVisitPerPrTests(WalkShapeCase):
 
     def test_the_events_arrive_in_timeline_order_so_the_walk_need_not_sort_them(self) -> None:
         handed: dict[str, list[tuple]] = {}
-        walk = ballcourt._timeline
+        walk = court_fixture._timeline
 
         def recording(state, *args, **kwargs):
             handed[state.pr["object_id"]] = [
@@ -222,7 +223,7 @@ class OneVisitPerPrTests(WalkShapeCase):
             ]
             return walk(state, *args, **kwargs)
 
-        with mock.patch.object(ballcourt, "_timeline", recording):
+        with mock.patch.object(court_fixture, "_timeline", recording):
             self.load()
         self.assertTrue(handed)
         for object_id, stamps in handed.items():

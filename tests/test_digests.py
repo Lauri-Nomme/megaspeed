@@ -787,13 +787,18 @@ class DigestApiTests(unittest.TestCase):
         # M15: Q4/Q6 must be answerable from the sentence, not only the kpis.
         # The fixture's PR intervals price to 0 business hours, so pin the page
         # function's paired populations here (the digest only composes them).
-        with mock.patch.object(
-            digest_view.insights_rules, "flow_efficiency",
-            side_effect=lambda court, window: {
-                "aggregate_efficiency": 0.50 if window[1] == AS_OF else 0.40,
-                "n": 6,
-            },
-        ):
+        real = digest_view._batched
+
+        def stubbed(path, tenant, names, window):
+            blocks = real(path, tenant, names, window)
+            if blocks is not None and "flow_efficiency" in blocks:
+                blocks["flow_efficiency"] = {
+                    "aggregate_efficiency": 0.50 if window[1] == AS_OF else 0.40,
+                    "n": 6,
+                }
+            return blocks
+
+        with mock.patch.object(digest_view, "_batched", side_effect=stubbed):
             body = get("/api/digest/flow", tenant="demo", days=28).json()
         kpis = {kpi["label"]: kpi for kpi in body["kpis"]}
         self.assertIn("Δ cycle median", kpis)

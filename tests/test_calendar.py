@@ -37,6 +37,8 @@ from zoneinfo import ZoneInfo
 from analysis import ballcourt, calendar as workcal, rules
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
+from server import rust_compute
+from tests.support import court_fixture
 
 TZ = ZoneInfo("Europe/Tallinn")
 REPO = "ENG/platform"
@@ -347,7 +349,7 @@ class AnalysisCase(unittest.TestCase):
         fixture.write(self.path)
         con = connect(self.path, read_only=True)
         try:
-            return ballcourt.load(con, calendar=self.cal if calendar else None)
+            return court_fixture.load(con, calendar=self.cal if calendar else None)
         finally:
             con.close()
 
@@ -614,8 +616,12 @@ vacations:
         self.assertEqual(body["metrics"]["time_to_first_review"]["median_hours"], 4.0)
 
     def test_no_calendar_config_falls_back_to_wall_clock(self):
-        with mock.patch.object(app_module, "CALENDAR_CONFIG", self.dir / "missing.yaml"):
-            app_module._analysis_cache = None
+        with mock.patch.object(app_module, "CALENDAR_CONFIG", self.dir / "missing.yaml"), \
+                mock.patch.dict(rust_compute._CONFIG, {
+                    "calendar": self.dir / "missing.yaml",
+                    "data_dir": self.dir,
+                }):
+            app_module._calendar_cache.clear()
             app_module._calendar_cache.clear()
             calendar_reply = get("/api/calendar", tenant="del").json()
             insights = get("/api/insights", tenant="del", days=3650).json()

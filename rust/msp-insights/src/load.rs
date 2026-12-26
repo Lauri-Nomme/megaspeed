@@ -391,6 +391,7 @@ pub fn load(
         sentinels,
         bots,
         sentinel_after_peers,
+        calendar_error: None,
     })
 }
 

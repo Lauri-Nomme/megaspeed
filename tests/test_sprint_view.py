@@ -40,6 +40,7 @@ from urllib.parse import urlencode
 from analysis import ballcourt, jira
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
+from tests.support import court_fixture
 
 REPO = "DEL/web"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday
@@ -242,8 +243,8 @@ class StoreCase(unittest.TestCase):
     def load(self, fx: Fixture | None = None):
         (fx or fixture()).write(self.path)
         con = connect(self.path, read_only=True)
-        court = ballcourt.load(con)          # wall-clock: exact hours
-        data = jira.load(con, court)
+        court = court_fixture.load(con)          # wall-clock: exact hours
+        data = court_fixture.load_jira(con, court)
         return con, court, data
 
     def sprint_view(self, fx: Fixture | None = None, days: float | None = None):
@@ -521,8 +522,8 @@ class NoJiraTests(StoreCase):
         fx.write(self.path)
         con = connect(self.path, read_only=True)
         try:
-            court = ballcourt.load(con)
-            data = jira.load(con, court)
+            court = court_fixture.load(con)
+            data = court_fixture.load_jira(con, court)
             payload = jira.sprints(court, data, (T0, court.snapshot))
         finally:
             con.close()

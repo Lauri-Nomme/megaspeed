@@ -26,6 +26,7 @@ from analysis import ballcourt, forecast, jira, rules, stability
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
 from tests.test_yield import _del_combined_path
+from tests.support import court_fixture
 
 REPO = "DEL/api"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday
@@ -252,8 +253,8 @@ class StoreCase(unittest.TestCase):
     def load(self, fx: Fixture):
         fx.write(self.path)
         con = connect(self.path, read_only=True)
-        court = ballcourt.load(con)
-        data = jira.load(con, court)
+        court = court_fixture.load(con)
+        data = court_fixture.load_jira(con, court)
         window = rules.window_for(court, None, data)
         return con, court, data, window
 
@@ -536,8 +537,8 @@ class RefusalTests(unittest.TestCase):
             fx.write(path)
             con = connect(path, read_only=True)
             try:
-                court = ballcourt.load(con)
-                data = jira.load(con, court)
+                court = court_fixture.load(con)
+                data = court_fixture.load_jira(con, court)
                 window = rules.window_for(court, None, data)
                 payload = forecast.payload(
                     court, data, window, n=10, periods=2,
@@ -595,8 +596,8 @@ class DelCombinedForecastTests(unittest.TestCase):
         path = _del_combined_path()
         con = connect(path, read_only=True)
         try:
-            cls.court = ballcourt.load(con)
-            cls.data = jira.load(con, cls.court)
+            cls.court = court_fixture.load(con)
+            cls.data = court_fixture.load_jira(con, cls.court)
         finally:
             con.close()
         cls.window = rules.window_for(cls.court, None, cls.data)

@@ -23,16 +23,14 @@ from analysis import rules as insights_rules
 from server import app as app_module
 from server import digest as digest_view
 from server import rust_compute
+from tests.support import reference
 
 EXTENSION = rust_compute.available()
 
 
 def _build_store():
-    path = Path(__file__).with_name("test_analysis_cache.py")
-    spec = importlib.util.spec_from_file_location("_analysis_cache_fixture", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.build_store
+    from tests.support.store_fixture import build_store
+    return build_store
 
 
 def micros(value):
@@ -60,9 +58,9 @@ class RustSprintPortfolioTests(unittest.TestCase):
         for patch in cls.patches:
             patch.start()
         with app_module.store_conn(cls.store) as con:
-            bundle = app_module._analysis_bundle(con, cls.tenant, cls.store)
-            cls.court = bundle.court
-            cls.jira = bundle.jira(con)
+            inputs = reference.build(con)
+            cls.court = inputs.court
+            cls.jira = inputs.jira
         cls.window = insights_rules.window_for(cls.court, 1882.0, cls.jira)
         cls.handle = rust_compute._handle(
             str(cls.store), cls.tenant, app_module.CALENDAR_CONFIG,
@@ -147,9 +145,3 @@ class RustSprintPortfolioTests(unittest.TestCase):
             digest_view.sprints(portfolio=want, **kwargs),
             digest_view.sprints(portfolio=got, **kwargs),
         )
-
-    def test_the_wrapper_falls_back_when_the_flag_is_off(self):
-        with mock.patch.dict(os.environ, {rust_compute.FLAG: "0"}):
-            self.assertIsNone(rust_compute.sprint_portfolio(
-                window=self.window, tenant=self.tenant, path=self.store,
-            ))

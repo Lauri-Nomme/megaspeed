@@ -4,11 +4,16 @@ The living map of the Python → Rust migration. Every unit that changes what is
 ported or who consumes it updates this file, so `git log docs/port-status.md`
 is the progress record.
 
-State: **v0.58.18 + the last handlers off the bundle**. Python suite **2,854
-passed / 26 skipped / 723 subtests** with this tree in place (**2,833 / 47 /
-723** in a bare worktree, where the untracked evidence store is absent), scrape
+State: **v0.58.19 + the reconstruction deleted from the shipped package**. The
+extension is the only analysis engine (a hard dependency: the service refuses
+to import without it); `ballcourt.load` and `jira.load` live in
+`tests/support/court_fixture.py` as the Python reference. Python suite **2,837
+passed / 26 skipped / 720 subtests** with this tree in place (**2,816 / 47 /
+720** in a bare worktree, where the untracked evidence store is absent), scrape
 **126**, `cargo test --release` **45**, parity sweep **90 read cases + 24
-catalog projections + 14 query documents, all matched**.
+catalog projections + 14 query documents, all matched** (now a determinism
+gate: both sides run the same engine — the cross-engine parity is the
+`test_rust_*` tests against the fixture reference).
 
 ## 1. At a glance
 
@@ -16,10 +21,11 @@ catalog projections + 14 query documents, all matched**.
 |---|---:|
 | routes in `server/app.py` | **45** |
 | routes served by Rust | **3** (`/api/insights`, `/api/digest/overview`, `/api/verdict`) |
-| routes with Rust analysis reads (partial) | **30** — every analysis route now takes its court/Jira/threads/sizes from the extension's columns; the bundle is only the flag-off/refusal fallback. Adds `insights`, `verdict`, `digest/overview`, `pr-size`, `sprints`, `sprint/{id}`, `digest/sprint/{id}`, `forecast`, `trend`, `trend/compare`, `simulate` and the query fallback to the list, with the `insights`/`verdict`/`overview` advice cross-check handing the lab the adapter court instead of rebuilding it |
+| routes with Rust analysis reads | **30** — every analysis route takes its court/Jira/threads/sizes from the extension's columns. There is no Python path and no `MEGASPEED_RUST_INSIGHTS` flag; a refusal is a 503, and `server/app.py` refuses to import without the extension |
 | ported metric blocks + top-level keys | **31** |
 | extension queries | **23** (adds the batched `metrics`, `stability`, `queues`, `delivery`, `aging`, `sprint_portfolio`, `sprints`, `blocking_graph`, `query_samples`, `jira_adapter`/`thread_rows`/`open_thread_rows` and `pr_sizes`) |
-| Python deletable today | **0** |
+| Python deleted | **1,251 lines**: `ballcourt.load`/`_timeline`/state machine (836), `jira.load` (175), `rules.load_jira` (5), the bundle and its fallbacks (233), the flag (38). The loaders live in `tests/support/court_fixture.py` (1,016 lines) as the reference |
+| Python deletable today | **0** (the vocabulary/classes/helpers remain, §5c) |
 
 ## 2. Consumers — route → Python code → where its data comes from
 
@@ -92,6 +98,7 @@ worklog, hygiene, raw, what_next, describe, query`.
 | cold, the last routes (fresh pair per route) | flag-off → flag-on: insights 2041 → **1248 ms**, verdict 2562 → **1612**, digest/overview 2688 → **1711**, forecast 1574 → **1575**, trend 2036 → **1920**, simulate 3377 → **2934** (the lab now takes the adapter court instead of rebuilding it), pr-size 1021 → **1035**, sprint/22099 1341 → **1405**. The sprint page is the one route above flag-off (+64, 4.8%): it needs the full `JiraData` (the scope and membership read story events) and has nothing else to amortise the adapter's ~30 ms dearer layer; pr-size is +14 (1.4%, the all-time story floor reads `created` from the Jira layer) |
 | the cold caveat this unit removes | v0.58.16's four rows were above flag-off (reviews 1070 → 1189, hygiene 1342 → 1528, aging 1215 → 1269, worklog 1100 → 1129) because each paid the adapter's `JiraData` **and** the extension's copy. Now: reviews 1127 → **999**, hygiene 1420 → **1184**, aging 1223 → **981**, worklog 1212 → **961** — all below flag-off, and the whole chest is 130–440 ms below v0.58.16's flag-on |
 | the adapters' cost (reference store) | first ticket request in a fresh process: extension court load ~345 ms, Python side of `rust_court.build` ~330 ms (columns ~85, objects ~245) against the loader's court ~695; Jira ~285 vs `load_jira` 257; open threads ~35 vs 48; benchmarks are shared. The same object graph, split across the same two halves: equal cold within the spread, and a warm request opens no DuckDB connection at all |
+| the deletion shipped (v0.58.19) | the reconstruction is out of the package: `ballcourt.load`/`_timeline`/state machine and `jira.load` moved to `tests/support/court_fixture.py` (1,016 lines), the bundle/fallbacks/flag deleted. Suite **2,837/26/720** with the tree in place (2,816/47/720 bare), scrape 126, cargo 45, sweep **128 matched**. Every parity test now compares the extension against the fixture reference (no flag toggling); the service refuses to import without the extension (two subprocess tests); `MEGASPEED_SENTINEL_AFTER_PEERS` is read by the extension at open (the review intervals' ball/pending sets differ with it, hash 70481a... vs 0be016...) |
 
 Extension API: `open(store, tenant, calendar=None, data_dir=None,
 service_root=None)` → `prs`, `intervals`, `repos`, `snapshot`, `bots`,
@@ -115,14 +122,14 @@ stories-only layer the gap views use.
 
 | module | lines | why it is still Python |
 |---|---:|---|
-| `analysis/ballcourt.py` | 3,245 | the court object and the remaining views; `queue_series` and `delivery_list` are served by Rust now, the module is the fallback |
-| `analysis/jira.py` | 4,318 | ticket layer + the Jira metric functions; the sprint lens is Rust now for `/api/sprints`, `/api/sprint/{id}` and `/api/digest/sprint/{id}`, the ticket pages read a `JiraData` rebuilt from the extension's columns (`server/rust_jira.py`), and the module's `load` is the fallback |
+| `analysis/ballcourt.py` | 2,409 | the vocabulary, the classes (`BallCourt`/`Interval`/`PRState`/`Charge`) and the view helpers the Python views still call; the **loader** (`load`, `_timeline`, the state machine, pricing, the SQL) lives in `tests/support/court_fixture.py` as the reference |
+| `analysis/jira.py` | 4,143 | the ticket vocabulary, `Story`/`JiraData`/`Cycle` and the Jira metric functions; the loader (`load` + its SQL) lives in `tests/support/court_fixture.py` |
 | `analysis/calendar.py` | 1,024 | arbitrary spans; only `business_hours` is exposed |
 | `analysis/tickets.py` | 2,724 | the ticket/sprint/epic pages' own logic; its inputs now come from the adapters (court, `JiraData`, threads, benchmarks), but the segments/PR rows/worklogs/answers are computed here |
 | `analysis/simulation.py` | 2,398 | the policy lab (a side effect the Rust reads) |
 | `analysis/query_facts.py` + `server/query_layer.py` | 2,229 + 3,913 | the generic query API and its registry |
 | `analysis/trend.py` | 828 | trend statistics over the whole history |
-| `analysis/stability.py` | 367 | the strip is ported and served by Rust; the module stays as the flag-off fallback until the flag can go |
+| `analysis/stability.py` | 367 | the strip is ported and served by Rust; the module is the internal fallback when the extension refuses a block |
 | `analysis/aging.py` | 1,131 | the page payload is Rust now; `rule_thresholds` (the rules' evidence) and the stage/kind vocabulary stay, and the module is the fallback |
 | `analysis/verdict.py`, `forecast.py`, `before_after.py`, `advice.py`, `annotations.py` | 1,028 + 892 + 612 + 427 + 333 | their own views/statistics |
 | `server/digest.py`, `server/what_next.py` | 2,681 + 1,047 | the page views over all of the above |
@@ -134,24 +141,24 @@ and classifier versions; annotations.
 
 ## 5. Deletion ledger
 
-The reconstruction is now **fallback-only**: `_analysis_bundle` is reached from
-exactly two places — `_store_inputs` and `_query_inputs` — and both only when
-the flag is off, the extension is absent, or an adapter refuses. Every analysis
-route reads the extension's columns.
+**The reconstruction is deleted.** `_analysis_bundle`, `_AnalysisBundle`,
+`_BundleInputs`, `_query_bundle` and both fallback branches are gone from
+`server/app.py`; so are `ballcourt.load`/`_timeline`/`_state_after`/pricing/
+snapshot and `jira.load`, and `MEGASPEED_RUST_INSIGHTS` (it could only select
+the deleted path). 1,251 shipped lines went; the loaders (1,016 lines) moved to
+`tests/support/court_fixture.py` as the independent Python reference every
+parity test now compares against.
 
-- `ballcourt.py` / `jira.py` / `calendar.py` go only when the **last** route
-  reading the graph moves. No route reads the graph directly now; the fallback
-  and the analysis package's own imports are what remain.
-- `insights()` / `templates()` / `rank()` / `cap_drill_down()` stay until the
-  fallback can go — which needs the policy lab (`simulation.py`) ported, because
-  the extension reads the lab's artefact but cannot compute it.
-- The first deletion will be **a view**, not a module: the one whose data access
-  is switched onto the queries and whose numbers are proven. The stability
-  strip, the queue series, the delivery list and the aging payload are now Rust,
-  and the digest metric reads are the batched call; the remaining candidates by
-  measured cost are the digest views' own composition (`people`/`hygiene`) and
-  `rule_thresholds`. Nothing is deletable yet: the **fallback** and the analysis
-  package's own imports still need it — no route does.
+- `ballcourt.py` / `jira.py` / `calendar.py` as *modules* still hold the
+  vocabulary, the classes and the helpers the views call (§5c); the loaders
+  inside them are gone.
+- The extension is a **hard dependency**: `server/app.py` raises at import when
+  `msp_insights` is unavailable, so the process refuses to start instead of
+  answering 503s.
+- `insights()` / `templates()` / `rank()` / `cap_drill_down()` stay: the Python
+  rules are still what `/api/insights` answers with when the extension refuses
+  (a missing policy-lab artefact is the common case) — over the adapter court,
+  never the loaders.
 
 ## 5a. The three remaining blockers, measured
 
@@ -164,19 +171,11 @@ gone. Three remain, and they are not alike:
 | **policy lab** (`analysis/simulation.py`) | **8.4 s** per window, then persisted as the advice artefact | 2,398 lines, seeded Monte Carlo (stdlib only) | **not ported**, but its *data source* is: the lab calibrates on the adapter court the routes already hold (`StoreInputs.court`), not a second build, so it no longer blocks the loaders' removal. Porting the Monte Carlo itself stays out of scope: CPython's `random` draws would have to be reproduced exactly, or the artefact differs |
 | **ticket/epic pages and the sprint page** (`analysis/tickets.py`) | 29 ms (`/api/ticket`), 15 ms (`/api/epics`), the sprint payload's 700 ms *once the inputs exist*; the inputs were the ~1.1 s a cold request paid | 2,724 lines, ~30 functions (segments, PR rows, sprints, worklogs, benchmarks, change) | **the data access is done** (court, `JiraData`, benchmarks, threads from the columns); porting the page logic itself is not worth its few ms |
 
-So the deletion answer is: **no route blocks it any more** — every route reads
-the adapters — and what remains is the fallback itself: the flag-off path, the
-refusal path, and the analysis package's own imports (vocabulary, helpers and
-classes, §5c). The lab is the one hard blocker for deleting the *insights*
-fallback: it needs `simulation.py`, not the loaders. The query API and the
-ticket pages are no longer blockers for the loaders.
-
-Where `_analysis_bundle` is still reachable — the exact list: `_store_inputs`
-(the fallback for every route) and `_query_bundle` (the query fallback, via
-`_query_inputs`). Nothing else calls it. The next unit can therefore decide
-about deleting the reconstruction: the routes no longer need it, and the only
-thing standing behind the extension is the flag-off path and the refusal
-fallback.
+So the deletion is done: **no route needs the reconstruction, and no code path
+builds it** — `_analysis_bundle` has no callers left. What remains for the
+*modules* is the vocabulary/classes/helpers split (§5c), and the lab is the one
+hard dependency for the Python rules path (it needs `simulation.py`, not the
+loaders).
 
 ## 5c. What deleting `ballcourt.py` actually requires
 
@@ -190,16 +189,14 @@ is imported by 14 modules, in three distinct roles:
 | **helpers** | `delivery_list`, `primary_ticket`, `ticket_maps`, `window_bounds`, `first_review`, `review_round_events`, `phase_of`, `pending_at_close`, `holder_attribution`, `open_charges`, `queue_series`, `blocking_graph`, `response_times` | most are **already ported** as blocks/queries; the Python callers (`aging`, `verdict`, `digest`, `rules`, `jira`, `query_facts`, `tickets`) must call the extension or the column adapter instead of the function |
 | **classes** | `BallCourt`, `Interval`, `PRState` (and `Charge`) | type hints in the adapters and a few builders; replaced by the adapter's own light structs — the adapters now carry the fields the views read (`key` on events, `author_open`/`ready`/`ci` on intervals, the PR line counts), proven by the 2,758-row PR entity surface and the route bodies |
 
-So the honest statement is: **every route uses the extension now** (v0.58.18),
-which was the precondition — the reconstruction (`load`/`_timeline`/pricing) is
-reached only through the two fallback wrappers. `ballcourt.py` as a *module*
-still only goes after its vocabulary moves out and its helpers' last Python
-callers are rewired — one unit per role, not one unit total. The same applies
-to `jira.py` (14 importers: segment/cycle helpers used by tickets, query,
-forecast, trend, verdict) and `calendar.py` (only `ballcourt.py` and `rules.py`
-remain). The fallback itself (flag off / refusal) is a policy decision: delete
-the reconstruction and the flag-off path answers 503, or keep a one-release
-fallback and drop it after a parity QA session (§5b).
+So the honest statement is: **the reconstruction is gone from the shipped
+package** (v0.58.19) — `load`/`_timeline`/pricing and `jira.load` live only in
+the test harness, and every route reads the extension. What keeps
+`ballcourt.py`/`jira.py` in the package is the other two roles: the vocabulary
+(152 + 166 lines) and the classes (255 + 156), plus the helpers the Python
+views, the query layer and the lab still call (1,849 + 3,527 lines). Deleting
+those is one unit per role, not one unit total; `calendar.py` remains for
+`/api/calendar` and the week/day helpers.
 
 ## 5b. Before any deletion: the parity sweep
 
@@ -298,6 +295,7 @@ porting unit adds its new parameters to the matrix.
 | sprint lens | `d5f56e7` | `sprints()`: bands (one derivation with the portfolio), scope, carry-over, at-risk | lens 80.2 → 52.5 ms (1882), 65.9 → 22.9 ms (28); `/api/sprints` 587 → 133 ms (1882), 474 → 136 ms (all-time); detail pages identical; sweep 75/75 |
 | lab on extension columns | `d649996` | `blocking_graph()` + sentinels + `server/rust_court.py`; `/api/blocking` and the lab switched | adapter 453 ms; `calibrate`/`simulate`/advice artefact identical; `/api/blocking` 77 → 34 ms; sweep 77/77 |
 | query samples | `e4158a7` | `query_samples()`: wip, in_flight_age, review/author wait, cycle, segment_hours, throughput | wip 851 → 626 ms (1882), 38 → 16 (28); in_flight 111 → 15; review 107 → 71; author 73 → 31; throughput 57 → 34; segment 154 → 46 (1882) / 29 → 45 (28); 12 documents equal |
+| the reconstruction deleted | `CODE_HASH` | the spike applied: no bundle/flag/fallbacks; `ballcourt.load` + `jira.load` -> `tests/support/court_fixture.py`; the calendar overrides, the inline-map parse, the calendar-error degrade, `pr_rows(all_prs)` and the `sources`/`source_facts` read ported to the extension; the sentinel env exposed | 1,251 shipped lines gone; suite 2,837/26/720 (2,816/47/720 bare); every route answers without the loaders; sweep 128; cold unchanged (ticket 1205, insights 1144, delivery 931, query 913, overview 1788); startup import 325 ms (main 329) |
 | sample-only query path | `dac52c9` | stub court + `query_context`; the bundle is not built for sample-served documents | cold `/api/query` 1820.8 → 897.8 ms (was 2050); warm 13.3 → 1.1 ms; 14 documents equal incl. the fallback pair; sweep 77 + 24 + 14 |
 | parity sweep gate | `d273527` | query API, cold process, invalidation, plugin bench | 106 matched / 0 failed (74 read + 24 catalog + 6 query documents + invalidation + bench); cold `/api/delivery` 1233 → 1629 ms (rust) vs warm 108 → 53 ms; invalidation 1489/1820 ms first, bodies identical, timestamps restored; bench 25/25 answers equal |
 | delivery page cold fix | `4d157ed` | `done_open` + open-thread counts into the extension; the route skips the bundle | cold `/api/delivery` 1251 → 562 ms (was 1629), warm 112 → 50 ms; bodies equal at 1882/28 + person/repo, 400/404 unchanged; sweep 74/74 |

@@ -964,7 +964,10 @@ def _store_inputs(tenant: str, path: Path):
     (no extension, no calendar/data dirs, or an adapter error) the request
     fails with this error instead of building the DuckDB graph.
     """
-    adapted = rust_compute.store_inputs(tenant=tenant, path=path)
+    adapted = rust_compute.store_inputs(
+        tenant=tenant, path=path, calendar=CALENDAR_CONFIG,
+        data_dir=TENANTS_DIR, service_root=REPO_ROOT,
+    )
     if adapted is None:
         raise StoreUnavailable(
             "the msp_insights extension is required: its store adapters "
@@ -1997,6 +2000,9 @@ def _repo_scope(court, jira, repo: str | None):
     """The court and ticket layer narrowed to one repo (prd/49)."""
     if not repo:
         return court, jira
+    # `StoreInputs.jira` is a build-on-first-read proxy; `scope_to_repo`
+    # clones a dataclass, so it needs the real object
+    jira = jira.resolve() if hasattr(jira, "resolve") else jira
     scoped_court = analyse.scope_to_repo(court, repo)
     scoped_jira = jira_analysis.scope_to_repo(jira, repo) if jira is not None else None
     return scoped_court, scoped_jira
@@ -4173,7 +4179,10 @@ def _query_bundle_key(tenant: str, path: Path) -> tuple:
 
 def _query_inputs(con, tenant: str, path: Path):
     """The query layer's court/Jira/threads/sizes, from the extension."""
-    adapted = rust_compute.store_inputs(tenant=tenant, path=path)
+    adapted = rust_compute.store_inputs(
+        tenant=tenant, path=path, calendar=CALENDAR_CONFIG,
+        data_dir=TENANTS_DIR, service_root=REPO_ROOT,
+    )
     if adapted is None:
         raise StoreUnavailable(
             "the msp_insights extension is required: its store adapters "

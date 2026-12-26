@@ -58,7 +58,7 @@ fn calendar_for(
     tenant: &str,
     calendar: Option<&str>,
     data_dir: Option<&str>,
-) -> Result<(Option<Calendar>, Option<String>), String> {
+) -> Result<(Option<Calendar>, Option<String>, Option<String>), String> {
     let calendar_path = calendar
         .map(|path| path.to_string())
         .or_else(|| std::env::var("MSP_CALENDAR").ok())
@@ -71,12 +71,14 @@ fn calendar_for(
     let dir = data_dir.unwrap_or_else(|| store_dir(store));
     let tenant_path = format!("{dir}/{tenant}/calendar.yaml");
     if std::path::Path::new(&calendar_path).exists() {
-        Ok((
-            Some(Calendar::load(&calendar_path, Some(&tenant_path))?),
-            Some(calendar_path),
-        ))
+        match Calendar::load(&calendar_path, Some(&tenant_path)) {
+            Ok(calendar) => Ok((Some(calendar), Some(calendar_path), None)),
+            // a malformed calendar is never fatal (analysis.calendar): the
+            // analysis runs wall-clock and every payload carries the reason
+            Err(error) => Ok((None, Some(calendar_path), Some(error))),
+        }
     } else {
-        Ok((None, Some(calendar_path)))
+        Ok((None, Some(calendar_path), None))
     }
 }
 
@@ -85,11 +87,25 @@ fn load_court(
     tenant: &str,
     calendar: Option<&str>,
     data_dir: Option<&str>,
-) -> Result<(PortCourt, Option<Calendar>, Option<String>), String> {
-    let (calendar, calendar_path) = calendar_for(store, tenant, calendar, data_dir)?;
+) -> Result<(PortCourt, Option<Calendar>, Option<String>, Option<String>), String> {
+    let (calendar, calendar_path, calendar_error) =
+        calendar_for(store, tenant, calendar, data_dir)?;
     let mut db = Duckdb::open_read_only(store)?;
-    let court = load::load(&mut db, store, tenant, calendar.as_ref(), true)?;
-    Ok((court, calendar, calendar_path))
+    // prd/40: process-level precedence policy, read once per store version
+    // (`MEGASPEED_SENTINEL_AFTER_PEERS=0` lets the sentinel review in parallel)
+    let sentinel_after_peers = std::env::var("MEGASPEED_SENTINEL_AFTER_PEERS")
+        .map(|value| {
+            !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "off" | "no"
+            )
+        })
+        .unwrap_or(true);
+    let mut court = load::load(
+        &mut db, store, tenant, calendar.as_ref(), sentinel_after_peers,
+    )?;
+    court.calendar_error = calendar_error.clone();
+    Ok((court, calendar, calendar_path, calendar_error))
 }
 
 /// The service root the binary defaults to: the calendar config and the
@@ -118,6 +134,8 @@ struct Handle {
     /// The calendar file the advice key is built from (the service passes its
     /// effective `MEGASPEED_CALENDAR_CONFIG`).
     calendar_path: Option<String>,
+    /// Why a configured calendar was ignored (a broken config), if it was.
+    calendar_error: Option<String>,
     /// `<data dir>/.cache/advice` is where the policy-lab artefact lives; the
     /// service passes its tenants dir.
     data_dir: String,
@@ -309,11 +327,18 @@ impl Handle {
         bots
     }
 
-    /// The window's PR cohort as parallel columns.
-    #[pyo3(signature = (days=None))]
-    fn pr_rows(&self, py: Python<'_>, days: Option<f64>) -> PyResult<Py<PyAny>> {
-        let columns =
-            py.detach(|| pyapi::pr_columns(&self.court, self.calendar.as_ref(), days));
+    /// The window's PR cohort as parallel columns (or every PR with
+    /// `all_prs`, which is what the court adapter needs).
+    #[pyo3(signature = (days=None, all_prs=false))]
+    fn pr_rows(
+        &self,
+        py: Python<'_>,
+        days: Option<f64>,
+        all_prs: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let columns = py.detach(|| {
+            pyapi::pr_columns(&self.court, self.calendar.as_ref(), days, all_prs)
+        });
         let dict = PyDict::new(py);
         dict.set_item("object_id", columns.object_id)?;
         dict.set_item("repo", columns.repo)?;
@@ -585,7 +610,7 @@ impl Handle {
             .map_err(|exc| PyValueError::new_err(format!("bad start date: {exc}")))?;
         let end = chrono::NaiveDate::parse_from_str(&end, "%Y-%m-%d")
             .map_err(|exc| PyValueError::new_err(format!("bad end date: {exc}")))?;
-        Ok(calendar.working_days(start, end))
+        Ok(calendar.working_days(None, start, end))
     }
 
     /// analysis.ballcourt.delivery_list: the triage list.
@@ -821,6 +846,29 @@ impl Handle {
         Ok([first_pr, first_story].into_iter().flatten().min())
     }
 
+    /// prd/40: does the sentinel's pending clock open only after every peer
+    /// answered? Read from `MEGASPEED_SENTINEL_AFTER_PEERS` at open.
+    #[getter]
+    fn sentinel_after_peers(&self) -> bool {
+        self.court.sentinel_after_peers
+    }
+
+    /// prd/104: the forges built this store, and each run's measured facts
+    /// (`analysis.ballcourt.load`'s `sources` / `source_facts`).
+    fn source_facts(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let block = py
+            .detach(|| -> Result<(Vec<String>, std::collections::HashMap<String, serde_json::Value>), String> {
+                let mut db = Duckdb::open_read_only(&self.store)?;
+                let facts = port::sources::load(&mut db)?;
+                Ok((facts.sources, facts.facts))
+            })
+            .map_err(runtime)?;
+        let dict = PyDict::new(py);
+        dict.set_item("sources", block.0)?;
+        dict.set_item("facts", pythonize::pythonize(py, &block.1)?)?;
+        Ok(dict.into_any().unbind())
+    }
+
     /// The store's sentinel pseudonyms, sorted: the one court identity the
     /// remaining consumers (the lab, the query layer) still read directly.
     fn sentinels(&self) -> Vec<String> {
@@ -839,6 +887,7 @@ impl Handle {
                 let window = calendar.default_window_range();
                 dict.set_item("default_window", window)?;
                 dict.set_item("hours_per_day", calendar.default_window_hours())?;
+                dict.set_item("error", self.calendar_error.clone())?;
             }
             None => {
                 dict.set_item("available", false)?;
@@ -849,6 +898,7 @@ impl Handle {
                 )?;
                 dict.set_item("default_window", py.None())?;
                 dict.set_item("hours_per_day", py.None())?;
+                dict.set_item("error", self.calendar_error.clone())?;
             }
         }
         Ok(dict.into_any().unbind())
@@ -1513,7 +1563,7 @@ fn open(
     let tenant_for_load = tenant.clone();
     let calendar_for_load = calendar.clone();
     let data_dir_for_load = data_dir.clone();
-    let (court, loaded_calendar, calendar_path) = py
+    let (court, loaded_calendar, calendar_path, calendar_error) = py
         .detach(move || {
             load_court(
                 &store_for_load,
@@ -1531,6 +1581,7 @@ fn open(
         court,
         calendar: loaded_calendar,
         calendar_path,
+        calendar_error,
         data_dir,
         service_root,
         inputs: Mutex::new(None),

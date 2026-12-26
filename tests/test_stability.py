@@ -19,6 +19,7 @@ from analysis import ballcourt, calendar, jira, rules, stability, trend
 from ingest.store import connect
 from tests.test_jira_analysis import Fixture, T0
 from tests.test_yield import _del_combined_path
+from tests.support import court_fixture
 
 
 class SlopeTests(unittest.TestCase):
@@ -71,8 +72,8 @@ class StoreCase(unittest.TestCase):
     def load(self, fx: Fixture, cal=None):
         fx.write(self.path)
         con = connect(self.path, read_only=True)
-        court = ballcourt.load(con, calendar=cal)
-        data = jira.load(con, court)
+        court = court_fixture.load(con, calendar=cal)
+        data = court_fixture.load_jira(con, court)
         window = rules.window_for(court, None, data)
         return con, court, data, window
 
@@ -158,8 +159,8 @@ class DelCombinedStabilityTests(unittest.TestCase):
         )
         con = connect(path, read_only=True)
         try:
-            cls.court = ballcourt.load(con, calendar=cls.calendar)
-            cls.data = jira.load(con, cls.court)
+            cls.court = court_fixture.load(con, calendar=cls.calendar)
+            cls.data = court_fixture.load_jira(con, cls.court)
         finally:
             con.close()
         cls.window = rules.window_for(cls.court, None, cls.data)

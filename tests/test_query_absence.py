@@ -14,6 +14,7 @@ import unittest
 from analysis import aging, ballcourt, jira, rules
 from tests.query_support import join_fixture, targeted_fixture
 from tests.test_query_api import ApiCase
+from tests.support import court_fixture
 
 
 class AbsenceCase(ApiCase):
@@ -22,11 +23,10 @@ class AbsenceCase(ApiCase):
 
     def load(self, tenant="demo"):
         from ingest.store import connect
-        from analysis import ballcourt as court_view
         con = connect(self.root / f"{tenant}.duckdb", read_only=True)
         try:
-            court = court_view.load(con)
-            data = jira.load(con, court)
+            court = court_fixture.load(con)
+            data = court_fixture.load_jira(con, court)
             threads = rules.load_threads(con)
         finally:
             con.close()

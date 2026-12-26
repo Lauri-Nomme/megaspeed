@@ -113,7 +113,7 @@ fn sprint_window(
     };
     let business_days = match (calendar, start, ran_to) {
         (Some(calendar), Some(start), Some(end)) if end >= start => {
-            Some(calendar.working_days(utc_date(start), utc_date(end)))
+            Some(calendar.working_days(None, utc_date(start), utc_date(end)))
         }
         _ => None,
     };

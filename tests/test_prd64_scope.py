@@ -24,6 +24,7 @@ from analysis import ballcourt, calendar, jira, tickets
 from ingest.store import connect
 from tests.test_review_model import Store
 from tests.test_yield import _del_combined_path
+from tests.support import court_fixture
 
 ROLE_LABELS = {"author", "review", "ready", "sentinel", "unknown"}
 
@@ -49,7 +50,7 @@ class MultiHolderTailTests(unittest.TestCase):
     def court(self, store: Store) -> ballcourt.BallCourt:
         con = connect(store.write(self.path), read_only=True)
         try:
-            return ballcourt.load(con)
+            return court_fixture.load(con)
         finally:
             con.close()
 
@@ -121,8 +122,8 @@ class DelCombinedScopeTests(unittest.TestCase):
         )
         con = connect(path, read_only=True)
         try:
-            cls.court = ballcourt.load(con, calendar=cls.calendar)
-            cls.data = jira.load(con, cls.court)
+            cls.court = court_fixture.load(con, calendar=cls.calendar)
+            cls.data = court_fixture.load_jira(con, cls.court)
         finally:
             con.close()
         cls.delivery = ballcourt.delivery_list(cls.court)

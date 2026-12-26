@@ -174,11 +174,27 @@ pub struct Calendar {
     recurring: BTreeMap<(u32, u32), (HolidayKind, Option<String>)>,
     /// person -> their vacation ranges, merged and sorted (analysis.calendar).
     vacations: BTreeMap<String, Vec<(NaiveDate, NaiveDate)>>,
+    /// person -> their working window; `None` is "off" for that person.
+    /// analysis.calendar's `overrides:` (one window for everyone by default).
+    overrides: BTreeMap<String, Option<(i64, i64)>>,
     /// The day table, built once: business seconds per local day plus their
     /// prefix, so a query is two lookups instead of a walk over every day
     /// between the two timestamps (the Python walks them, and a five-year span
     /// is 1,900 iterations per call).
     index: OnceLock<Option<DayIndex>>,
+}
+
+/// The fields of a flow mapping (`{a: b, c: d}`), or nothing.
+fn flow_fields(text: &str) -> Vec<&str> {
+    let text = text.trim();
+    if !(text.starts_with('{') && text.ends_with('}')) {
+        return Vec::new();
+    }
+    let inner = &text[1..text.len() - 1];
+    if inner.trim().is_empty() {
+        return Vec::new();
+    }
+    inner.split(',').map(|field| field.trim()).collect()
 }
 
 fn easter_sunday(year: i32) -> NaiveDate {
@@ -305,7 +321,27 @@ fn parse_calendar(text: &str, into: &mut Calendar, layer: &str) -> Result<(), St
                             );
                         }
                     }
-                    "holidays" | "vacations" | "working_hours" | "overrides" => {}
+                    "working_hours" => {
+                        // the flow form `working_hours: {default: "09:00-17:00"}`
+                        for field in flow_fields(value) {
+                            if let Some((key, value)) = field.split_once(':') {
+                                if key.trim() == "default" {
+                                    into.window = parse_window(&unquote(value))?;
+                                }
+                            }
+                        }
+                    }
+                    "overrides" => {
+                        for field in flow_fields(value) {
+                            if let Some((key, value)) = field.split_once(':') {
+                                into.overrides.insert(
+                                    unquote(key.trim()),
+                                    parse_window(&unquote(value))?,
+                                );
+                            }
+                        }
+                    }
+                    "holidays" | "vacations" => {}
                     other => return Err(format!("{layer}: unsupported key {other:?}")),
                 }
                 continue;
@@ -369,6 +405,18 @@ fn parse_calendar(text: &str, into: &mut Calendar, layer: &str) -> Result<(), St
                     into.recurring.insert((month, day), (kind, name));
                 }
             }
+            "overrides" => {
+                // ``overrides: {}`` is the committed default (none).
+                if line == "{}" || line.is_empty() {
+                    continue;
+                }
+                if let Some((key, value)) = line.split_once(':') {
+                    into.overrides.insert(
+                        unquote(key.trim()),
+                        parse_window(&unquote(value))?,
+                    );
+                }
+            }
             "vacations" => {
                 // ``vacations: {}`` is the committed default (none).
                 if line == "{}" || line.is_empty() {
@@ -419,6 +467,7 @@ impl Calendar {
             dated: BTreeMap::new(),
             recurring: BTreeMap::new(),
             vacations: BTreeMap::new(),
+            overrides: BTreeMap::new(),
             index: OnceLock::new(),
         };
         let text = std::fs::read_to_string(default_path)
@@ -488,7 +537,19 @@ impl Calendar {
             Some((start, end)) => out.push_str(&format!("[{start},{end}]")),
             None => out.push_str("null"),
         }
-        out.push_str(",\"overrides\":{},\"recurring_holidays\":[");
+        out.push_str(",\"overrides\":{");
+        for (index, (person, window)) in self.overrides.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str(&json_string(person));
+            out.push(':');
+            match window {
+                Some((start, end)) => out.push_str(&format!("[{start},{end}]")),
+                None => out.push_str("null"),
+            }
+        }
+        out.push_str("},\"recurring_holidays\":[");
         for (index, ((month, day), (kind, name))) in self.recurring.iter().enumerate() {
             if index > 0 {
                 out.push(',');
@@ -594,7 +655,11 @@ impl Calendar {
             "timezone": self.timezone,
             "weekdays": weekdays,
             "working_hours": {"default": fmt_window(self.window)},
-            "overrides": {},
+            "overrides": self
+                .overrides
+                .iter()
+                .map(|(person, window)| (person.clone(), fmt_window(*window)))
+                .collect::<BTreeMap<String, String>>(),
             "holidays": {
                 "dated": dated,
                 "recurring": recurring,
@@ -643,7 +708,24 @@ impl Calendar {
     }
 
     fn window_for_day(&self, day: NaiveDate) -> Option<(NaiveDateTime, NaiveDateTime)> {
-        let window = self.window?;
+        self.window_for_day_for(None, day)
+    }
+
+    /// The person's working window on ``day``: their override, else the default.
+    fn window_for_day_for(
+        &self,
+        person: Option<&str>,
+        day: NaiveDate,
+    ) -> Option<(NaiveDateTime, NaiveDateTime)> {
+        let window = match person {
+            Some(person) if self.overrides.contains_key(person) => {
+                match *self.overrides.get(person)? {
+                    Some(window) => window,
+                    None => return None,
+                }
+            }
+            _ => self.window?,
+        };
         let weekday = day.weekday().number_from_monday() as usize;
         if !self.weekdays[weekday] {
             return None;
@@ -668,9 +750,16 @@ impl Calendar {
     }
 
     /// The hours the calendar itself gives inside [t1, t2), vacations aside.
-    fn hours_without_vacations(&self, t1: i64, t2: i64) -> f64 {
+    fn hours_without_vacations(&self, person: Option<&str>, t1: i64, t2: i64) -> f64 {
         if t2 <= t1 {
             return 0.0;
+        }
+        if let Some(person) = person {
+            if self.overrides.contains_key(person) {
+                // an override is a different day table; the walk is exact and
+                // the case is rare (a handful of people, a handful of spans)
+                return self.business_hours_walk_for(Some(person), t1, t2);
+            }
         }
         let index = self.index.get_or_init(|| DayIndex::build(self));
         match index {
@@ -693,7 +782,7 @@ impl Calendar {
     /// difference exact, and the ranges are merged at load so none is counted
     /// twice.
     pub fn business_hours(&self, person: Option<&str>, t1: i64, t2: i64) -> f64 {
-        let total = self.hours_without_vacations(t1, t2);
+        let total = self.hours_without_vacations(person, t1, t2);
         let ranges = match person.and_then(|person| self.vacations.get(person)) {
             Some(ranges) if !ranges.is_empty() => ranges,
             _ => return total,
@@ -703,7 +792,7 @@ impl Calendar {
             let low = self.day_start(*start).max(t1);
             let high = self.day_start(*end + Duration::days(1)).min(t2);
             if high > low {
-                removed += self.hours_without_vacations(low, high);
+                removed += self.hours_without_vacations(person, low, high);
             }
         }
         total - removed
@@ -712,7 +801,7 @@ impl Calendar {
     /// analysis.calendar.business_hours(..., ignore_vacations=True): the time a
     /// person would have worked had they not booked the leave.
     pub fn business_hours_ignoring_vacations(&self, t1: i64, t2: i64) -> f64 {
-        self.hours_without_vacations(t1, t2)
+        self.hours_without_vacations(None, t1, t2)
     }
 
     fn day_start(&self, day: NaiveDate) -> i64 {
@@ -729,11 +818,11 @@ impl Calendar {
     }
 
     /// Working days in the inclusive date range, the vacation itself ignored.
-    pub fn working_days(&self, start: NaiveDate, end: NaiveDate) -> i64 {
+    pub fn working_days(&self, person: Option<&str>, start: NaiveDate, end: NaiveDate) -> i64 {
         let mut total = 0i64;
         let mut day = start;
         while day <= end {
-            if self.window_for_day(day).is_some() {
+            if self.window_for_day_for(person, day).is_some() {
                 total += 1;
             }
             day += Duration::days(1);
@@ -751,7 +840,7 @@ impl Calendar {
                     start: *start,
                     end: *end,
                     days: (*end - *start).num_days() + 1,
-                    business_days: self.working_days(*start, *end),
+                    business_days: self.working_days(Some(person), *start, *end),
                 });
             }
         }
@@ -761,6 +850,10 @@ impl Calendar {
 
     /// analysis.calendar.business_hours as written: one iteration per day.
     pub fn business_hours_walk(&self, t1: i64, t2: i64) -> f64 {
+        self.business_hours_walk_for(None, t1, t2)
+    }
+
+    fn business_hours_walk_for(&self, person: Option<&str>, t1: i64, t2: i64) -> f64 {
         if t2 <= t1 {
             return 0.0;
         }
@@ -770,7 +863,7 @@ impl Calendar {
         let last = end.date();
         let mut micros: i64 = 0;
         while day <= last {
-            if let Some((low_bound, high_bound)) = self.window_for_day(day) {
+            if let Some((low_bound, high_bound)) = self.window_for_day_for(person, day) {
                 let low = low_bound.max(start);
                 let high = high_bound.min(end);
                 if high > low {

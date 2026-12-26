@@ -379,6 +379,9 @@ pub struct Court {
     pub bots: HashSet<String>,
     /// prd/40: does the sentinel's gate open only after every peer answered?
     pub sentinel_after_peers: bool,
+    /// Why a configured calendar was ignored (a broken config), if it was:
+    /// the analysis then runs wall-clock and the payloads say so.
+    pub calendar_error: Option<String>,
 }
 
 impl Court {
@@ -463,6 +466,7 @@ impl Court {
             sentinels: self.sentinels.clone(),
             bots: self.bots.clone(),
             sentinel_after_peers: self.sentinel_after_peers,
+            calendar_error: self.calendar_error.clone(),
         }
     }
 }
