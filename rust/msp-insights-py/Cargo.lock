@@ -280,6 +280,7 @@ dependencies = [
  "pyo3",
  "pythonize",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

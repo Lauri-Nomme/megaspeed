@@ -353,13 +353,24 @@ pub fn build_parts<W: std::io::Write>(
     // persists keyed by (store, calendar, window, repo) — prd/43 §1, prd/77.
     // Read before the body starts so a refusal is not a truncated object.
     let path = advice_path(options, store, window);
-    let policy_lab = match load_ordered(&path)? {
-        Some(report) => report,
-        None => {
+    let policy_lab = match load_ordered(&path) {
+        Ok(Some(report)) => report,
+        Ok(None) => {
             return Err(format!(
                 "no policy-lab artefact at {path}; the Python would compute it (a \
                  calibrated simulation), which this binary does not port"
             ))
+        }
+        Err(error) => {
+            // A corrupt artefact is repaired like a missing one: the same
+            // refusal marker sends the server to `_ensure_policy_lab`, which
+            // re-reads/re-writes the file and asks again. The parse detail is
+            // not part of the answer.
+            return Err(format!(
+                "no policy-lab artefact at {path} (unreadable: {error}); the \
+                 Python would compute it (a calibrated simulation), which this \
+                 binary does not port"
+            ));
         }
     };
     write_body(

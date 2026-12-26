@@ -45,7 +45,9 @@ class ModuleIdentityTests(unittest.TestCase):
         self.assertIsInstance(msp_insights.__version__, str)
         info = msp_insights.build_info()
         self.assertEqual(
-            set(info), {"version", "engine_version", "sha", "dirty", "built_at", "duckdb"}
+            set(info),
+            {"version", "engine_version", "sha", "dirty", "built_at",
+             "duckdb", "source_hash"},
         )
         self.assertTrue(info["version"])
         self.assertTrue(info["engine_version"])
@@ -53,6 +55,7 @@ class ModuleIdentityTests(unittest.TestCase):
         self.assertTrue(info["built_at"].endswith("Z"), info["built_at"])
         # The module links a DuckDB; the C API reports its version.
         self.assertTrue(info["duckdb"])
+        self.assertRegex(info["source_hash"], r"^[0-9a-f]{64}$")
         # A source copy (no git) bakes `unknown` instead of failing the build.
         self.assertTrue(info["sha"] == "unknown" or len(info["sha"]) >= 7, info["sha"])
 
@@ -305,6 +308,111 @@ class SourceFreshnessTests(unittest.TestCase):
         self.assertIsNotNone(found)
         self.assertEqual(found["count"], 2)  # a.rs + Cargo.toml, not README/target
         self.assertTrue(found["path"].endswith("Cargo.toml"), found["path"])
+
+    def test_the_engine_bakes_the_current_source_hash(self):
+        digest = rust_compute.source_digest(ROOT)
+        self.assertIsNotNone(digest)
+        self.assertEqual(msp_insights.build_info()["source_hash"], digest["hash"])
+        self.assertGreater(digest["count"], 0)
+
+    def test_build_script_reruns_on_every_source_root(self):
+        text = (ROOT / "rust" / "msp-insights-py" / "build.rs").read_text(
+            encoding="utf-8")
+        for line in (
+            "cargo:rerun-if-changed=src",
+            "cargo:rerun-if-changed=../msp-insights/src",
+            "cargo:rerun-if-changed=Cargo.lock",
+            "cargo:rerun-if-changed=../msp-insights/Cargo.lock",
+        ):
+            self.assertIn(line, text)
+
+    def test_a_deleted_source_is_a_problem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "rust" / "crate" / "src"
+            src.mkdir(parents=True)
+            (src / "a.rs").write_text("fn a() {}\n", encoding="utf-8")
+            (root / "rust" / "crate" / "Cargo.lock").write_text(
+                "lock\n", encoding="utf-8")
+            digest = rust_compute.source_digest(root)
+            self.assertIsNotNone(digest)
+            info = {
+                "version": "0.1.0",
+                "engine_version": "0.1.0",
+                "sha": "unknown",
+                "dirty": False,
+                "built_at": "2999-01-01T00:00:00Z",
+                "duckdb": "v2.0.0",
+                "source_hash": digest["hash"],
+            }
+            rust_compute._SOURCE_NEWEST.pop(str(root), None)
+            rust_compute._SOURCE_DIGEST.pop(str(root), None)
+            with mock.patch.object(
+                    rust_compute, "engine_build_info", return_value=info):
+                clean = rust_compute.engine_status(root)
+            self.assertEqual(clean["problems"], [])
+
+            (src / "a.rs").unlink()
+            rust_compute._SOURCE_NEWEST.pop(str(root), None)
+            rust_compute._SOURCE_DIGEST.pop(str(root), None)
+            with mock.patch.object(
+                    rust_compute, "engine_build_info", return_value=info):
+                status = rust_compute.engine_status(root)
+            self.assertEqual(len(status["problems"]), 1, status["problems"])
+            self.assertIn("source hash", status["problems"][0])
+            self.assertIn("rebuild", status["problems"][0])
+
+    def test_a_cargo_lock_edit_or_old_mtime_edit_is_a_problem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "rust" / "crate" / "src"
+            src.mkdir(parents=True)
+            source = src / "a.rs"
+            source.write_text("fn a() {}\n", encoding="utf-8")
+            lock = root / "rust" / "crate" / "Cargo.lock"
+            lock.write_text("lock v1\n", encoding="utf-8")
+            digest = rust_compute.source_digest(root)
+            info = {
+                "version": "0.1.0",
+                "engine_version": "0.1.0",
+                "sha": "unknown",
+                "dirty": False,
+                "built_at": "2999-01-01T00:00:00Z",
+                "duckdb": "v2.0.0",
+                "source_hash": digest["hash"],
+            }
+            old = 1_600_000_000
+            for path in (source, lock):
+                os.utime(path, (old, old))
+
+            lock.write_text("lock v2\n", encoding="utf-8")
+            os.utime(lock, (old, old))
+            rust_compute._SOURCE_NEWEST.pop(str(root), None)
+            rust_compute._SOURCE_DIGEST.pop(str(root), None)
+            with mock.patch.object(
+                    rust_compute, "engine_build_info", return_value=info):
+                status = rust_compute.engine_status(root)
+            self.assertEqual(len(status["problems"]), 1, status["problems"])
+            self.assertIn("source hash", status["problems"][0])
+
+            lock.write_text("lock v1\n", encoding="utf-8")
+            os.utime(lock, (old, old))
+            source.write_text("fn a() { let x = 1; }\n", encoding="utf-8")
+            os.utime(source, (old, old))
+            rust_compute._SOURCE_NEWEST.pop(str(root), None)
+            rust_compute._SOURCE_DIGEST.pop(str(root), None)
+            with mock.patch.object(
+                    rust_compute, "engine_build_info", return_value=info):
+                status = rust_compute.engine_status(root)
+            self.assertEqual(len(status["problems"]), 1, status["problems"])
+            self.assertIn("source hash", status["problems"][0])
+
+    def test_the_python_seam_has_no_hardcoded_checkout_fallback(self):
+        for name in ("rust/msp-insights-py/src/lib.rs",
+                     "rust/msp-insights/src/main.rs"):
+            with self.subTest(file=name):
+                text = (ROOT / name).read_text(encoding="utf-8")
+                self.assertNotIn("/vokk/", text)
 
     def test_the_walk_runs_once_per_root(self):
         with tempfile.TemporaryDirectory() as tmp:

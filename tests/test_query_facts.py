@@ -73,12 +73,10 @@ def rich_fixture() -> Fixture:
 
 
 def emit_metric(name, court, data, window, kind=None):
-    """One metric's samples from the Python side: kept emitter or moved reference."""
+    """One metric's samples from the Python reference emitter."""
     record = query_registry.METRICS[name]
     kind = kind or record["default_window_kind"]
-    if name in query_reference.EMITTERS:
-        return query_reference.emit(name, court, data, window, kind)
-    return query_facts.emit(name, court, data, window, kind)
+    return query_reference.emit(name, court, data, window, kind)
 
 
 class EmitterCase(unittest.TestCase):
@@ -276,7 +274,7 @@ class LiveEmitterTests(unittest.TestCase):
 
     def test_review_wait_matches_the_live_page_number(self):
         page = insights_reference.reviewer_responsiveness(self.court, self.window)
-        result = query_facts.emit("review_wait", self.court, self.data, self.window)
+        result = emit_metric("review_wait", self.court, self.data, self.window)
         required = [
             s for s in result.samples
             if s.cohort == "completed" and s.dims.get("required")
@@ -285,7 +283,7 @@ class LiveEmitterTests(unittest.TestCase):
 
     def test_cycle_completed_is_the_merged_page_cohort(self):
         page = rules.cycle_time(self.court, self.window)
-        result = query_facts.emit("cycle", self.court, self.data, self.window)
+        result = emit_metric("cycle", self.court, self.data, self.window)
         completed = [s for s in result.samples if s.cohort == "completed"]
         self.assertEqual(len(completed), page["n"])
         self.assertEqual(

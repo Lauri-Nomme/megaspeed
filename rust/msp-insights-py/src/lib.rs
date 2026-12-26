@@ -126,12 +126,20 @@ fn load_court(
     Ok((court, calendar, calendar_path, calendar_error))
 }
 
-/// The service root the binary defaults to: the calendar config and the
-/// policy-lab artefact path are keyed from it (the artefact under
-/// `<store dir>/.cache/advice` is stamped with the reference config's mtime).
+/// The service root the Python module defaults to when the caller omits it.
+///
+/// The Python service always passes its own root; a direct caller gets the
+/// checkout derived at build time (`CARGO_MANIFEST_DIR/../..`) or an explicit
+/// `MSP_SERVICE_ROOT`, never a hard-coded machine path.
 fn service_root() -> String {
-    std::env::var("MSP_SERVICE_ROOT")
-        .unwrap_or_else(|_| String::from("/vokk/home/lauri/dev/megaspeed"))
+    std::env::var("MSP_SERVICE_ROOT").unwrap_or_else(|_| {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        manifest
+            .parent()
+            .and_then(std::path::Path::parent)
+            .map(|root| root.to_string_lossy().into_owned())
+            .unwrap_or_else(|| String::from("."))
+    })
 }
 
 fn store_dir(store: &str) -> &str {
@@ -1589,6 +1597,7 @@ fn build_info(py: Python<'_>) -> PyResult<Py<PyAny>> {
     info.set_item("sha", env!("MSP_BUILD_SHA"))?;
     info.set_item("dirty", env!("MSP_BUILD_DIRTY") == "1")?;
     info.set_item("built_at", env!("MSP_BUILD_AT"))?;
+    info.set_item("source_hash", env!("MSP_BUILD_SOURCE_HASH"))?;
     info.set_item("duckdb", port::duck::check_library_version().map_err(runtime)?)?;
     Ok(info.into_any().unbind())
 }
