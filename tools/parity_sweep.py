@@ -415,7 +415,7 @@ def query_documents(catalog: dict, person: str | None) -> list[tuple[str, dict]]
         ))
     if "rounds" in metrics:
         documents.append((
-            "aggregate rounds (fallback)",
+            "aggregate rounds",
             {
                 "shape": "aggregate",
                 "metrics": [{"name": "rounds", "aggs": ["count", "p50"]}],
@@ -424,11 +424,21 @@ def query_documents(catalog: dict, person: str | None) -> list[tuple[str, dict]]
         ))
     if "first_review" in metrics:
         documents.append((
-            "aggregate first_review (fallback)",
+            "aggregate first_review",
             {
                 "shape": "aggregate",
                 "metrics": [{"name": "first_review", "aggs": ["count", "p50"]}],
                 "window": {"days": 1882},
+            },
+        ))
+    if "story_count" in metrics:
+        documents.append((
+            "aggregate story_count by person",
+            {
+                "shape": "aggregate",
+                "metrics": [{"name": "story_count", "aggs": ["count"]}],
+                "window": {"days": 1882},
+                "group_by": [{"dim": "person"}],
             },
         ))
     if "pr" in entities:

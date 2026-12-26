@@ -48,7 +48,6 @@ from analysis import query_registry as registry
 from analysis import rules
 from analysis.vocabulary import (
     BUSINESS_HOURS_PER_DAY,
-    LIVE_TICKET_STATE,
     SEGMENT_LABEL,
     SNAPSHOT_PHASE,
     SYNTHETIC,
@@ -527,79 +526,6 @@ def emit_throughput(court, data, window, window_kind="closed_in") -> EmitResult:
 
 
 # --------------------------------------------------------------------------- #
-# first_review — rules.time_to_first_review's sample
-# --------------------------------------------------------------------------- #
-def emit_first_review(court, data, window, window_kind="created") -> EmitResult:
-    if not court.prs:
-        return EmitResult("first_review", "pr", available=False,
-                          reason="no PR objects in this store")
-    maps = _ticket_maps(court, data)
-    samples: list[Sample] = []
-    for state in court.prs:
-        pr = state.pr
-        first = ballcourt.first_review(state)
-        created = pr.get("created_ts")
-        if created is None:
-            continue
-        if first is not None:
-            # the wait ends at the first human review: an open PR whose review
-            # already happened is a **completed** measurement for this metric
-            # (rules.time_to_first_review counts it too). Censoring only applies
-            # to a PR with no review yet.
-            hours = round(
-                court.business_hours(first["actor"], created, first["_ts"]), 2,
-            )
-            end = first["_ts"]
-            cohort = "completed"
-            dims = _pr_dims(court, pr, maps, person=first["actor"],
-                            role="reviewer")
-        else:
-            # no human review yet: right-censored at close (or the snapshot)
-            end = pr.get("closed_ts") or court.snapshot
-            hours = round(court.business_hours(None, created, end), 2)
-            cohort = "open"
-            dims = _pr_dims(court, pr, maps, person=pr.get("actor"))
-        samples.append(Sample(
-            sample_id=pr["object_id"],
-            value=hours,
-            start=created,
-            end=end,
-            sample_time=end,
-            cohort=cohort,
-            dims=dims,
-        ))
-    return EmitResult("first_review", "pr", _select(samples, window, window_kind))
-
-
-# --------------------------------------------------------------------------- #
-# rounds — ballcourt.review_round_events (the definition rules.rework_loops uses)
-# --------------------------------------------------------------------------- #
-def emit_rounds(court, data, window, window_kind="created") -> EmitResult:
-    if not court.prs:
-        return EmitResult("rounds", "pr", available=False,
-                          reason="no PR objects in this store")
-    maps = _ticket_maps(court, data)
-    samples: list[Sample] = []
-    for state in court.prs:
-        pr = state.pr
-        if pr.get("closed_ts") is None:
-            # the metric declares only a completed cohort; an open PR has no
-            # completed round count to report
-            continue
-        pushes, unapprovals = ballcourt.review_round_events(state)
-        samples.append(Sample(
-            sample_id=pr["object_id"],
-            value=float(len(pushes) + len(unapprovals)),
-            start=pr.get("created_ts"),
-            end=pr.get("closed_ts"),
-            sample_time=pr.get("closed_ts"),
-            cohort="completed",
-            dims=_pr_dims(court, pr, maps, person=pr.get("actor")),
-        ))
-    return EmitResult("rounds", "pr", _select(samples, window, window_kind))
-
-
-# --------------------------------------------------------------------------- #
 # S9 — the pinned pairs and the page's PR-size histogram (§7.9)
 # --------------------------------------------------------------------------- #
 #: The internal dimension key a pair sample carries its y value under. Never a
@@ -815,37 +741,6 @@ def pr_size_histogram(court, window, sizes: dict[str, dict] | None,
         "coverage": coverage,
         "max": int(series.get("max") or 0),
     }
-
-
-# --------------------------------------------------------------------------- #
-# story_count — jira.cohort
-# --------------------------------------------------------------------------- #
-def emit_story_count(court, data, window, window_kind="created") -> EmitResult:
-    if data is None or not data.stories:
-        return EmitResult("story_count", "story", available=False,
-                          reason="no STORY objects in this store (Jira layer absent)")
-    samples: list[Sample] = []
-    for story in jira_analysis.cohort(data, window):
-        done = jira_analysis.story_done_at(story)
-        open_story = story.state == LIVE_TICKET_STATE and done is None
-        person = _person_or_none(court, story.actor)
-        samples.append(Sample(
-            sample_id=story.key,
-            value=1.0,
-            start=story.start,
-            end=done,
-            sample_time=story.start,
-            cohort="open" if open_story else "completed",
-            dims={
-                "person": person,
-                "person_kind": _person_kind(court, story.actor),
-                "ticket": story.key,
-                "state": story.state or ("open" if open_story else "completed"),
-                "epic": story.epic_key,
-            },
-        ))
-    return EmitResult("story_count", "story",
-                      _select(samples, window, window_kind))
 
 
 # --------------------------------------------------------------------------- #
@@ -2197,28 +2092,14 @@ def describe_values(name: str, court, data, *, offset: int = 0) -> dict:
 # --------------------------------------------------------------------------- #
 # dispatch
 # --------------------------------------------------------------------------- #
-#: The metrics whose samples the extension can build (`query_samples`). The
-#: document layer asks for all of them in one batch, so a multi-metric document
-#: pays one substrate; anything not here stays Python.
+#: The metrics the extension builds (`query_samples`): **every** registry
+#: metric. The document layer asks for all of them in one batch, so a
+#: multi-metric document pays one substrate; there is no Python metric
+#: implementation left on the query path to fall back to.
 RUST_SAMPLES = (
     "wip", "in_flight_age", "review_wait", "author_wait", "cycle",
-    "segment_hours", "throughput",
+    "segment_hours", "throughput", "first_review", "rounds", "story_count",
 )
-
-#: The metrics the extension has **no** sample source for: the story-sample
-#: surface (`story_count`) and the review-round surface (`rounds`,
-#: `first_review`) whose pinned pairs, histograms, cohorts and absence
-#: dimensions the extension does not serve yet. They are Python-only by
-#: design, and they are **not cross-engine**: nothing compares them with a
-#: Rust twin, so they must not be presented as an engine answer. The catalog's
-#: ``computes`` names the function that answers each one.
-#:
-#: They are not a silent fallback: when a request *does* have an engine source
-#: (a live :func:`server.rust_compute.query_session`) and that source refuses,
-#: :class:`SampleRefused` aborts the request instead of running an emitter
-#: below. A test pins this tuple to the registry, so a ported metric cannot
-#: stay listed here by accident.
-PYTHON_ONLY = ("rounds", "first_review", "story_count")
 
 #: The server installs a callable ``(metrics, window) -> {metric: block} | None``
 #: when the extension is available; ``None`` keeps every emitter Python. Inside
@@ -2229,9 +2110,8 @@ SAMPLE_SOURCE = None
 #: Set by ``server.rust_compute.query_session``: inside it the extension is the
 #: **only** sample source. A hook that answers ``None`` is a refusal there, not
 #: a reason to run an emitter — otherwise a request could silently compute a
-#: sample in Python, which is the second engine. (A metric in
-#: :data:`PYTHON_ONLY` has no engine source at all and stays Python; it is
-#: declared, not silently fallen back to.)
+#: sample in Python, which is the second engine. Every metric is the engine's
+#: inside a session; the emitters below answer only unit callers outside one.
 IN_SESSION: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "query_facts_engine_session", default=False,
 )
@@ -2262,12 +2142,9 @@ def _rust_result(metric: str, window, kind: str):
     """The metric's samples from the extension, or ``None`` for the Python path.
 
     ``None`` means this caller is not a request the engine owns (no engine
-    session): a unit caller. A metric from :data:`PYTHON_ONLY` — one the
-    extension has no source for — stays Python inside a session too, and is
-    named as such rather than presented as an engine answer. Every other
-    metric is the engine's inside a session: a refusal, a ``None`` batch, or a
-    batch that does not carry the metric raises :class:`SampleRefused`, and the
-    emitter below never runs.
+    session): a unit caller. Every metric is the engine's inside a session: a
+    refusal, a ``None`` batch, or a batch that does not carry the metric raises
+    :class:`SampleRefused`, and no Python emitter can run.
     """
     if not IN_SESSION.get():
         return None
@@ -2338,6 +2215,12 @@ def _rust_result(metric: str, window, kind: str):
     )
 
 
+#: The emitters a **unit caller** (outside a query session) still has: the
+#: seven metrics whose builders this module kept while the extension took over
+#: the serving path. ``first_review``, ``rounds`` and ``story_count`` have no
+#: entry: the extension is their only implementation (`RUST_SAMPLES`), so an
+#: outside-session call raises instead of computing a second answer. Their
+#: moved reference is ``tests/support/query_reference.py``.
 EMITTERS = {
     "review_wait": emit_review_wait,
     "author_wait": emit_author_wait,
@@ -2346,9 +2229,6 @@ EMITTERS = {
     "cycle": emit_cycle,
     "segment_hours": emit_segment_hours,
     "throughput": emit_throughput,
-    "first_review": emit_first_review,
-    "rounds": emit_rounds,
-    "story_count": emit_story_count,
 }
 
 
@@ -2361,12 +2241,14 @@ def emit(metric: str, court, data, window, window_kind: str | None = None,
     the default keeps whole episodes, page-equal.
 
     A live query session means the extension owns the samples: a refusal raises
-    :class:`SampleRefused` and the emitter below never runs. A :data:`PYTHON_ONLY`
-    metric has no engine source and is answered here — declared, not a silent
-    fallback. Without a session — a unit caller — the emitter is the answer,
-    which is what keeps the emitters themselves testable.
+    :class:`SampleRefused` and nothing below runs. Without a session — a unit
+    caller — the metrics with a Python twin in :data:`EMITTERS` are answered
+    here, which is what keeps those emitters testable. The three the extension
+    ported last (`first_review`, ``rounds``, ``story_count``) have no twin at
+    all: an outside-session call raises :class:`SampleRefused` rather than
+    computing a second answer.
     """
-    if metric not in EMITTERS:
+    if metric not in registry.METRICS:
         raise KeyError(metric)
     record = registry.METRICS[metric]
     kind = window_kind or record["default_window_kind"]
@@ -2374,7 +2256,15 @@ def emit(metric: str, court, data, window, window_kind: str | None = None,
         raise ValueError(f"{metric} does not declare window kind {kind!r}")
     result = _rust_result(metric, window, kind)
     if result is None:
-        result = EMITTERS[metric](court, data, window, kind)
+        emitter = EMITTERS.get(metric)
+        if emitter is None:
+            raise SampleRefused(
+                metric,
+                "the analysis engine owns this metric's samples and there is "
+                "no Python implementation left to answer outside a query "
+                "session",
+            )
+        result = emitter(court, data, window, kind)
     if clip:
         if kind != "overlapped":  # pragma: no cover - validation rejects first
             raise ValueError(f"{metric} cannot be clipped on window kind {kind!r}")

@@ -328,23 +328,22 @@ class ArtefactFlowTests(unittest.TestCase):
 
 
 class EngineSourceDeclarationTests(unittest.TestCase):
-    """Which query metrics the extension owns is declared, not inferred.
+    """Every query metric is the extension's; no Python-only declaration left.
 
-    Three of the ten registry metrics have no sample source in the extension
-    and are Python-only (the story-sample and review-round surfaces). They are
-    named here — in code and in `docs/port-status.md` — because they are **not
-    cross-engine**: nothing compares them with a Rust twin, so they must never
-    be read as an engine answer.
+    The last three (the review-round and story-sample surfaces) moved to
+    `query_samples` with the `pyo3-querytwin` port. There is no
+    `PYTHON_ONLY` tuple and no `EMITTERS` entry for them: a refusal is a 503
+    for every metric with no exception.
     """
 
-    def test_the_engine_owns_every_registry_metric_it_does_not_disown(self):
+    def test_the_engine_owns_every_registry_metric(self):
         from analysis import query_registry as registry
 
-        owned = set(query_facts.RUST_SAMPLES)
-        python_only = set(query_facts.PYTHON_ONLY)
-        self.assertFalse(owned & python_only, "a metric cannot be both")
-        self.assertEqual(owned | python_only, set(registry.METRICS),
-                         "declare every registry metric as engine or Python-only")
+        self.assertEqual(set(query_facts.RUST_SAMPLES), set(registry.METRICS))
+        self.assertFalse(hasattr(query_facts, "PYTHON_ONLY"))
+        self.assertEqual(set(query_facts.EMITTERS),
+                         set(registry.METRICS)
+                         - {"first_review", "rounds", "story_count"})
 
 
 @unittest.skipUnless(EXTENSION, "the msp_insights extension is not installed")
@@ -463,17 +462,25 @@ class QueryRefusalTests(unittest.TestCase):
         body = self.refuse(reply)
         self.assertIn("cycle", body["detail"])
 
-    def test_a_python_only_metric_is_answered_and_named_as_such(self):
-        """`story_count` has no engine source; it is Python, and declared so."""
-        self.assertIn("story_count", query_facts.PYTHON_ONLY)
-        document = {
-            "shape": "aggregate",
-            "metrics": [{"name": "story_count", "aggs": ["count"]}],
-            "window": {"days": 28},
-        }
-        reply = post(document)
-        self.assertEqual(reply.status, 200, reply.body)
-        self.assertIn("blocks", reply.json())
+    def test_the_three_ported_metrics_refuse_like_every_other_metric(self):
+        """`rounds`, `first_review` and `story_count` used to answer 200 from Python.
+
+        The engine is their only source now, so a refusal is the same 503 the
+        other seven send — there is no exception and no Python emitter to run.
+        """
+        refusal = rust_compute.EngineUnavailable(
+            "simulated refusal from the extension")
+        for metric in ("rounds", "first_review", "story_count"):
+            document = {
+                "shape": "aggregate",
+                "metrics": [{"name": metric, "aggs": ["count"]}],
+                "window": {"days": 28},
+            }
+            with self.subTest(metric=metric), \
+                    mock.patch.object(query_facts, "SAMPLE_SOURCE",
+                                      side_effect=refusal):
+                body = self.refuse(post(document))
+            self.assertIn("simulated refusal", body["detail"])
 
 
 @unittest.skipUnless(EXTENSION, "the msp_insights extension is not installed")

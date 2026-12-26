@@ -1077,7 +1077,7 @@ METRICS: dict[str, dict] = {
         aggs=["count", "count_distinct", "mean", "p50", "p75", "p85", "p90",
               "max", "share_over", "corr", "slope", "histogram"],
         default_aggs=["count", "mean", "p50", "p85"],
-        computes="rules.time_to_first_review",
+        computes="msp_insights.query_samples.emit_first_review",
         pairs=["size_wait"],
         histograms=["pr_size_lines", "pr_size_commits"],
     ),
@@ -1102,7 +1102,7 @@ METRICS: dict[str, dict] = {
         aggs=["count", "count_distinct", "mean", "sum", "p50", "p75", "p85",
               "p90", "max", "share_over", "corr", "slope"],
         default_aggs=["count", "mean", "p50", "p85"],
-        computes="rules.rework_loops",
+        computes="msp_insights.query_samples.emit_rounds",
         pairs=["rounds_cycle"],
     ),
     "story_count": _metric(
@@ -1126,7 +1126,7 @@ METRICS: dict[str, dict] = {
               "boundary_missing", "unobserved", "abandoned"],
         aggs=["count", "count_distinct"],
         default_aggs=["count"],
-        computes="jira.cohort",
+        computes="msp_insights.query_samples.emit_story_count",
     ),
 }
 
@@ -1249,9 +1249,23 @@ def validate_registry() -> None:
                 raise ValueError(f"{entity}: point filter {dim!r} is not a dimension")
 
 
-#: Metric name -> the emitter attribute in ``analysis.query_facts``. Tests
-#: assert there is no metric without an emitter, and no emitter without a
-#: record.
+#: The page function a ``page_equal`` note names, for the metrics whose
+#: ``computes`` now names the **engine** builder instead. The note explains
+#: page equality ("<page function> renders count, p50, p85, p90 only"), so it
+#: must keep the page's own name: a served body does not change because the
+#: implementation behind it did.
+PAGE_COMPUTES = {
+    "first_review": "rules.time_to_first_review",
+    "rounds": "rules.rework_loops",
+    "story_count": "jira.cohort",
+}
+
+#: Metric name -> the function that emits it: the extension's
+#: ``query_samples::emit_<name>`` builder for every metric, and the same-named
+#: attribute in ``analysis.query_facts`` for the seven that keep a Python twin
+#: for unit callers. ``first_review``, ``rounds`` and ``story_count`` have no
+#: attribute — the engine is their only implementation. Tests assert every
+#: record has an emitter and no emitter lacks a record.
 EMITTERS = {name: f"emit_{name}" for name in METRICS}
 
 

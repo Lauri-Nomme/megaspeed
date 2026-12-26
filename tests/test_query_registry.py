@@ -62,9 +62,44 @@ class RegistryTests(unittest.TestCase):
 
     def test_every_metric_has_an_emitter_and_vice_versa(self):
         self.assertEqual(set(query_registry.EMITTERS), set(query_registry.METRICS))
-        self.assertEqual(set(query_facts.EMITTERS), set(query_registry.METRICS))
+        # Every registry metric is the extension's sample surface. The three
+        # the port moved last (`first_review`, `rounds`, `story_count`) have no
+        # Python attribute left — the engine is their only implementation — so
+        # only the seven with a unit-caller twin can be compared by name.
+        self.assertEqual(set(query_facts.RUST_SAMPLES), set(query_registry.METRICS))
+        engine_only = {"first_review", "rounds", "story_count"}
+        self.assertEqual(set(query_facts.EMITTERS),
+                         set(query_registry.METRICS) - engine_only)
         for name, function_name in query_registry.EMITTERS.items():
+            if name in engine_only:
+                self.assertEqual(function_name, f"emit_{name}")
+                self.assertNotIn(name, query_facts.EMITTERS)
+                continue
             self.assertEqual(query_facts.EMITTERS[name].__name__, function_name)
+
+    def test_the_port_moved_the_last_three_metrics_to_the_engine(self):
+        """`computes` names the function that answers — now the Rust builder.
+
+        The catalog is served data: these three strings change because the
+        engine answers them now (`query_samples::emit_*`), and nothing else in
+        the projection does.
+        """
+        for name in ("first_review", "rounds", "story_count"):
+            self.assertEqual(
+                query_registry.METRICS[name]["computes"],
+                f"msp_insights.query_samples.emit_{name}",
+            )
+            self.assertNotIn(name, query_facts.EMITTERS)
+        # a metric the extension already served keeps its page function name
+        self.assertEqual(query_registry.METRICS["review_wait"]["computes"],
+                         "rules.reviewer_responsiveness")
+        # `page_equal` still names the **page** function: the served note is
+        # unchanged because the implementation behind it moved, not the page.
+        self.assertEqual(query_registry.PAGE_COMPUTES, {
+            "first_review": "rules.time_to_first_review",
+            "rounds": "rules.rework_loops",
+            "story_count": "jira.cohort",
+        })
 
     def test_dimension_catalogue_declares_join_and_multiplicity(self):
         epic = query_registry.DIMENSIONS["epic"]
