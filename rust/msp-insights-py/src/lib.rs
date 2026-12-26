@@ -674,13 +674,8 @@ impl Handle {
     #[pyo3(signature = (with_events = true))]
     fn jira_adapter(&self, py: Python<'_>, with_events: bool) -> PyResult<Py<PyAny>> {
         guard("jira_adapter", || {
-            let block = py
-                .detach(|| -> Result<serde_json::Value, String> {
-                    let mut db = Duckdb::open_read_only(&self.store)?;
-                    let adapter = port::jira_adapter::load(&mut db, with_events)?;
-                    Ok(adapter.to_json())
-                })
-                .map_err(runtime)?;
+            let data = self.jira().map_err(runtime)?;
+            let block = py.detach(|| port::jira_adapter::to_json(&data, with_events));
             Ok(pythonize::pythonize(py, &block)?.unbind())
         })
     }

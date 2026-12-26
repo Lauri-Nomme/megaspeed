@@ -25,6 +25,7 @@ pub struct StoryEvent {
     pub ts: i64,
     pub activity: String,
     pub actor: String,
+    pub raw_attributes: String,
     pub attributes: crate::model::Attributes,
     /// The `SPRINT:` objects linked to this event, in link order (the store's
     /// own answer when the event predates the `sprint_id` attribute).
@@ -44,6 +45,8 @@ impl StoryEvent {
 pub struct Story {
     pub object_id: String,
     pub key: String,
+    /// The object's raw `attributes` JSON (the adapter projection).
+    pub attributes: String,
     pub actor: Option<String>,
     pub state: Option<String>,
     pub created: Option<i64>,
@@ -119,6 +122,30 @@ pub fn first_status(story: &Story, stage: &str) -> Option<i64> {
         .map(|event| event.ts)
 }
 
+/// One EPIC object with its raw attributes and events, kept for the column
+/// adapter (analysis.jira.load's epic objects).
+#[derive(Clone, Debug)]
+pub struct EpicRow {
+    pub object_id: String,
+    pub key: String,
+    pub actor: Option<String>,
+    pub state: Option<String>,
+    pub created: Option<i64>,
+    pub closed: Option<i64>,
+    pub attributes: String,
+    pub events: Vec<EpicEvent>,
+}
+
+#[derive(Clone, Debug)]
+pub struct EpicEvent {
+    pub key: String,
+    pub ts: i64,
+    pub activity: String,
+    pub actor: String,
+    pub attributes: String,
+    pub sprints: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct SprintRow {
     pub object_id: String,
@@ -133,6 +160,7 @@ pub struct SprintRow {
 
 pub struct JiraData {
     pub stories: Vec<Story>,
+    pub epic_rows: Vec<EpicRow>,
     pub sprint_rows: Vec<SprintRow>,
     pub sprints: i64,
     pub epics: i64,
@@ -182,6 +210,7 @@ pub fn scope_to_repo(data: &JiraData, court: &Court, repo: &str) -> JiraData {
     let events = stories.iter().map(|story| story.events.len() as i64).sum();
     JiraData {
         stories,
+        epic_rows: data.epic_rows.clone(),
         sprint_rows: data.sprint_rows.clone(),
         sprints: data.sprints,
         epics: data.epics,
@@ -191,10 +220,13 @@ pub fn scope_to_repo(data: &JiraData, court: &Court, repo: &str) -> JiraData {
     }
 }
 
-/// analysis.jira.load, as far as the cycle boundary needs it: the STORY objects
-/// with their attributes, their events, and the PR states joined on the key.
+/// analysis.jira.load's single scan of the ticket layer: the STORY objects
+/// with their attributes, the EPIC objects, the SPRINTs, their events and the
+/// sprint links. The raw attribute strings and epic events are kept so the
+/// column adapter is a projection of this one loaded model.
 pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
     let mut stories: Vec<Story> = Vec::new();
+    let mut epic_rows: Vec<EpicRow> = Vec::new();
     let mut sprint_rows: Vec<SprintRow> = Vec::new();
     let mut epic_states: std::collections::BTreeMap<String, Option<String>> =
         std::collections::BTreeMap::new();
@@ -209,12 +241,17 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
     )?;
     for row in query.by_ref() {
         let kind = row[0].text();
+        let object_id = row[1].text();
+        let ticket_keys = row[2].text();
+        let actor_text = row[3].text();
+        let state_text = row[4].text();
+        let created = row[5].opt_int();
+        let closed = row[6].opt_int();
+        let raw = row[7].text();
         match kind.as_str() {
             "SPRINT" => {
                 sprints += 1;
-                let object_id = row[1].text();
-                let attributes: Value =
-                    serde_json::from_str(&row[7].text()).unwrap_or(Value::Null);
+                let attributes: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
                 let id = object_id
                     .split_once('#')
                     .and_then(|(_head, rest)| rest.parse::<i64>().ok());
@@ -222,12 +259,12 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
                     object_id,
                     id,
                     sprint_no: attributes.get("sprint_no").and_then(|value| value.as_i64()),
-                    state: match row[4].text() {
+                    state: match state_text {
                         text if text.is_empty() => None,
                         text => Some(text),
                     },
-                    start: row[5].opt_int(),
-                    end: row[6].opt_int(),
+                    start: created,
+                    end: closed,
                     planned_end: attributes
                         .get("end_date")
                         .and_then(|value| value.as_str())
@@ -242,9 +279,7 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
                 epics += 1;
                 // analysis.jira.load: the key is the first ticket key, else the
                 // object id after its `KIND:` prefix.
-                let object_id = row[1].text();
-                let key = row[2]
-                    .text()
+                let key = ticket_keys
                     .split('\u{1f}')
                     .next()
                     .filter(|text| !text.is_empty())
@@ -255,17 +290,28 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
                             .map(|(_kind, rest)| rest.to_string())
                     })
                     .unwrap_or_default();
-                let state = match row[4].text() {
+                let state = match state_text {
                     text if text.is_empty() => None,
                     text => Some(text),
                 };
-                epic_states.insert(key, state);
+                epic_states.insert(key.clone(), state.clone());
+                epic_rows.push(EpicRow {
+                    object_id,
+                    key,
+                    actor: match actor_text {
+                        text if text.is_empty() => None,
+                        text => Some(text),
+                    },
+                    state,
+                    created,
+                    closed,
+                    attributes: raw,
+                    events: Vec::new(),
+                });
             }
             "STORY" => {
-                let object_id = row[1].text();
-                let attributes: Value = serde_json::from_str(&row[7].text()).unwrap_or(Value::Null);
-                let key = row[2]
-                    .text()
+                let attributes: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+                let key = ticket_keys
                     .split('\u{1f}')
                     .next()
                     .filter(|text| !text.is_empty())
@@ -276,11 +322,11 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
                             .map(|(_kind, rest)| rest.to_string())
                             .unwrap_or_default()
                     });
-                let actor = match row[3].text() {
+                let actor = match actor_text {
                     text if text.is_empty() => None,
                     text => Some(text),
                 };
-                let state = match row[4].text() {
+                let state = match state_text {
                     text if text.is_empty() => None,
                     text => Some(text),
                 };
@@ -294,10 +340,11 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
                 stories.push(Story {
                     object_id,
                     key,
+                    attributes: raw,
                     actor,
                     state,
-                    created: row[5].opt_int(),
-                    closed: row[6].opt_int(),
+                    created,
+                    closed,
                     points: attributes.get("points").and_then(|value| value.as_i64()),
                     // Python's `a or b`: an empty issue_type falls through.
                     issue_type: text_attr("issue_type")
@@ -320,38 +367,66 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
     }
     drop(query);
 
-    // Story events: one row per (event, STORY link), replies excluded.
+    // Story and epic events: one row per (event, owner link), replies excluded.
     let mut by_id: HashMap<String, usize> = HashMap::new();
     for (index, story) in stories.iter().enumerate() {
         by_id.insert(story.object_id.clone(), index);
     }
+    let mut epic_by_id: HashMap<String, usize> = HashMap::new();
+    for (index, epic) in epic_rows.iter().enumerate() {
+        epic_by_id.insert(epic.object_id.clone(), index);
+    }
     let mut query = db.query(
         "select e.event_key, epoch_us(e.ts), e.activity, e.actor, \
-         coalesce(cast(e.attributes as varchar), ''), eo.object_id \
+         coalesce(cast(e.attributes as varchar), ''), eo.object_type, eo.object_id \
          from events e join event_objects eo on eo.event_key = e.event_key \
-         where eo.object_type = 'STORY' \
+         where eo.object_type in ('STORY','EPIC') \
          and coalesce(json_extract_string(e.attributes, '$.reply'), 'false') <> 'true' \
          order by e.ts asc, e.event_key asc",
-        &[Col::Text, Col::Int, Col::Text, Col::Text, Col::Text, Col::Text],
+        &[Col::Text, Col::Int, Col::Text, Col::Text, Col::Text, Col::Text, Col::Text],
     )?;
     let mut event_count = 0i64;
     for row in query.by_ref() {
-        let object_id = row[5].text();
-        let index = match by_id.get(&object_id) {
-            Some(index) => *index,
-            None => continue,
-        };
-        let raw: Value = serde_json::from_str(&row[4].text()).unwrap_or(Value::Null);
-        let attributes = crate::model::Attributes::from_value(&raw);
-        stories[index].events.push(StoryEvent {
-            key: row[0].text(),
-            ts: row[1].int(),
-            activity: row[2].text(),
-            actor: row[3].text(),
-            attributes,
-            sprints: Vec::new(),
-        });
-        event_count += 1;
+        let key = row[0].text();
+        let ts = row[1].int();
+        let activity = row[2].text();
+        let actor = row[3].text();
+        let object_id = row[6].text();
+        match row[5].text().as_str() {
+            "STORY" => {
+                let index = match by_id.get(&object_id) {
+                    Some(index) => *index,
+                    None => continue,
+                };
+                let raw = row[4].text();
+                let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+                stories[index].events.push(StoryEvent {
+                    key,
+                    ts,
+                    activity,
+                    actor,
+                    raw_attributes: raw,
+                    attributes: crate::model::Attributes::from_value(&parsed),
+                    sprints: Vec::new(),
+                });
+                event_count += 1;
+            }
+            "EPIC" => {
+                let index = match epic_by_id.get(&object_id) {
+                    Some(index) => *index,
+                    None => continue,
+                };
+                epic_rows[index].events.push(EpicEvent {
+                    key,
+                    ts,
+                    activity,
+                    actor,
+                    attributes: row[4].text(),
+                    sprints: Vec::new(),
+                });
+            }
+            _ => {}
+        }
     }
     drop(query);
     // analysis.jira.load's SPRINT_LINK_SQL: the sprint objects an event links
@@ -379,6 +454,15 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
             .events
             .sort_by(|left, right| (left.ts, &left.key).cmp(&(right.ts, &right.key)));
     }
+    for epic in epic_rows.iter_mut() {
+        for event in epic.events.iter_mut() {
+            if let Some(links) = sprint_links.get(&event.key) {
+                event.sprints = links.clone();
+            }
+        }
+        epic.events
+            .sort_by(|left, right| (left.ts, &left.key).cmp(&(right.ts, &right.key)));
+    }
 
     // The story-key join to the PR half (analysis.jira.load's prs_by_key).
     let mut prs_by_key: HashMap<String, Vec<usize>> = HashMap::new();
@@ -398,6 +482,7 @@ pub fn load(db: &mut Duckdb, court: &Court) -> Result<JiraData, String> {
     };
     Ok(JiraData {
         stories,
+        epic_rows,
         sprint_rows,
         sprints,
         epics,
