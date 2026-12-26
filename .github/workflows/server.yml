@@ -82,14 +82,13 @@ jobs:
       - name: Fetch the DuckDB 2.0 shared library
         # The store is storage version 999; the crate links the official 2.0.0
         # shared library through its own C-API layer (see rust/msp-insights/README).
-        run: bash rust/msp-insights/tools/fetch-duckdb.sh "$RUNNER_TEMP/duckdb"
+        # No argument: the script's default is <repo>/duckdb, which is also both
+        # build scripts' default, so the steps below set no MSP_DUCKDB_DIR.
+        run: bash rust/msp-insights/tools/fetch-duckdb.sh
 
       - name: Build the analysis extension
         # Builds the cdylib and installs it where this interpreter imports it; the
         # script checks that libduckdb resolves and that the module imports.
-        env:
-          MSP_DUCKDB_DIR: ${{ runner.temp }}/duckdb
-          MSP_SERVICE_ROOT: ${{ github.workspace }}
         run: |
           MSP_SERVICE_PYTHON="$(command -v python)" \
             bash rust/msp-insights-py/build.sh
@@ -115,8 +114,8 @@ jobs:
           PY
 
       - name: Rust tests
-        env:
-          MSP_DUCKDB_DIR: ${{ runner.temp }}/duckdb
+        # No MSP_DUCKDB_DIR: build.rs resolves the same <repo>/duckdb default the
+        # fetch step wrote, so `cargo test` works from a clean checkout.
         run: cargo test --release --manifest-path rust/msp-insights/Cargo.toml
 
       - name: Large-store parity fixture

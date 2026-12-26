@@ -8,6 +8,9 @@ repository's HEAD at import:
 * the module reports a non-empty ``__version__`` and a complete ``build_info()``;
 * ``/api/meta`` carries the ``engine`` block beside the app's own identity;
 * a SHA that is not HEAD (or a dirty build) logs one clear warning;
+* a Rust source newer than the module's `built_at` logs one too — an
+  uncommitted edit with no rebuild leaves HEAD and `dirty` unchanged, so the
+  mtimes are the only evidence;
 * ``MEGASPEED_STRICT_ENGINE=1`` turns that warning into a refusal;
 * a module with no identity at all, and a host with no ``.git``, degrade rather
   than fail.
@@ -103,7 +106,9 @@ class StartupCheckTests(unittest.TestCase):
             "engine_version": "0.1.0",
             "sha": "deadbeef",
             "dirty": False,
-            "built_at": "2026-01-01T00:00:00Z",
+            # Far future on purpose: these tests isolate the SHA/dirty checks,
+            # and the source-freshness check has its own tests below.
+            "built_at": "2999-01-01T00:00:00Z",
             "duckdb": "v2.0.0",
         }
         info.update(overrides)
@@ -193,6 +198,131 @@ class StartupCheckTests(unittest.TestCase):
             root = Path(tmp)
             (root / ".git").write_text(f"gitdir: {real}\n", encoding="utf-8")
             self.assertEqual(rust_compute.repo_head(root), head)
+
+
+class SourceFreshnessTests(unittest.TestCase):
+    """A source edit after the build is invisible to HEAD; the mtimes are not.
+
+    The review's dev case: edit a `.rs` file and do not rebuild. The SHA still
+    matches, the baked `dirty` flag was false at build time, and the server
+    serves the old code. The module's `built_at` and the tree's newest source
+    mtime are the two facts that catch it.
+    """
+
+    def _identity(self, built_at: str) -> dict:
+        return {
+            "version": "0.1.0",
+            "engine_version": "0.1.0",
+            "sha": rust_compute.repo_head(ROOT),
+            "dirty": False,
+            "built_at": built_at,
+            "duckdb": "v2.0.0",
+        }
+
+    def _newest(self) -> dict:
+        newest = rust_compute.newest_rust_source(ROOT)
+        self.assertIsNotNone(newest, "the checkout has Rust sources")
+        return newest
+
+    def test_a_source_newer_than_the_build_is_a_problem(self):
+        newest = self._newest()
+        built_at = rust_compute._iso(newest["mtime"] - 60)
+        with mock.patch.object(
+            rust_compute, "engine_build_info", return_value=self._identity(built_at)
+        ), self.assertLogs("megaspeed.rust_compute", "WARNING") as logs:
+            status = rust_compute.check_engine(ROOT, strict=False)
+        # The SHA still matches — that is exactly why the old check was blind.
+        self.assertIs(status["match"], True)
+        self.assertEqual(len(status["problems"]), 1, status["problems"])
+        problem = status["problems"][0]
+        self.assertIn("changed after the engine was built", problem)
+        self.assertIn("newer than built_at", problem)
+        self.assertIn(built_at, problem)
+        self.assertIn("changed after the engine was built", "\n".join(logs.output))
+        # The newest source is named, so the edit that caused it is findable.
+        self.assertIn(status["source_newest"], problem)
+        self.assertTrue(status["source_newest"].startswith("rust/"))
+
+    def test_strict_engine_refuses_a_source_newer_than_the_build(self):
+        newest = self._newest()
+        built_at = rust_compute._iso(newest["mtime"] - 60)
+        with mock.patch.object(
+            rust_compute, "engine_build_info", return_value=self._identity(built_at)
+        ):
+            with self.assertRaises(RuntimeError) as caught:
+                rust_compute.check_engine(ROOT, strict=True)
+        self.assertIn(rust_compute.STRICT_ENV, str(caught.exception))
+        self.assertIn("changed after the engine was built", str(caught.exception))
+
+    def test_a_build_after_the_sources_is_clean(self):
+        newest = self._newest()
+        built_at = rust_compute._iso(newest["mtime"] + 60)
+        with mock.patch.object(
+            rust_compute, "engine_build_info", return_value=self._identity(built_at)
+        ):
+            status = rust_compute.check_engine(ROOT, strict=False)
+        self.assertEqual(status["problems"], [])
+
+    def test_the_tolerance_absorbs_a_second_of_clock_skew(self):
+        newest = self._newest()
+        built_at = rust_compute._iso(newest["mtime"] - 1)
+        with mock.patch.object(
+            rust_compute, "engine_build_info", return_value=self._identity(built_at)
+        ):
+            status = rust_compute.check_engine(ROOT, strict=False)
+        self.assertEqual(status["problems"], [])
+
+    def test_no_rust_directory_is_silent(self):
+        # An installed package (or a tarball) has no sources to compare.
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                rust_compute,
+                "engine_build_info",
+                return_value=self._identity("2026-01-01T00:00:00Z"),
+            ):
+                status = rust_compute.check_engine(tmp, strict=False)
+        self.assertIsNone(status["source_newest"])
+        self.assertIsNone(status["source_newest_at"])
+        self.assertEqual(status["problems"], [])
+
+    def test_the_walk_is_bounded_and_skips_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "rust" / "crate" / "src"
+            src.mkdir(parents=True)
+            (src / "a.rs").write_text("", encoding="utf-8")
+            (root / "rust" / "crate" / "Cargo.toml").write_text("", encoding="utf-8")
+            (root / "rust" / "crate" / "README.md").write_text("", encoding="utf-8")
+            target = root / "rust" / "crate" / "target" / "release"
+            target.mkdir(parents=True)
+            (target / "build.rs").write_text("", encoding="utf-8")
+            old, newer, future = 1_600_000_000, 1_600_000_100, 4_100_000_000
+            os.utime(src / "a.rs", (old, old))
+            os.utime(root / "rust" / "crate" / "Cargo.toml", (newer, newer))
+            os.utime(root / "rust" / "crate" / "README.md", (future, future))
+            os.utime(target / "build.rs", (future, future))
+            found = rust_compute.newest_rust_source(root)
+        self.assertIsNotNone(found)
+        self.assertEqual(found["count"], 2)  # a.rs + Cargo.toml, not README/target
+        self.assertTrue(found["path"].endswith("Cargo.toml"), found["path"])
+
+    def test_the_walk_runs_once_per_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "rust" / "src"
+            src.mkdir(parents=True)
+            (src / "a.rs").write_text("", encoding="utf-8")
+            real = rust_compute._walk_newest
+            calls = []
+
+            def counting(start):
+                calls.append(start)
+                return real(start)
+
+            with mock.patch.object(rust_compute, "_walk_newest", side_effect=counting):
+                first = rust_compute.newest_rust_source(tmp)
+                second = rust_compute.newest_rust_source(tmp)
+        self.assertIs(first, second)
+        self.assertEqual(len(calls), 1)
 
 
 class StrictStartupTests(unittest.TestCase):

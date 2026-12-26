@@ -6,12 +6,21 @@ court, flat column queries, the ported metric blocks and the body.
 ## Build
 
 The extension links the port as a library and DuckDB the same way the binary
-does:
+does. The default DuckDB directory is `<repo>/duckdb` for both build scripts, so
+a clean checkout needs no environment:
 
 ```bash
-export MSP_DUCKDB_DIR=/path/to/duckdb    # holds libduckdb.so and duckdb.h
-export PYO3_PYTHON=/vokk/home/lauri/dev/megaspeed/.venv/bin/python
-cargo build --release
+bash rust/msp-insights/tools/fetch-duckdb.sh   # -> <repo>/duckdb
+./rust/msp-insights-py/build.sh                # builds and installs into the venv
+```
+
+`build.sh` uses `<repo>/.venv/bin/python` by default; override the library
+directory with `MSP_DUCKDB_DIR`, the interpreter with `MSP_SERVICE_PYTHON`, and
+the install path with `MSP_INSIGHTS_INSTALL`. To build the `.so` without
+installing it:
+
+```bash
+cd rust/msp-insights-py && cargo build --release
 ```
 
 The result is `target/release/libmsp_insights.so`. Python imports it as

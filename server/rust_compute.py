@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import datetime
 import logging
 import os
 import threading
@@ -84,10 +85,13 @@ def import_error() -> str | None:
 # --------------------------------------------------------------------------- #
 # The module bakes its version, git SHA, dirty flag and build time at build
 # time (`rust/msp-insights-py/build.rs`); this side compares that SHA with the
-# repository's HEAD. The comparison reads `.git/HEAD` and the ref file directly
-# — no `git` subprocess at import — and skips when there is no `.git` (an
-# airgapped deployment, a tarball), because a build identity that cannot be
-# placed is not a reason to refuse to run.
+# repository's HEAD, and the newest mtime under `rust/` with the baked build
+# time (docs/port-review-2.md §1: an uncommitted edit with no rebuild leaves
+# HEAD and `dirty` unchanged, so only the mtimes catch it). The comparison reads
+# `.git/HEAD` and the ref file directly and walks the sources with
+# `os.scandir` — no `git`, no subprocess at import — and skips when there is no
+# `.git` or no `rust/` (an airgapped deployment, a tarball), because a build
+# identity that cannot be placed is not a reason to refuse to run.
 
 STRICT_ENV = "MEGASPEED_STRICT_ENGINE"
 _TRUTHY = {"1", "true", "yes", "on"}
@@ -192,11 +196,112 @@ def repo_head(root: Path | str | None = None) -> str | None:
     return sha[:8]
 
 
-def engine_status(root: Path | str | None = None) -> dict:
-    """The module's identity beside the repository's HEAD.
+#: The source files the build reads. `build.rs` matches the suffix; `Cargo.toml`
+#: carries the version the identity bakes. Anything else (docs, fixtures, the
+#: `target/` tree) cannot change what was compiled.
+SOURCE_SUFFIXES = (".rs",)
+SOURCE_NAMES = frozenset({"Cargo.toml"})
 
-    ``problems`` is empty when the two agree (or there is nothing to compare);
-    ``match`` is ``None`` when no comparison was possible.
+#: Filesystem mtimes are coarse and the build's clock can be a second behind
+#: the source checkout's, so a source this close to `built_at` is not "newer".
+SOURCE_TOLERANCE_S = 2.0
+
+#: One walk per repository root per process: the check is a startup fact, not a
+#: per-request one (a Rust edit cannot reach the running module anyway).
+_SOURCE_NEWEST: dict[str, dict | None] = {}
+
+
+def _is_source(name: str) -> bool:
+    return name in SOURCE_NAMES or name.endswith(SOURCE_SUFFIXES)
+
+
+def _walk_newest(start: Path) -> dict | None:
+    """The newest mtime under ``start``, ``target/`` skipped, or ``None``.
+
+    ``os.scandir`` + ``stat`` only: the identity check must not spawn a process
+    or read file contents, and it must stay bounded on a checkout with a large
+    build tree.
+    """
+    newest: tuple[float, str] | None = None
+    count = 0
+    stack = [start]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                batch = list(entries)
+        except OSError:
+            continue
+        for entry in batch:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.name != "target":
+                        stack.append(Path(entry.path))
+                    continue
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                if not _is_source(entry.name):
+                    continue
+                mtime = entry.stat(follow_symlinks=False).st_mtime
+            except OSError:
+                continue
+            count += 1
+            if newest is None or mtime > newest[0]:
+                newest = (mtime, entry.path)
+    if newest is None:
+        return None
+    return {"mtime": newest[0], "path": newest[1], "count": count}
+
+
+def newest_rust_source(root: Path | str | None = None) -> dict | None:
+    """The newest Rust source under ``root/rust`` (``None`` when there is none).
+
+    This is what the build identity should have been comparing all along: a
+    module built at time T serves code compiled from the sources as they were at
+    T, so a `.rs`/`Cargo.toml`/`build.rs` touched after T means the running
+    module is older than the tree — the case `.git/HEAD` alone cannot see.
+    Without a ``rust/`` directory (an installed package, a tarball) there is
+    nothing to compare and the check stays silent.
+    """
+    base = Path(root) if root is not None else REPO_ROOT
+    key = str(base)
+    if key in _SOURCE_NEWEST:
+        return _SOURCE_NEWEST[key]
+    found = _walk_newest(base / "rust")
+    _SOURCE_NEWEST[key] = found
+    return found
+
+
+def _epoch(value: object) -> float | None:
+    """An ISO-8601 timestamp as epoch seconds (``None`` when unparseable)."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.timestamp()
+
+
+def _iso(value: float) -> str:
+    return datetime.datetime.fromtimestamp(
+        value, tz=datetime.timezone.utc
+    ).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def engine_status(root: Path | str | None = None) -> dict:
+    """The module's identity beside the repository's HEAD and the sources.
+
+    ``problems`` is empty when everything agrees (or there is nothing to
+    compare) and names each disagreement otherwise: the SHA, a build from a
+    dirty tree, or a Rust source newer than the module's ``built_at`` (the
+    uncommitted-edit case HEAD cannot see). ``match`` is ``None`` when no HEAD
+    comparison was possible.
     """
     info = engine_build_info()
     sha = str((info or {}).get("sha") or "unknown")
@@ -230,6 +335,20 @@ def engine_status(root: Path | str | None = None) -> dict:
             f"the installed engine was built from a dirty tree ({sha}): the "
             f"running code is not the committed source"
         )
+    newest = newest_rust_source(root)
+    built_epoch = _epoch((info or {}).get("built_at")) if info else None
+    source_newest = None
+    if newest is not None:
+        try:
+            source_newest = os.path.relpath(newest["path"], Path(root) if root is not None else REPO_ROOT)
+        except (OSError, ValueError):  # pragma: no cover - relpath is total here
+            source_newest = newest["path"]
+        if built_epoch is not None and newest["mtime"] > built_epoch + SOURCE_TOLERANCE_S:
+            problems.append(
+                f"the Rust source changed after the engine was built "
+                f"({source_newest} newer than built_at {info.get('built_at')}): "
+                f"rebuild it with `cd rust/msp-insights-py && ./build.sh`"
+            )
     return {
         "installed": info is not None,
         "version": (info or {}).get("version"),
@@ -240,6 +359,8 @@ def engine_status(root: Path | str | None = None) -> dict:
         "duckdb": (info or {}).get("duckdb"),
         "head": head,
         "match": match,
+        "source_newest": source_newest,
+        "source_newest_at": _iso(newest["mtime"]) if newest is not None else None,
         "problems": problems,
     }
 
@@ -247,12 +368,14 @@ def engine_status(root: Path | str | None = None) -> dict:
 def check_engine(
     root: Path | str | None = None, *, strict: bool | None = None,
 ) -> dict:
-    """Warn about a stale or dirty engine, or refuse under the strict flag.
+    """Warn about a stale engine, or refuse under the strict flag.
 
-    ``MEGASPEED_STRICT_ENGINE=1`` turns every problem into a ``RuntimeError``
-    (so the service does not start); otherwise each one is logged and the
-    process runs, because a deliberate hotfix build must be possible — it just
-    must never be silent.
+    A problem is any disagreement the identity can see: a SHA that is not HEAD,
+    a build from a dirty tree, or a Rust source newer than the build (the
+    uncommitted-edit case). ``MEGASPEED_STRICT_ENGINE=1`` turns every problem
+    into a ``RuntimeError`` (so the service does not start); otherwise each one
+    is logged and the process runs, because a deliberate hotfix build must be
+    possible — it just must never be silent.
     """
     status = engine_status(root)
     if strict is None:

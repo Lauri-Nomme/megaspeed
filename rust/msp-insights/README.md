@@ -493,10 +493,12 @@ version 65:
 
 So this crate links the official DuckDB 2.0.0 shared library and speaks its C
 API (`src/duck.rs`: open read-only, query, chunk/vector reads). Get the library
-with `tools/fetch-duckdb.sh`, then:
+with `tools/fetch-duckdb.sh` (it defaults to `<repo>/duckdb`, the directory both
+build scripts resolve when `MSP_DUCKDB_DIR` is unset), then either run
+`rust/msp-insights-py/build.sh` or:
 
-    export MSP_DUCKDB_DIR=/path/to/libduckdb-dir
-    cargo build --release          # build.rs links it and bakes in an rpath
+    cargo build --release          # build.rs links the default and bakes in an rpath
+    # or: export MSP_DUCKDB_DIR=/path/to/libduckdb-dir && cargo build --release
 
 ## Modes
 
