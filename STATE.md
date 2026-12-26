@@ -75,6 +75,34 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.60.0 — one engine: no per-call fallbacks
+
+- **A refusal is a 503, not a Python answer.** The nine `rust_compute` wrappers
+  raise `EngineUnavailable`; nineteen route/wrapper pairs are tested to answer
+  503 with the extension's reason and no `metrics`/`suggestions`/`rows`/`kpis`.
+  Gone: `rules.insights`/`jira.sprints`/`aging.payload`/`queue_series`/
+  `blocking_graph`/`delivery_list`/`stability.payload` as production fallbacks.
+- **The policy lab is an artefact builder, not a second engine.**
+  `_ensure_policy_lab` builds a missing artefact once under one lock and the
+  route re-asks the extension; a failed build is a retryable 503 naming the
+  reason. Cold insights after an ingest: 10,591 → **9,911 ms**, warm 247 → 245
+  (the remaining cost is the one-time calibrated simulation; every later request
+  is the Rust body).
+- **The extension has a build identity.** `build.rs` bakes version, git SHA,
+  dirty flag, build time and DuckDB; `rust_compute` compares the SHA with
+  `.git/HEAD` at import (file reads, no subprocess), `/api/meta` reports
+  `engine`, a mismatch warns and `MEGASPEED_STRICT_ENGINE=1` refuses to start.
+  Live: `engine 0.1.0 48e52826 match True problems []`.
+- **The sweep is repurposed**: the second server and the dead flag are gone; it
+  is a one-server surface sweep with `--record`/`--baseline` (cross-commit
+  regression), `--cold`, `--invalidate`, `--query`, `--bench`. The cross-engine
+  oracle is the tests' `court_fixture` reference.
+- **What became dead, named for the next unit**: the `rules.insights` tree
+  (`templates` alone 1,196 lines, plus `cap_drill_down`/`at_stake`/`rank` and the
+  metric functions ≈700), and the Python delivery/queue/blocking/aging payloads
+  once their `test_rust_*` oracles move to extension outputs.
+- Suite **2,857 / 739**, scrape 126, cargo 45, court dump identical, body diff 0.
+
 ## v0.59.1 — the vocabulary out, and the seam fixes the review found
 
 - **The product's words left the metric modules.** 29 constants moved to
