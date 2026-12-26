@@ -75,6 +75,50 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.62.0 — the gate tells the truth, and so do the 503s
+
+- **The insights-body oracle is real again.** `python_body()` compared
+  `_insights_payload`, which had become the Rust delegate: the flagship 22-key
+  body was green because it compared the engine with itself. It now builds
+  `tests/support/insights_reference.insights` over the Python loaders and
+  compares parsed equality at four configs, a repo scope and three cap sets; a
+  guard test stubs the engine and proves the oracle cannot silently delegate. A
+  deliberately wrong body fails all four configs.
+- **The rewired oracle found two real divergences on the shipped stores**, both
+  fixed: flow-efficiency priced 0 h at days=1882 (the push pipeline had emptied
+  its `prs`), and a PR-only store stated a local "no event in this window"
+  reason where Python reports the store's "no Jira data" note.
+- **The policy-lab artefact can no longer brick the insights routes.** A failed
+  build was memoised in-process before `cacheable` was consulted and never
+  written, so the file stayed missing and `/api/insights`, `/api/verdict` and
+  `/api/digest/overview` answered a permanent 503 advertising `retryable`; a
+  good report whose file was deleted was never re-written (16 ms, forever).
+  Failures live for one 30 s cooldown, a good report is materialised when the
+  file is missing, and `retryable` is true only when a retry can help.
+- **A refusal is a 503 on every route, including the two silent ones.**
+  `/api/query`'s sample hook and `/api/digest/hygiene`'s `done_keys` used to
+  answer **200** from Python when the engine refused. Both raise now. Three
+  query metrics (`rounds`, `first_review`, `story_count`) are declared
+  `PYTHON_ONLY` in `analysis/query_facts.py` and named in the catalog — a
+  documented exception, not a silent fallback; their port is the next unit.
+- **The identity check covers the dev case**: the newest Rust source mtime is
+  compared with the module's `built_at` (0.20 ms, one walk), a touched `.rs`
+  is a problem, and `MEGASPEED_STRICT_ENGINE=1` (now in the unit and the env
+  template) refuses to start.
+- **The build story works from a fresh checkout**: one shared
+  `rust/duckdb_dir.rs`, default `<repo>/duckdb/`, `cargo test` and `build.sh`
+  with no environment; `deploy/README.md` has the build step and the
+  `/api/meta` gate.
+- **`EngineUnavailable.detail` no longer publishes the driver's text** (store
+  path, PID, user): a driver-shaped message becomes a category sentence, while
+  the engine's own refusals ("not ported: …", a panic) are kept. A lock inside
+  the lazy ticket adapter is `StoreLocked` (the retryable shape).
+- One pre-existing flake fixed at the cause: the verdict test pinned simulated
+  percentages seeded by the store stamp; it now asserts the byte-for-byte
+  identity with the cross-check that its own comment claimed.
+- Suite **2,894 / 764**, scrape 126, cargo 52, court dump identical, body diff
+  0 at 28 and 1882, sweep 114 matched with 0 failed.
+
 ## v0.61.0 — the dead analysis deleted, and the seam hardened
 
 - **The Python insights reference left the shipped package.** `rules.insights`,
