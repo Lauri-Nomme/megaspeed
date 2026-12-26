@@ -1,33 +1,30 @@
 #!/usr/bin/env python3
-"""Parity sweep: run the Python and Rust implementations side by side.
+"""The surface sweep: one server, checked against a recorded baseline.
 
-The per-unit gates prove the pieces a unit changed. This proves the *surface*:
-two servers — one with ``MEGASPEED_RUST_INSIGHTS`` off (Python) and one on
-(Rust) — are asked the same parameterised requests, and every answer is
-compared as a parsed body (``generated_at`` dropped, ints stay ints, 1e-9
-relative for floats). It is the precondition for deleting any Python.
+There is one analysis engine. This asks a running server the whole
+parameterised surface and compares every answer with a baseline recorded from
+another tree (``--record`` / ``--baseline``) — a regression gate across
+commits, which is the only comparison that means anything once the Python path
+is gone. Without a baseline each case is fetched twice and must be identical
+(a determinism check).
 
-    # two servers, same store and env, different flags
-    MEGASPEED_RUST_INSIGHTS=0 python -m server --port 8791 &
-    MEGASPEED_RUST_INSIGHTS=1 python -m server --port 8766 &
+    # record a baseline from the tree you trust
+    .venv/bin/python tools/parity_sweep.py --server http://127.0.0.1:8781 \
+        --query --record /tmp/baseline.json
 
-    .venv/bin/python tools/parity_sweep.py --python http://127.0.0.1:8791 \
-        --rust http://127.0.0.1:8766 --repo-from-store /path/to/store.duckdb
+    # check this tree against it
+    .venv/bin/python tools/parity_sweep.py --server http://127.0.0.1:8782 \
+        --query --baseline /tmp/baseline.json
 
-Or let the harness own the processes:
+``--cold`` starts a server itself (one port) and measures each route's *first*
+request after a restart against its warm time. ``--invalidate`` touches the
+store's and the calendar's mtime and asserts the next request rebuilds and
+still answers the identical body, then restores the timestamps. ``--query``
+posts real query documents built from the server's own catalog. ``--bench``
+runs the OpenCode plugin's bench against the server.
 
-    .venv/bin/python tools/parity_sweep.py --cold --query --invalidate
-
-``--cold`` starts both servers itself (same env, the flags differing), measures
-each route's *first* request after a restart against its warm time, then runs
-the matrix. ``--invalidate`` touches the store's and the calendar's mtime and
-asserts both sides rebuild and still answer identically, then restores the
-timestamps. ``--query`` posts real query documents (built from the server's own
-catalog) to both. ``--bench`` runs the OpenCode plugin's bench against both and
-diffs the tool answers.
-
-Exit code 0 only when every case matches (status and body). Failures print the
-route, the parameters, and the first few leaf differences.
+Exit code 0 only when every case matches. Failures print the route, the
+parameters, and the first few leaf differences.
 """
 
 from __future__ import annotations
@@ -408,20 +405,29 @@ def catalog_requests(catalog: dict) -> list[dict]:
     return requests
 
 
-def run_catalog_cases(python: str, rust: str, catalog: dict, timeout: float,
-                      max_diffs: int) -> tuple[int, int]:
-    """Compare each catalog projection (the registry the plugin's describe reads)."""
+def run_catalog_cases(base: str, catalog: dict, timeout: float,
+                      max_diffs: int, record: dict | None = None,
+                      baseline: dict | None = None) -> tuple[int, int]:
+    """Check each catalog projection against the baseline (or itself)."""
     matched = 0
     failed = 0
     for params in catalog_requests(catalog):
-        py_status, py_body = fetch(python, "/api/query/catalog", params, timeout)
-        rs_status, rs_body = fetch(rust, "/api/query/catalog", params, timeout)
+        status, body = fetch(base, "/api/query/catalog", params, timeout)
         label = f"/api/query/catalog {params}"
-        if py_status != rs_status:
-            print(f"FAIL status  {label}: {py_status} vs {rs_status}")
+        if record is not None:
+            record[label] = {"status": status, "body": body}
+            matched += 1
+            continue
+        want = (baseline or {}).get(label)
+        if want is None:
+            # no baseline: the same request twice is the determinism check
+            status2, body2 = fetch(base, "/api/query/catalog", params, timeout)
+            want = {"status": status2, "body": body2}
+        if status != want["status"]:
+            print(f"FAIL status  {label}: {status} vs {want['status']}")
             failed += 1
             continue
-        diffs = leaves(py_body, rs_body)
+        diffs = leaves(body, want["body"])
         if diffs:
             print(f"FAIL body    {label}: {len(diffs)} differences")
             for diff in diffs[:max_diffs]:
@@ -430,24 +436,31 @@ def run_catalog_cases(python: str, rust: str, catalog: dict, timeout: float,
         else:
             matched += 1
     return matched, failed
-
-
-def run_query_cases(python: str, rust: str, catalog: dict, person: str | None,
-                    timeout: float, max_diffs: int) -> tuple[int, int, list[str]]:
-    """POST each real document to both servers, compare the parsed answers."""
+def run_query_cases(base: str, catalog: dict, person: str | None,
+                    timeout: float, max_diffs: int,
+                    record: dict | None = None,
+                    baseline: dict | None = None) -> tuple[int, int, list[str]]:
+    """POST each real document and check it against the baseline (or itself)."""
     matched = 0
     failed = 0
     shapes: list[str] = []
     for name, document in query_documents(catalog, person):
-        py_status, py_body = post_json(python, "/api/query", {}, document, timeout)
-        rs_status, rs_body = post_json(rust, "/api/query", {}, document, timeout)
+        status, body = post_json(base, "/api/query", {}, document, timeout)
         label = f"/api/query {name}"
         shapes.append(f"{document['shape']}:{name}")
-        if py_status != rs_status:
-            print(f"FAIL status  {label}: {py_status} vs {rs_status}")
+        if record is not None:
+            record[label] = {"status": status, "body": body}
+            matched += 1
+            continue
+        want = (baseline or {}).get(label)
+        if want is None:
+            status2, body2 = post_json(base, "/api/query", {}, document, timeout)
+            want = {"status": status2, "body": body2}
+        if status != want["status"]:
+            print(f"FAIL status  {label}: {status} vs {want['status']}")
             failed += 1
             continue
-        diffs = leaves(drop_query(py_body), drop_query(rs_body))
+        diffs = leaves(drop_query(body), drop_query(want["body"]))
         if diffs:
             print(f"FAIL body    {label}: {len(diffs)} differences")
             for diff in diffs[:max_diffs]:
@@ -456,59 +469,44 @@ def run_query_cases(python: str, rust: str, catalog: dict, person: str | None,
         else:
             matched += 1
     return matched, failed, shapes
-
-
 # --------------------------------------------------------------------------- #
 # cold process: the first request after a restart, on both sides
 # --------------------------------------------------------------------------- #
 @contextlib.contextmanager
-def two_servers(ports: tuple[int, int], timeout: float, log_dir: Path):
-    """Start both servers ourselves (same env, the flags differing) and stop them."""
-    processes = []
+@contextlib.contextmanager
+def one_server(port: int, timeout: float, log_dir: Path):
+    """Start one server ourselves and stop it on exit.
+
+    There is no second implementation to start: the flag that once selected
+    the Python path is gone, so a "pair" would be two copies of the same
+    engine. Cross-commit equality comes from ``--record``/``--baseline``.
+    """
+    log = (log_dir / f"server-{port}.log").open("w")
+    process = subprocess.Popen(
+        [sys.executable, "-m", "server", "--port", str(port)],
+        cwd=str(REPO_ROOT), env=dict(os.environ),
+        stdout=log, stderr=subprocess.STDOUT,
+    )
     try:
-        for flag, port in (("0", ports[0]), ("1", ports[1])):
-            env = dict(os.environ)
-            env["MEGASPEED_RUST_INSIGHTS"] = flag
-            log = (log_dir / f"server-{port}.log").open("w")
-            processes.append(subprocess.Popen(
-                [sys.executable, "-m", "server", "--port", str(port)],
-                cwd=str(REPO_ROOT), env=env, stdout=log, stderr=subprocess.STDOUT,
-            ))
         deadline = time.monotonic() + timeout
-        for port in ports:
-            while time.monotonic() < deadline:
-                try:
-                    status, _body = fetch(
-                        f"http://127.0.0.1:{port}", "/api/health", {}, 5)
-                except (urllib.error.URLError, OSError):
-                    status = 0
-                if status == 200:
-                    break
-                time.sleep(0.2)
-            else:
-                raise RuntimeError(f"server on {port} never became healthy")
-        yield (f"http://127.0.0.1:{ports[0]}", f"http://127.0.0.1:{ports[1]}")
-    finally:
-        for process in processes:
-            process.terminate()
-        for process in processes:
+        while time.monotonic() < deadline:
             try:
-                process.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                process.kill()
-
-
-#: Routes whose first request is a POST body (the cold measurement needs a
-#: document, not a query string).
-COLD_DOCUMENTS: dict[str, dict] = {
-    "/api/query": {
-        "shape": "aggregate",
-        "metrics": [{"name": "wip", "aggs": ["count", "mean"]}],
-        "window": {"days": 1882},
-    },
-}
-
-
+                status, _body = fetch(
+                    f"http://127.0.0.1:{port}", "/api/health", {}, 5)
+            except (urllib.error.URLError, OSError):
+                status = 0
+            if status == 200:
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError(f"server on {port} never became healthy")
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
 def cold_fetch(base: str, route: str, params: dict, timeout: float) -> tuple[int, Any]:
     document = COLD_DOCUMENTS.get(route)
     if document is None:
@@ -516,9 +514,9 @@ def cold_fetch(base: str, route: str, params: dict, timeout: float) -> tuple[int
     return post_json(base, route, params, document, timeout)
 
 
-def cold_report(routes: list[str], ports: tuple[int, int], params: dict,
+def cold_report(routes: list[str], port: int, params: dict,
                 timeout: float, log_dir: Path, named: dict | None = None) -> None:
-    """A fresh pair of servers per route: first request vs warm, side by side."""
+    """A fresh server per route: the first request vs warm, and they agree."""
     print("\ncold process (first request after a restart, then warm):")
     for route in routes:
         try:
@@ -534,33 +532,22 @@ def cold_report(routes: list[str], ports: tuple[int, int], params: dict,
             )) or route == "/api/pr-size"
             else params
         )
-        with two_servers(ports, timeout, log_dir) as (python, rust):
-            row = []
-            for base in (python, rust):
-                started = time.perf_counter()
-                status, body = cold_fetch(base, route, route_params, timeout)
-                first = (time.perf_counter() - started) * 1000.0
-                warm = []
-                for _ in range(3):
-                    tick = time.perf_counter()
-                    warm_status, warm_body = cold_fetch(
-                        base, route, route_params, timeout)
-                    warm.append((time.perf_counter() - tick) * 1000.0)
-                    if warm_status != status or canon(warm_body) != canon(body):
-                        warm.append(float("nan"))
-                row.append((first, min(warm), status, body))
-            (py_first, py_warm, py_status, py_body) = row[0]
-            (rs_first, rs_warm, rs_status, rs_body) = row[1]
-            # a POST body carries the run's own query id and timing
-            same = py_status == rs_status and canon(drop_query(py_body)) == \
-                canon(drop_query(rs_body))
+        with one_server(port, timeout, log_dir) as base:
+            started = time.perf_counter()
+            status, body = cold_fetch(base, route, route_params, timeout)
+            first = (time.perf_counter() - started) * 1000.0
+            warm = []
+            stable = True
+            for _ in range(3):
+                tick = time.perf_counter()
+                warm_status, warm_body = cold_fetch(base, route, route_params, timeout)
+                warm.append((time.perf_counter() - tick) * 1000.0)
+                if warm_status != status or canon(warm_body) != canon(body):
+                    stable = False
             print(
-                f"  {route:24} first  python {py_first:8.1f} ms  rust {rs_first:8.1f} ms"
-                f"   warm  python {py_warm:6.1f} ms  rust {rs_warm:6.1f} ms"
-                f"   bodies equal {same}"
+                f"  {route:24} first {first:8.1f} ms   warm {min(warm):6.1f} ms"
+                f"   cold == warm {stable}"
             )
-
-
 # --------------------------------------------------------------------------- #
 # cache invalidation: touch both inputs, assert both rebuild, restore
 # --------------------------------------------------------------------------- #
@@ -595,125 +582,96 @@ def touched(paths: list[Path]) -> Iterator[dict]:
                 raise RuntimeError(f"restore failed for {path}")
 
 
-def invalidate_report(python: str, rust: str, store: Path, calendar: Path,
+def invalidate_report(base: str, store: Path, calendar: Path,
                       route: str, params: dict, timeout: float) -> bool:
     """Touch the store and the calendar (content untouched), assert a rebuild.
 
-    Both sides key their caches on the files' stamps, so a new mtime must make
-    each one re-open the court and still answer the identical body. The first
+    The cache is keyed on the files' stamps, so a new mtime must make the
+    server re-open the court and answer the identical body. The first
     post-touch request is timed against the next one: a rebuild is seconds, a
     cache hit is tens of milliseconds.
     """
     paths = [store, calendar]
-    py_status, py_body = fetch(python, route, params, timeout)
-    rs_status, rs_body = fetch(rust, route, params, timeout)
+    status, body = fetch(base, route, params, timeout)
     print("\ncache invalidation (touch mtime of the store and the calendar):")
-    print(f"  before: python {py_status} rust {rs_status}"
-          f" bodies equal {canon(drop_clock(py_body)) == canon(drop_clock(rs_body))}")
+    print(f"  before: {status}")
     after: dict = {}
     with touched(paths):
-        for label, base in (("python", python), ("rust", rust)):
-            started = time.perf_counter()
-            status, body = fetch(base, route, params, timeout)
-            first = (time.perf_counter() - started) * 1000.0
-            tick = time.perf_counter()
-            warm_status, warm_body = fetch(base, route, params, timeout)
-            warm = (time.perf_counter() - tick) * 1000.0
-            after[label] = (status, body, first, warm, warm_status, warm_body)
-    py = after["python"]
-    rs = after["rust"]
-    same_before_after = (
-        py[0] == py_status and canon(drop_clock(py[1])) == canon(drop_clock(py_body))
-        and rs[0] == rs_status and canon(drop_clock(rs[1])) == canon(drop_clock(rs_body))
+        started = time.perf_counter()
+        after_status, after_body = fetch(base, route, params, timeout)
+        first = (time.perf_counter() - started) * 1000.0
+        tick = time.perf_counter()
+        warm_status, warm_body = fetch(base, route, params, timeout)
+        warm = (time.perf_counter() - tick) * 1000.0
+    unchanged = (
+        after_status == status
+        and canon(drop_clock(after_body)) == canon(drop_clock(body))
     )
-    same_sides = py[0] == rs[0] and \
-        canon(drop_clock(py[1])) == canon(drop_clock(rs[1]))
-    rebuilt = all(entry[2] > entry[3] * 2 for entry in (py, rs))
-    stable = all(entry[4] == entry[0] and canon(drop_clock(entry[5])) ==
-                 canon(drop_clock(entry[1])) for entry in (py, rs))
-    print(f"  after touch: {route}"
-          f"  python first {py[2]:8.1f} ms / warm {py[3]:6.1f} ms"
-          f"  rust first {rs[2]:8.1f} ms / warm {rs[3]:6.1f} ms")
-    print(f"  rebuilt (first > 2x warm) {rebuilt};"
-          f" body unchanged {same_before_after}; sides equal {same_sides};"
+    rebuilt = first > warm * 2
+    stable = warm_status == after_status and \
+        canon(drop_clock(warm_body)) == canon(drop_clock(after_body))
+    print(f"  after touch: {route}  first {first:8.1f} ms / warm {warm:6.1f} ms")
+    print(f"  rebuilt (first > 2x warm) {rebuilt}; body unchanged {unchanged};"
           f" warm stable {stable}")
     print(f"  timestamps restored and verified by touched();"
           f" {len(paths)} file(s) unchanged in content")
-    return rebuilt and same_before_after and same_sides and stable
-
-
+    return rebuilt and unchanged and stable
 # --------------------------------------------------------------------------- #
 # the plugin bench: the end-to-end consumer, against both servers
 # --------------------------------------------------------------------------- #
-def bench_report(plugin: Path, python: str, rust: str, tenant: str | None,
+def bench_report(plugin: Path, base: str, tenant: str | None,
                  epic: str | None, timeout: float) -> bool:
-    """Run `node bench.mjs` against both servers and diff the tool answers."""
+    """Run `node bench.mjs` against the server (a smoke test, not a diff)."""
     print("\nplugin bench (deploy/opencode-plugin, the end-to-end consumer):")
-    results: dict[str, dict] = {}
     with tempfile.TemporaryDirectory() as tmp:
-        for label, base in (("python", python), ("rust", rust)):
-            dump = Path(tmp) / f"bench-{label}.json"
-            env = dict(os.environ)
-            env.update({"MEGASPEED_URL": base, "MEGASPEED_BENCH_JSON": str(dump)})
-            if tenant:
-                env["MEGASPEED_TENANT"] = tenant
-            if epic:
-                env["MEGASPEED_EPIC"] = epic
-            result = subprocess.run(
-                ["node", "bench.mjs"], cwd=str(plugin), env=env,
-                capture_output=True, text=True, timeout=timeout,
-            )
-            summary = [line for line in result.stdout.splitlines()
-                       if line.startswith(("answered ", "calls ", "ticket ",
-                                           "skipped "))]
-            print(f"  {label}: exit {result.returncode}")
-            for line in summary:
-                print(f"    {line}")
-            if result.returncode not in (0, 1) or not dump.exists():
-                print(f"    blocked: {result.stderr.strip()[:400]}")
-                return False
-            results[label] = json.loads(dump.read_text())
-    py = results["python"]
-    rs = results["rust"]
-    if py.get("ticket") != rs.get("ticket"):
-        print(f"  FAIL ticket resolved differently: {py.get('ticket')} vs {rs.get('ticket')}")
-        return False
-    diffs = 0
-    for left, right in zip(py.get("rows") or (), rs.get("rows") or ()):
-        if left.get("tool") != right.get("tool") or left.get("n") != right.get("n"):
-            print(f"  FAIL row order: {left.get('n')} {left.get('tool')}"
-                  f" vs {right.get('n')} {right.get('tool')}")
-            diffs += 1
-            continue
-        for key in ("ok", "semantic", "over", "gaps", "path", "answer"):
-            if left.get(key) != right.get(key):
-                print(f"  FAIL row {left.get('n')} {left.get('tool')} {key}:"
-                      f" {left.get(key)!r} vs {right.get(key)!r}")
-                diffs += 1
-        body_diffs = leaves(drop_clock(left.get("body")), drop_clock(right.get("body")))
-        for diff in body_diffs[:3]:
-            print(f"  FAIL row {left.get('n')} {left.get('tool')} body {diff}")
-        diffs += 1 if body_diffs else 0
-    if len(py.get("rows") or ()) != len(rs.get("rows") or ()):
-        print("  FAIL row count differs")
-        diffs += 1
-    print(f"  {len(py.get('rows') or ())} tool answers compared,"
-          f" {diffs} difference(s), ticket {py.get('ticket')}")
-    return diffs == 0
+        dump = Path(tmp) / "bench.json"
+        env = dict(os.environ)
+        env.update({"MEGASPEED_URL": base, "MEGASPEED_BENCH_JSON": str(dump)})
+        if tenant:
+            env["MEGASPEED_TENANT"] = tenant
+        if epic:
+            env["MEGASPEED_EPIC"] = epic
+        result = subprocess.run(
+            ["node", "bench.mjs"], cwd=str(plugin), env=env,
+            capture_output=True, text=True, timeout=timeout,
+        )
+        summary = [line for line in result.stdout.splitlines()
+                   if line.startswith(("answered ", "calls ", "ticket ", "skipped "))]
+        print(f"  exit {result.returncode}")
+        for line in summary:
+            print(f"    {line}")
+        if result.returncode not in (0, 1) or not dump.exists():
+            print(f"  blocked: {result.stderr.strip()[:400]}")
+            return False
+        payload = json.loads(dump.read_text())
+        print(f"  {len(payload.get('rows') or ())} tool answers,"
+              f" ticket {payload.get('ticket')}")
+        return all(row.get("ok") for row in payload.get("rows") or ())
+def _compare(label: str, got: dict, want: dict, *, query: bool,
+             max_diffs: int) -> list[str]:
+    """The leaf differences between one answer and its baseline."""
+    if got["status"] != want["status"]:
+        return [f"status {got['status']} vs {want['status']}"]
+    left = drop_query(got["body"]) if query else drop_clock(got["body"])
+    right = drop_query(want["body"]) if query else drop_clock(want["body"])
+    return leaves(left, right)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--python", help="base URL, flag off")
-    ap.add_argument("--rust", help="base URL, flag on")
+    ap.add_argument("--server", help="base URL of a running server")
     ap.add_argument("--days", default="1882,28")
     ap.add_argument("--repo", default=None)
     ap.add_argument("--person", default=None)
     ap.add_argument("--timeout", type=float, default=180.0)
     ap.add_argument("--max-diffs", type=int, default=5)
+    ap.add_argument("--record", default=None,
+                    help="write every answer to this JSON file (a baseline)")
+    ap.add_argument("--baseline", default=None,
+                    help="compare every answer with a --record file")
     ap.add_argument("--cold", action="store_true",
-                    help="start both servers here and measure first-request vs warm")
-    ap.add_argument("--cold-ports", default="8795,8796")
+                    help="start a server here and measure first-request vs warm")
+    ap.add_argument("--cold-port", default="8795")
     ap.add_argument(
         "--cold-routes",
         default=(
@@ -731,7 +689,7 @@ def main() -> int:
     ap.add_argument("--query", action="store_true",
                     help="POST real query documents (built from the catalog)")
     ap.add_argument("--invalidate", action="store_true",
-                    help="touch the store/calendar mtime, assert both rebuild")
+                    help="touch the store/calendar mtime, assert a rebuild")
     ap.add_argument("--store", default=os.environ.get("MEGASPEED_DB"),
                     help="store file for --invalidate (default $MEGASPEED_DB)")
     ap.add_argument("--calendar", default=os.environ.get("MEGASPEED_CALENDAR_CONFIG"),
@@ -739,9 +697,12 @@ def main() -> int:
                          "(default $MEGASPEED_CALENDAR_CONFIG)")
     ap.add_argument("--invalidate-route", default="/api/delivery")
     ap.add_argument("--bench", action="store_true",
-                    help="run deploy/opencode-plugin/bench.mjs against both")
+                    help="run deploy/opencode-plugin/bench.mjs against the server")
     ap.add_argument("--plugin", default=str(REPO_ROOT / "deploy" / "opencode-plugin"))
     args = ap.parse_args()
+
+    if args.record and args.baseline:
+        ap.error("--record writes a baseline; --baseline reads one")
 
     windows = [int(value) for value in args.days.split(",") if value.strip()]
     cold_params = dict(
@@ -751,36 +712,52 @@ def main() -> int:
                    for key, value in cold_params.items()}
 
     log_dir = Path(tempfile.mkdtemp(prefix="parity-sweep-"))
-    ports = tuple(int(value) for value in args.cold_ports.split(","))
+    port = int(args.cold_port)
     stack = contextlib.ExitStack()
-    started: tuple[str, str] | None = None
+    started: str | None = None
     if args.cold:
         routes = [route for route in args.cold_routes.split(",") if route]
         cold_base: dict = {}
         try:
-            # The keyed cold routes need a real key, and discovery needs a
-            # server: read it off one short-lived pair first.
             if any("{" in route for route in routes):
-                with two_servers(ports, args.timeout, log_dir) as (python, _):
-                    cold_base = discover(python, args.timeout)
-            cold_report(routes, ports, cold_params, args.timeout, log_dir,
+                with one_server(port, args.timeout, log_dir) as base:
+                    cold_base = discover(base, args.timeout)
+            cold_report(routes, port, cold_params, args.timeout, log_dir,
                         named=cold_base)
-            # The cold report starts a pair per route; the matrix runs against
-            # one pair that stays up.
-            started = stack.enter_context(
-                two_servers(ports, args.timeout, log_dir))
+            started = stack.enter_context(one_server(port, args.timeout, log_dir))
         except Exception as exc:  # noqa: BLE001 - the harness owns the failure
             print(f"cold mode failed: {exc}")
             stack.close()
             return 1
         print(f"  (server logs under {log_dir})")
 
-    python = args.python or (started[0] if started else None)
-    rust = args.rust or (started[1] if started else None)
-    if not python or not rust:
-        ap.error("--python and --rust are required unless --cold starts the servers")
+    base = args.server or started
+    if not base:
+        ap.error("--server, or --cold to start one here")
 
-    discovered = discover(python, args.timeout)
+    record: dict | None = {} if args.record else None
+    baseline: dict | None = None
+    if args.baseline:
+        baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+
+    def check(label: str, got: dict, *, query: bool, refetch) -> bool:
+        if record is not None:
+            record[label] = got
+            return True
+        want = (baseline or {}).get(label)
+        if want is None:
+            # no baseline for this case: the same request twice is the
+            # determinism check (same engine, same store, same env)
+            want = refetch()
+        diffs = _compare(label, got, want, query=query, max_diffs=args.max_diffs)
+        if diffs:
+            print(f"FAIL {label}: {len(diffs)} difference(s)")
+            for diff in diffs[: args.max_diffs]:
+                print(f"             {diff}")
+            return False
+        return True
+
+    discovered = discover(base, args.timeout)
     matrix = list(cases(discovered, args.repo, args.person, windows))
     print(f"cases: {len(matrix)} (sprint={discovered.get('sprint')!r}, "
           f"epic={discovered.get('epic')!r})")
@@ -789,43 +766,24 @@ def main() -> int:
     same = 0
     extras: list[str] = []
     for path, params in matrix:
-        py_status, py_body = fetch(python, path, params, args.timeout)
-        rs_status, rs_body = fetch(rust, path, params, args.timeout)
         label = f"{path} {params}" if params else path
-        if py_status != rs_status:
-            print(f"FAIL status  {label}: {py_status} vs {rs_status}")
-            failed += 1
-            continue
-        if py_status >= 400:
-            # error bodies carry the same message; compare as text
-            if canon(py_body) != canon(rs_body):
-                print(f"FAIL error   {label}: bodies differ")
-                for diff in leaves(py_body, rs_body)[: args.max_diffs]:
-                    print(f"             {diff}")
-                failed += 1
-            else:
-                same += 1
-            continue
-        py_body = drop_clock(py_body)
-        rs_body = drop_clock(rs_body)
-        diffs = leaves(py_body, rs_body)
-        if diffs:
-            print(f"FAIL body    {label}: {len(diffs)} differences")
-            for diff in diffs[: args.max_diffs]:
-                print(f"             {diff}")
-            failed += 1
-        else:
+        status, body = fetch(base, path, params, args.timeout)
+        if check(label, {"status": status, "body": body}, query=False,
+                 refetch=lambda p=path, q=params: dict(zip(
+                     ("status", "body"), fetch(base, p, q, args.timeout)))):
             same += 1
+        else:
+            failed += 1
 
     if args.query:
-        status, catalog = fetch(python, "/api/query/catalog", {}, args.timeout)
+        status, catalog = fetch(base, "/api/query/catalog", {}, args.timeout)
         if status != 200 or not isinstance(catalog, dict):
             print(f"FAIL query   catalog {status}; query cases skipped")
             failed += 1
         else:
             cat_matched, cat_broken = run_catalog_cases(
-                python, rust, catalog, args.timeout, args.max_diffs,
-            )
+                base, catalog, args.timeout, args.max_diffs,
+                record=record, baseline=baseline)
             same += cat_matched
             failed += cat_broken
             requests = catalog_requests(catalog)
@@ -835,8 +793,8 @@ def main() -> int:
                   f" entity, {sum(1 for r in requests if r.get('section') == 'values')}"
                   f" values) — {cat_matched} matched, {cat_broken} failed")
             matched, broken, shapes = run_query_cases(
-                python, rust, catalog, args.person, args.timeout, args.max_diffs,
-            )
+                base, catalog, args.person, args.timeout, args.max_diffs,
+                record=record, baseline=baseline)
             same += matched
             failed += broken
             print(f"query documents: {len(shapes)} ({', '.join(shapes)})"
@@ -851,7 +809,7 @@ def main() -> int:
             failed += 1
         else:
             ok = invalidate_report(
-                python, rust, Path(args.store), Path(args.calendar),
+                base, Path(args.store), Path(args.calendar),
                 args.invalidate_route, {"days": 1882}, args.timeout,
             )
             if ok:
@@ -862,7 +820,7 @@ def main() -> int:
 
     if args.bench:
         ok = bench_report(
-            Path(args.plugin), python, rust,
+            Path(args.plugin), base,
             os.environ.get("MEGASPEED_TENANT"), discovered.get("epic"),
             args.timeout,
         )
@@ -873,8 +831,14 @@ def main() -> int:
             failed += 1
 
     stack.close()
+    if record is not None:
+        Path(args.record).write_text(
+            json.dumps(record, indent=1, default=str), encoding="utf-8")
+        print(f"\nrecorded {len(record)} answers to {args.record}")
     suffix = f" + {', '.join(extras)}" if extras else ""
-    print(f"\n{same} matched, {failed} failed, {len(matrix)} read cases{suffix}")
+    kind = "recorded" if record is not None else (
+        "matched the baseline" if baseline else "matched itself (determinism)")
+    print(f"\n{same} {kind}, {failed} failed, {len(matrix)} read cases{suffix}")
     return 0 if failed == 0 else 1
 
 

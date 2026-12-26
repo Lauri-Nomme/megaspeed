@@ -75,16 +75,24 @@ def size(payload: dict) -> int:
 
 
 def _stability(path, tenant, court, jira, window):
-    """The stability strip from the extension, or the Python payload."""
-    if path is not None:
-        block = rust_compute.stability(window=window, tenant=tenant, path=path)
-        if block is not None:
-            return block
-    return stability_view.payload(court, jira, window)
+    """The stability strip from the extension; a refusal raises.
+
+    ``path is None`` is the *reference* mode the cross-engine tests use (no
+    store, the Python view as the oracle). Every route passes a store, so a
+    refusal there is a 503, never a Python strip.
+    """
+    if path is None:
+        return stability_view.payload(court, jira, window)
+    return rust_compute.stability(window=window, tenant=tenant, path=path)
 
 
 def _batched(path, tenant, names, window):
-    """The ported metric blocks over one window, or None for the Python path."""
+    """The ported metric blocks over one window; a refusal raises.
+
+    ``path is None`` is the reference mode (see :func:`_stability`): the
+    callers then compute the Python blocks, which is what the cross-engine
+    tests compare. A route always passes the store.
+    """
     if path is None:
         return None
     return rust_compute.metrics(

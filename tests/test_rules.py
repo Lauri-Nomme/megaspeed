@@ -2004,13 +2004,23 @@ class InsightsApiTests(unittest.TestCase):
             "size3": _compare(289.0, better=False),
             "roundcap2": _compare(-13.0, better=True),
         })
-        # the advice report is the Python payload's input; the extension reads
-        # the persisted artefact instead, so this test forces that path
-        with mock.patch.object(
-            app_module, "_advice_payload", return_value=report,
-        ), mock.patch.object(
-            app_module.rust_compute, "insights", return_value=None,
-        ):
+        # The extension reads the persisted artefact, so this test writes one:
+        # the same (store, calendar, window, repo) key `_ensure_policy_lab`
+        # computes, with a known report. The body must carry its verdict.
+        with app_module._store_inputs("del", self.store) as inputs:
+            window = rules.window_for(inputs.court, 3650.0, inputs.jira)
+        key = (
+            "del", str(self.store), app_module._file_stamp(self.store),
+            app_module._calendar_key("del"), window[0], window[1], "",
+        )
+        app_module._advice_disk_path(key).unlink(missing_ok=True)
+        app_module._advice_cache.clear()
+
+        def write(con, tenant, path, court, jira, window, repo=None, adapted=False):
+            app_module._write_advice_disk(app_module._advice_disk_path(key), report)
+            return report
+
+        with mock.patch.object(app_module, "_advice_payload", side_effect=write):
             body = get("/api/insights", tenant="del", level="team", days=3650).json()
         self.assertEqual(
             body["policy_lab"]["note"],

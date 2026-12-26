@@ -34,6 +34,27 @@ def _build_store():
     return build_store
 
 
+def python_page(court, jira, store, window):
+    """`/api/delivery`'s page assembled in Python — the oracle, not a fallback."""
+    done = app_module.jira_analysis.done_keys(jira)
+    payload = ballcourt.delivery_list(court, window, done_tickets=done)
+    payload["done_open"] = app_module.ticket_view.done_but_open(
+        court, jira, payload)
+    with app_module.store_conn(store) as con:
+        rows = app_module.insights_rules.load_threads(con)
+    open_threads = {}
+    for thread in rows:
+        if thread.get("closed_at") is not None:
+            continue
+        pair = (thread.get("repo"), thread.get("pr_id"))
+        open_threads[pair] = open_threads.get(pair, 0) + 1
+    for row in payload["rows"]:
+        row["open_threads"] = open_threads.get((row["repo"], row["number"]), 0)
+    payload["calendar_id"] = court.calendar_id
+    payload["repo"] = None
+    return payload
+
+
 def micros(value):
     return (value - datetime(1970, 1, 1)) // timedelta(microseconds=1)
 
@@ -121,33 +142,15 @@ class RustDeliveryAgingTests(unittest.TestCase):
             self.handle.delivery(
                 window_us(self.window), None, None, "ZZZZ", "owes", True,
             )
-        # the wrapper falls back, so the Python path owns the 404 body
-        self.assertIsNone(rust_compute.delivery(
-            window=self.window, person="ZZZZ", page=True,
-            tenant=self.tenant, path=self.store,
-        ))
+        # the wrapper re-raises it; the route turns it into the 404 body
+        with self.assertRaises(LookupError):
+            rust_compute.delivery(
+                window=self.window, person="ZZZZ", page=True,
+                tenant=self.tenant, path=self.store,
+            )
 
     def _python_page(self, window):
-        """`_delivery_payload`'s Python assembly, without the extension."""
-        done = app_module.jira_analysis.done_keys(self.jira)
-        payload = ballcourt.delivery_list(
-            self.court, window, done_tickets=done)
-        payload["done_open"] = app_module.ticket_view.done_but_open(
-            self.court, self.jira, payload)
-        with app_module.store_conn(self.store) as con:
-            rows = app_module.insights_rules.load_threads(con)
-        open_threads = {}
-        for thread in rows:
-            if thread.get("closed_at") is not None:
-                continue
-            pair = (thread.get("repo"), thread.get("pr_id"))
-            open_threads[pair] = open_threads.get(pair, 0) + 1
-        for row in payload["rows"]:
-            row["open_threads"] = open_threads.get(
-                (row["repo"], row["number"]), 0)
-        payload["calendar_id"] = self.court.calendar_id
-        payload["repo"] = None
-        return payload
+        return python_page(self.court, self.jira, self.store, window)
 
     def test_the_aging_payload_matches_python(self):
         stages = aging_view.stages_for(
@@ -187,11 +190,12 @@ class RustDeliveryAgingTests(unittest.TestCase):
             )
 
     def test_the_people_digest_reads_the_same_payloads(self):
-        with app_module.store_conn(self.store) as con, \
-                mock.patch.object(app_module.rust_compute, "delivery",
-                                  return_value=None):
-            python_delivery = app_module._delivery_payload(
-                reference.build(con), self.tenant, self.store, 1882, None)
+        with app_module.store_conn(self.store) as con:
+            inputs = reference.build(con)
+        # the route's payload is the extension's page; its rows are the Python
+        # list the reference builds from the same store
+        page = app_module._delivery_payload(
+            inputs, self.tenant, self.store, 1882, None)
         rust_delivery = self.handle.delivery(
             window_us(self.window), None, None, None, None,
         )
@@ -200,9 +204,11 @@ class RustDeliveryAgingTests(unittest.TestCase):
         self.assertEqual(rust_delivery, ballcourt.delivery_list(
             self.court, self.window, done_tickets=self.done))
         self.assertEqual(
-            [row["object_id"] for row in python_delivery["rows"]],
+            [row["object_id"] for row in page["rows"]],
             [row["object_id"] for row in rust_delivery["rows"]],
         )
+        self.assertEqual(page["rows"], ballcourt.delivery_list(
+            self.court, self.window, done_tickets=self.done)["rows"])
         python_aging = aging_view.payload(
             self.court, self.jira, kind="story", only="live",
             window=self.aging_window,
@@ -218,7 +224,7 @@ class RustDeliveryAgingTests(unittest.TestCase):
         )
         self.assertEqual(
             digest_view.people(
-                delivery=python_delivery, aging=python_aging, **kwargs),
+                delivery=page, aging=python_aging, **kwargs),
             digest_view.people(
                 delivery=rust_delivery, aging=rust_aging, **kwargs),
         )
@@ -267,11 +273,9 @@ class RustDeliveryPageTests(unittest.TestCase):
             inputs = reference.build(con)
             cls.court = inputs.court
             cls.jira = inputs.jira
-            with mock.patch.object(app_module.rust_compute, "delivery",
-                                   return_value=None):
-                cls.python_page = app_module._delivery_payload(
-                    inputs, cls.tenant, cls.store, 1882, None)
-        cls.window = ballcourt.window_from_events(cls.court, 1882.0)
+            cls.window = ballcourt.window_from_events(cls.court, 1882.0)
+            cls.python_page = python_page(
+                cls.court, cls.jira, cls.store, cls.window)
         cls.handle = rust_compute._handle(
             str(cls.store), cls.tenant, app_module.CALENDAR_CONFIG,
             cls.dir, app_module.REPO_ROOT,

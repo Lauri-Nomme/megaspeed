@@ -312,6 +312,28 @@ def _store_error(exc: Exception) -> JSONResponse:
             },
             headers={"Retry-After": "1"},
         )
+    if isinstance(exc, rust_compute.EngineUnavailable):
+        # The analysis engine refused and there is no second implementation:
+        # a stated 503, retryable only when a retry can actually help (the
+        # policy-lab artefact). The reason is the extension's own text — it
+        # names no store path or process.
+        if LOG:
+            print(
+                f"megaspeed: engine refused: {exc.reason}",
+                file=sys.stderr,
+            )
+        content = {
+            "ok": False,
+            "error": "the analysis engine refused this request",
+            "reason": "EngineUnavailable",
+            "detail": exc.reason,
+        }
+        headers = {}
+        if exc.retryable:
+            content["retryable"] = True
+            content["retry_after_ms"] = 1000
+            headers["Retry-After"] = "1"
+        return JSONResponse(status_code=503, content=content, headers=headers)
     if LOG:
         # The driver's own message carries the store path, the open mode and
         # sometimes the writing process; the journal is not the place for it
@@ -1239,8 +1261,6 @@ def _sprint_payload(inputs, tenant: str, path: Path,
     jira = inputs.jira
     window = insights_rules.window_for(court, None, jira)
     lens = rust_compute.sprints(window=window, tenant=tenant, path=path)
-    if lens is None:
-        lens = jira_analysis.sprints(court, jira, window)
     resolved = digest_view.resolve_sprint_address(
         wanted, lens.get("sprints") or [], court.snapshot,
     )
@@ -1564,10 +1584,6 @@ def digest_sprints(request: Request):
             portfolio = rust_compute.sprint_portfolio(
                 window=window, tenant=tenant, path=path,
             )
-            if portfolio is None:
-                lens = jira_analysis.sprints(court, jira, window)
-                portfolio = _sprint_portfolio(
-                    court, jira, window, lens.get("sprints") or [])
             digest = digest_view.sprints(
                 tenant=tenant, court=court, portfolio=portfolio, jira=jira,
                 days=days,
@@ -1639,17 +1655,11 @@ def digest_people(request: Request):
             queues = rust_compute.queues(
                 window=window, level="person", tenant=tenant, path=path,
             )
-            if queues is None:
-                queues = analyse.queue_series(court, "person", window)
             aging_window = aging_view.window_for(court, jira, _days(days))
             aging = rust_compute.aging(
                 window=aging_window, kind="story", only="live",
                 tenant=tenant, path=path,
             )
-            if aging is None:
-                aging = aging_view.payload(
-                    court, jira, kind="story", only="live", window=aging_window,
-                )
             digest = digest_view.people(
                 tenant=tenant, court=court, delivery=delivery, queues=queues,
                 aging=aging, jira=jira, days=days,
@@ -2060,8 +2070,6 @@ def blocking(request: Request):
             payload = rust_compute.blocking_graph(
                 window=window, level=level, repo=repo, tenant=tenant, path=path,
             )
-            if payload is None:
-                payload = analyse.blocking_graph(court, level, window)
             # prd/44 DES-5: which calendar priced these hours (re-derivable).
             payload["calendar_id"] = court.calendar_id
             # prd/49: the slice this answer describes (absent = whole store).
@@ -2100,8 +2108,6 @@ def queues(request: Request):
                 window=window, level=level, bucket_hours=bucket_hours,
                 tenant=tenant, path=path, repo=repo,
             )
-            if payload is None:
-                payload = analyse.queue_series(court, level, window, bucket_hours)
             # prd/42 M7: a pseudonym legend by role (sentinel / bot / author /
             # reviewer / story owner) — never a real name (prd/02). A repo scope
             # lists only the people who act in that repo (prd/49), and prd/67
@@ -2131,56 +2137,20 @@ def _delivery_payload(inputs, tenant: str, path: Path, days, repo: str | None,
     """The triage list for one (store, calendar, window, repo).
 
     Extracted from ``/api/delivery`` so ``/api/digest/people`` and
-    ``/api/digest/hygiene`` read the page's own rows. Raises ``ValueError`` for
-    an unknown repo (the route maps it to a 400). ``person``/``direction``
-    (prd/102 §1) narrow the rows to one person's side of the ball; an unknown
+    ``/api/digest/hygiene`` read the page's own rows. The extension answers the
+    whole page — the list, ``done_open`` and the open-thread counts. Raises
+    ``ValueError`` for an unknown repo (the route maps it to a 400); an unknown
     person raises :class:`server.digest.PersonAddressError` (a 404 there).
     """
-    # The extension answers the whole page — the list, `done_open` and the
-    # open-thread counts — so the inputs stay untouched. The fallback below
-    # reads them (the bundle, or the adapters when the extension's page is
-    # unavailable).
-    page = rust_compute.delivery(
-        days=_days(days), repo=repo, person=person, direction=direction,
-        page=True, tenant=tenant, path=path,
-    )
-    if page is not None:
-        return page
-    # prd/34 §5: "ticket Done but PR open" needs the ticket layer's end
-    # state; the inputs cache it, so this costs one load per version.
-    jira = inputs.jira
-    if repo and repo not in inputs.court.repos:
-        # the route no longer validates the scope itself (that needed the
-        # bundle); the fallback keeps the same 400 the extension gives.
-        raise ValueError(
-            f"unknown repo {repo}: repo must be one of "
-            f"{', '.join(inputs.court.repos) or '(none in this store)'}"
+    try:
+        return rust_compute.delivery(
+            days=_days(days), repo=repo, person=person, direction=direction,
+            page=True, tenant=tenant, path=path,
         )
-    court, jira = _repo_scope(inputs.court, jira, repo)
-    if person:
-        # prd/102 §3: validate against the store's actors, never a pasted set.
-        digest_view.resolve_person_kind(court, jira, person)
-    window = analyse.window_from_events(court, _days(days))
-    done = jira_analysis.done_keys(jira)
-    payload = analyse.delivery_list(
-        court, window, done_tickets=done, person=person, direction=direction,
-    )
-    # prd/42 M4: a first-class list of Done-in-Jira tickets with an
-    # open PR, with who owes each — the QA run had to reconstruct it.
-    payload["done_open"] = ticket_view.done_but_open(court, jira, payload)
-    # prd/42 M6: the PR drawer shows open threads instead of a dash.
-    open_threads: dict[tuple, int] = {}
-    for thread in inputs.threads:
-        if thread.get("closed_at") is not None:
-            continue
-        pair = (thread.get("repo"), thread.get("pr_id"))
-        open_threads[pair] = open_threads.get(pair, 0) + 1
-    for row in payload.get("rows") or ():
-        row["open_threads"] = open_threads.get((row["repo"], row["number"]), 0)
-    # prd/44 DES-5: the calendar identity travels with the hours.
-    payload["calendar_id"] = court.calendar_id
-    payload["repo"] = repo
-    return payload
+    except LookupError:
+        # the extension does not know the pseudonym: the same 404 the Python
+        # validator raises, with the address forms as its hint
+        raise digest_view.PersonAddressError(person or "") from None
 
 
 @app.get("/api/delivery")
@@ -2280,10 +2250,13 @@ def _rule_thresholds(tenant: str, path: Path, court, jira, window,
     the layer it reads).
     """
     if mode == "self" and repo is None:
+        # the batched aging block; a refusal is a 503, not the Python twin
         blocks = rust_compute.metrics(
             names=["aging"], tenant=tenant, path=path, window=window)
-        if blocks is not None:
-            return blocks["aging"]
+        return blocks["aging"]
+    # `mode=fixed` applies the setting's constants and a repo scope reads the
+    # scoped objects, so these two are the Python definition of that input,
+    # not a fallback from a refused answer.
     return _aging_thresholds(tenant, path, court, jira, window, repo, mode)
 
 
@@ -2350,25 +2323,20 @@ def aging(request: Request):
                 window=window, kind=kind, stage=stage, only=only, limit=limit,
                 mode=mode, repo=repo, tenant=tenant, path=path,
             )
-            if payload is None:
-                payload = aging_view.payload(
-                    court, jira, kind=kind, stage=stage, only=only, limit=limit,
-                    window=window, mode=mode,
-                )
+        payload.update({
+            "tenant": tenant,
+            "repo": repo,
+            "calendar_id": court.calendar_id,
+            "assumption": court.assumption,
+            **court.calendar_warning(),
+            "thresholds_mode": mode,
+            "rule_thresholds": _rule_thresholds(
+                tenant, path, court, jira, window, repo, mode),
+        })
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["aging"])))
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
-    payload.update({
-        "tenant": tenant,
-        "repo": repo,
-        "calendar_id": court.calendar_id,
-        "assumption": court.assumption,
-        **court.calendar_warning(),
-        "thresholds_mode": mode,
-        "rule_thresholds": _rule_thresholds(
-            tenant, path, court, jira, window, repo, mode),
-    })
     with _aging_lock:
         if len(_aging_cache) >= AGING_CACHE_SIZE:
             _aging_cache.clear()
@@ -2454,6 +2422,68 @@ def _advice_payload(con, tenant: str, path: Path, court, jira, window,
     if cacheable:
         _write_advice_disk(disk_path, report)
     return report
+
+
+# The policy lab is the one analysis input the extension cannot compute: it is
+# a calibrated simulation (`analysis/simulation.py`) persisted as an artefact
+# and read by the Rust insights body. It is not a second engine — the body and
+# every number in it stay Rust — so the route builds the missing artefact once
+# and asks the extension again.
+_advice_build_lock = threading.Lock()
+ADVICE_BUILD_WAIT_S = 120.0
+
+
+def _ensure_policy_lab(con, inputs, tenant: str, path: Path, days,
+                       repo: str | None) -> dict:
+    """Build (or find) the artefact `/api/insights` needs, under one lock.
+
+    The extension refuses without the file; this is the only refusal a caller
+    can repair in-request. One process-wide lock means concurrent first
+    requests wait for the single build instead of each running the model. A
+    build that fails raises a retryable 503 with the lab's stated reason — the
+    request never falls back to a Python insights body.
+    """
+    jira = inputs.jira
+    court, jira = _repo_scope(inputs.court, jira, repo)
+    window = insights_rules.window_for(court, _days(days), jira)
+    key = (
+        tenant, str(path), _file_stamp(path), _calendar_key(tenant),
+        window[0], window[1], repo or "",
+    )
+    artifact = _advice_disk_path(key)
+    if not _advice_build_lock.acquire(timeout=ADVICE_BUILD_WAIT_S):
+        raise rust_compute.EngineUnavailable(
+            "another request is building the policy-lab artefact; retry",
+            retryable=True,
+        )
+    try:
+        if artifact.exists():
+            return _read_advice_disk(artifact) or {}
+        report = _advice_payload(
+            con, tenant, path, court, jira, window, repo,
+            adapted=inputs.adapted,
+        )
+    finally:
+        _advice_build_lock.release()
+    if not artifact.exists():
+        raise rust_compute.EngineUnavailable(
+            "the policy lab could not build the artefact the insights body "
+            f"needs: {report.get('note') or report.get('reason') or 'the simulation failed'}",
+            retryable=True,
+        )
+    return report
+
+
+def _rust_insights_ready(con, inputs, tenant: str, path: Path, days, level: str,
+                         repo: str | None, caps: dict) -> dict:
+    """The Rust insights body, building its one missing input if it must."""
+    try:
+        return _rust_insights(days, level, tenant, path, repo, caps)
+    except rust_compute.EngineUnavailable as exc:
+        if not exc.artifact:
+            raise
+    _ensure_policy_lab(con, inputs, tenant, path, days, repo)
+    return _rust_insights(days, level, tenant, path, repo, caps)
 
 
 def _compute_advice(con, tenant: str, path: Path, court, jira, window,
@@ -2551,45 +2581,7 @@ def _insights_payload(inputs, con, tenant: str, path: Path, days, level: str,
     ``/api/digest/reviews`` read the page's own ranked list. Raises
     ``ValueError`` for an unknown repo (the route maps it to a 400).
     """
-    body = _rust_insights(days, level, tenant, path, repo, caps)
-    if body is not None:
-        return body
-    # prd/21: the ticket layer is loaded before the window, because a
-    # Jira-only store's earliest item is a story, not a PR.
-    jira = inputs.jira
-    # prd/49: a repo-scoped rule recomputes against that repo's cohort —
-    # both the PR side and the stories joined to its PRs.
-    court, jira = _repo_scope(inputs.court, jira, repo)
-    window = insights_rules.window_for(court, _days(days), jira)
-    threads = inputs.threads
-    bots = inputs.bots
-    sizes = inputs.sizes
-    cross_check = _advice_payload(
-        con, tenant, path, court, jira, window, repo, adapted=inputs.adapted)
-    payload = insights_rules.insights(
-        court, threads, window, level=level, bots=bots, sizes=sizes,
-        jira=jira, caps=caps,
-        policy_lab=cross_check,
-        # prd/62: the lab-implied step yield (warning dot only); the
-        # measured %C&A never comes from the model.
-        implied=(cross_check or {}).get("implied_yield"),
-        # prd/59: the rules quote the same self-calibrated thresholds
-        # the Aging tab shows, from one cached computation.
-        aging=_aging_thresholds(
-            tenant, path, court, jira, window, repo,
-            aging_view.thresholds_mode(),
-        ),
-    )
-    payload["tenant"] = tenant
-    payload["calendar_id"] = court.calendar_id
-    payload["repo"] = repo
-    # prd/53 §2: the pseudonym legend rides with the rules too, so "who is the
-    # sentinel" is answerable next to the worklog card without visiting Queue.
-    # prd/67 W-02: the same window as the rules, so the chips match the cards.
-    payload["legend"] = analyse.person_legend(
-        court, jira.stories if jira else None, window=window,
-    )
-    return payload
+    return _rust_insights_ready(con, inputs, tenant, path, days, level, repo, caps)
 
 
 @app.get("/api/insights")
@@ -2726,20 +2718,10 @@ def _verdict_payload(inputs, con, tenant: str, path: Path, days,
         con, tenant, path, court, jira, window, repo, adapted=inputs.adapted)
     # The ladder needs the *ranked* suggestions (titles, impact hours),
     # exactly the list Rules shows. No new metric is computed here.
-    insights = _rust_insights(
-        days, "team", tenant, path, repo, insights_rules.size_caps(None),
+    insights = _rust_insights_ready(
+        con, inputs, tenant, path, days, "team", repo,
+        insights_rules.size_caps(None),
     )
-    if insights is None:
-        insights = insights_rules.insights(
-            court, inputs.threads, window, level="team",
-            bots=inputs.bots, sizes=inputs.sizes, jira=jira,
-            policy_lab=cross_check,
-            implied=(cross_check or {}).get("implied_yield"),
-            aging=_aging_thresholds(
-                tenant, path, court, jira, window, repo,
-                aging_view.thresholds_mode(),
-            ),
-        )
     payload = verdict_view.verdict(
         court, jira, window, insights.get("suggestions") or (),
         cross_check,
@@ -2885,6 +2867,99 @@ def _pr_size_payload(inputs, tenant: str, path: Path, caps: dict) -> dict:
     return payload
 
 
+@app.get("/api/sprints")
+def sprints(request: Request):
+    """The sprint lens (prd/26 P6): bands, scope and carry-over.
+
+    ``sprints`` is one band per SPRINT object over its measured window (start →
+    completion, or start → snapshot while active; ``planned_end`` is the plan,
+    never the band). ``scope`` counts the stories created in the window that
+    were committed to a sprint against the ones that were not, and lists the
+    unplanned keys. Each band carries the prd/37 ``done_by_end`` / ``done_late``
+    / ``never_done`` breakdown measured at its close, and ``delivery`` is the
+    per-sprint on-time verdict. ``carry_over`` is "committed to a closed sprint
+    but not done by its close" (late or still open), not only an explicit
+    re-add. A store with no Jira layer answers ``available: false`` with the
+    reason, not zeroes.
+
+    prd/52: ``at_risk`` is the **active** sprint's forecast — each story the
+    sprint's own done-by-snapshot count does not deliver, classified as
+    done-but-unmerged / stuck-on / approved-unmerged / no-live-pr, with who owes
+    the wait and for how long. A store with no active sprint reports
+    ``available: false`` with the reason.
+    """
+    unknown = _unknown_params(request, _params(ANALYSIS_PARAMS["sprints"]))
+    if unknown is not None:
+        return unknown
+    try:
+        days = _days_param(request)
+    except ValueError as exc:
+        return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["sprints"])))
+    try:
+        tenant, path = _tenant_of(request)
+    except UnknownTenant as exc:
+        return _tenant_error(exc.args[0])
+    try:
+        with _store_inputs(tenant, path) as inputs:
+            court = inputs.court
+            jira = inputs.jira
+            window = insights_rules.window_for(court, _days(days), jira)
+            payload = rust_compute.sprints(
+                window=window, tenant=tenant, path=path,
+            )
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    start, end = window
+    bands = payload.get("sprints") or []
+    # prd/26 P6 (QA 2026-12-22): a caller that names a window gets that window's
+    # bands. `days` used to reach `scope` and `portfolio` only, so
+    # ``?days=0`` answered with 136 bands from five years back under a
+    # ``window: {days: 0}`` label, and `/api/digest/sprints` reported 14 for the
+    # same 180 days. With no `days` the answer is still the store's whole list —
+    # the timeline draws every band behind the lanes and asks for exactly that —
+    # and `window.bands` says which of the two a caller received.
+    if days is not None:
+        bands = _sprint_bands_in_window(bands, window)
+        payload["sprints"] = bands
+        payload["count"] = len(bands)
+    # prd/60: every sprint band links to the one forecast endpoint, scoped to
+    # that sprint — the card never re-implements the model on the sprint payload.
+    for band in bands:
+        if band.get("sprint_id") is not None:
+            band["forecast_url"] = (
+                f"/api/forecast?target=sprint:{band['sprint_id']}"
+            )
+    # prd/100 §4: the comparison rows, additive to prd/26's payload so the
+    # sprint page (prd/85) keeps rendering from the same response.
+    try:
+        portfolio = rust_compute.sprint_portfolio(
+            window=window, bands_in_window=days is not None,
+            tenant=tenant, path=path,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _store_error(exc)
+    payload["portfolio"] = portfolio
+    payload.update({
+        "ok": True,
+        "tenant": tenant,
+        "as_of": pstore.iso(court.snapshot),
+        "hours_mode": court.hours_mode,
+        "calendar_id": court.calendar_id,
+        "assumption": court.assumption,
+        **court.calendar_warning(),
+        "jira": jira.summary(),
+        "window": {
+            "start": pstore.iso(start),
+            "end": pstore.iso(end),
+            "days": round(max(0.0, (end - start).total_seconds()) / 86400.0, 1),
+            "bands": "window" if days is not None else "store",
+        },
+    })
+    return JSONResponse(payload, headers={"X-Tenant": tenant})
+
+
+
+
 # --------------------------------------------------------------------------- #
 # the sprint portfolio (prd/100 §4): one row per sprint, one call
 # --------------------------------------------------------------------------- #
@@ -3026,98 +3101,6 @@ def _sprint_portfolio(court, jira, window, bands: list[dict]) -> dict:
     }
 
 
-@app.get("/api/sprints")
-def sprints(request: Request):
-    """The sprint lens (prd/26 P6): bands, scope and carry-over.
-
-    ``sprints`` is one band per SPRINT object over its measured window (start →
-    completion, or start → snapshot while active; ``planned_end`` is the plan,
-    never the band). ``scope`` counts the stories created in the window that
-    were committed to a sprint against the ones that were not, and lists the
-    unplanned keys. Each band carries the prd/37 ``done_by_end`` / ``done_late``
-    / ``never_done`` breakdown measured at its close, and ``delivery`` is the
-    per-sprint on-time verdict. ``carry_over`` is "committed to a closed sprint
-    but not done by its close" (late or still open), not only an explicit
-    re-add. A store with no Jira layer answers ``available: false`` with the
-    reason, not zeroes.
-
-    prd/52: ``at_risk`` is the **active** sprint's forecast — each story the
-    sprint's own done-by-snapshot count does not deliver, classified as
-    done-but-unmerged / stuck-on / approved-unmerged / no-live-pr, with who owes
-    the wait and for how long. A store with no active sprint reports
-    ``available: false`` with the reason.
-    """
-    unknown = _unknown_params(request, _params(ANALYSIS_PARAMS["sprints"]))
-    if unknown is not None:
-        return unknown
-    try:
-        days = _days_param(request)
-    except ValueError as exc:
-        return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["sprints"])))
-    try:
-        tenant, path = _tenant_of(request)
-    except UnknownTenant as exc:
-        return _tenant_error(exc.args[0])
-    try:
-        with _store_inputs(tenant, path) as inputs:
-            court = inputs.court
-            jira = inputs.jira
-            window = insights_rules.window_for(court, _days(days), jira)
-            payload = rust_compute.sprints(
-                window=window, tenant=tenant, path=path,
-            )
-            if payload is None:
-                payload = jira_analysis.sprints(court, jira, window)
-    except Exception as exc:  # noqa: BLE001
-        return _store_error(exc)
-    start, end = window
-    bands = payload.get("sprints") or []
-    # prd/26 P6 (QA 2026-12-22): a caller that names a window gets that window's
-    # bands. `days` used to reach `scope` and `portfolio` only, so
-    # ``?days=0`` answered with 136 bands from five years back under a
-    # ``window: {days: 0}`` label, and `/api/digest/sprints` reported 14 for the
-    # same 180 days. With no `days` the answer is still the store's whole list —
-    # the timeline draws every band behind the lanes and asks for exactly that —
-    # and `window.bands` says which of the two a caller received.
-    if days is not None:
-        bands = _sprint_bands_in_window(bands, window)
-        payload["sprints"] = bands
-        payload["count"] = len(bands)
-    # prd/60: every sprint band links to the one forecast endpoint, scoped to
-    # that sprint — the card never re-implements the model on the sprint payload.
-    for band in bands:
-        if band.get("sprint_id") is not None:
-            band["forecast_url"] = (
-                f"/api/forecast?target=sprint:{band['sprint_id']}"
-            )
-    # prd/100 §4: the comparison rows, additive to prd/26's payload so the
-    # sprint page (prd/85) keeps rendering from the same response.
-    portfolio = rust_compute.sprint_portfolio(
-        window=window, bands_in_window=days is not None,
-        tenant=tenant, path=path,
-    )
-    if portfolio is None:
-        portfolio = _sprint_portfolio(court, jira, window, bands)
-    payload["portfolio"] = portfolio
-    payload.update({
-        "ok": True,
-        "tenant": tenant,
-        "as_of": pstore.iso(court.snapshot),
-        "hours_mode": court.hours_mode,
-        "calendar_id": court.calendar_id,
-        "assumption": court.assumption,
-        **court.calendar_warning(),
-        "jira": jira.summary(),
-        "window": {
-            "start": pstore.iso(start),
-            "end": pstore.iso(end),
-            "days": round(max(0.0, (end - start).total_seconds()) / 86400.0, 1),
-            "bands": "window" if days is not None else "store",
-        },
-    })
-    return JSONResponse(payload, headers={"X-Tenant": tenant})
-
-
 def _sprint_bands_in_window(bands: list[dict], window) -> list[dict]:
     """The bands that belong to ``window``, with the portfolio's own rule.
 
@@ -3199,8 +3182,6 @@ def _forecast_answer(inputs, tenant: str, path: Path, *, days, repo,
         wip = rust_compute.stability(
             window=series_window, tenant=tenant, path=path, repo=repo,
         )
-        if wip is None:
-            wip = stability_view.payload(court, jira, series_window)
         cached = (series, wip)
         with _forecast_lock:
             if len(_forecast_series_cache) >= FORECAST_SERIES_CACHE_SIZE:
@@ -3220,7 +3201,7 @@ def _forecast_answer(inputs, tenant: str, path: Path, *, days, repo,
     if scope.get("sprint_id") is not None:
         # prd/52's rows are an *adjustment*: the forecast names the items it
         # cannot see (the ceiling if they do not hold).
-        lens = jira_analysis.sprints(court, jira, window)
+        lens = rust_compute.sprints(window=window, tenant=tenant, path=path)
         if lens.get("active") == scope["sprint_id"]:
             risk = lens.get("at_risk")
     payload = forecast_view.payload(
