@@ -62,27 +62,32 @@ class ReferenceInputs:
         return self._benchmarks
 
 
-def calendar(tenant: str = ""):
-    """The calendar the bundle used: the app's config + the tenant override."""
+def calendar(tenant: str = "", paths=None):
+    """The calendar the bundle used: the app's config + the tenant override.
+
+    ``paths`` is the caller's ``rust_compute.Paths`` (a temp tenants directory
+    in the tests); the default is the service's own layout, so a caller that
+    does not care about the calendar gets the committed one.
+    """
     from server import rust_compute
 
-    config = rust_compute._CONFIG
+    paths = paths or rust_compute.DEFAULT_PATHS
     return workcal.load(
         tenant=tenant,
-        tenants_dir=config["data_dir"],
-        config_path=config["calendar"],
+        tenants_dir=paths.data_dir,
+        config_path=paths.calendar,
     )
 
 
 def build(con, *, with_threads: bool = True, with_sizes: bool = True,
-          with_calendar: bool = True, tenant: str = ""):
+          with_calendar: bool = True, tenant: str = "", paths=None):
     """The loader objects for one open connection.
 
     ``with_calendar`` matches what the old bundle did: the app's calendar
     config (so business-hour numbers line up with the extension's).
     """
     court = court_fixture.load(
-        con, calendar=calendar(tenant) if with_calendar else None)
+        con, calendar=calendar(tenant, paths) if with_calendar else None)
     jira = court_fixture.load_jira(con, court)
     threads = insights_reference.load_threads(con) if with_threads else None
     sizes = insights_rules.load_pr_sizes(con) if with_sizes else None

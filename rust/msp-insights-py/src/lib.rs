@@ -26,6 +26,24 @@ fn runtime(error: String) -> PyErr {
     PyRuntimeError::new_err(error)
 }
 
+/// Run one entry point's body with a panic turned into a refusal.
+///
+/// A panic that crosses the PyO3 boundary arrives as `PanicException`, a
+/// `BaseException`: no `except Exception` in `server/rust_compute.py` would see
+/// it, so the route would die as an unhandled ASGI error instead of answering
+/// the 503 a refusal produces. `port::guard::catch` is the same boundary for
+/// plain `Result`s (and is unit-tested there); this is its PyO3 shape, and
+/// `_panic_guard` below proves it end to end.
+fn guard<T>(what: &str, body: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+        Ok(result) => result,
+        Err(payload) => Err(runtime(format!(
+            "{what} panicked: {}",
+            port::guard::panic_message(&*payload)
+        ))),
+    }
+}
+
 /// A timestamp as epoch microseconds: an int/float is already one; a string is
 /// ISO (`2026-06-24T12:19:27Z`) or the store's naive form.
 fn micros(value: &Bound<'_, pyo3::PyAny>) -> PyResult<i64> {
@@ -336,33 +354,35 @@ impl Handle {
         days: Option<f64>,
         all_prs: bool,
     ) -> PyResult<Py<PyAny>> {
-        let columns = py.detach(|| {
-            pyapi::pr_columns(&self.court, self.calendar.as_ref(), days, all_prs)
-        });
-        let dict = PyDict::new(py);
-        dict.set_item("object_id", columns.object_id)?;
-        dict.set_item("repo", columns.repo)?;
-        dict.set_item("number", columns.number)?;
-        dict.set_item("ticket_keys", columns.ticket_keys)?;
-        dict.set_item("source_ref", columns.source_ref)?;
-        dict.set_item("target_ref", columns.target_ref)?;
-        dict.set_item("lines_added", columns.lines_added)?;
-        dict.set_item("lines_removed", columns.lines_removed)?;
-        dict.set_item("created", columns.created)?;
-        dict.set_item("closed", columns.closed)?;
-        dict.set_item("state", columns.state)?;
-        dict.set_item("author", columns.author)?;
-        dict.set_item("commits", columns.commits)?;
-        dict.set_item("rounds", columns.rounds)?;
-        dict.set_item("approvals", columns.approvals)?;
-        dict.set_item("first_review_hours", columns.first_review_hours)?;
-        dict.set_item("closed_hours", columns.closed_hours)?;
-        dict.set_item("age_hours", columns.age_hours)?;
-        dict.set_item("elapsed_hours", columns.elapsed_hours)?;
-        dict.set_item("touches", columns.touches)?;
-        dict.set_item("credited_touches", columns.credited_touches)?;
-        dict.set_item("touch_hours", columns.touch_hours)?;
-        Ok(dict.into_any().unbind())
+        guard("pr_rows", || {
+            let columns = py.detach(|| {
+                pyapi::pr_columns(&self.court, self.calendar.as_ref(), days, all_prs)
+            });
+            let dict = PyDict::new(py);
+            dict.set_item("object_id", columns.object_id)?;
+            dict.set_item("repo", columns.repo)?;
+            dict.set_item("number", columns.number)?;
+            dict.set_item("ticket_keys", columns.ticket_keys)?;
+            dict.set_item("source_ref", columns.source_ref)?;
+            dict.set_item("target_ref", columns.target_ref)?;
+            dict.set_item("lines_added", columns.lines_added)?;
+            dict.set_item("lines_removed", columns.lines_removed)?;
+            dict.set_item("created", columns.created)?;
+            dict.set_item("closed", columns.closed)?;
+            dict.set_item("state", columns.state)?;
+            dict.set_item("author", columns.author)?;
+            dict.set_item("commits", columns.commits)?;
+            dict.set_item("rounds", columns.rounds)?;
+            dict.set_item("approvals", columns.approvals)?;
+            dict.set_item("first_review_hours", columns.first_review_hours)?;
+            dict.set_item("closed_hours", columns.closed_hours)?;
+            dict.set_item("age_hours", columns.age_hours)?;
+            dict.set_item("elapsed_hours", columns.elapsed_hours)?;
+            dict.set_item("touches", columns.touches)?;
+            dict.set_item("credited_touches", columns.credited_touches)?;
+            dict.set_item("touch_hours", columns.touch_hours)?;
+            Ok(dict.into_any().unbind())
+        })
     }
 
     /// The cohort PRs' intervals as parallel columns (pr index, start, end,
@@ -374,43 +394,30 @@ impl Handle {
         days: Option<f64>,
         window: Option<(i64, i64)>,
     ) -> PyResult<Py<PyAny>> {
-        let columns = py.detach(|| pyapi::interval_columns(&self.court, days, window));
-        let dict = PyDict::new(py);
-        dict.set_item("pr", columns.pr)?;
-        dict.set_item("object_id", columns.object_id)?;
-        dict.set_item("start", columns.start)?;
-        dict.set_item("end", columns.end)?;
-        dict.set_item("phase", columns.phase)?;
-        dict.set_item("ball", columns.ball)?;
-        dict.set_item("holder", columns.holder)?;
-        dict.set_item("hours", columns.hours)?;
-        dict.set_item("commits", columns.commits)?;
-        dict.set_item("author", columns.author)?;
-        dict.set_item("by", columns.by)?;
-        dict.set_item("kind", columns.kind)?;
-        dict.set_item("evidence", columns.evidence)?;
-        dict.set_item("open", columns.open)?;
-        dict.set_item("abandoned", columns.abandoned)?;
-        dict.set_item("activity", columns.activity)?;
-        dict.set_item("author_open", columns.author_open)?;
-        dict.set_item("ready", columns.ready)?;
-        dict.set_item("ci", columns.ci)?;
-        Ok(dict.into_any().unbind())
-    }
-
-    /// One of the already-ported metric blocks, as a Python dict.
-    #[pyo3(signature = (name, days=None))]
-    fn metric(
-        &self,
-        py: Python<'_>,
-        name: &str,
-        days: Option<f64>,
-    ) -> PyResult<Py<PyAny>> {
-        let name = name.to_string();
-        let block = py
-            .detach(|| pyapi::metric_block(&self.court, self.calendar.as_ref(), days, &name))
-            .map_err(runtime)?;
-        Ok(pythonize::pythonize(py, &block)?.unbind())
+        guard("interval_rows", || {
+            let columns = py.detach(|| pyapi::interval_columns(&self.court, days, window));
+            let dict = PyDict::new(py);
+            dict.set_item("pr", columns.pr)?;
+            dict.set_item("object_id", columns.object_id)?;
+            dict.set_item("start", columns.start)?;
+            dict.set_item("end", columns.end)?;
+            dict.set_item("phase", columns.phase)?;
+            dict.set_item("ball", columns.ball)?;
+            dict.set_item("holder", columns.holder)?;
+            dict.set_item("hours", columns.hours)?;
+            dict.set_item("commits", columns.commits)?;
+            dict.set_item("author", columns.author)?;
+            dict.set_item("by", columns.by)?;
+            dict.set_item("kind", columns.kind)?;
+            dict.set_item("evidence", columns.evidence)?;
+            dict.set_item("open", columns.open)?;
+            dict.set_item("abandoned", columns.abandoned)?;
+            dict.set_item("activity", columns.activity)?;
+            dict.set_item("author_open", columns.author_open)?;
+            dict.set_item("ready", columns.ready)?;
+            dict.set_item("ci", columns.ci)?;
+            Ok(dict.into_any().unbind())
+        })
     }
 
     /// One row per event the court keeps, for the window's PR cohort.
@@ -421,28 +428,30 @@ impl Handle {
         days: Option<f64>,
         window: Option<(i64, i64)>,
     ) -> PyResult<Py<PyAny>> {
-        let columns = py.detach(|| pyapi::event_columns(&self.court, days, window));
-        let dict = PyDict::new(py);
-        dict.set_item("pr", columns.pr)?;
-        dict.set_item("object_id", columns.object_id)?;
-        dict.set_item("key", columns.key)?;
-        dict.set_item("ts", columns.ts)?;
-        dict.set_item("activity", columns.activity)?;
-        dict.set_item("actor", columns.actor)?;
-        dict.set_item("push_class", columns.push_class)?;
-        dict.set_item("cause", columns.cause)?;
-        dict.set_item("to_status", columns.to_status)?;
-        dict.set_item("from_status", columns.from_status)?;
-        dict.set_item("change", columns.change)?;
-        dict.set_item("severity", columns.severity)?;
-        dict.set_item("result", columns.result)?;
-        dict.set_item("state", columns.state)?;
-        dict.set_item("points", columns.points)?;
-        dict.set_item("sentinel", columns.sentinel)?;
-        dict.set_item("approvals_lost", columns.approvals_lost)?;
-        dict.set_item("thread_outcome", columns.thread_outcome)?;
-        dict.set_item("comment_kind", columns.comment_kind)?;
-        Ok(dict.into_any().unbind())
+        guard("event_rows", || {
+            let columns = py.detach(|| pyapi::event_columns(&self.court, days, window));
+            let dict = PyDict::new(py);
+            dict.set_item("pr", columns.pr)?;
+            dict.set_item("object_id", columns.object_id)?;
+            dict.set_item("key", columns.key)?;
+            dict.set_item("ts", columns.ts)?;
+            dict.set_item("activity", columns.activity)?;
+            dict.set_item("actor", columns.actor)?;
+            dict.set_item("push_class", columns.push_class)?;
+            dict.set_item("cause", columns.cause)?;
+            dict.set_item("to_status", columns.to_status)?;
+            dict.set_item("from_status", columns.from_status)?;
+            dict.set_item("change", columns.change)?;
+            dict.set_item("severity", columns.severity)?;
+            dict.set_item("result", columns.result)?;
+            dict.set_item("state", columns.state)?;
+            dict.set_item("points", columns.points)?;
+            dict.set_item("sentinel", columns.sentinel)?;
+            dict.set_item("approvals_lost", columns.approvals_lost)?;
+            dict.set_item("thread_outcome", columns.thread_outcome)?;
+            dict.set_item("comment_kind", columns.comment_kind)?;
+            Ok(dict.into_any().unbind())
+        })
     }
 
     /// Per interval: holders with their priced hours, and the three person
@@ -454,93 +463,18 @@ impl Handle {
         days: Option<f64>,
         window: Option<(i64, i64)>,
     ) -> PyResult<Py<PyAny>> {
-        let columns = py.detach(|| pyapi::holder_columns(&self.court, days, window));
-        let dict = PyDict::new(py);
-        dict.set_item("interval", columns.interval)?;
-        dict.set_item("person", columns.person)?;
-        dict.set_item("hours", columns.hours)?;
-        dict.set_item("set_interval", columns.set_interval)?;
-        dict.set_item("set_kind", columns.set_kind)?;
-        dict.set_item("position", columns.position)?;
-        dict.set_item("set_person", columns.set_person)?;
-        Ok(dict.into_any().unbind())
-    }
-
-    /// The ticket layer: stories, their events, event→sprint links and the
-    /// reduced sprint membership.
-    #[pyo3(signature = (days=None))]
-    fn story_rows(&self, py: Python<'_>, days: Option<f64>) -> PyResult<Py<PyAny>> {
-        let columns = py
-            .detach(|| -> Result<pyapi::StoryColumns, String> {
-                let inputs = self.inputs()?;
-                Ok(pyapi::story_columns(&inputs.data, &self.court, days))
-            })
-            .map_err(runtime)?;
-        let dict = PyDict::new(py);
-        dict.set_item("object_id", columns.object_id)?;
-        dict.set_item("key", columns.key)?;
-        dict.set_item("actor", columns.actor)?;
-        dict.set_item("assignee", columns.assignee)?;
-        dict.set_item("reporter", columns.reporter)?;
-        dict.set_item("state", columns.state)?;
-        dict.set_item("created", columns.created)?;
-        dict.set_item("closed", columns.closed)?;
-        dict.set_item("points", columns.points)?;
-        dict.set_item("epic", columns.epic)?;
-        dict.set_item("summary_class", columns.summary_class)?;
-        dict.set_item("issue_type", columns.issue_type)?;
-        dict.set_item("owner_kind", columns.owner_kind)?;
-        dict.set_item("target_start", columns.target_start)?;
-        dict.set_item("target_end", columns.target_end)?;
-        dict.set_item("target_start_field", columns.target_start_field)?;
-        dict.set_item("target_end_field", columns.target_end_field)?;
-        dict.set_item("event_story", columns.event_story)?;
-        dict.set_item("event_ts", columns.event_ts)?;
-        dict.set_item("event_activity", columns.event_activity)?;
-        dict.set_item("event_actor", columns.event_actor)?;
-        dict.set_item("event_to_status", columns.event_to_status)?;
-        dict.set_item("event_from_status", columns.event_from_status)?;
-        dict.set_item("event_points", columns.event_points)?;
-        dict.set_item("event_change", columns.event_change)?;
-        dict.set_item("event_sprint_id", columns.event_sprint_id)?;
-        dict.set_item("event_at_start", columns.event_at_start)?;
-        dict.set_item("event_time_spent_seconds", columns.event_time_spent_seconds)?;
-        dict.set_item("event_log_delay_seconds", columns.event_log_delay_seconds)?;
-        dict.set_item("event_log_delay_bucket", columns.event_log_delay_bucket)?;
-        dict.set_item("link_event", columns.link_event)?;
-        dict.set_item("link_position", columns.link_position)?;
-        dict.set_item("link_sprint", columns.link_sprint)?;
-        dict.set_item("member_story", columns.member_story)?;
-        dict.set_item("member_sprint", columns.member_sprint)?;
-        dict.set_item("member_ts", columns.member_ts)?;
-        dict.set_item("member_added", columns.member_added)?;
-        dict.set_item("story_pr", columns.story_pr)?;
-        dict.set_item("story_pr_index", columns.story_pr_index)?;
-        dict.set_item("story_pr_object", columns.story_pr_object)?;
-        dict.set_item("story_pr_repo", columns.story_pr_repo)?;
-        Ok(dict.into_any().unbind())
-    }
-
-    /// The SPRINT objects (planning windows, store-scoped).
-    #[pyo3(signature = (days=None))]
-    fn sprint_rows(&self, py: Python<'_>, days: Option<f64>) -> PyResult<Py<PyAny>> {
-        let _ = days; // sprints are store-scoped planning windows
-        let columns = py
-            .detach(|| -> Result<pyapi::SprintColumns, String> {
-                let inputs = self.inputs()?;
-                Ok(pyapi::sprint_columns(&inputs.data))
-            })
-            .map_err(runtime)?;
-        let dict = PyDict::new(py);
-        dict.set_item("object_id", columns.object_id)?;
-        dict.set_item("id", columns.id)?;
-        dict.set_item("sprint_no", columns.sprint_no)?;
-        dict.set_item("state", columns.state)?;
-        dict.set_item("start", columns.start)?;
-        dict.set_item("end", columns.end)?;
-        dict.set_item("planned_end", columns.planned_end)?;
-        dict.set_item("goal_class", columns.goal_class)?;
-        Ok(dict.into_any().unbind())
+        guard("holder_rows", || {
+            let columns = py.detach(|| pyapi::holder_columns(&self.court, days, window));
+            let dict = PyDict::new(py);
+            dict.set_item("interval", columns.interval)?;
+            dict.set_item("person", columns.person)?;
+            dict.set_item("hours", columns.hours)?;
+            dict.set_item("set_interval", columns.set_interval)?;
+            dict.set_item("set_kind", columns.set_kind)?;
+            dict.set_item("position", columns.position)?;
+            dict.set_item("set_person", columns.set_person)?;
+            Ok(dict.into_any().unbind())
+        })
     }
 
     /// analysis.calendar.Calendar.business_hours for an arbitrary span.
@@ -552,45 +486,51 @@ impl Handle {
         t2: &Bound<'_, pyo3::PyAny>,
         person: Option<String>,
     ) -> PyResult<f64> {
-        let start = micros(t1)?;
-        let end = micros(t2)?;
-        let calendar = match self.calendar.as_ref() {
-            Some(calendar) => calendar,
-            None => {
-                return Err(PyRuntimeError::new_err(
-                    "no business-hours calendar configured for this handle",
-                ))
-            }
-        };
-        Ok(py.detach(|| calendar.business_hours(person.as_deref(), start, end)))
+        guard("business_hours", || {
+            let start = micros(t1)?;
+            let end = micros(t2)?;
+            let calendar = match self.calendar.as_ref() {
+                Some(calendar) => calendar,
+                None => {
+                    return Err(PyRuntimeError::new_err(
+                        "no business-hours calendar configured for this handle",
+                    ))
+                }
+            };
+            Ok(py.detach(|| calendar.business_hours(person.as_deref(), start, end)))
+        })
     }
 
     /// `analysis.calendar.Calendar.summary`: the day table the extension
     /// priced (the trend's holiday/vacation spans read it).
     fn calendar_summary(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let summary = match self.calendar.as_ref() {
-            Some(calendar) => calendar.summary_json(),
-            None => serde_json::Value::Null,
-        };
-        Ok(pythonize::pythonize(py, &summary)?.unbind())
+        guard("calendar_summary", || {
+            let summary = match self.calendar.as_ref() {
+                Some(calendar) => calendar.summary_json(),
+                None => serde_json::Value::Null,
+            };
+            Ok(pythonize::pythonize(py, &summary)?.unbind())
+        })
     }
 
     /// `analysis.calendar.Calendar.day_bounds`: the local day range as the
     /// store's naive-UTC micros (the vacation-impact rule reads it).
     fn day_bounds(&self, start: String, end: String) -> PyResult<(i64, i64)> {
-        let calendar = match self.calendar.as_ref() {
-            Some(calendar) => calendar,
-            None => {
-                return Err(PyRuntimeError::new_err(
-                    "no business-hours calendar configured for this handle",
-                ))
-            }
-        };
-        let start = chrono::NaiveDate::parse_from_str(&start, "%Y-%m-%d")
-            .map_err(|exc| PyValueError::new_err(format!("bad start date: {exc}")))?;
-        let end = chrono::NaiveDate::parse_from_str(&end, "%Y-%m-%d")
-            .map_err(|exc| PyValueError::new_err(format!("bad end date: {exc}")))?;
-        Ok(calendar.day_bounds(start, end))
+        guard("day_bounds", || {
+            let calendar = match self.calendar.as_ref() {
+                Some(calendar) => calendar,
+                None => {
+                    return Err(PyRuntimeError::new_err(
+                        "no business-hours calendar configured for this handle",
+                    ))
+                }
+            };
+            let start = chrono::NaiveDate::parse_from_str(&start, "%Y-%m-%d")
+                .map_err(|exc| PyValueError::new_err(format!("bad start date: {exc}")))?;
+            let end = chrono::NaiveDate::parse_from_str(&end, "%Y-%m-%d")
+                .map_err(|exc| PyValueError::new_err(format!("bad end date: {exc}")))?;
+            Ok(calendar.day_bounds(start, end))
+        })
     }
 
     /// `analysis.calendar.working_days`: the working days in an inclusive
@@ -598,19 +538,21 @@ impl Handle {
     /// calendar math). The dates are the store's naive-UTC dates, and the walk
     /// interprets them the way the Python calendar does.
     fn working_days(&self, start: String, end: String) -> PyResult<i64> {
-        let calendar = match self.calendar.as_ref() {
-            Some(calendar) => calendar,
-            None => {
-                return Err(PyRuntimeError::new_err(
-                    "no business-hours calendar configured for this handle",
-                ))
-            }
-        };
-        let start = chrono::NaiveDate::parse_from_str(&start, "%Y-%m-%d")
-            .map_err(|exc| PyValueError::new_err(format!("bad start date: {exc}")))?;
-        let end = chrono::NaiveDate::parse_from_str(&end, "%Y-%m-%d")
-            .map_err(|exc| PyValueError::new_err(format!("bad end date: {exc}")))?;
-        Ok(calendar.working_days(None, start, end))
+        guard("working_days", || {
+            let calendar = match self.calendar.as_ref() {
+                Some(calendar) => calendar,
+                None => {
+                    return Err(PyRuntimeError::new_err(
+                        "no business-hours calendar configured for this handle",
+                    ))
+                }
+            };
+            let start = chrono::NaiveDate::parse_from_str(&start, "%Y-%m-%d")
+                .map_err(|exc| PyValueError::new_err(format!("bad start date: {exc}")))?;
+            let end = chrono::NaiveDate::parse_from_str(&end, "%Y-%m-%d")
+                .map_err(|exc| PyValueError::new_err(format!("bad end date: {exc}")))?;
+            Ok(calendar.working_days(None, start, end))
+        })
     }
 
     /// analysis.ballcourt.delivery_list: the triage list.
@@ -630,90 +572,92 @@ impl Handle {
         direction: Option<String>,
         page: bool,
     ) -> PyResult<Py<PyAny>> {
-        if let Some(repo) = repo.as_deref() {
-            let repos = self.court.repos();
-            if !repos.iter().any(|known| *known == repo) {
-                let list = if repos.is_empty() {
-                    String::from("(none in this store)")
-                } else {
-                    repos.join(", ")
-                };
-                return Err(PyValueError::new_err(format!(
-                    "unknown repo {repo}: repo must be one of {list}"
-                )));
+        guard("delivery", || {
+            if let Some(repo) = repo.as_deref() {
+                let repos = self.court.repos();
+                if !repos.iter().any(|known| *known == repo) {
+                    let list = if repos.is_empty() {
+                        String::from("(none in this store)")
+                    } else {
+                        repos.join(", ")
+                    };
+                    return Err(PyValueError::new_err(format!(
+                        "unknown repo {repo}: repo must be one of {list}"
+                    )));
+                }
             }
-        }
-        let direction = direction.unwrap_or_else(|| String::from("owes"));
-        // The page also carries `done_open` and the thread counts, so the route
-        // does not need the Python bundle for them; `page=false` stays the bare
-        // list the semantic tests compare with `delivery_list`.
-        let block = py
-            .detach(|| -> Result<serde_json::Value, port::delivery::PageRefused> {
-                let tickets = self.jira()?;
-                let threads = if page {
-                    Some(self.threads()?)
-                } else {
-                    None
-                };
-                let scoped = repo.as_deref().map(|repo| {
-                    (
-                        self.scoped_court(repo),
-                        self.scoped_jira(repo, &tickets),
-                    )
-                });
-                let court: &PortCourt = match &scoped {
-                    Some((court, _data)) => court,
-                    None => &self.court,
-                };
-                let data: &port::jira::JiraData = match &scoped {
-                    Some((_court, data)) => data,
-                    None => &tickets,
-                };
-                let window = match window {
-                    Some(window) => window,
-                    None => {
-                        let first = court.first_interval_start().unwrap_or(court.snapshot);
-                        port::metrics::window_bounds(court.snapshot, days, Some(first))
+            let direction = direction.unwrap_or_else(|| String::from("owes"));
+            // The page also carries `done_open` and the thread counts, so the route
+            // does not need the Python bundle for them; `page=false` stays the bare
+            // list the semantic tests compare with `delivery_list`.
+            let block = py
+                .detach(|| -> Result<serde_json::Value, port::delivery::PageRefused> {
+                    let tickets = self.jira()?;
+                    let threads = if page {
+                        Some(self.threads()?)
+                    } else {
+                        None
+                    };
+                    let scoped = repo.as_deref().map(|repo| {
+                        (
+                            self.scoped_court(repo),
+                            self.scoped_jira(repo, &tickets),
+                        )
+                    });
+                    let court: &PortCourt = match &scoped {
+                        Some((court, _data)) => court,
+                        None => &self.court,
+                    };
+                    let data: &port::jira::JiraData = match &scoped {
+                        Some((_court, data)) => data,
+                        None => &tickets,
+                    };
+                    let window = match window {
+                        Some(window) => window,
+                        None => {
+                            let first = court.first_interval_start().unwrap_or(court.snapshot);
+                            port::metrics::window_bounds(court.snapshot, days, Some(first))
+                        }
+                    };
+                    if page {
+                        let cycles = self.all_cycles(court, data, repo.as_deref().unwrap_or(""));
+                        let sub = port::substrate::Substrate::build(court, window, Some(data))
+                            .with_cycles(cycles);
+                        return Ok(port::delivery::page(
+                            court,
+                            &sub,
+                            self.calendar.as_ref(),
+                            data,
+                            threads.as_deref().map(|rows| rows.as_slice()).unwrap_or(&[]),
+                            window,
+                            port::delivery::STALE_BUSINESS_DAYS,
+                            person.as_deref(),
+                            &direction,
+                            repo.as_deref(),
+                        )?);
                     }
-                };
-                if page {
-                    let cycles = self.all_cycles(court, data, repo.as_deref().unwrap_or(""));
-                    let sub = port::substrate::Substrate::build(court, window, Some(data))
-                        .with_cycles(cycles);
-                    return Ok(port::delivery::page(
+                    let sub = port::substrate::Substrate::build(court, window, Some(data));
+                    let done = port::jira::done_keys(data);
+                    Ok(port::delivery::delivery_list(
                         court,
                         &sub,
                         self.calendar.as_ref(),
-                        data,
-                        threads.as_deref().map(|rows| rows.as_slice()).unwrap_or(&[]),
                         window,
                         port::delivery::STALE_BUSINESS_DAYS,
+                        &done,
                         person.as_deref(),
                         &direction,
-                        repo.as_deref(),
-                    )?);
-                }
-                let sub = port::substrate::Substrate::build(court, window, Some(data));
-                let done = port::jira::done_keys(data);
-                Ok(port::delivery::delivery_list(
-                    court,
-                    &sub,
-                    self.calendar.as_ref(),
-                    window,
-                    port::delivery::STALE_BUSINESS_DAYS,
-                    &done,
-                    person.as_deref(),
-                    &direction,
-                ))
-            })
-            .map_err(|refused| {
-                if refused.unknown_person {
-                    pyo3::exceptions::PyLookupError::new_err(refused.message)
-                } else {
-                    runtime(refused.message)
-                }
-            })?;
-        Ok(pythonize::pythonize(py, &block)?.unbind())
+                    ))
+                })
+                .map_err(|refused| {
+                    if refused.unknown_person {
+                        pyo3::exceptions::PyLookupError::new_err(refused.message)
+                    } else {
+                        runtime(refused.message)
+                    }
+                })?;
+            Ok(pythonize::pythonize(py, &block)?.unbind())
+        })
     }
 
     /// The ticket layer as columns: STORY/EPIC objects with their raw
@@ -721,104 +665,114 @@ impl Handle {
     /// and SPRINT links), so the Python side can rebuild the loader's objects.
     #[pyo3(signature = (with_events = true))]
     fn jira_adapter(&self, py: Python<'_>, with_events: bool) -> PyResult<Py<PyAny>> {
-        let block = py
-            .detach(|| -> Result<serde_json::Value, String> {
-                let mut db = Duckdb::open_read_only(&self.store)?;
-                let adapter = port::jira_adapter::load(&mut db, with_events)?;
-                Ok(adapter.to_json())
-            })
-            .map_err(runtime)?;
-        Ok(pythonize::pythonize(py, &block)?.unbind())
+        guard("jira_adapter", || {
+            let block = py
+                .detach(|| -> Result<serde_json::Value, String> {
+                    let mut db = Duckdb::open_read_only(&self.store)?;
+                    let adapter = port::jira_adapter::load(&mut db, with_events)?;
+                    Ok(adapter.to_json())
+                })
+                .map_err(runtime)?;
+            Ok(pythonize::pythonize(py, &block)?.unbind())
+        })
     }
 
     /// `analysis.jira.done_keys`: the story keys that reached their done
     /// boundary, from the same ticket layer the batched blocks read.
     fn done_keys(&self, py: Python<'_>) -> PyResult<Vec<String>> {
-        let data = self.jira().map_err(runtime)?;
-        let keys: Vec<String> = py
-            .detach(|| port::jira::done_keys(&data).into_iter().collect());
-        Ok(keys)
+        guard("done_keys", || {
+            let data = self.jira().map_err(runtime)?;
+            let keys: Vec<String> = py
+                .detach(|| port::jira::done_keys(&data).into_iter().collect());
+            Ok(keys)
+        })
     }
 
     /// The review threads as columns (`rules.load_threads`' dicts).
     fn thread_rows(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let rows = self.threads().map_err(runtime)?;
-        let dict = PyDict::new(py);
-        let mut object_id: Vec<String> = Vec::with_capacity(rows.len());
-        let mut repo: Vec<String> = Vec::with_capacity(rows.len());
-        let mut pr_id: Vec<Option<i64>> = Vec::with_capacity(rows.len());
-        let mut state: Vec<Option<String>> = Vec::with_capacity(rows.len());
-        let mut created: Vec<Option<i64>> = Vec::with_capacity(rows.len());
-        let mut closed: Vec<Option<i64>> = Vec::with_capacity(rows.len());
-        let mut comment_type: Vec<Option<String>> = Vec::with_capacity(rows.len());
-        let mut outcome: Vec<Option<String>> = Vec::with_capacity(rows.len());
-        let mut classifier: Vec<Option<String>> = Vec::with_capacity(rows.len());
-        let mut comment_kind: Vec<String> = Vec::with_capacity(rows.len());
-        let mut severity: Vec<Option<String>> = Vec::with_capacity(rows.len());
-        let mut anchor: Vec<Option<String>> = Vec::with_capacity(rows.len());
-        for row in rows.iter() {
-            object_id.push(row.object_id.clone());
-            repo.push(row.repo.clone());
-            pr_id.push(row.pr_id);
-            state.push(row.state.clone());
-            created.push(row.created_at);
-            closed.push(row.closed_at);
-            comment_type.push(row.comment_type.clone());
-            outcome.push(row.thread_outcome.clone());
-            classifier.push(row.classifier_version.clone());
-            comment_kind.push(
-                row.comment_kind
-                    .clone()
-                    .unwrap_or_else(|| String::from("review")),
-            );
-            severity.push(row.severity.clone());
-            anchor.push(row.anchor_class.clone());
-        }
-        dict.set_item("object_id", object_id)?;
-        dict.set_item("repo", repo)?;
-        dict.set_item("pr_id", pr_id)?;
-        dict.set_item("state", state)?;
-        dict.set_item("created_at", created)?;
-        dict.set_item("closed_at", closed)?;
-        dict.set_item("comment_type", comment_type)?;
-        dict.set_item("thread_outcome", outcome)?;
-        dict.set_item("classifier_version", classifier)?;
-        dict.set_item("comment_kind", comment_kind)?;
-        dict.set_item("severity", severity)?;
-        dict.set_item("anchor_class", anchor)?;
-        Ok(dict.into_any().unbind())
+        guard("thread_rows", || {
+            let rows = self.threads().map_err(runtime)?;
+            let dict = PyDict::new(py);
+            let mut object_id: Vec<String> = Vec::with_capacity(rows.len());
+            let mut repo: Vec<String> = Vec::with_capacity(rows.len());
+            let mut pr_id: Vec<Option<i64>> = Vec::with_capacity(rows.len());
+            let mut state: Vec<Option<String>> = Vec::with_capacity(rows.len());
+            let mut created: Vec<Option<i64>> = Vec::with_capacity(rows.len());
+            let mut closed: Vec<Option<i64>> = Vec::with_capacity(rows.len());
+            let mut comment_type: Vec<Option<String>> = Vec::with_capacity(rows.len());
+            let mut outcome: Vec<Option<String>> = Vec::with_capacity(rows.len());
+            let mut classifier: Vec<Option<String>> = Vec::with_capacity(rows.len());
+            let mut comment_kind: Vec<String> = Vec::with_capacity(rows.len());
+            let mut severity: Vec<Option<String>> = Vec::with_capacity(rows.len());
+            let mut anchor: Vec<Option<String>> = Vec::with_capacity(rows.len());
+            for row in rows.iter() {
+                object_id.push(row.object_id.clone());
+                repo.push(row.repo.clone());
+                pr_id.push(row.pr_id);
+                state.push(row.state.clone());
+                created.push(row.created_at);
+                closed.push(row.closed_at);
+                comment_type.push(row.comment_type.clone());
+                outcome.push(row.thread_outcome.clone());
+                classifier.push(row.classifier_version.clone());
+                comment_kind.push(
+                    row.comment_kind
+                        .clone()
+                        .unwrap_or_else(|| String::from("review")),
+                );
+                severity.push(row.severity.clone());
+                anchor.push(row.anchor_class.clone());
+            }
+            dict.set_item("object_id", object_id)?;
+            dict.set_item("repo", repo)?;
+            dict.set_item("pr_id", pr_id)?;
+            dict.set_item("state", state)?;
+            dict.set_item("created_at", created)?;
+            dict.set_item("closed_at", closed)?;
+            dict.set_item("comment_type", comment_type)?;
+            dict.set_item("thread_outcome", outcome)?;
+            dict.set_item("classifier_version", classifier)?;
+            dict.set_item("comment_kind", comment_kind)?;
+            dict.set_item("severity", severity)?;
+            dict.set_item("anchor_class", anchor)?;
+            Ok(dict.into_any().unbind())
+        })
     }
 
     /// The open review threads, in the two columns the ticket page reads: its
     /// PR rows carry the open-thread count and nothing else about a thread.
     fn open_thread_rows(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let rows = self.threads().map_err(runtime)?;
-        let open: Vec<_> = rows.iter().filter(|row| row.closed_at.is_none()).collect();
-        let dict = PyDict::new(py);
-        dict.set_item(
-            "repo",
-            open.iter().map(|row| row.repo.clone()).collect::<Vec<String>>(),
-        )?;
-        dict.set_item(
-            "pr_id",
-            open.iter().map(|row| row.pr_id).collect::<Vec<Option<i64>>>(),
-        )?;
-        Ok(dict.into_any().unbind())
+        guard("open_thread_rows", || {
+            let rows = self.threads().map_err(runtime)?;
+            let open: Vec<_> = rows.iter().filter(|row| row.closed_at.is_none()).collect();
+            let dict = PyDict::new(py);
+            dict.set_item(
+                "repo",
+                open.iter().map(|row| row.repo.clone()).collect::<Vec<String>>(),
+            )?;
+            dict.set_item(
+                "pr_id",
+                open.iter().map(|row| row.pr_id).collect::<Vec<Option<i64>>>(),
+            )?;
+            Ok(dict.into_any().unbind())
+        })
     }
 
     /// `analysis.rules.load_pr_sizes`: one entry per PR whose size was
     /// captured, as `{diff_size, lines_added, lines_removed}`.
     fn pr_sizes(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let sizes = self.size_map().map_err(runtime)?;
-        let out = PyDict::new(py);
-        for (object_id, info) in sizes.iter() {
-            let entry = PyDict::new(py);
-            entry.set_item("diff_size", info.diff_size)?;
-            entry.set_item("lines_added", info.lines_added)?;
-            entry.set_item("lines_removed", info.lines_removed)?;
-            out.set_item(object_id, entry)?;
-        }
-        Ok(out.into_any().unbind())
+        guard("pr_sizes", || {
+            let sizes = self.size_map().map_err(runtime)?;
+            let out = PyDict::new(py);
+            for (object_id, info) in sizes.iter() {
+                let entry = PyDict::new(py);
+                entry.set_item("diff_size", info.diff_size)?;
+                entry.set_item("lines_added", info.lines_added)?;
+                entry.set_item("lines_removed", info.lines_removed)?;
+                out.set_item(object_id, entry)?;
+            }
+            Ok(out.into_any().unbind())
+        })
     }
 
     /// The first PR's creation and the first interval start: the all-time
@@ -836,14 +790,16 @@ impl Handle {
     /// The earliest measured instant (`query_layer._store_floor`): the first PR
     /// or story, so a sample-only query can still name an all-time window.
     fn store_floor(&self) -> PyResult<Option<i64>> {
-        let data = self.jira().map_err(runtime)?;
-        let first_pr = self.court.prs.iter().map(|state| state.pr.created_ts).min();
-        let first_story = data
-            .stories
-            .iter()
-            .filter_map(|story| story.start())
-            .min();
-        Ok([first_pr, first_story].into_iter().flatten().min())
+        guard("store_floor", || {
+            let data = self.jira().map_err(runtime)?;
+            let first_pr = self.court.prs.iter().map(|state| state.pr.created_ts).min();
+            let first_story = data
+                .stories
+                .iter()
+                .filter_map(|story| story.start())
+                .min();
+            Ok([first_pr, first_story].into_iter().flatten().min())
+        })
     }
 
     /// prd/40: does the sentinel's pending clock open only after every peer
@@ -856,17 +812,19 @@ impl Handle {
     /// prd/104: the forges built this store, and each run's measured facts
     /// (`analysis.ballcourt.load`'s `sources` / `source_facts`).
     fn source_facts(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let block = py
-            .detach(|| -> Result<(Vec<String>, std::collections::HashMap<String, serde_json::Value>), String> {
-                let mut db = Duckdb::open_read_only(&self.store)?;
-                let facts = port::sources::load(&mut db)?;
-                Ok((facts.sources, facts.facts))
-            })
-            .map_err(runtime)?;
-        let dict = PyDict::new(py);
-        dict.set_item("sources", block.0)?;
-        dict.set_item("facts", pythonize::pythonize(py, &block.1)?)?;
-        Ok(dict.into_any().unbind())
+        guard("source_facts", || {
+            let block = py
+                .detach(|| -> Result<(Vec<String>, std::collections::HashMap<String, serde_json::Value>), String> {
+                    let mut db = Duckdb::open_read_only(&self.store)?;
+                    let facts = port::sources::load(&mut db)?;
+                    Ok((facts.sources, facts.facts))
+                })
+                .map_err(runtime)?;
+            let dict = PyDict::new(py);
+            dict.set_item("sources", block.0)?;
+            dict.set_item("facts", pythonize::pythonize(py, &block.1)?)?;
+            Ok(dict.into_any().unbind())
+        })
     }
 
     /// The store's sentinel pseudonyms, sorted: the one court identity the
@@ -878,30 +836,32 @@ impl Handle {
     /// The calendar identity a court adapter presents: its id, its sentence and
     /// its default working window in minutes (the lab's hours-per-day).
     fn calendar_info(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let dict = PyDict::new(py);
-        match self.calendar.as_ref() {
-            Some(calendar) => {
-                dict.set_item("available", true)?;
-                dict.set_item("id", calendar.calendar_id())?;
-                dict.set_item("description", calendar.describe())?;
-                let window = calendar.default_window_range();
-                dict.set_item("default_window", window)?;
-                dict.set_item("hours_per_day", calendar.default_window_hours())?;
-                dict.set_item("error", self.calendar_error.clone())?;
+        guard("calendar_info", || {
+            let dict = PyDict::new(py);
+            match self.calendar.as_ref() {
+                Some(calendar) => {
+                    dict.set_item("available", true)?;
+                    dict.set_item("id", calendar.calendar_id())?;
+                    dict.set_item("description", calendar.describe())?;
+                    let window = calendar.default_window_range();
+                    dict.set_item("default_window", window)?;
+                    dict.set_item("hours_per_day", calendar.default_window_hours())?;
+                    dict.set_item("error", self.calendar_error.clone())?;
+                }
+                None => {
+                    dict.set_item("available", false)?;
+                    dict.set_item("id", "none")?;
+                    dict.set_item(
+                        "description",
+                        "wall-clock hours (no working-hours calendar configured)",
+                    )?;
+                    dict.set_item("default_window", py.None())?;
+                    dict.set_item("hours_per_day", py.None())?;
+                    dict.set_item("error", self.calendar_error.clone())?;
+                }
             }
-            None => {
-                dict.set_item("available", false)?;
-                dict.set_item("id", "none")?;
-                dict.set_item(
-                    "description",
-                    "wall-clock hours (no working-hours calendar configured)",
-                )?;
-                dict.set_item("default_window", py.None())?;
-                dict.set_item("hours_per_day", py.None())?;
-                dict.set_item("error", self.calendar_error.clone())?;
-            }
-        }
-        Ok(dict.into_any().unbind())
+            Ok(dict.into_any().unbind())
+        })
     }
 
     /// analysis.ballcourt.blocking_graph: the weighted waiting graph.
@@ -914,41 +874,43 @@ impl Handle {
         level: Option<String>,
         repo: Option<String>,
     ) -> PyResult<Py<PyAny>> {
-        let level = level.unwrap_or_else(|| String::from("queue"));
-        if level != "queue" && level != "person" {
-            return Err(PyValueError::new_err("level must be 'queue' or 'person'"));
-        }
-        if let Some(repo) = repo.as_deref() {
-            let repos = self.court.repos();
-            if !repos.iter().any(|known| *known == repo) {
-                let list = if repos.is_empty() {
-                    String::from("(none in this store)")
-                } else {
-                    repos.join(", ")
-                };
-                return Err(PyValueError::new_err(format!(
-                    "unknown repo {repo}: repo must be one of {list}"
-                )));
+        guard("blocking_graph", || {
+            let level = level.unwrap_or_else(|| String::from("queue"));
+            if level != "queue" && level != "person" {
+                return Err(PyValueError::new_err("level must be 'queue' or 'person'"));
             }
-        }
-        let block = py
-            .detach(|| -> Result<serde_json::Value, String> {
-                let scoped = repo.as_deref().map(|repo| self.scoped_court(repo));
-                let court: &PortCourt = match &scoped {
-                    Some(court) => court,
-                    None => &self.court,
-                };
-                let window = match window {
-                    Some(window) => window,
-                    None => {
-                        let first = court.first_interval_start().unwrap_or(court.snapshot);
-                        port::metrics::window_bounds(court.snapshot, days, Some(first))
-                    }
-                };
-                port::blocking::graph(court, self.calendar.as_ref(), &level, window)
-            })
-            .map_err(runtime)?;
-        Ok(pythonize::pythonize(py, &block)?.unbind())
+            if let Some(repo) = repo.as_deref() {
+                let repos = self.court.repos();
+                if !repos.iter().any(|known| *known == repo) {
+                    let list = if repos.is_empty() {
+                        String::from("(none in this store)")
+                    } else {
+                        repos.join(", ")
+                    };
+                    return Err(PyValueError::new_err(format!(
+                        "unknown repo {repo}: repo must be one of {list}"
+                    )));
+                }
+            }
+            let block = py
+                .detach(|| -> Result<serde_json::Value, String> {
+                    let scoped = repo.as_deref().map(|repo| self.scoped_court(repo));
+                    let court: &PortCourt = match &scoped {
+                        Some(court) => court,
+                        None => &self.court,
+                    };
+                    let window = match window {
+                        Some(window) => window,
+                        None => {
+                            let first = court.first_interval_start().unwrap_or(court.snapshot);
+                            port::metrics::window_bounds(court.snapshot, days, Some(first))
+                        }
+                    };
+                    port::blocking::graph(court, self.calendar.as_ref(), &level, window)
+                })
+                .map_err(runtime)?;
+            Ok(pythonize::pythonize(py, &block)?.unbind())
+        })
     }
 
     /// analysis.query_facts' sample builders (wip, in_flight_age,
@@ -965,59 +927,61 @@ impl Handle {
         days: Option<f64>,
         repo: Option<String>,
     ) -> PyResult<Py<PyAny>> {
-        if let Some(repo) = repo.as_deref() {
-            let repos = self.court.repos();
-            if !repos.iter().any(|known| *known == repo) {
-                let list = if repos.is_empty() {
-                    String::from("(none in this store)")
-                } else {
-                    repos.join(", ")
-                };
-                return Err(PyValueError::new_err(format!(
-                    "unknown repo {repo}: repo must be one of {list}"
-                )));
+        guard("query_samples", || {
+            if let Some(repo) = repo.as_deref() {
+                let repos = self.court.repos();
+                if !repos.iter().any(|known| *known == repo) {
+                    let list = if repos.is_empty() {
+                        String::from("(none in this store)")
+                    } else {
+                        repos.join(", ")
+                    };
+                    return Err(PyValueError::new_err(format!(
+                        "unknown repo {repo}: repo must be one of {list}"
+                    )));
+                }
             }
-        }
-        let block = py
-            .detach(|| -> Result<serde_json::Value, String> {
-                let tickets = self.jira()?;
-                let scoped = repo.as_deref().map(|repo| {
-                    (
-                        self.scoped_court(repo),
-                        self.scoped_jira(repo, &tickets),
-                    )
-                });
-                let court: &PortCourt = match &scoped {
-                    Some((court, _data)) => court,
-                    None => &self.court,
-                };
-                let data: &port::jira::JiraData = match &scoped {
-                    Some((_court, data)) => data,
-                    None => &tickets,
-                };
-                let window = match window {
-                    Some(window) => window,
-                    None => {
-                        let first = data
-                            .stories
-                            .iter()
-                            .filter_map(|story| story.start())
-                            .min();
-                        port::metrics::window_for(court, days, first)
-                    }
-                };
-                let cycles = self.all_cycles(court, data, repo.as_deref().unwrap_or(""));
-                Ok(port::query_samples::samples(
-                    court,
-                    self.calendar.as_ref(),
-                    data,
-                    window,
-                    &metrics,
-                    cycles,
-                ))
-            })
-            .map_err(runtime)?;
-        Ok(pythonize::pythonize(py, &block)?.unbind())
+            let block = py
+                .detach(|| -> Result<serde_json::Value, String> {
+                    let tickets = self.jira()?;
+                    let scoped = repo.as_deref().map(|repo| {
+                        (
+                            self.scoped_court(repo),
+                            self.scoped_jira(repo, &tickets),
+                        )
+                    });
+                    let court: &PortCourt = match &scoped {
+                        Some((court, _data)) => court,
+                        None => &self.court,
+                    };
+                    let data: &port::jira::JiraData = match &scoped {
+                        Some((_court, data)) => data,
+                        None => &tickets,
+                    };
+                    let window = match window {
+                        Some(window) => window,
+                        None => {
+                            let first = data
+                                .stories
+                                .iter()
+                                .filter_map(|story| story.start())
+                                .min();
+                            port::metrics::window_for(court, days, first)
+                        }
+                    };
+                    let cycles = self.all_cycles(court, data, repo.as_deref().unwrap_or(""));
+                    Ok(port::query_samples::samples(
+                        court,
+                        self.calendar.as_ref(),
+                        data,
+                        window,
+                        &metrics,
+                        cycles,
+                    ))
+                })
+                .map_err(runtime)?;
+            Ok(pythonize::pythonize(py, &block)?.unbind())
+        })
     }
 
     /// analysis.jira.sprints: the sprint lens — bands, scope and carry-over,
@@ -1033,56 +997,58 @@ impl Handle {
         days: Option<f64>,
         repo: Option<String>,
     ) -> PyResult<Py<PyAny>> {
-        if let Some(repo) = repo.as_deref() {
-            let repos = self.court.repos();
-            if !repos.iter().any(|known| *known == repo) {
-                let list = if repos.is_empty() {
-                    String::from("(none in this store)")
-                } else {
-                    repos.join(", ")
-                };
-                return Err(PyValueError::new_err(format!(
-                    "unknown repo {repo}: repo must be one of {list}"
-                )));
+        guard("sprints", || {
+            if let Some(repo) = repo.as_deref() {
+                let repos = self.court.repos();
+                if !repos.iter().any(|known| *known == repo) {
+                    let list = if repos.is_empty() {
+                        String::from("(none in this store)")
+                    } else {
+                        repos.join(", ")
+                    };
+                    return Err(PyValueError::new_err(format!(
+                        "unknown repo {repo}: repo must be one of {list}"
+                    )));
+                }
             }
-        }
-        let block = py
-            .detach(|| -> Result<serde_json::Value, String> {
-                let tickets = self.jira()?;
-                let scoped = repo.as_deref().map(|repo| {
-                    (
-                        self.scoped_court(repo),
-                        self.scoped_jira(repo, &tickets),
-                    )
-                });
-                let court: &PortCourt = match &scoped {
-                    Some((court, _data)) => court,
-                    None => &self.court,
-                };
-                let data: &port::jira::JiraData = match &scoped {
-                    Some((_court, data)) => data,
-                    None => &tickets,
-                };
-                let window = match window {
-                    Some(window) => window,
-                    None => {
-                        let first = data
-                            .stories
-                            .iter()
-                            .filter_map(|story| story.start())
-                            .min();
-                        port::metrics::window_for(court, days, first)
-                    }
-                };
-                Ok(port::sprint_lens::payload(
-                    court,
-                    self.calendar.as_ref(),
-                    data,
-                    window,
-                ))
-            })
-            .map_err(runtime)?;
-        Ok(pythonize::pythonize(py, &block)?.unbind())
+            let block = py
+                .detach(|| -> Result<serde_json::Value, String> {
+                    let tickets = self.jira()?;
+                    let scoped = repo.as_deref().map(|repo| {
+                        (
+                            self.scoped_court(repo),
+                            self.scoped_jira(repo, &tickets),
+                        )
+                    });
+                    let court: &PortCourt = match &scoped {
+                        Some((court, _data)) => court,
+                        None => &self.court,
+                    };
+                    let data: &port::jira::JiraData = match &scoped {
+                        Some((_court, data)) => data,
+                        None => &tickets,
+                    };
+                    let window = match window {
+                        Some(window) => window,
+                        None => {
+                            let first = data
+                                .stories
+                                .iter()
+                                .filter_map(|story| story.start())
+                                .min();
+                            port::metrics::window_for(court, days, first)
+                        }
+                    };
+                    Ok(port::sprint_lens::payload(
+                        court,
+                        self.calendar.as_ref(),
+                        data,
+                        window,
+                    ))
+                })
+                .map_err(runtime)?;
+            Ok(pythonize::pythonize(py, &block)?.unbind())
+        })
     }
 
     /// analysis.jira.sprints' per-sprint facts + the digest's sprint
@@ -1100,59 +1066,61 @@ impl Handle {
         repo: Option<String>,
         bands_in_window: bool,
     ) -> PyResult<Py<PyAny>> {
-        if let Some(repo) = repo.as_deref() {
-            let repos = self.court.repos();
-            if !repos.iter().any(|known| *known == repo) {
-                let list = if repos.is_empty() {
-                    String::from("(none in this store)")
-                } else {
-                    repos.join(", ")
-                };
-                return Err(PyValueError::new_err(format!(
-                    "unknown repo {repo}: repo must be one of {list}"
-                )));
+        guard("sprint_portfolio", || {
+            if let Some(repo) = repo.as_deref() {
+                let repos = self.court.repos();
+                if !repos.iter().any(|known| *known == repo) {
+                    let list = if repos.is_empty() {
+                        String::from("(none in this store)")
+                    } else {
+                        repos.join(", ")
+                    };
+                    return Err(PyValueError::new_err(format!(
+                        "unknown repo {repo}: repo must be one of {list}"
+                    )));
+                }
             }
-        }
-        let block = py
-            .detach(|| -> Result<serde_json::Value, String> {
-                let tickets = self.jira()?;
-                let scoped = repo.as_deref().map(|repo| {
-                    (
-                        self.scoped_court(repo),
-                        self.scoped_jira(repo, &tickets),
-                    )
-                });
-                let court: &PortCourt = match &scoped {
-                    Some((court, _data)) => court,
-                    None => &self.court,
-                };
-                let data: &port::jira::JiraData = match &scoped {
-                    Some((_court, data)) => data,
-                    None => &tickets,
-                };
-                let window = match window {
-                    Some(window) => window,
-                    None => {
-                        let first = data
-                            .stories
-                            .iter()
-                            .filter_map(|story| story.start())
-                            .min();
-                        port::metrics::window_for(court, days, first)
-                    }
-                };
-                let sub = port::substrate::Substrate::build(court, window, Some(data));
-                Ok(port::sprint_portfolio::portfolio(
-                    court,
-                    &sub,
-                    self.calendar.as_ref(),
-                    data,
-                    window,
-                    bands_in_window,
-                ))
-            })
-            .map_err(runtime)?;
-        Ok(pythonize::pythonize(py, &block)?.unbind())
+            let block = py
+                .detach(|| -> Result<serde_json::Value, String> {
+                    let tickets = self.jira()?;
+                    let scoped = repo.as_deref().map(|repo| {
+                        (
+                            self.scoped_court(repo),
+                            self.scoped_jira(repo, &tickets),
+                        )
+                    });
+                    let court: &PortCourt = match &scoped {
+                        Some((court, _data)) => court,
+                        None => &self.court,
+                    };
+                    let data: &port::jira::JiraData = match &scoped {
+                        Some((_court, data)) => data,
+                        None => &tickets,
+                    };
+                    let window = match window {
+                        Some(window) => window,
+                        None => {
+                            let first = data
+                                .stories
+                                .iter()
+                                .filter_map(|story| story.start())
+                                .min();
+                            port::metrics::window_for(court, days, first)
+                        }
+                    };
+                    let sub = port::substrate::Substrate::build(court, window, Some(data));
+                    Ok(port::sprint_portfolio::portfolio(
+                        court,
+                        &sub,
+                        self.calendar.as_ref(),
+                        data,
+                        window,
+                        bands_in_window,
+                    ))
+                })
+                .map_err(runtime)?;
+            Ok(pythonize::pythonize(py, &block)?.unbind())
+        })
     }
 
     /// analysis.aging.payload: the Aging page's thresholds, rows and feed.
@@ -1173,81 +1141,83 @@ impl Handle {
         mode: Option<String>,
         repo: Option<String>,
     ) -> PyResult<Py<PyAny>> {
-        let kind = kind.unwrap_or_else(|| String::from("story"));
-        if kind != "story" && kind != "pr" {
-            return Err(PyValueError::new_err(
-                "kind must be one of ['pr', 'story']",
-            ));
-        }
-        let only = only.unwrap_or_else(|| String::from("all"));
-        if only != "live" && only != "all" {
-            return Err(PyValueError::new_err("only must be 'live' or 'all'"));
-        }
-        if let Some(repo) = repo.as_deref() {
-            let repos = self.court.repos();
-            if !repos.iter().any(|known| *known == repo) {
-                let list = if repos.is_empty() {
-                    String::from("(none in this store)")
-                } else {
-                    repos.join(", ")
-                };
-                return Err(PyValueError::new_err(format!(
-                    "unknown repo {repo}: repo must be one of {list}"
-                )));
+        guard("aging", || {
+            let kind = kind.unwrap_or_else(|| String::from("story"));
+            if kind != "story" && kind != "pr" {
+                return Err(PyValueError::new_err(
+                    "kind must be one of ['pr', 'story']",
+                ));
             }
-        }
-        let block = py
-            .detach(|| -> Result<serde_json::Value, port::aging::Refused> {
-                let tickets = self.jira()?;
-                let scoped = repo.as_deref().map(|repo| {
-                    (
-                        self.scoped_court(repo),
-                        self.scoped_jira(repo, &tickets),
-                    )
-                });
-                let court: &PortCourt = match &scoped {
-                    Some((court, _data)) => court,
-                    None => &self.court,
-                };
-                let data: &port::jira::JiraData = match &scoped {
-                    Some((_court, data)) => data,
-                    None => &tickets,
-                };
-                let window = match window {
-                    Some(window) => window,
-                    None => {
-                        let first = data
-                            .stories
-                            .iter()
-                            .filter_map(|story| story.start())
-                            .min();
-                        port::metrics::window_for(court, days, first)
-                    }
-                };
-                let cycles = self.all_cycles(court, data, repo.as_deref().unwrap_or(""));
-                let sub = port::substrate::Substrate::build(court, window, Some(data))
-                    .with_cycles(cycles);
-                port::aging::payload(
-                    court,
-                    &sub,
-                    self.calendar.as_ref(),
-                    data,
-                    &kind,
-                    stage.as_deref(),
-                    &only,
-                    limit,
-                    window,
-                    mode.as_deref(),
-                )
-            })
-            .map_err(|refused| {
-                if refused.invalid {
-                    PyValueError::new_err(refused.message)
-                } else {
-                    runtime(refused.message)
+            let only = only.unwrap_or_else(|| String::from("all"));
+            if only != "live" && only != "all" {
+                return Err(PyValueError::new_err("only must be 'live' or 'all'"));
+            }
+            if let Some(repo) = repo.as_deref() {
+                let repos = self.court.repos();
+                if !repos.iter().any(|known| *known == repo) {
+                    let list = if repos.is_empty() {
+                        String::from("(none in this store)")
+                    } else {
+                        repos.join(", ")
+                    };
+                    return Err(PyValueError::new_err(format!(
+                        "unknown repo {repo}: repo must be one of {list}"
+                    )));
                 }
-            })?;
-        Ok(pythonize::pythonize(py, &block)?.unbind())
+            }
+            let block = py
+                .detach(|| -> Result<serde_json::Value, port::aging::Refused> {
+                    let tickets = self.jira()?;
+                    let scoped = repo.as_deref().map(|repo| {
+                        (
+                            self.scoped_court(repo),
+                            self.scoped_jira(repo, &tickets),
+                        )
+                    });
+                    let court: &PortCourt = match &scoped {
+                        Some((court, _data)) => court,
+                        None => &self.court,
+                    };
+                    let data: &port::jira::JiraData = match &scoped {
+                        Some((_court, data)) => data,
+                        None => &tickets,
+                    };
+                    let window = match window {
+                        Some(window) => window,
+                        None => {
+                            let first = data
+                                .stories
+                                .iter()
+                                .filter_map(|story| story.start())
+                                .min();
+                            port::metrics::window_for(court, days, first)
+                        }
+                    };
+                    let cycles = self.all_cycles(court, data, repo.as_deref().unwrap_or(""));
+                    let sub = port::substrate::Substrate::build(court, window, Some(data))
+                        .with_cycles(cycles);
+                    port::aging::payload(
+                        court,
+                        &sub,
+                        self.calendar.as_ref(),
+                        data,
+                        &kind,
+                        stage.as_deref(),
+                        &only,
+                        limit,
+                        window,
+                        mode.as_deref(),
+                    )
+                })
+                .map_err(|refused| {
+                    if refused.invalid {
+                        PyValueError::new_err(refused.message)
+                    } else {
+                        runtime(refused.message)
+                    }
+                })?;
+            Ok(pythonize::pythonize(py, &block)?.unbind())
+        })
     }
 
     /// analysis.ballcourt.queue_series: per-person or per-queue streams.
@@ -1265,49 +1235,51 @@ impl Handle {
         bucket_hours: Option<f64>,
         repo: Option<String>,
     ) -> PyResult<Py<PyAny>> {
-        let level = level.unwrap_or_else(|| String::from("person"));
-        if level != "person" && level != "queue" {
-            return Err(PyValueError::new_err("level must be 'queue' or 'person'"));
-        }
-        if let Some(repo) = repo.as_deref() {
-            let repos = self.court.repos();
-            if !repos.iter().any(|known| *known == repo) {
-                let list = if repos.is_empty() {
-                    String::from("(none in this store)")
-                } else {
-                    repos.join(", ")
-                };
-                return Err(PyValueError::new_err(format!(
-                    "unknown repo {repo}: repo must be one of {list}"
-                )));
+        guard("queues", || {
+            let level = level.unwrap_or_else(|| String::from("person"));
+            if level != "person" && level != "queue" {
+                return Err(PyValueError::new_err("level must be 'queue' or 'person'"));
             }
-        }
-        let block = py
-            .detach(|| -> Result<serde_json::Value, String> {
-                let scoped = repo.as_deref().map(|repo| self.scoped_court(repo));
-                let court: &PortCourt = match &scoped {
-                    Some(court) => court,
-                    None => &self.court,
-                };
-                let window = match window {
-                    Some(window) => window,
-                    None => {
-                        let first = court.first_interval_start().unwrap_or(court.snapshot);
-                        port::metrics::window_bounds(court.snapshot, days, Some(first))
-                    }
-                };
-                let sub = port::substrate::Substrate::build(court, window, None);
-                port::queues::series(
-                    court,
-                    &sub,
-                    self.calendar.as_ref(),
-                    &level,
-                    window,
-                    bucket_hours,
-                )
-            })
-            .map_err(runtime)?;
-        Ok(pythonize::pythonize(py, &block)?.unbind())
+            if let Some(repo) = repo.as_deref() {
+                let repos = self.court.repos();
+                if !repos.iter().any(|known| *known == repo) {
+                    let list = if repos.is_empty() {
+                        String::from("(none in this store)")
+                    } else {
+                        repos.join(", ")
+                    };
+                    return Err(PyValueError::new_err(format!(
+                        "unknown repo {repo}: repo must be one of {list}"
+                    )));
+                }
+            }
+            let block = py
+                .detach(|| -> Result<serde_json::Value, String> {
+                    let scoped = repo.as_deref().map(|repo| self.scoped_court(repo));
+                    let court: &PortCourt = match &scoped {
+                        Some(court) => court,
+                        None => &self.court,
+                    };
+                    let window = match window {
+                        Some(window) => window,
+                        None => {
+                            let first = court.first_interval_start().unwrap_or(court.snapshot);
+                            port::metrics::window_bounds(court.snapshot, days, Some(first))
+                        }
+                    };
+                    let sub = port::substrate::Substrate::build(court, window, None);
+                    port::queues::series(
+                        court,
+                        &sub,
+                        self.calendar.as_ref(),
+                        &level,
+                        window,
+                        bucket_hours,
+                    )
+                })
+                .map_err(runtime)?;
+            Ok(pythonize::pythonize(py, &block)?.unbind())
+        })
     }
 
     /// analysis.stability.payload: the stability strip for one window.
@@ -1325,60 +1297,62 @@ impl Handle {
         bucket: Option<String>,
         repo: Option<String>,
     ) -> PyResult<Py<PyAny>> {
-        if let Some(repo) = repo.as_deref() {
-            let repos = self.court.repos();
-            if !repos.iter().any(|known| *known == repo) {
-                let list = if repos.is_empty() {
-                    String::from("(none in this store)")
-                } else {
-                    repos.join(", ")
-                };
+        guard("stability", || {
+            if let Some(repo) = repo.as_deref() {
+                let repos = self.court.repos();
+                if !repos.iter().any(|known| *known == repo) {
+                    let list = if repos.is_empty() {
+                        String::from("(none in this store)")
+                    } else {
+                        repos.join(", ")
+                    };
+                    return Err(PyValueError::new_err(format!(
+                        "unknown repo {repo}: repo must be one of {list}"
+                    )));
+                }
+            }
+            let bucket = bucket.unwrap_or_else(|| String::from("week"));
+            if bucket != "week" && bucket != "sprint" {
                 return Err(PyValueError::new_err(format!(
-                    "unknown repo {repo}: repo must be one of {list}"
+                    "bucket must be one of ['sprint', 'week'], not {bucket:?}"
                 )));
             }
-        }
-        let bucket = bucket.unwrap_or_else(|| String::from("week"));
-        if bucket != "week" && bucket != "sprint" {
-            return Err(PyValueError::new_err(format!(
-                "bucket must be one of ['sprint', 'week'], not {bucket:?}"
-            )));
-        }
-        let block = py
-            .detach(|| -> Result<serde_json::Value, String> {
-                let inputs = self.inputs()?;
-                let scoped = repo
-                    .as_deref()
-                    .map(|repo| (self.scoped_court(repo), self.scoped_jira(repo, &inputs.data)));
-                let court: &PortCourt = match &scoped {
-                    Some((court, _data)) => court,
-                    None => &self.court,
-                };
-                let data: &port::jira::JiraData = match &scoped {
-                    Some((_court, data)) => data,
-                    None => &inputs.data,
-                };
-                let window = match window {
-                    Some(window) => window,
-                    None => {
-                        let first = data
-                            .stories
-                            .iter()
-                            .filter_map(|story| story.start())
-                            .min();
-                        port::metrics::window_for(court, days, first)
-                    }
-                };
-                port::stability::payload(
-                    court,
-                    self.calendar.as_ref(),
-                    data,
-                    window,
-                    &bucket,
-                )
-            })
-            .map_err(runtime)?;
-        Ok(pythonize::pythonize(py, &block)?.unbind())
+            let block = py
+                .detach(|| -> Result<serde_json::Value, String> {
+                    let inputs = self.inputs()?;
+                    let scoped = repo
+                        .as_deref()
+                        .map(|repo| (self.scoped_court(repo), self.scoped_jira(repo, &inputs.data)));
+                    let court: &PortCourt = match &scoped {
+                        Some((court, _data)) => court,
+                        None => &self.court,
+                    };
+                    let data: &port::jira::JiraData = match &scoped {
+                        Some((_court, data)) => data,
+                        None => &inputs.data,
+                    };
+                    let window = match window {
+                        Some(window) => window,
+                        None => {
+                            let first = data
+                                .stories
+                                .iter()
+                                .filter_map(|story| story.start())
+                                .min();
+                            port::metrics::window_for(court, days, first)
+                        }
+                    };
+                    port::stability::payload(
+                        court,
+                        self.calendar.as_ref(),
+                        data,
+                        window,
+                        &bucket,
+                    )
+                })
+                .map_err(runtime)?;
+            Ok(pythonize::pythonize(py, &block)?.unbind())
+        })
     }
 
     /// A set of ported metric blocks over one window, sharing one substrate.
@@ -1397,74 +1371,76 @@ impl Handle {
         repo: Option<String>,
         caps: Option<(i64, i64)>,
     ) -> PyResult<Py<PyAny>> {
-        for name in &names {
-            if !port::batch::NAMES.contains(&name.as_str()) {
-                return Err(PyValueError::new_err(format!(
-                    "metric {name:?} is not ported for the batched call"
-                )));
+        guard("metrics", || {
+            for name in &names {
+                if !port::batch::NAMES.contains(&name.as_str()) {
+                    return Err(PyValueError::new_err(format!(
+                        "metric {name:?} is not ported for the batched call"
+                    )));
+                }
             }
-        }
-        if let Some(repo) = repo.as_deref() {
-            let repos = self.court.repos();
-            if !repos.iter().any(|known| *known == repo) {
-                let list = if repos.is_empty() {
-                    String::from("(none in this store)")
-                } else {
-                    repos.join(", ")
-                };
-                return Err(PyValueError::new_err(format!(
-                    "unknown repo {repo}: repo must be one of {list}"
-                )));
+            if let Some(repo) = repo.as_deref() {
+                let repos = self.court.repos();
+                if !repos.iter().any(|known| *known == repo) {
+                    let list = if repos.is_empty() {
+                        String::from("(none in this store)")
+                    } else {
+                        repos.join(", ")
+                    };
+                    return Err(PyValueError::new_err(format!(
+                        "unknown repo {repo}: repo must be one of {list}"
+                    )));
+                }
             }
-        }
-        let blocks = py
-            .detach(|| -> Result<BTreeMap<String, serde_json::Value>, String> {
-                let inputs = self.inputs()?;
-                let scoped = repo
-                    .as_deref()
-                    .map(|repo| (self.scoped_court(repo), self.scoped_jira(repo, &inputs.data)));
-                let court: &PortCourt = match &scoped {
-                    Some((court, _data)) => court,
-                    None => &self.court,
-                };
-                let data: &port::jira::JiraData = match &scoped {
-                    Some((_court, data)) => data,
-                    None => &inputs.data,
-                };
-                let window = match window {
-                    Some(window) => window,
-                    None => {
-                        let first = data
-                            .stories
-                            .iter()
-                            .filter_map(|story| story.start())
-                            .min();
-                        port::metrics::window_for(court, days, first)
-                    }
-                };
-                let caps = match caps {
-                    Some((commits, lines)) => {
-                        port::rules::size_caps(Some(commits), Some(lines))
-                    }
-                    None => port::rules::size_caps(None, None),
-                };
-                port::batch::metrics(
-                    court,
-                    self.calendar.as_ref(),
-                    window,
-                    data,
-                    &inputs.threads,
-                    &inputs.sizes,
-                    caps,
-                    &names,
-                )
-            })
-            .map_err(runtime)?;
-        let dict = PyDict::new(py);
-        for (name, block) in &blocks {
-            dict.set_item(name, pythonize::pythonize(py, block)?)?;
-        }
-        Ok(dict.into_any().unbind())
+            let blocks = py
+                .detach(|| -> Result<BTreeMap<String, serde_json::Value>, String> {
+                    let inputs = self.inputs()?;
+                    let scoped = repo
+                        .as_deref()
+                        .map(|repo| (self.scoped_court(repo), self.scoped_jira(repo, &inputs.data)));
+                    let court: &PortCourt = match &scoped {
+                        Some((court, _data)) => court,
+                        None => &self.court,
+                    };
+                    let data: &port::jira::JiraData = match &scoped {
+                        Some((_court, data)) => data,
+                        None => &inputs.data,
+                    };
+                    let window = match window {
+                        Some(window) => window,
+                        None => {
+                            let first = data
+                                .stories
+                                .iter()
+                                .filter_map(|story| story.start())
+                                .min();
+                            port::metrics::window_for(court, days, first)
+                        }
+                    };
+                    let caps = match caps {
+                        Some((commits, lines)) => {
+                            port::rules::size_caps(Some(commits), Some(lines))
+                        }
+                        None => port::rules::size_caps(None, None),
+                    };
+                    port::batch::metrics(
+                        court,
+                        self.calendar.as_ref(),
+                        window,
+                        data,
+                        &inputs.threads,
+                        &inputs.sizes,
+                        caps,
+                        &names,
+                    )
+                })
+                .map_err(runtime)?;
+            let dict = PyDict::new(py);
+            for (name, block) in &blocks {
+                dict.set_item(name, pythonize::pythonize(py, block)?)?;
+            }
+            Ok(dict.into_any().unbind())
+        })
     }
 
     /// The whole `/api/insights` body, built from the same handle.
@@ -1481,65 +1457,67 @@ impl Handle {
         repo: Option<String>,
         caps: Option<(i64, i64)>,
     ) -> PyResult<Py<PyAny>> {
-        if let Some(repo) = repo.as_deref() {
-            let repos = self.court.repos();
-            if !repos.iter().any(|known| *known == repo) {
-                let list = if repos.is_empty() {
-                    String::from("(none in this store)")
-                } else {
-                    repos.join(", ")
-                };
-                return Err(PyValueError::new_err(format!(
-                    "unknown repo {repo}: repo must be one of {list}"
-                )));
-            }
-        }
-        let level = level.unwrap_or_else(|| String::from("team"));
-        let body = py
-            .detach(|| -> Result<Vec<u8>, String> {
-                let inputs = self.inputs()?;
-                let scoped = repo
-                    .as_deref()
-                    .map(|repo| (self.scoped_court(repo), self.scoped_jira(repo, &inputs.data)));
-                let court: &PortCourt = match &scoped {
-                    Some((court, _data)) => court,
-                    None => &self.court,
-                };
-                let data: &port::jira::JiraData = match &scoped {
-                    Some((_court, data)) => data,
-                    None => &inputs.data,
-                };
-                let options = payload::Options {
-                    tenant: self.tenant.clone(),
-                    level,
-                    days,
-                    now: port::metrics::iso(chrono::Utc::now().timestamp_micros()),
-                    service_root: self.service_root.clone(),
-                    data_dir: self.data_dir.clone(),
-                    calendar_config: self.calendar_path.clone(),
-                    repo: repo.clone(),
-                    caps: caps.map(|(commits, lines)| (Some(commits), Some(lines))).unwrap_or((None, None)),
-                };
-                let mut buffer: Vec<u8> = Vec::new();
-                {
-                    let mut out = Out::new(&mut buffer);
-                    payload::build_parts(
-                        &mut out,
-                        court,
-                        self.calendar.as_ref(),
-                        data,
-                        &inputs.threads,
-                        &inputs.sizes,
-                        &options,
-                        &self.store,
-                    )?;
+        guard("insights", || {
+            if let Some(repo) = repo.as_deref() {
+                let repos = self.court.repos();
+                if !repos.iter().any(|known| *known == repo) {
+                    let list = if repos.is_empty() {
+                        String::from("(none in this store)")
+                    } else {
+                        repos.join(", ")
+                    };
+                    return Err(PyValueError::new_err(format!(
+                        "unknown repo {repo}: repo must be one of {list}"
+                    )));
                 }
-                Ok(buffer)
-            })
-            .map_err(runtime)?;
-        let value: serde_json::Value =
-            serde_json::from_slice(&body).map_err(|error| runtime(error.to_string()))?;
-        Ok(pythonize::pythonize(py, &value)?.unbind())
+            }
+            let level = level.unwrap_or_else(|| String::from("team"));
+            let body = py
+                .detach(|| -> Result<Vec<u8>, String> {
+                    let inputs = self.inputs()?;
+                    let scoped = repo
+                        .as_deref()
+                        .map(|repo| (self.scoped_court(repo), self.scoped_jira(repo, &inputs.data)));
+                    let court: &PortCourt = match &scoped {
+                        Some((court, _data)) => court,
+                        None => &self.court,
+                    };
+                    let data: &port::jira::JiraData = match &scoped {
+                        Some((_court, data)) => data,
+                        None => &inputs.data,
+                    };
+                    let options = payload::Options {
+                        tenant: self.tenant.clone(),
+                        level,
+                        days,
+                        now: port::metrics::iso(chrono::Utc::now().timestamp_micros()),
+                        service_root: self.service_root.clone(),
+                        data_dir: self.data_dir.clone(),
+                        calendar_config: self.calendar_path.clone(),
+                        repo: repo.clone(),
+                        caps: caps.map(|(commits, lines)| (Some(commits), Some(lines))).unwrap_or((None, None)),
+                    };
+                    let mut buffer: Vec<u8> = Vec::new();
+                    {
+                        let mut out = Out::new(&mut buffer);
+                        payload::build_parts(
+                            &mut out,
+                            court,
+                            self.calendar.as_ref(),
+                            data,
+                            &inputs.threads,
+                            &inputs.sizes,
+                            &options,
+                            &self.store,
+                        )?;
+                    }
+                    Ok(buffer)
+                })
+                .map_err(runtime)?;
+            let value: serde_json::Value =
+                serde_json::from_slice(&body).map_err(|error| runtime(error.to_string()))?;
+            Ok(pythonize::pythonize(py, &value)?.unbind())
+        })
     }
 }
 
@@ -1559,38 +1537,40 @@ fn open(
     data_dir: Option<String>,
     service_root: Option<String>,
 ) -> PyResult<Handle> {
-    let store_for_load = store.clone();
-    let tenant_for_load = tenant.clone();
-    let calendar_for_load = calendar.clone();
-    let data_dir_for_load = data_dir.clone();
-    let (court, loaded_calendar, calendar_path, calendar_error) = py
-        .detach(move || {
-            load_court(
-                &store_for_load,
-                &tenant_for_load,
-                calendar_for_load.as_deref(),
-                data_dir_for_load.as_deref(),
-            )
+    guard("open", || {
+        let store_for_load = store.clone();
+        let tenant_for_load = tenant.clone();
+        let calendar_for_load = calendar.clone();
+        let data_dir_for_load = data_dir.clone();
+        let (court, loaded_calendar, calendar_path, calendar_error) = py
+            .detach(move || {
+                load_court(
+                    &store_for_load,
+                    &tenant_for_load,
+                    calendar_for_load.as_deref(),
+                    data_dir_for_load.as_deref(),
+                )
+            })
+            .map_err(runtime)?;
+        let data_dir = data_dir.unwrap_or_else(|| store_dir(&store).to_string());
+        let service_root = service_root.unwrap_or_else(crate::service_root);
+        Ok(Handle {
+            store,
+            tenant,
+            court,
+            calendar: loaded_calendar,
+            calendar_path,
+            calendar_error,
+            data_dir,
+            service_root,
+            inputs: Mutex::new(None),
+            scoped_courts: Mutex::new(HashMap::new()),
+            scoped_jira: Mutex::new(HashMap::new()),
+            tickets: Mutex::new(None),
+            thread_rows: Mutex::new(None),
+            sizes: Mutex::new(None),
+            cycles: Mutex::new(HashMap::new()),
         })
-        .map_err(runtime)?;
-    let data_dir = data_dir.unwrap_or_else(|| store_dir(&store).to_string());
-    let service_root = service_root.unwrap_or_else(crate::service_root);
-    Ok(Handle {
-        store,
-        tenant,
-        court,
-        calendar: loaded_calendar,
-        calendar_path,
-        calendar_error,
-        data_dir,
-        service_root,
-        inputs: Mutex::new(None),
-        scoped_courts: Mutex::new(HashMap::new()),
-        scoped_jira: Mutex::new(HashMap::new()),
-        tickets: Mutex::new(None),
-        thread_rows: Mutex::new(None),
-        sizes: Mutex::new(None),
-        cycles: Mutex::new(HashMap::new()),
     })
 }
 
@@ -1609,14 +1589,47 @@ fn build_info(py: Python<'_>) -> PyResult<Py<PyAny>> {
     info.set_item("sha", env!("MSP_BUILD_SHA"))?;
     info.set_item("dirty", env!("MSP_BUILD_DIRTY") == "1")?;
     info.set_item("built_at", env!("MSP_BUILD_AT"))?;
-    info.set_item("duckdb", port::duck::library_version())?;
+    info.set_item("duckdb", port::duck::check_library_version().map_err(runtime)?)?;
     Ok(info.into_any().unbind())
+}
+
+/// The panic boundary, proved: run `kind` through the *real* guard.
+///
+/// `guard` is what every entry point wraps its body in, so a test that calls
+/// this through Python exercises the same code path a panicking query takes —
+/// a `PyRuntimeError` instead of the `PanicException` PyO3 would otherwise
+/// raise. `kind` only selects the failure, so a test can pin the message:
+///
+/// * `"panic"`: `panic!("the boundary probe")`
+/// * `"message"`: `panic!("...: {value}")` with a formatted payload
+/// * `"ok"`: no panic (the guard must not change the answer)
+///
+/// A real query is not made to panic from Python: the input that panics
+/// (`duck.rs`'s column-count mismatch) is a corrupt store, and shipping a
+/// second store is worse than the probe this covers.
+#[pyfunction]
+#[pyo3(signature = (kind="panic"))]
+fn _panic_guard(kind: &str) -> PyResult<String> {
+    guard("the panic boundary", || match kind {
+        "panic" => panic!("the boundary probe"),
+        "message" => panic!("the boundary probe: {}", 3),
+        "ok" => Ok(String::from("no panic")),
+        other => Err(runtime(format!(
+            "unknown probe {other:?}; use panic, message or ok"
+        ))),
+    })
 }
 
 #[pymodule]
 fn msp_insights(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    // The declarations in `duck.rs` are one header's transcription and
+    // `duckdb_result` crosses the ABI by value, so a library from another line
+    // is silent corruption. Refuse at import, where it is one loud line, not
+    // at the first query.
+    port::duck::check_library_version().map_err(runtime)?;
     module.add_function(wrap_pyfunction!(open, module)?)?;
     module.add_function(wrap_pyfunction!(build_info, module)?)?;
+    module.add_function(wrap_pyfunction!(_panic_guard, module)?)?;
     module.add_class::<Handle>()?;
     module.add("__doc__", "The insights port: one court, coarse column queries.")?;
     module.add("__version__", env!("MSP_BUILD_IDENTITY"))?;

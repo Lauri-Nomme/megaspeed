@@ -132,10 +132,14 @@ def main():
 
     pr_seconds, prs = best(lambda: handle.pr_rows(DAYS))
     iv_seconds, intervals = best(lambda: handle.interval_rows(DAYS))
-    flow_metric_seconds, flow_metric = best(
-        lambda: handle.metric("flow_efficiency", DAYS)
+    # the batched call is the live surface: the single-block `metric()` is gone
+    # (docs/port-review.md §6.7), and one substrate builds both blocks
+    metric_seconds, metric_blocks = best(
+        lambda: handle.metrics(["flow_efficiency", "cycle_time"], None, DAYS)
     )
-    cycle_metric_seconds, cycle_metric = best(lambda: handle.metric("cycle_time", DAYS))
+    flow_metric_seconds = cycle_metric_seconds = metric_seconds
+    flow_metric = metric_blocks["flow_efficiency"]
+    cycle_metric = metric_blocks["cycle_time"]
 
     print(f"pr_rows                        {pr_seconds:8.4f} s  "
           f"{len(prs['object_id'])} rows x {len(prs)} columns")

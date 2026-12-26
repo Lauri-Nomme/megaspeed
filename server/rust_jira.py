@@ -2,8 +2,8 @@
 
 The ticket pages read the Jira layer through `analysis.jira`'s own objects
 (`Story` with its events, `JiraData` with sprints and the epic objects), so the
-adapter rebuilds exactly what `jira.load` builds — from `story_rows`-style
-columns instead of the DuckDB loader. The raw `attributes` JSON travels with
+adapter rebuilds exactly what `jira.load` builds — from `jira_adapter`'s
+objects instead of the DuckDB loader. The raw `attributes` JSON travels with
 each object and event, so the loader's parsing is reproduced byte for byte.
 
 Honest cost: the same Python objects `jira.load` builds (2,758 stories, 45k

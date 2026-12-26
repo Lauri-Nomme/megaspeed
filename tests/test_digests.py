@@ -789,8 +789,8 @@ class DigestApiTests(unittest.TestCase):
         # function's paired populations here (the digest only composes them).
         real = digest_view._batched
 
-        def stubbed(path, tenant, names, window):
-            blocks = real(path, tenant, names, window)
+        def stubbed(path, tenant, names, window, paths=None):
+            blocks = real(path, tenant, names, window, paths)
             if blocks is not None and "flow_efficiency" in blocks:
                 blocks["flow_efficiency"] = {
                     "aggregate_efficiency": 0.50 if window[1] == AS_OF else 0.40,

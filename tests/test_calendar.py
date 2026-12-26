@@ -618,11 +618,7 @@ vacations:
         self.assertEqual(body["metrics"]["time_to_first_review"]["median_hours"], 4.0)
 
     def test_no_calendar_config_falls_back_to_wall_clock(self):
-        with mock.patch.object(app_module, "CALENDAR_CONFIG", self.dir / "missing.yaml"), \
-                mock.patch.dict(rust_compute._CONFIG, {
-                    "calendar": self.dir / "missing.yaml",
-                    "data_dir": self.dir,
-                }):
+        with mock.patch.object(app_module, "CALENDAR_CONFIG", self.dir / "missing.yaml"):
             app_module._calendar_cache.clear()
             app_module._calendar_cache.clear()
             calendar_reply = get("/api/calendar", tenant="del").json()

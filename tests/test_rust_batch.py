@@ -50,20 +50,19 @@ class RustBatchMetricsTests(unittest.TestCase):
         cls.dir = Path(cls.tmp.name).resolve()
         cls.store = _build_store()(cls.dir / "fixture.duckdb")
         cls.tenant = cls.store.stem
+        cls.paths = rust_compute.Paths(
+            calendar=app_module.CALENDAR_CONFIG, data_dir=cls.dir,
+            service_root=app_module.REPO_ROOT,
+        )
         cls.patches = [
             mock.patch.object(app_module, "TENANTS_DIR", cls.dir),
             mock.patch.object(app_module, "DEFAULT_TENANT", ""),
             mock.patch.object(app_module, "LOG", False),
-            mock.patch.dict(rust_compute._CONFIG, {
-                "calendar": app_module.CALENDAR_CONFIG,
-                "data_dir": cls.dir,
-                "service_root": app_module.REPO_ROOT,
-            }),
         ]
         for patch in cls.patches:
             patch.start()
         with app_module.store_conn(cls.store) as con:
-            inputs = reference.build(con)
+            inputs = reference.build(con, paths=cls.paths)
             cls.court = inputs.court
             cls.jira = inputs.jira
             cls.sizes = inputs.sizes
@@ -71,10 +70,7 @@ class RustBatchMetricsTests(unittest.TestCase):
             cls.delivery = app_module._delivery_payload(
                 inputs, cls.tenant, cls.store, 1882, None)
         cls.window = rules.window_for(cls.court, 1882, cls.jira)
-        cls.handle = rust_compute._handle(
-            str(cls.store), cls.tenant, app_module.CALENDAR_CONFIG,
-            cls.dir, app_module.REPO_ROOT,
-        )
+        cls.handle = rust_compute._handle(str(cls.store), cls.tenant, cls.paths)
 
     @classmethod
     def tearDownClass(cls):
@@ -124,7 +120,7 @@ class RustBatchMetricsTests(unittest.TestCase):
         with self.assertRaises(rust_compute.EngineUnavailable) as caught:
             rust_compute.metrics(
                 names=["not_a_metric"], tenant=self.tenant, path=self.store,
-                window=self.window,
+                window=self.window, paths=self.paths,
             )
         self.assertIn("not ported", caught.exception.reason)
         self.assertFalse(caught.exception.retryable)

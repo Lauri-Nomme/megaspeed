@@ -325,7 +325,13 @@ def build(handle, window, repo: str | None = None) -> ballcourt.BallCourt:
         # prd/104: which forges built the store (the mixed-forge caveats)
         sources=frozenset(source_facts.get("sources") or ()),
         source_facts=dict(source_facts.get("facts") or {}),
-        events=handle.events,
+        # `ballcourt.scope_to_repo` re-counts the scoped log as the sum of its
+        # PRs' events, so a repo-scoped adapter must not quote the whole
+        # store's size (found by tests/test_rust_large_fixture.py).
+        events=(
+            handle.events if repo is None
+            else sum(len(rows) for rows in events.values())
+        ),
         calendar=calendar,
         # a broken calendar config: the payloads carry the reason (the shim has
         # no error field of its own, the court does)

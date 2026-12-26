@@ -81,6 +81,7 @@ worklog, hygiene, raw, what_next, describe, query`.
 | piece | proof |
 |---|---|
 | court reconstruction | `--court-dump` byte-identical (34,721 intervals) |
+| a re-runnable large store (`pyo3-harden`) | `tests/support/large_store_fixture.py` writes 720 PRs / 4 repos / 400 stories / 9.4k events / 26 sprints / vacations as code; `tests/test_rust_large_fixture.py` compares the **court dump** (every PR + every interval, 5.5k intervals, field by field) and **all 17 batched blocks** between `court_fixture` and the extension, plus a repo-scoped slice; ~1.5 s, in CI as its own step and inside the suite |
 | 31 blocks + the whole insights body | 31 × 28/1882 block diffs 0; body 0 at four configs (28/1882 × team/person) |
 | repo scopes, PR-size caps | bodies equal; unknown repo 400 identical |
 | sentinel path | populated on the store (2,787 approvals), body 0 |
@@ -88,9 +89,8 @@ worklog, hygiene, raw, what_next, describe, query`.
 | `pr_rows`, `interval_rows` | columns equal to the court; view values equal |
 | `event_rows` | 45,104 × 17, every row equal to `court.prs[i].events` |
 | `holder_rows` | 53,506 holders + 140,280 ordered set rows equal, order included |
-| `story_rows`, `sprint_rows` | all fields, links, membership, story→PR join equal |
 | `business_hours` | 20,000 random spans, worst 5.7e-14 |
-| a view from queries alone | `rework_loops` reproduces all 18 numbers + per-PR rounds |
+| the deleted column surface | `story_rows`, `sprint_rows` and the single-block `metric` had no production caller (the review's §6.7); they are gone with their test, and the ticket layer's live shape (`jira_adapter`) is pinned by `tests/test_rust_tickets.py` |
 | batched `metrics()` | 4 blocks equal; 90 ms vs 151 ms for the four Python calls at 1882; 9 digest bodies equal at 1882/28 |
 | stability strip + in-flight dead count | payload equal at 1882/previous/28 and sprint; 343 ms Python → 26 ms Rust; `/api/digest/flow` 569 → 160 ms; four consumer bodies equal |
 | queue series + response table | payload equal at 1882/28, person/queue, explicit bucket; 263.7 → 29.3 ms (queue) and 375.1 → 43.3 ms (person); `/api/queues` 566 → 248 ms; people 569 → 249 ms |
@@ -112,9 +112,9 @@ worklog, hygiene, raw, what_next, describe, query`.
 
 Extension API: `open(store, tenant, calendar=None, data_dir=None,
 service_root=None)` → `prs`, `intervals`, `repos`, `snapshot`, `bots`,
-`pr_rows`, `interval_rows`, `event_rows`, `holder_rows`, `story_rows`,
-`sprint_rows`, `business_hours`, `metric`, `metrics` (batched, one
-substrate), `stability(window=None, days=None, bucket="week", repo=None)`,
+`pr_rows`, `interval_rows`, `event_rows`, `holder_rows`, `business_hours`,
+`metrics` (batched, one substrate),
+`stability(window=None, days=None, bucket="week", repo=None)`,
 `queues(window=None, days=None, level="person", bucket_hours=None, repo=None)`,
 `delivery(window=None, days=None, repo=None, person=None, direction="owes",
 page=False)`,
@@ -346,6 +346,7 @@ porting unit adds its new parameters to the matrix.
 | engine build identity | `b590ff0` | `build.rs` bakes version/SHA/dirty/time/DuckDB into the module (`__version__`, `build_info()`); `rust_compute` compares the SHA with `.git/HEAD` as file reads, warns on a mismatch/dirty/no-identity module, refuses under `MEGASPEED_STRICT_ENGINE=1`; `/api/meta.engine`; CI asserts the installed module's SHA is the checkout's | no git at import (one HEAD read); `unknown` when built without `.git` (verified by building a copy outside the repo); suite 2,830/47 (2,852/26 with the store); sweep 128; dump identical; body diff 0; cargo 45 |
 | one engine: no per-call fallbacks | `bdddaca` | the nine `rust_compute` analysis wrappers raise `EngineUnavailable`; `_store_error` maps it to a 503 with the extension's reason and `retryable` only for the artefact; `_ensure_policy_lab` builds a missing policy-lab artefact once under one lock and re-asks; `_forecast_answer` reads the sprint lens from the extension; `_delivery_payload` is the extension page; `parity_sweep` drops the second server and its dead flag for `--record`/`--baseline` | pre-change baseline 128 answers, this tree **128 matched**; cold insights after an ingest 10,591 → 9,911 ms (warm 247/245); suite 2,821/47/739 (baseline 2,816/47/720); scrape 126; dump identical; body diff 0; cargo 45 |
 | the insights reference leaves the package | `f46cc54` | `rules.insights`/`templates`/`rank`/`cap_drill_down`/`attribute_at_stake` and the metric functions with no production caller (42 symbols, 2,639 lines) move to `tests/support/insights_reference.py`; `aging.payload` + helpers (10 symbols, 275) move to `tests/support/aging_reference.py`; the conformance source guards read the moved file; the catalog `computes` strings are unchanged | package 27,930 → 25,015; `rules.py` 4,654 → 2,014, `aging.py` 1,132 → 857; suite 2,835/48/739; sweep 128 matched the v0.60.0 baseline; scrape 126; dump identical; body diff 0; cargo 45 |
+| the seam hardened | `6811973` | a checked DuckDB library (refused at import and at open when it is not the 2.0 line), a `catch_unwind` boundary at all 26 entry points (a panic is a `RuntimeError`, not a `PanicException`), `panic = "abort"` dropped, the dead `story_rows`/`sprint_rows`/`metric` deleted, and `_CONFIG` replaced by a `Paths` argument (15 test patch sites gone) | `cargo test` 51 (+6: the version predicate, the refusal message, the guard); a 720-PR / 4-repo / 400-story / 9.4k-event generated store compared as a court dump (2,758-PR reference store also dump-identical) and all 17 batched blocks in ~1.5 s, in CI as its own step; the fixture found an INTEGER-read-as-i64 bug (`sources.rs`) and a repo-scoped adapter event-count bug; suite 2,847/48/756 (base 2,856/27/739, the 21 extra skips the Jira lab being down; +12 net tests); scrape 126; sweep 122 matched; `--court-dump` identical; body diff 0 at four configs; cargo 51 |
 
 ## 7. Keeping this current
 

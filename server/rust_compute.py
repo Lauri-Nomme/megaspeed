@@ -19,6 +19,7 @@ import contextvars
 import logging
 import os
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 from analysis import rules
@@ -38,20 +39,34 @@ MAX_HANDLES = 4
 _lock = threading.Lock()
 _handles: dict[tuple, object] = {}
 
-#: The service's effective calendar/tenants paths, set once by the app so the
-#: digests can call the batched metrics without importing the app.
-_CONFIG: dict[str, object] = {
-    "calendar": None,
-    "data_dir": None,
-    "service_root": None,
-}
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-def configure(*, calendar, data_dir, service_root) -> None:
-    """Point the wrapper at the service's calendar and tenants directories."""
-    _CONFIG.update(
-        calendar=calendar, data_dir=data_dir, service_root=service_root
-    )
+@dataclass(frozen=True)
+class Paths:
+    """The three filesystem locations the engine needs, passed and not guessed.
+
+    The calendar config, the tenants directory and the service root used to be
+    one process-global dict (`_CONFIG`) that only `server.app` could fill, so a
+    caller that imported this module without the app got a silent refusal, and
+    every test that wanted another tenant directory had to patch private state
+    (docs/port-review.md §6.8). They are one argument now: pass a `Paths`, or
+    take `DEFAULT_PATHS`, which is the repository's own layout.
+    """
+
+    calendar: Path
+    data_dir: Path
+    service_root: Path
+
+
+#: The single default: the committed calendar, the repository's `data/` and its
+#: root. `server.app` passes its own effective `Paths` at every call site, so an
+#: environment override reaches the engine without any module state.
+DEFAULT_PATHS = Paths(
+    calendar=REPO_ROOT / "config" / "calendar.default.yaml",
+    data_dir=REPO_ROOT / "data",
+    service_root=REPO_ROOT,
+)
 
 
 def available() -> bool:
@@ -73,8 +88,6 @@ def import_error() -> str | None:
 # — no `git` subprocess at import — and skips when there is no `.git` (an
 # airgapped deployment, a tarball), because a build identity that cannot be
 # placed is not a reason to refuse to run.
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
 
 STRICT_ENV = "MEGASPEED_STRICT_ENGINE"
 _TRUTHY = {"1", "true", "yes", "on"}
@@ -325,23 +338,23 @@ def _micros(value) -> int:
     return (value - datetime(1970, 1, 1)) // timedelta(microseconds=1)
 
 
-def _identity(store: str, tenant: str, calendar, data_dir, service_root) -> tuple:
+def _identity(store: str, tenant: str, paths: Paths) -> tuple:
     """The (store, calendar) version a cached handle or adapter belongs to."""
-    tenant_calendar = Path(data_dir) / tenant / "calendar.yaml"
+    tenant_calendar = Path(paths.data_dir) / tenant / "calendar.yaml"
     return (
         store,
         tenant,
-        str(calendar),
-        str(data_dir),
-        str(service_root),
+        str(paths.calendar),
+        str(paths.data_dir),
+        str(paths.service_root),
         _stamp(store),
-        _stamp(calendar),
+        _stamp(paths.calendar),
         _stamp(tenant_calendar),
     )
 
 
-def _handle(store: str, tenant: str, calendar, data_dir, service_root):
-    key = _identity(store, tenant, calendar, data_dir, service_root)
+def _handle(store: str, tenant: str, paths: Paths = DEFAULT_PATHS):
+    key = _identity(store, tenant, paths)
     with _lock:
         hit = _handles.get(key)
     if hit is not None:
@@ -352,9 +365,9 @@ def _handle(store: str, tenant: str, calendar, data_dir, service_root):
     handle = _extension.open(
         store,
         tenant,
-        calendar=str(calendar),
-        data_dir=str(data_dir),
-        service_root=str(service_root),
+        calendar=str(paths.calendar),
+        data_dir=str(paths.data_dir),
+        service_root=str(paths.service_root),
     )
     with _lock:
         if len(_handles) >= MAX_HANDLES:
@@ -365,21 +378,14 @@ def _handle(store: str, tenant: str, calendar, data_dir, service_root):
 
 def blocking_graph(*, tenant: str, path: Path, window=None, days=None,
                    level: str = "queue", repo: str | None = None,
-                   calendar=None, data_dir=None,
-                   service_root=None) -> dict:
+                   paths: Paths | None = None) -> dict:
     """analysis.ballcourt.blocking_graph; a refusal raises."""
     if _extension is None:
         raise _unavailable("the blocking graph")
-    calendar = calendar or _CONFIG["calendar"]
-    data_dir = data_dir or _CONFIG["data_dir"]
-    service_root = service_root or _CONFIG["service_root"]
-    if calendar is None or data_dir is None or service_root is None:
-        raise EngineUnavailable(
-            "the service paths are not configured for the blocking graph"
-        )
+    paths = paths or DEFAULT_PATHS
     try:
         handle = _handle(
-            str(path), tenant, calendar, data_dir, service_root,
+            str(path), tenant, paths,
         )
         window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
         return handle.blocking_graph(window_us, days, level, repo)
@@ -390,8 +396,7 @@ def blocking_graph(*, tenant: str, path: Path, window=None, days=None,
 
 
 def court_adapter(*, tenant: str, path: Path, window, repo: str | None = None,
-                  calendar=None, data_dir=None,
-                  service_root=None):
+                  paths: Paths | None = None):
     """A `ballcourt.BallCourt` built from the extension's columns, or ``None``.
 
     The policy lab reads a court object; this adapter presents the same one
@@ -402,17 +407,12 @@ def court_adapter(*, tenant: str, path: Path, window, repo: str | None = None,
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None
-    calendar = calendar or _CONFIG["calendar"]
-    data_dir = data_dir or _CONFIG["data_dir"]
-    service_root = service_root or _CONFIG["service_root"]
-    if calendar is None or data_dir is None or service_root is None:
-        _fallback("the service paths are not configured for the court adapter")
-        return None
+    paths = paths or DEFAULT_PATHS
     try:
         from server import rust_court
 
         handle = _handle(
-            str(path), tenant, calendar, data_dir, service_root,
+            str(path), tenant, paths,
         )
         return rust_court.build(handle, window, repo)
     except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
@@ -421,8 +421,7 @@ def court_adapter(*, tenant: str, path: Path, window, repo: str | None = None,
 
 
 def sprints(*, tenant: str, path: Path, window=None, days=None,
-            repo: str | None = None, calendar=None, data_dir=None,
-            service_root=None) -> dict:
+            repo: str | None = None, paths: Paths | None = None) -> dict:
     """analysis.jira.sprints: the sprint lens (bands, scope, carry-over,
     at-risk).
 
@@ -432,16 +431,10 @@ def sprints(*, tenant: str, path: Path, window=None, days=None,
     """
     if _extension is None:
         raise _unavailable("the sprint lens")
-    calendar = calendar or _CONFIG["calendar"]
-    data_dir = data_dir or _CONFIG["data_dir"]
-    service_root = service_root or _CONFIG["service_root"]
-    if calendar is None or data_dir is None or service_root is None:
-        raise EngineUnavailable(
-            "the service paths are not configured for the sprint lens"
-        )
+    paths = paths or DEFAULT_PATHS
     try:
         handle = _handle(
-            str(path), tenant, calendar, data_dir, service_root,
+            str(path), tenant, paths,
         )
         window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
         return handle.sprints(window_us, days, repo)
@@ -458,19 +451,22 @@ _QUERY_SESSION: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
 
 
 @contextlib.contextmanager
-def query_session(tenant: str, path, metrics=()):
+def query_session(tenant: str, path, metrics=(), paths: Paths | None = None):
     """One query document's session: its batches, keyed by window.
 
     A document's metrics share one substrate and one sample build, so the
     session holds the batch the first metric asked for and the rest reuse it.
     ``metrics`` is the document's own list, so a single-metric document does not
     pay for the others. Outside a session (tests, the flag off, another caller)
-    the hook answers ``None`` and the Python emitters run.
+    the hook answers ``None`` and the Python emitters run. ``paths`` is the
+    session's own copy of the service paths: the sample hook takes no arguments
+    (`analysis.query_facts.SAMPLE_SOURCE`), so the session is where they travel.
     """
     token = _QUERY_SESSION.set({
         "tenant": str(tenant),
         "path": str(path),
         "metrics": tuple(metrics),
+        "paths": paths or DEFAULT_PATHS,
         "batches": {},
         "failed": False,
     })
@@ -507,8 +503,7 @@ def _is_locked(exc: BaseException) -> bool:
     return any(marker in text for marker in _LOCK_MARKERS)
 
 
-def store_inputs(*, tenant: str, path: Path, calendar=None, data_dir=None,
-                 service_root=None):
+def store_inputs(*, tenant: str, path: Path, paths: Paths | None = None):
     """The read surface's court/Jira adapters, or ``None`` for the bundle path.
 
     Cached per store version exactly like the handle: the object graphs are
@@ -517,13 +512,8 @@ def store_inputs(*, tenant: str, path: Path, calendar=None, data_dir=None,
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None
-    calendar = calendar or _CONFIG["calendar"]
-    data_dir = data_dir or _CONFIG["data_dir"]
-    service_root = service_root or _CONFIG["service_root"]
-    if calendar is None or data_dir is None or service_root is None:
-        _fallback("the service paths are not configured for the store adapters")
-        return None
-    key = _identity(str(path), tenant, calendar, data_dir, service_root)
+    paths = paths or DEFAULT_PATHS
+    key = _identity(str(path), tenant, paths)
     with _inputs_lock:
         hit = _store_inputs.get(key)
     if hit is not None:
@@ -531,7 +521,7 @@ def store_inputs(*, tenant: str, path: Path, calendar=None, data_dir=None,
     try:
         from server import rust_tickets
 
-        handle = _handle(str(path), tenant, calendar, data_dir, service_root)
+        handle = _handle(str(path), tenant, paths)
         adapted = rust_tickets.build(handle)
     except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
         if _is_locked(exc):
@@ -545,8 +535,7 @@ def store_inputs(*, tenant: str, path: Path, calendar=None, data_dir=None,
     return adapted
 
 
-def done_keys(*, tenant: str, path: Path, calendar=None, data_dir=None,
-              service_root=None) -> list[str] | None:
+def done_keys(*, tenant: str, path: Path, paths: Paths | None = None) -> list[str] | None:
     """`analysis.jira.done_keys` from the extension, or ``None``.
 
     The story keys that reached their done boundary: the hygiene digest needs
@@ -556,22 +545,16 @@ def done_keys(*, tenant: str, path: Path, calendar=None, data_dir=None,
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None
-    calendar = calendar or _CONFIG["calendar"]
-    data_dir = data_dir or _CONFIG["data_dir"]
-    service_root = service_root or _CONFIG["service_root"]
-    if calendar is None or data_dir is None or service_root is None:
-        _fallback("the service paths are not configured for the done keys")
-        return None
+    paths = paths or DEFAULT_PATHS
     try:
-        handle = _handle(str(path), tenant, calendar, data_dir, service_root)
+        handle = _handle(str(path), tenant, paths)
         return handle.done_keys()
     except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
         _fallback(f"the done keys refused: {exc}")
         return None
 
 
-def query_context(*, tenant: str, path: Path, calendar=None, data_dir=None,
-                  service_root=None) -> dict | None:
+def query_context(*, tenant: str, path: Path, paths: Paths | None = None) -> dict | None:
     """The snapshot and the store floor from the handle, or ``None``.
 
     A sample-only query needs no DuckDB bundle: validation wants the snapshot
@@ -581,14 +564,9 @@ def query_context(*, tenant: str, path: Path, calendar=None, data_dir=None,
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None
-    calendar = calendar or _CONFIG["calendar"]
-    data_dir = data_dir or _CONFIG["data_dir"]
-    service_root = service_root or _CONFIG["service_root"]
-    if calendar is None or data_dir is None or service_root is None:
-        _fallback("the service paths are not configured for the query context")
-        return None
+    paths = paths or DEFAULT_PATHS
     try:
-        handle = _handle(str(path), tenant, calendar, data_dir, service_root)
+        handle = _handle(str(path), tenant, paths)
         info = handle.calendar_info()
         return {
             "snapshot": int(handle.snapshot),
@@ -600,7 +578,7 @@ def query_context(*, tenant: str, path: Path, calendar=None, data_dir=None,
         return None
 
 
-def query_samples(metrics, window) -> dict | None:
+def query_samples(metrics, window, paths: Paths | None = None) -> dict | None:
     """analysis.query_facts' sample batch from the extension, or ``None``.
 
     ``(metrics, window) -> {metric: {samples, available, reason}}``; the batch
@@ -619,16 +597,10 @@ def query_samples(metrics, window) -> dict | None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         session["failed"] = True
         return None
-    calendar = _CONFIG["calendar"]
-    data_dir = _CONFIG["data_dir"]
-    service_root = _CONFIG["service_root"]
-    if calendar is None or data_dir is None or service_root is None:
-        _fallback("the service paths are not configured for the query samples")
-        session["failed"] = True
-        return None
+    paths = paths or session["paths"]
     try:
         handle = _handle(
-            session["path"], session["tenant"], calendar, data_dir, service_root,
+            session["path"], session["tenant"], paths,
         )
         wanted = [metric for metric in metrics if not session["metrics"]
                   or metric in session["metrics"]]
@@ -645,8 +617,7 @@ def query_samples(metrics, window) -> dict | None:
 
 def sprint_portfolio(*, tenant: str, path: Path, window=None, days=None,
                      repo: str | None = None, bands_in_window: bool = False,
-                     calendar=None, data_dir=None,
-                     service_root=None) -> dict:
+                     paths: Paths | None = None) -> dict:
     """analysis.jira.sprints' per-sprint facts + the sprint portfolio.
 
     One call builds the sprint membership/outcome over every story and the
@@ -656,16 +627,10 @@ def sprint_portfolio(*, tenant: str, path: Path, window=None, days=None,
     """
     if _extension is None:
         raise _unavailable("the sprint portfolio")
-    calendar = calendar or _CONFIG["calendar"]
-    data_dir = data_dir or _CONFIG["data_dir"]
-    service_root = service_root or _CONFIG["service_root"]
-    if calendar is None or data_dir is None or service_root is None:
-        raise EngineUnavailable(
-            "the service paths are not configured for the sprint portfolio"
-        )
+    paths = paths or DEFAULT_PATHS
     try:
         handle = _handle(
-            str(path), tenant, calendar, data_dir, service_root,
+            str(path), tenant, paths,
         )
         window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
         return handle.sprint_portfolio(
@@ -680,8 +645,8 @@ def sprint_portfolio(*, tenant: str, path: Path, window=None, days=None,
 
 def delivery(*, tenant: str, path: Path, window=None, days=None,
              repo: str | None = None, person: str | None = None,
-             direction: str = "owes", page: bool = False, calendar=None,
-             data_dir=None, service_root=None) -> dict:
+             direction: str = "owes", page: bool = False,
+             paths: Paths | None = None) -> dict:
     """analysis.ballcourt.delivery_list; a refusal raises.
 
     ``page=True`` returns `/api/delivery`'s whole body: the list plus the
@@ -694,16 +659,10 @@ def delivery(*, tenant: str, path: Path, window=None, days=None,
     """
     if _extension is None:
         raise _unavailable("the delivery list")
-    calendar = calendar or _CONFIG["calendar"]
-    data_dir = data_dir or _CONFIG["data_dir"]
-    service_root = service_root or _CONFIG["service_root"]
-    if calendar is None or data_dir is None or service_root is None:
-        raise EngineUnavailable(
-            "the service paths are not configured for the delivery list"
-        )
+    paths = paths or DEFAULT_PATHS
     try:
         handle = _handle(
-            str(path), tenant, calendar, data_dir, service_root,
+            str(path), tenant, paths,
         )
         window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
         return handle.delivery(
@@ -722,8 +681,7 @@ def delivery(*, tenant: str, path: Path, window=None, days=None,
 def aging(*, tenant: str, path: Path, window=None, days=None,
           kind: str = "story", stage: str | None = None, only: str = "all",
           limit: int | None = None, mode: str | None = None,
-          repo: str | None = None, calendar=None, data_dir=None,
-          service_root=None) -> dict:
+          repo: str | None = None, paths: Paths | None = None) -> dict:
     """analysis.aging.payload; a refusal raises :class:`EngineUnavailable`.
 
     The handle keeps every story's cycle, so a Jira-only request does not
@@ -731,16 +689,10 @@ def aging(*, tenant: str, path: Path, window=None, days=None,
     """
     if _extension is None:
         raise _unavailable("the aging payload")
-    calendar = calendar or _CONFIG["calendar"]
-    data_dir = data_dir or _CONFIG["data_dir"]
-    service_root = service_root or _CONFIG["service_root"]
-    if calendar is None or data_dir is None or service_root is None:
-        raise EngineUnavailable(
-            "the service paths are not configured for the aging payload"
-        )
+    paths = paths or DEFAULT_PATHS
     try:
         handle = _handle(
-            str(path), tenant, calendar, data_dir, service_root,
+            str(path), tenant, paths,
         )
         window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
         return handle.aging(
@@ -756,7 +708,7 @@ def aging(*, tenant: str, path: Path, window=None, days=None,
 
 def queues(*, tenant: str, path: Path, window=None, days=None,
            level: str = "person", bucket_hours=None, repo: str | None = None,
-           calendar=None, data_dir=None, service_root=None) -> dict:
+           paths: Paths | None = None) -> dict:
     """analysis.ballcourt.queue_series; a refusal raises.
 
     One substrate for the response-time table's pending-at-close set; the
@@ -764,16 +716,10 @@ def queues(*, tenant: str, path: Path, window=None, days=None,
     """
     if _extension is None:
         raise _unavailable("the queues")
-    calendar = calendar or _CONFIG["calendar"]
-    data_dir = data_dir or _CONFIG["data_dir"]
-    service_root = service_root or _CONFIG["service_root"]
-    if calendar is None or data_dir is None or service_root is None:
-        raise EngineUnavailable(
-            "the service paths are not configured for the queues"
-        )
+    paths = paths or DEFAULT_PATHS
     try:
         handle = _handle(
-            str(path), tenant, calendar, data_dir, service_root,
+            str(path), tenant, paths,
         )
         window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
         return handle.queues(window_us, days, level, bucket_hours, repo)
@@ -783,7 +729,7 @@ def queues(*, tenant: str, path: Path, window=None, days=None,
 
 def stability(*, tenant: str, path: Path, window=None, days=None,
               bucket: str = "week", repo: str | None = None,
-              calendar=None, data_dir=None, service_root=None) -> dict:
+              paths: Paths | None = None) -> dict:
     """The stability strip; a refusal raises :class:`EngineUnavailable`.
 
     One call, one substrate: the weekly (or sprint) series, the Theil–Sen
@@ -792,16 +738,10 @@ def stability(*, tenant: str, path: Path, window=None, days=None,
     """
     if _extension is None:
         raise _unavailable("the stability strip")
-    calendar = calendar or _CONFIG["calendar"]
-    data_dir = data_dir or _CONFIG["data_dir"]
-    service_root = service_root or _CONFIG["service_root"]
-    if calendar is None or data_dir is None or service_root is None:
-        raise EngineUnavailable(
-            "the service paths are not configured for the stability strip"
-        )
+    paths = paths or DEFAULT_PATHS
     try:
         handle = _handle(
-            str(path), tenant, calendar, data_dir, service_root,
+            str(path), tenant, paths,
         )
         window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
         return handle.stability(window_us, days, bucket, repo)
@@ -811,7 +751,7 @@ def stability(*, tenant: str, path: Path, window=None, days=None,
 
 def metrics(*, names, tenant: str, path: Path, window=None, days=None,
             repo: str | None = None, caps: dict | None = None,
-            calendar=None, data_dir=None, service_root=None) -> dict:
+            paths: Paths | None = None) -> dict:
     """A batched set of ported metric blocks over one window; a refusal raises.
 
     One extension call builds one substrate for every requested metric (the
@@ -820,19 +760,13 @@ def metrics(*, names, tenant: str, path: Path, window=None, days=None,
     """
     if _extension is None:
         raise _unavailable("the batched metrics")
-    calendar = calendar or _CONFIG["calendar"]
-    data_dir = data_dir or _CONFIG["data_dir"]
-    service_root = service_root or _CONFIG["service_root"]
-    if calendar is None or data_dir is None or service_root is None:
-        raise EngineUnavailable(
-            "the service paths are not configured for the batched metrics"
-        )
+    paths = paths or DEFAULT_PATHS
     caps = caps or {}
     commits = caps.get("commits", rules.SIZE_COMMIT_CAP)
     lines = caps.get("lines", rules.SIZE_LINE_CAP)
     try:
         handle = _handle(
-            str(path), tenant, calendar, data_dir, service_root,
+            str(path), tenant, paths,
         )
         window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
         return handle.metrics(list(names), window_us, days, repo, (commits, lines))
@@ -841,8 +775,7 @@ def metrics(*, names, tenant: str, path: Path, window=None, days=None,
 
 
 def insights(*, days, level: str, tenant: str, path: Path, repo: str | None,
-             caps: dict, calendar: Path, data_dir: Path,
-             service_root: Path) -> dict:
+             caps: dict, paths: Paths = DEFAULT_PATHS) -> dict:
     """The Rust body; a refusal raises :class:`EngineUnavailable`.
 
     Repo scope and PR-size caps are ported. A missing policy-lab artefact is the
@@ -857,7 +790,7 @@ def insights(*, days, level: str, tenant: str, path: Path, repo: str | None,
     lines = caps.get("lines", rules.SIZE_LINE_CAP)
     try:
         handle = _handle(
-            str(path), tenant, calendar, data_dir, service_root,
+            str(path), tenant, paths,
         )
         if repo:
             known = list(handle.repos)

@@ -75,29 +75,25 @@ class RustDeliveryAgingTests(unittest.TestCase):
         cls.dir = Path(cls.tmp.name).resolve()
         cls.store = _build_store()(cls.dir / "fixture.duckdb")
         cls.tenant = cls.store.stem
+        cls.paths = rust_compute.Paths(
+            calendar=app_module.CALENDAR_CONFIG, data_dir=cls.dir,
+            service_root=app_module.REPO_ROOT,
+        )
         cls.patches = [
             mock.patch.object(app_module, "TENANTS_DIR", cls.dir),
             mock.patch.object(app_module, "DEFAULT_TENANT", ""),
             mock.patch.object(app_module, "LOG", False),
-            mock.patch.dict(rust_compute._CONFIG, {
-                "calendar": app_module.CALENDAR_CONFIG,
-                "data_dir": cls.dir,
-                "service_root": app_module.REPO_ROOT,
-            }),
         ]
         for patch in cls.patches:
             patch.start()
         with app_module.store_conn(cls.store) as con:
-            inputs = reference.build(con)
+            inputs = reference.build(con, paths=cls.paths)
             cls.court = inputs.court
             cls.jira = inputs.jira
         cls.done = app_module.jira_analysis.done_keys(cls.jira)
         cls.window = ballcourt.window_from_events(cls.court, 1882.0)
         cls.aging_window = aging_view.window_for(cls.court, cls.jira, 1882.0)
-        cls.handle = rust_compute._handle(
-            str(cls.store), cls.tenant, app_module.CALENDAR_CONFIG,
-            cls.dir, app_module.REPO_ROOT,
-        )
+        cls.handle = rust_compute._handle(str(cls.store), cls.tenant, cls.paths)
 
     @classmethod
     def tearDownClass(cls):
@@ -150,7 +146,7 @@ class RustDeliveryAgingTests(unittest.TestCase):
         with self.assertRaises(LookupError):
             rust_compute.delivery(
                 window=self.window, person="ZZZZ", page=True,
-                tenant=self.tenant, path=self.store,
+                tenant=self.tenant, path=self.store, paths=self.paths,
             )
 
     def _python_page(self, window):
@@ -190,12 +186,12 @@ class RustDeliveryAgingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rust_compute.aging(
                 window=self.aging_window, stage="nope", tenant=self.tenant,
-                path=self.store,
+                path=self.store, paths=self.paths,
             )
 
     def test_the_people_digest_reads_the_same_payloads(self):
         with app_module.store_conn(self.store) as con:
-            inputs = reference.build(con)
+            inputs = reference.build(con, paths=self.paths)
         # the route's payload is the extension's page; its rows are the Python
         # list the reference builds from the same store
         page = app_module._delivery_payload(
@@ -261,29 +257,25 @@ class RustDeliveryPageTests(unittest.TestCase):
                  done=AS_OF - timedelta(days=2))
         cls.store = fx.write(cls.dir / "fixture.duckdb")
         cls.tenant = cls.store.stem
+        cls.paths = rust_compute.Paths(
+            calendar=app_module.CALENDAR_CONFIG, data_dir=cls.dir,
+            service_root=app_module.REPO_ROOT,
+        )
         cls.patches = [
             mock.patch.object(app_module, "TENANTS_DIR", cls.dir),
             mock.patch.object(app_module, "DEFAULT_TENANT", ""),
             mock.patch.object(app_module, "LOG", False),
-            mock.patch.dict(rust_compute._CONFIG, {
-                "calendar": app_module.CALENDAR_CONFIG,
-                "data_dir": cls.dir,
-                "service_root": app_module.REPO_ROOT,
-            }),
         ]
         for patch in cls.patches:
             patch.start()
         with app_module.store_conn(cls.store) as con:
-            inputs = reference.build(con)
+            inputs = reference.build(con, paths=cls.paths)
             cls.court = inputs.court
             cls.jira = inputs.jira
             cls.window = ballcourt.window_from_events(cls.court, 1882.0)
             cls.python_page = python_page(
                 cls.court, cls.jira, cls.store, cls.window)
-        cls.handle = rust_compute._handle(
-            str(cls.store), cls.tenant, app_module.CALENDAR_CONFIG,
-            cls.dir, app_module.REPO_ROOT,
-        )
+        cls.handle = rust_compute._handle(str(cls.store), cls.tenant, cls.paths)
 
     @classmethod
     def tearDownClass(cls):

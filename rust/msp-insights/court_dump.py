@@ -2,6 +2,10 @@
 """Dump the Python court in the line format --court-dump emits, for diffing.
 
     .venv/bin/python rust/msp-insights/court_dump.py --store <path> > py-court.txt
+
+The Python court is the tests' reference loader (`tests/support/court_fixture.py`)
+— the shipped `ballcourt.load` the service used before the port is gone, and the
+reference is the only Python reconstruction left (`docs/port-review.md` §4).
 """
 from __future__ import annotations
 
@@ -27,11 +31,16 @@ def main() -> int:
     import duckdb
 
     import server.app as srv
+    from analysis import calendar as workcal
+    from tests.support import court_fixture
 
+    calendar = workcal.load(
+        tenant=tenant, tenants_dir=args.store.parent,
+        config_path=srv.CALENDAR_CONFIG,
+    )
     con = duckdb.connect(str(args.store), read_only=True)
     try:
-        bundle = srv._analysis_bundle(con, tenant, args.store)
-        court = bundle.court
+        court = court_fixture.load(con, calendar=calendar)
     finally:
         con.close()
     from ingest.store import iso
