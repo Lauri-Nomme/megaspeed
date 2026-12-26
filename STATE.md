@@ -75,6 +75,31 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.59.1 — the vocabulary out, and the seam fixes the review found
+
+- **The product's words left the metric modules.** 29 constants moved to
+  `analysis/vocabulary.py` (the phases/balls/roles, the segment vocabulary, the
+  benchmark bases, the risk classes), 10 test-only ones to
+  `tests/support/vocabulary.py`, and 4 genuinely dead symbols were deleted.
+  `BUSINESS_HOURS_PER_DAY` had been defined in both `ballcourt.py` and `jira.py`;
+  it is one definition now. The package is 42 lines larger — the win is
+  ownership, not size.
+- **The retire list did not retire.** A reachability graph (AST, aliases,
+  `mock.patch` string forms, transitive) shows every shadowed helper still has a
+  caller: `delivery_list` (aging/query/rules/verdict), `person_legend` and
+  `scope_to_repo` (routes), `primary_ticket`/`ticket_maps`/`holder_attribution`/
+  `phase_cohort`/`pr_cycle_cohort` (views), `window_*` (aging/rules), and the
+  lab's `blocking_graph`/`window_from_events`. Deleting them means porting the
+  view logic — the next tier, recorded in §5c with the evidence.
+- **From the port review** (`docs/port-review.md`): `bytes` in `/api/query` no
+  longer counts the per-request fields (identical requests were differing by a
+  byte and failing CI under load); a store lock raises `StoreLocked` and answers
+  the retryable 503 instead of a hard "engine refused"; the journal prints the
+  exception type, not the driver's path/PID message; CI checks out tags for
+  `git describe`.
+- Suite **2,837 / 720**, scrape 126, sweep **128 matched**, court dump identical,
+  four-config body 0.
+
 ## v0.59.0 — the extension is the analysis engine; the loader fallback is gone
 
 - **`_analysis_bundle` is deleted, with the loaders only it used**: `ballcourt.load`
