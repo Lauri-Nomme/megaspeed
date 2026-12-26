@@ -362,3 +362,21 @@ Jira lab down; pristine `main` (`39da9e1`) in the same environment is **2,860 /
 difference from the reviewer's own count is the lab. `cargo test --release` is
 52 (+1), scrape 126, the sweep 113 recorded / 114 matched after a restart, and
 `--court-dump` identical (955 intervals on `del-combined.duckdb`).
+
+---
+
+## 8. Follow-up: the fixture reaches the body, and the sweep has a baseline (`a59de9b`)
+
+Added after the review above; the review text is unchanged. (The earlier
+follow-ups are §6, the identity and build story, and §7, the body oracle and
+the two Python refusals.)
+
+| review item | what changed | how it was checked |
+|---|---|---|
+| §1 row 6 — "It stops at the blocks, though: the insights body is not part of it." | `tests/test_rust_large_fixture.py` compares the **22-key insights body** on the same 720-PR generated store, with the discipline of the rewired `test_rust_compute.python_body`: the moved reference (`tests/support/insights_reference.insights`) over the Python loaders (`reference.ReferenceInputs`), the reference's own window, default caps and self-calibrated aging thresholds. The one input the reference cannot compute is the lab's report; it is built **once** in `setUpClass` with `_ensure_policy_lab` and both engines read that same file. The same class now also compares **one ticket page**: `analysis/tickets.ticket` over the Python loaders versus the extension's `_store_inputs`, with the route's two added keys; the key is the first story by key that has a PR row. | The module is **9 tests / 17 subtests in 2.76 s** (was 7/17 in 1.47 s); the lab adds **1.28 s** once and writes a **3.1 kB** artefact, so it stays a build rather than a checked-in fixture. The body is 22 keys and 27 metric blocks on both sides; a stub of `rust_compute.insights` is not what the Python side reads, and the populated ticket page asserts its `prs` half. |
+| §1 row 7 and §5b — the sweep is one server with `--record`/`--baseline`; without a baseline it was "a tool a person remembers" | `tools/parity_sweep.py` records each answer as its **canonical SHA-256** (parsed body, clock and a query answer's run fields removed, sorted-key JSON), so the checked-in `tools/baselines/large_store.json` is **20,042 B for 121 answers** instead of 12 MB of bodies and carries no timestamp, port or store path. `--record-bodies` still keeps the bodies for leaf-level diagnosis; `_compare` handles either entry. `tools/parity_gate.sh` builds the deterministic large store, starts the server on it and runs the baseline **twice across a restart**; `--record` records twice and refuses to write the file unless the two recordings are byte-identical. CI runs `bash tools/parity_gate.sh` after the large-fixture step. | The gate: **121 matched, 0 failed** (83 read cases + 24 catalog projections + 14 query documents) on both passes, ~9.7 s including two server starts; a single corrupted digest fails the run with `FAIL` and exit 1. Re-recording twice produced byte-identical files. One real instability was found and fixed in the sweep before check-in: `/api/digest/what-next` ages the store against `datetime.now()`, so `snapshot_age_h`, `fresh` and the "store snapshot is N h old" caveat move with the hour; they are dropped as clock (the brief's own ranking is snapshot-based and stays compared), pinned by a unit test. The matrix also had one duplicate label (`/api/delivery days=1882 direction=waits` was yielded twice), so its printed "84 cases" was 83 distinct answers; the duplicate is gone. |
+
+Suite note: this tree is **2,880 passed / 47 skipped / 764 subtests** with the
+Jira lab down (main at v0.62.0: 2,894 / 26 / 764); `cargo test --release` is 52,
+scrape 126, and `--court-dump` is identical on the large store (5,538 lines) and
+`del-combined.duckdb` (957 lines).

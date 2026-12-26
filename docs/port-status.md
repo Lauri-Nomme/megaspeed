@@ -15,13 +15,16 @@ dependency: the service refuses to import without it); `ballcourt.load` and
 The closed vocabularies now live in `analysis/vocabulary.py` (the product's
 words) and `tests/support/vocabulary.py` (the participant statuses only the
 reference reads), so `ballcourt.py`/`jira.py` hold their classes and their
-metric helpers. Python suite **2,837 passed / 26 skipped / 720 subtests** with
-this tree in place (**2,816 / 47 / 720** in a bare worktree, where the
-untracked evidence store is absent), scrape **126**, `cargo test --release`
-**45**, parity sweep **90 read cases + 24 catalog projections + 14 query
-documents, all matched** (now a determinism gate: both sides run the same
-engine — the cross-engine parity is the `test_rust_*` tests against the fixture
-reference).
+metric helpers. Python suite **2,880 passed / 47 skipped / 764 subtests** in this bare
+worktree (47 skips versus the main tree's 26: the Jira lab's evidence store is
+absent here; main at v0.62.0 is **2,894 / 26 / 764**), scrape **126**,
+`cargo test --release` **52**, parity
+sweep **83 read cases + 24 catalog projections + 14 query documents (121
+answers), matched twice across a restart against the checked-in
+`tools/baselines/large_store.json`** (the cross-engine parity is the
+`test_rust_*` tests against the fixture reference). The large fixture now
+compares the court dump, the 17 batched blocks, the 22-key insights body and a
+ticket page on the same generated store.
 
 ## 1. At a glance
 
@@ -242,11 +245,20 @@ surface. While two engines existed the sweep ran both in parallel:
   (Rust) servers on two ports, same store, same env, cold and warm;
 
 That comparison is gone (`bdddaca`): with one engine it would be a tautology.
-The sweep now records a baseline from the tree you trust and checks another
-tree against it (`--record` / `--baseline`, 128 answers: read cases, catalog
-projections and query documents), and `--cold` still measures each route's
-first request after a restart. Everything below about `--invalidate`, the
-plugin bench and the matrix still applies.
+The sweep records a baseline and checks a tree against it (`--record` /
+`--baseline`); the checked-in baseline is `tools/baselines/large_store.json`
+(83 read cases + 24 catalog projections + 14 query documents = 121 answers,
+~20 kB), recorded on the generated large store, and `tools/parity_gate.sh`
+builds that store, starts the server on it and runs the baseline **twice across
+a restart** (CI runs the same script). A recording is the canonical SHA-256 of
+each parsed answer with the clock and a query answer's run fields dropped, so
+the file carries no timestamp, no port and no store path, and any changed leaf
+changes the digest. Re-record only for a deliberate surface change, in the same
+commit: `bash tools/parity_gate.sh --record` (it records twice and refuses to
+write a baseline that does not reproduce itself). `--record-bodies` keeps the
+bodies for leaf-level diagnosis. `--cold` still measures each route's first
+request after a restart. Everything below about `--invalidate`, the plugin
+bench and the matrix still applies.
 - **the whole API surface, parameterised**: every route × `days`
   (28/1882/all), `level`, `repo` (valid and unknown), `person`/`direction`,
   `kind`/`stage`/`only`/`mode`/`limit` for aging, `bucket_hours`, size caps,
@@ -263,11 +275,12 @@ plugin bench and the matrix still applies.
 Only after that matrix is green does a module get deleted, and each deletion
 gets its own smaller re-run. The ledger below stays at 0 until then.
 
-**The harness exists**: `tools/parity_sweep.py` takes two base URLs (flag off
-and on) or `--cold` starts both servers itself — same environment, the flags
-differing, one port each, waiting for health — so it never depends on a server
-someone else left running. It compares status, parsed bodies (`generated_at`
-dropped; a query answer's `query_id`/`server_ms`/`bytes` too) and error bodies,
+**The harness exists**: `tools/parity_sweep.py` takes one base URL (or
+`--cold` starts a server itself) so it never depends on a server someone else
+left running. It compares status, parsed bodies (`generated_at` dropped; a
+query answer's `query_id`/`server_ms`/`bytes` too; the morning brief's
+wall-clock store age, `snapshot_age_h`/`fresh` and the caveat that repeats it,
+are clock and are dropped the same way) and error bodies,
 and reads a real sprint id and epic key off the server under test so the sprint
 and epic surfaces travel with the matrix instead of carrying one store's ids.
 Run at v0.58.8, self-owned servers, with `--repo`/`--person`:
@@ -349,6 +362,7 @@ porting unit adds its new parameters to the matrix.
 | the seam hardened | `6811973` | a checked DuckDB library (refused at import and at open when it is not the 2.0 line), a `catch_unwind` boundary at all 26 entry points (a panic is a `RuntimeError`, not a `PanicException`), `panic = "abort"` dropped, the dead `story_rows`/`sprint_rows`/`metric` deleted, and `_CONFIG` replaced by a `Paths` argument (15 test patch sites gone) | `cargo test` 51 (+6: the version predicate, the refusal message, the guard); a 720-PR / 4-repo / 400-story / 9.4k-event generated store compared as a court dump (2,758-PR reference store also dump-identical) and all 17 batched blocks in ~1.5 s, in CI as its own step; the fixture found an INTEGER-read-as-i64 bug (`sources.rs`) and a repo-scoped adapter event-count bug; suite 2,847/48/756 (base 2,856/27/739, the 21 extra skips the Jira lab being down; +12 net tests); scrape 126; sweep 122 matched; `--court-dump` identical; body diff 0 at four configs; cargo 51 |
 | source-freshness identity + one build default | `9c3b639` | `rust_compute.engine_status` walks `rust/` (`*.rs`, `Cargo.toml`; `target/` skipped; `os.scandir`/`stat`, one cached pass at import) and adds a problem when the newest source mtime is more than 2 s newer than the module's `built_at` — the dev case HEAD and `dirty` cannot see — which `MEGASPEED_STRICT_ENGINE=1` refuses; both `build.rs` files `include!` one `rust/duckdb_dir.rs` whose default is `<repo>/duckdb`, `fetch-duckdb.sh` writes there, and `build.sh` derives the repo root (no hardcoded path, no `/tmp` probe); `deploy/` gains the extension build step, the `/api/meta.engine` gate and `MEGASPEED_STRICT_ENGINE=1` in the unit and the env template | a future-mtime `.rs` edit names the file and strict exits 1 (default warns, `/api/meta` carries the problem); no `rust/` → `problems: []`; `cargo test --release` 51 with `MSP_DUCKDB_DIR` unset after `rust/msp-insights/tools/fetch-duckdb.sh`; `build.sh` with no `MSP_DUCKDB_DIR` links `<repo>/duckdb`; suite 2,880/26/756 with **one pre-existing failure on pristine main** (`test_verdict`'s lab note; base 2,873/26/756, the same failure), +7 identity tests; scrape 126; large-fixture court dump + 17 blocks equal; reference store `--court-dump` identical (34,723 lines) |
 | the body oracle, and two Python refusals | `3e1e068` | `tests/test_rust_compute.python_body` builds the **moved reference** (`tests/support/insights_reference.insights` over `tests/support/reference.build`) instead of calling `app._insights_payload`, which had been a delegate to the extension since `bdddaca` — the "Python side" of the 22-key comparison was the engine. Only the lab's own outputs come from outside the reference: `policy_lab` is the persisted artefact file for the request key (the same file the extension reads) and `implied` is that report's `implied_yield`; the window, repo scope, aging thresholds, court, threads, sizes and ticket layer are the Python side's own. `/api/query`: inside a query session a refusal, a `None` batch or a batch missing the metric raises `query_facts.SampleRefused` → 503 `EngineUnavailable` (the route used to answer 200 from `EMITTERS`); `rounds`/`first_review`/`story_count` are declared `PYTHON_ONLY`, pinned to the registry complement; a reference's own metric joins the session. `done_keys` raises instead of returning `None`, and the hygiene digest refuses instead of recomputing the keys in Python. The rewired oracle then found two engine divergences on the shipped stores, fixed in the same commit: `flow_excess` sums the fold (the push pipeline had emptied the block's `prs`, so the rule priced 0 h at 1882) and `carry_over`/`jira_conformance` quote the store's own "no Jira data" note on a PR-only store | body diff **0** at four configs + a repo scope on the fixture, `del.duckdb` and `del-combined.duckdb`; the parity test fails on a wrong body (+1 h on `cycle_time.median_hours` → 4/4 configs) and a stub of `rust_compute.insights` leaves the Python body intact (22 keys, 27 metric blocks); refusal tests: `test_one_engine.QueryRefusalTests` (5), `HygieneDoneKeysTests` (3) — on the old code the same probes answered **200** (hygiene body with `kpis`/`rows`) or 500 after entering the Python emitter; suite **2,873/47/764** (main `39da9e1` in the same env: 2,860/47/756; the 21 extra skips are the Jira lab being down); scrape 126; `cargo test --release` 52 (+1); sweep **113 recorded / 114 matched** after a restart; `--court-dump` identical (955 intervals, `del-combined`) |
+| the body and the page on the large fixture, and a checked-in sweep baseline | `a59de9b` | `tests/test_rust_large_fixture.py` adds the **22-key insights body** (the moved reference over the Python loaders, the lab artefact both sides read from the same file) and **one ticket page** (`analysis.tickets.ticket` over `reference.ReferenceInputs` vs `_store_inputs`) to the same 720-PR generated store; `tools/parity_sweep.py` records the canonical SHA-256 of each answer (clock, query run-fields and the morning brief's wall-clock store age dropped) with `--record-bodies` for leaf-level diagnosis; `tools/baselines/large_store.json` is the checked-in baseline and `tools/parity_gate.sh` builds the store, starts the server on it and checks the baseline **twice across a restart**, as a CI step | fixture **2.76 s** (lab built once: **1.28 s**, 3.1 kB; body 22 keys / 27 blocks equal; ticket page equal); baseline **121 answers, 20,042 B**; gate **121 matched twice**, ~9.7 s; suite **2,880/47/764** (main 2,894/26/764; the 21 extra skips are the Jira lab); scrape 126; `cargo test --release` 52; `--court-dump` identical (5,538 lines on the large store, 957 on `del-combined`) |
 
 ## 7. Keeping this current
 
