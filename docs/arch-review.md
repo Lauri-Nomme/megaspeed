@@ -687,3 +687,112 @@ row once and serve `/api/insights` (capped stream) and `batch::metrics`/
 `--block` (collected) from that single definition. If you change nothing else,
 keep the shared substrate, the parity fixture and the parity baseline exactly
 as they are — they are what makes this port trustworthy at all.
+
+## 9. Follow-up: the LOC-reduction roadmap landed
+
+Implemented privately on branch `arch-loc` from `v0.65.0` (`6e51828`), one
+commit per roadmap improvement in the order requested (with `stats` before the
+row work), each commit built and gated before the next: `cargo test --release`,
+`cargo clippy --release --all-targets` (zero warnings after commit 1), the
+large fixture (9/17), the parity gate (122 matched twice, baseline
+byte-identical), the reference-store court dump, and the Python suite
+(2,910 passed / 49 skipped / 922 subtests, the 49th skip being the dirty-tree
+engine-identity test in the worktree).
+
+| # | commit | subject | Rust files/lines |
+|---|---|---|---:|
+| 1 | `c4158c2` | cleanup: dead helpers, clippy to zero, shared `batch::Dispatch` | 31 files, +451/-439 |
+| 2 | `a598796` | stats: shared median/percentile/share, JSON accessors, thresholds | 31 files, +529/-551 |
+| 3 | `98fcfff` | rows: one row definition per metric for both paths | 11 files, +613/-1275 |
+| 4 | `fbe8144` | rows: derive the row schemas with serde | 14 files, +1045/-1245 |
+| 5 | `2dc4b6d` | rowpipe: collapse Item/KeptRow into one owned row | 12 files, +229/-331 |
+| 6 | `ceeb0ce` | tickets: one loader, adapter columns are a projection | 3 files, +258/-408 |
+| 7 | `fbd5be3` | seam: one check_repo and context resolver | 1 file, +241/-382 |
+| 8 | `ac9eb83` | seam: one column schema declaration for the PyO3 dicts | 4 files, +414/-309 |
+
+### Size accounting at the end (same method as §2)
+
+| | files | total | code | comments | blank | test |
+|---|---:|---:|---:|---:|---:|---:|
+| before (`6e51828`, actual v0.65.0 tree) | 42 | 33,370 | 28,813 | 1,784 | 1,252 | 1,521 |
+| after | 45 | 32,167 | 27,308 | 1,791 | 1,258 | 1,810 |
+| change | +3 | **-1,203 (-3.6%)** | **-1,505 (-5.2%)** | +7 | +6 | +289 |
+
+Three files were added (`stats.rs`, `thresholds.rs`, `rows.rs`); the test-column
+growth includes the new schema/order/row tests and the moved row helper
+coverage, not deleted tests (Rust `cargo test` is 58 vs 52). The reference
+baseline in §2 was 33,343 at v0.64.0; the 27-line difference to the v0.65.0
+starting tree is the release's own edits.
+
+### What changed, and where the estimates moved
+
+- **Rows (§3.1, §8).** Every metric builds one typed row in `*_items`; the
+  value path feeds `RowSet::collect` (all rows, sorted by the same wire order,
+  uncapped) and `/api/insights` feeds a capped `RowSet`. `KeptRow`/`RowSet`
+  have one encoder, `RowSet::to_json` delegates to `write`, and `rows.rs`
+  declares each row schema once with `#[derive(Serialize)]` in wire field
+  order (`skip_serializing_if` for the conditional fields). The hand builders
+  remain only for dynamic payloads and the streaming `Out` writer. The CLI
+  `--blocks` output on the reference store is semantically unchanged (0 diffs)
+  and byte-identical from commit 4 on.
+- **Rowpipe (§3.8).** `Item`/`KeptRow` are one owned `Row`; the unused
+  `Sink` trait, `Flow` enum and `wants_all` are gone; `FieldId`, `Scalar`,
+  `OwnedScalar` were replaced by the typed rows in commit 4 (earlier than the
+  roadmap's commit 5, because the serde schema replaces the field lists
+  directly). The bounded sinks and their memory win are unchanged.
+- **Stats/JSON/constants (§3.4).** `stats.rs` pins each rounding/compensation
+  variant with table tests (including the nearest-rank ceil vs round-index
+  disagreement at six items); `json.rs` owns the accessors and `thresholds.rs`
+  the shared targets/strings, with `payload::targets` reading them. Commit 2
+  is net -22 lines but removes the silent-drift copies; the constants and
+  helpers were partly already concise.
+- **Ticket loader (§3.2).** `jira::load` is the single objects/events/links
+  scan and keeps raw attributes + epic rows/events so the adapter is a pure
+  projection; `Handle::jira_adapter` projects the cached `JiraData`. Rust lines
+  saved: **150** (258 added / 408 removed), not 200-300: keeping the raw
+  strings and epic model on `JiraData` absorbed part of the deletion.
+  Measured on the reference store, five fresh-process runs each: adapter-only
+  ~134 → ~150 ms and four-metric batch-only ~228 → ~242 ms (the single model
+  carries the raw/epic half for both); mixed adapter-then-batch ~362 →
+  ~270 ms and batch-then-adapter ~362 → ~266 ms, i.e. **~90–96 ms saved** on
+  mixed routes, less than the review's 130-190 ms estimate because the shared
+  load costs ~16 ms more than the old Rust-only load. The `adapter(false)`
+  gaps path still projects the loaded model.
+- **PyO3 preamble (§3.3).** `Handle::check_repo` and `Handle::context` replace
+  the ten repo preambles, the scoped-court/jira blocks and the window
+  resolutions; validation order and all messages are byte-identical. **141
+  lines saved** (241 added / 382 removed): the estimate of 220-280 was high
+  because several routes share one `context` call and the helper itself is
+  ~110 lines.
+- **Column schema (§3.6).** The `columns!` declaration in `pyapi.rs` generates
+  the struct, capacity constructor, ordered keys and a type-erased column walk
+  for pr/interval/event/holder/thread/open-thread; `columns_to_dict` in the
+  PyO3 crate is the one PyDict mapping; `jira_adapter::COLUMN_KEYS` declares the
+  adapter columns. `column_schema()` is exported to Python, a Rust test pins
+  every key, and a Python test checks the returned dicts and every column the
+  Python readers name against that table. Net Rust **+62 lines** (the macro,
+  `Column` and schema test cost more than the ~200 lines of dict wiring they
+  replace); the structural goal is met, but the review's 200-300-line saving
+  was optimistic for a seam this small. The Python schema stayed (readers are
+  unchanged) and is now checked instead of generated.
+- **Cleanup/clippy (§3.7).** Clippy went from 97 warnings + one error (an idle
+  loop in `duck.rs`) to zero across all targets; dead helpers (`convert`,
+  `_unused`, `reviewers_of`, `iso_opt`, `planned_end`) and duplicate dispatch
+  in `main.rs`/`batch.rs` are gone. Commit 1 is net +12 lines because the
+  shared `Dispatch`/`Context` setup is slightly longer than the deleted copies;
+  the second clippy gate (`-D warnings`) is the durable win.
+
+### Measured gains and remaining items
+
+- Ticket loader: ~90-96 ms saved on a mixed route (measured above); pure
+  single-consumer cold loads are ~16 ms slower from the combined model.
+- No output changed: parity 122/122 twice; reference `--court-dump` byte
+  identical; `--blocks` 0 semantic diffs; (the `/tmp/opencode/verify/cmp.py`
+  reference-body harness could not run because the reference store's current
+  stamp has no policy-lab artefact for the advice key — the body oracle is
+  covered by `tests/test_rust_compute.py` and the large-fixture body test,
+  both 0).
+- Nothing in §7 remains unlanded. The only deliberate deviation from the
+  review's ordering is that typed rows replaced `FieldId`/`Scalar` in commit
+  4 rather than commit 5; the review's LOC estimates for commits 6-8 were
+  optimistic by ~50-140 lines each, as detailed above.
