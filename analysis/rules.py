@@ -292,7 +292,13 @@ def window_for(
     Jira-only store has no PRs and no intervals, so without it "all time" would
     collapse to the snapshot and the ticket metrics would report an empty window
     on a full store.
+
+    The floor is only read for an all-time window (port-review-2 rec 9): an
+    explicit ``days`` anchors at the snapshot and discards it, so the court's
+    graph and the Jira layer stay unread for a window that does not need them.
     """
+    if days:
+        return ballcourt.window_bounds(court.snapshot, days, None)
     first_pr = min((s.pr["created_ts"] for s in court.prs), default=None)
     first_interval = min((i.start for i in court.intervals), default=None)
     first_story = min(

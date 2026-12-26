@@ -18,6 +18,12 @@ What it materialises, honestly:
 At the reference store's 1882-day window that is the same objects
 `ballcourt.load` builds (~35k intervals, ~45k events), so the adapter costs
 about what the Python court costs; it buys the migration direction, not time.
+
+The court's cheap half (`shell`) is separate: the snapshot, the calendar, the
+sentinel/bot sets, the forge facts and the event count are in-memory handle
+getters, so `StoreInputs.court` answers those without materialising a row.
+`build` starts from the same shell and fills the graph into it, so a reader
+that saw the cheap values and a reader that built the court get one answer.
 """
 
 from __future__ import annotations
@@ -240,14 +246,53 @@ def _intervals(columns, holder_rows, pr_by_id) -> list:
     return out
 
 
-def build(handle, window, repo: str | None = None) -> ballcourt.BallCourt:
+def shell(handle) -> ballcourt.BallCourt:
+    """A `BallCourt` with everything but the object graph.
+
+    The cheap half of `build`: the snapshot, the calendar shim, the sentinel and
+    bot sets, the forge facts, the event count and the sentinel setting all come
+    from in-memory handle getters, so this costs no row materialisation. `prs`
+    and `intervals` are empty; every reader of those goes through
+    `build` instead. `StoreInputs.court` answers the cheap fields from this
+    object and only builds the graph on the first field it cannot.
+    """
+    source_facts = handle.source_facts()
+    info = handle.calendar_info()
+    calendar = _CalendarShim(handle, info) if info.get("available") else None
+    return ballcourt.BallCourt(
+        intervals=[],
+        prs=[],
+        snapshot=_dt(handle.snapshot),
+        sentinels=set(handle.sentinels()),
+        # prd/104: which forges built the store (the mixed-forge caveats)
+        sources=frozenset(source_facts.get("sources") or ()),
+        source_facts=dict(source_facts.get("facts") or {}),
+        events=handle.events,
+        calendar=calendar,
+        # a broken calendar config: the payloads carry the reason (the shim has
+        # no error field of its own, the court does)
+        calendar_error=None if calendar is not None else info.get("error"),
+        # the intervals' hours were priced by the handle with the process's own
+        # sentinel-after-peers setting, read once at open
+        sentinel_after_peers=handle.sentinel_after_peers,
+        bots=set(handle.bots),
+    )
+
+
+def build(handle, window, repo: str | None = None,
+          base: ballcourt.BallCourt | None = None) -> ballcourt.BallCourt:
     """A `BallCourt` for ``window=(start, end)`` from the extension's columns.
 
     All PR rows are fetched (the stack census is store-wide); the events, the
     intervals and the holder hours only for the window's cohort. ``repo``
     narrows the court the way `ballcourt.scope_to_repo` does — its PRs, their
     intervals and events; roles do not narrow.
+
+    The cheap half comes from :func:`shell` (or ``base``, a shell the caller
+    already built), so the values here are the ones a cheap-only reader already
+    saw and a lazy reader pays the handle's getters once.
     """
+    court = shell(handle) if base is None else base
     span = (_micros(window[0]), _micros(window[1]))
 
     prs = handle.pr_rows(None, True)
@@ -264,9 +309,6 @@ def build(handle, window, repo: str | None = None) -> ballcourt.BallCourt:
             "pr_id": prs["number"][index],
             "ticket_keys": list(prs["ticket_keys"][index]),
         }
-    source_facts = handle.source_facts()
-    info = handle.calendar_info()
-    calendar = _CalendarShim(handle, info) if info.get("available") else None
     intervals = [
         interval for interval in _intervals(
             handle.interval_rows(None, span), handle.holder_rows(None, span),
@@ -280,7 +322,7 @@ def build(handle, window, repo: str | None = None) -> ballcourt.BallCourt:
         if object_id in kept_ids
     }
 
-    bots = frozenset(handle.bots)
+    bots = frozenset(court.bots)
     own: dict[str, list] = {}
     for interval in intervals:
         own.setdefault(interval.object_id, []).append(interval)
@@ -315,32 +357,18 @@ def build(handle, window, repo: str | None = None) -> ballcourt.BallCourt:
             )
         )
 
-    return ballcourt.BallCourt(
-        intervals=sorted(
-            intervals, key=lambda interval: (interval.start, interval.object_id)
-        ),
-        prs=states,
-        snapshot=_dt(handle.snapshot),
-        sentinels=set(handle.sentinels()),
-        # prd/104: which forges built the store (the mixed-forge caveats)
-        sources=frozenset(source_facts.get("sources") or ()),
-        source_facts=dict(source_facts.get("facts") or {}),
-        # `ballcourt.scope_to_repo` re-counts the scoped log as the sum of its
-        # PRs' events, so a repo-scoped adapter must not quote the whole
-        # store's size (found by tests/test_rust_large_fixture.py).
-        events=(
-            handle.events if repo is None
-            else sum(len(rows) for rows in events.values())
-        ),
-        calendar=calendar,
-        # a broken calendar config: the payloads carry the reason (the shim has
-        # no error field of its own, the court does)
-        calendar_error=None if calendar is not None else info.get("error"),
-        # the intervals' hours were priced by the handle with the process's own
-        # sentinel-after-peers setting, read once at open
-        sentinel_after_peers=handle.sentinel_after_peers,
-        bots=set(bots),
+    court.intervals = sorted(
+        intervals, key=lambda interval: (interval.start, interval.object_id)
     )
+    court.prs = states
+    # `ballcourt.scope_to_repo` re-counts the scoped log as the sum of its PRs'
+    # events, so a repo-scoped adapter must not quote the whole store's size
+    # (found by tests/test_rust_large_fixture.py).
+    court.events = (
+        handle.events if repo is None
+        else sum(len(rows) for rows in events.values())
+    )
+    return court
 
 
 class _MiniPr:
