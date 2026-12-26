@@ -75,6 +75,32 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.59.0 — the extension is the analysis engine; the Python fallback is gone
+
+- **`_analysis_bundle` is deleted, with the loaders only it used**: `ballcourt.load`
+  and everything the reconstruction was alone in reading (`_timeline`, `_state_after`,
+  `_derive`, the holder/phase/person helpers, the loader SQL), `jira.load`, and the
+  `MEGASPEED_RUST_INSIGHTS` flag — it could only select the Python path, so it had
+  nothing left to select. **≈1,240 shipped lines gone.**
+- **The loaders survive as the tests' Python reference**, verbatim in
+  `tests/support/court_fixture.py` (1,016 lines), so the cross-engine parity tests
+  keep an independent oracle while the shipped package does not carry them.
+- **The extension is now a hard dependency**: `server/app.py` refuses to start
+  without it, with one named error instead of a silent second path
+  (`tests/test_startup_requires_extension.py`).
+- **Five real gaps the deletion exposed, all closed**: tenant calendar
+  **overrides** were silently ignored; a flow-style `working_hours` map was not
+  parsed; a **broken calendar** failed the open instead of degrading to
+  wall-clock with `calendar_error`; `pr_rows` returned the window cohort where
+  the loader exposed every PR object; `sources`/`source_facts` were never read
+  (the flow digest's withheld-rounds delta vanished). And
+  `MEGASPEED_SENTINEL_AFTER_PEERS` is now read by the extension at open (proved:
+  the review intervals' signature differs, `70481a58…` vs `0be01641…`).
+- Suite **2,837 / 720** (from 2,854 / 721; the 17 removed tests are named: 9
+  bundle-cache tests, 6 flag-path tests, 3 ticket bundle tests, 1 route test, +2
+  startup tests), scrape 126, sweep **128 matched**. Cold unchanged (ticket 1205,
+  insights 1144, delivery 931, query 913 ms).
+
 ## v0.58.19 — every route off the bundle; it is fallback-only
 
 - **The read surface no longer builds `_analysis_bundle`.** The last handlers
