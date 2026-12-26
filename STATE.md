@@ -75,6 +75,37 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.64.0 — the Python court builds on first read
+
+- **The court is lazy, like the Jira layer.** `StoreInputs.court` is a
+  build-on-first-read proxy: the cheap half (snapshot, calendar shim, sentinel
+  and bot sets, forge facts, event count) is `rust_court.shell` over the
+  handle's in-memory getters; the first graph read (`prs`, `intervals`,
+  `repos`) builds the real `BallCourt` once under the inputs' lock, from that
+  same shell. `rust_court.build` fills the shell it was given, so a cheap
+  reader and a graph reader see one object and one set of values.
+- **The window helpers stop reading a floor they discard.** With an explicit
+  `days`, `ballcourt.window_from_events`, `rules.window_for` and
+  `aging.window_for` return `window_bounds(snapshot, days, None)` directly —
+  the first-observation floor (and the Jira story scan behind it) was already
+  ignored for a snapshot-anchored window.
+- **What that buys**, cold on the 2,758-PR reference store: `/api/blocking?days=28`
+  729 → 378 ms, `/api/aging?days=28` 928 → 576, `/api/delivery?days=28`
+  897 → 522, `/api/insights?days=28` 1,012 → 657; the `_store_inputs` half
+  724 → 346 ms (the handle only). Warm bodies unchanged. Routes whose Python
+  view walks `court.prs`/`court.intervals` (`/api/queues`, `/api/trend`,
+  `/api/forecast`, the all-time windows, the ticket/epic/sprint pages) still
+  build it, and the review's rec 9 report says which read forces it.
+- **No answer moved**: the route bodies are untouched, the surface gate
+  matched **122 answers twice across a restart**, the four-config body diff is
+  0, the court dump is identical, and 8 new tests (`tests/test_lazy_court.py`)
+  pin: a route that reads only the extension never calls the builder, the
+  graph is built once and shared (`resolve()` is `_full_court()`), the shell
+  equals the built court's cheap members field by field, the window helpers
+  skip the floor for `days` and read it for all-time, and a lock in either
+  lazy builder is the retryable `StoreLocked` 503 with no driver text.
+- Suite **2,916 / 840**, scrape 126, cargo 52, gate 122 twice.
+
 ## v0.63.0 — the last dual implementation, and a gate that runs in CI
 
 - **The query API has one engine.** `rounds`, `first_review` and `story_count`
