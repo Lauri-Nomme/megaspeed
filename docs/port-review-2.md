@@ -412,8 +412,10 @@ the recommendation: `/api/queues`, `/api/trend` and `/api/forecast` compute
 their Python views from `court.prs`/`court.intervals` (and the ticket layer),
 and the page routes (`/api/ticket`, `/api/epic`, `/api/sprints`, the sprint
 page) walk the whole graph. Only `/api/delivery`, `/api/insights` and a
-windowed `/api/blocking` read nothing from the graph; `/api/aging` reads it
-only for `thresholds=fixed` or a repo scope. The rest still build it, and the
+windowed `/api/blocking` read nothing from the graph — and `/api/insights`
+reads the court only when it must build the policy-lab artefact, which is
+persisted per store/window; `/api/aging` reads it only for `thresholds=fixed`
+or a repo scope. The rest still build it, and the
 report says which read forces it.
 
 **What is lazy now.** `StoreInputs.court` is a build-on-first-read proxy like

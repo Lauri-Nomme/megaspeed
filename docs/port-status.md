@@ -19,8 +19,10 @@ metric helpers. The court and Jira layer `StoreInputs` hands a route are
 **lazy**: the cheap half of the court (snapshot, calendar, sentinel/bot sets,
 forge facts, event count) comes from `rust_court.shell`, the object graph is
 built on the first `prs`/`intervals`/… read, and the Jira layer on the first
-field read — so `/api/delivery`, `/api/insights` and a windowed
-`/api/blocking`/`/api/aging` never build the court at all. Python suite
+field read — so `/api/delivery` and a windowed `/api/blocking`/`/api/aging`
+never build the court at all, and `/api/insights` does not while the policy-lab
+artefact for its window exists (it reads the court only to build a missing
+one). Python suite
 **2,894 passed / 48 skipped / 826 subtests** in this bare worktree (48 skips
 versus the main tree's 26: the Jira lab's evidence store is absent here; main
 at v0.63.0 is **2,908 / 26 / 821**), scrape **126**,
@@ -38,7 +40,7 @@ ticket page on the same generated store.
 |---|---:|
 | routes in `server/app.py` | **45** |
 | routes served by Rust | **3** (`/api/insights`, `/api/digest/overview`, `/api/verdict`) |
-| routes with Rust analysis reads | **30** — every analysis route takes its court/Jira/threads/sizes from the extension's columns, and the analysis itself too: there is no Python block path. The inputs are **lazy per part**: `court` builds its object graph on the first `prs`/`intervals`/… read and answers the cheap fields from `rust_court.shell`, `jira` builds on its first field read, so 3 of the 26 route paths in the gate's matrix (`/api/delivery`, `/api/insights`, `/api/blocking`) never build the court and `/api/aging` builds it only for `thresholds=fixed` or a repo scope. A refusal raises `EngineUnavailable` and the route answers 503 with the extension's reason (`retryable` only when a retry can help); a lock raises `StoreLocked` (retryable 503), including from the lazy builds |
+| routes with Rust analysis reads | **30** — every analysis route takes its court/Jira/threads/sizes from the extension's columns, and the analysis itself too: there is no Python block path. The inputs are **lazy per part**: `court` builds its object graph on the first `prs`/`intervals`/… read and answers the cheap fields from `rust_court.shell`, `jira` builds on its first field read, so in the gate's matrix `/api/delivery` and `/api/blocking` never build the court, `/api/insights` does not while its lab artefact exists (it reads the court only to build a missing one), and `/api/aging` builds it only for `thresholds=fixed` or a repo scope. A refusal raises `EngineUnavailable` and the route answers 503 with the extension's reason (`retryable` only when a retry can help); a lock raises `StoreLocked` (retryable 503), including from the lazy builds |
 | ported metric blocks + top-level keys | **31** |
 | extension queries | **23** (adds the batched `metrics`, `stability`, `queues`, `delivery`, `aging`, `sprint_portfolio`, `sprints`, `blocking_graph`, `query_samples`, `jira_adapter`/`thread_rows`/`open_thread_rows` and `pr_sizes`) |
 | Python deleted | **1,259 lines**: `ballcourt.load`/`_timeline`/state machine (836), `jira.load` (175), `rules.load_jira` (5), the bundle and its fallbacks (233), the flag (38). The loaders live in `tests/support/court_fixture.py` (1,016 lines) as the reference. The 29 constants the two modules owned (124 lines) moved out to `analysis/vocabulary.py` (144 lines, comments included), and 4 symbols nothing referenced were deleted (`PHASE_ORDER`, `STALLED_BASIS`, `REVIEW_ACTIONS`, `sprint_id`) |

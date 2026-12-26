@@ -7,9 +7,10 @@ loader. The inputs are cached per store version by the wrapper, like the
 bundle they replace.
 
 Every part is lazy, because the routes ask for different halves and the
-loader's slots are lazy too: `/api/delivery` and the Rust insights body read
-no field of the court at all, so they never build it; `/api/blocking` and
-`/api/aging` read only its cheap half (the snapshot and the calendar), which
+loader's slots are lazy too: `/api/delivery` reads no field of the court at
+all, and neither does `/api/insights` while the policy-lab artefact exists (it
+reads the court only to build a missing one); `/api/blocking` and `/api/aging`
+read only the court's cheap half (the snapshot and the calendar), which
 `rust_court.shell` answers without the object graph; and the digests that name
 a story pay the Jira layer once.
 
