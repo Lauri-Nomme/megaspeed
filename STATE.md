@@ -75,6 +75,23 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.58.16 — the ticket and epic pages read column adapters
+
+- **The last consumer group that needed `_analysis_bundle` is off it.** A
+  column-built `JiraData` (`story_rows`/`sprint_rows` → the same `Story`/
+  `JiraData` objects `jira.load` builds) joins the existing column-built
+  `BallCourt`; `analysis/tickets.py` is untouched and cannot tell them apart.
+  The five ticket/epic routes and the two epic digests never build the bundle —
+  a test makes `_analysis_bundle` raise and `store_conn` refuse, and they still
+  answer.
+- **Warm is 13–15 ms → ~1 ms** (no connection is opened once the adapters are
+  cached). Cold is a wash: the adapter materialises the same graph, split across
+  the extension and the Python side (ticket 1165 → 1189 ms inside the ±30 spread,
+  epic 1124 → 1106 ms).
+- Sweep **120 matched / 0 failed** (82 read cases incl. the keyed ticket/epic
+  cold routes, 24 catalog projections, 14 query documents).
+- Suite **2,849 / 670**, scrape 126; port gates and court dump unchanged.
+
 ## v0.58.15 — the query fast path: no Python bundle when the samples serve
 
 - **The cold regression is gone.** `/api/query` now recognises documents the Rust
