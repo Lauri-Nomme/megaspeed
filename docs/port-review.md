@@ -281,7 +281,7 @@ because both are made much harder by having two engines.
 
 | risk | likelihood | blast radius | mitigation |
 |---|---|---|---|
-| Stale `.so` served (edit without rebuild) | **High** over months | Wrong numbers on every analysis route; no signal | Expose a build stamp (git SHA + dirty flag) from the extension; compare against `server/version.py` at import; report both in `/api/meta`. Fail closed on mismatch. |
+| Stale `.so` served (edit without rebuild) | **High** over months | Wrong numbers on every analysis route; no signal | **Mitigated** (`pyo3-identity`, `b590ff0`): the build stamps SHA + dirty + time into the module, import compares it with `.git/HEAD`, `/api/meta` reports it, and `MEGASPEED_STRICT_ENGINE=1` fails closed. Default warns loudly so a hotfix build still runs. |
 | Rust/Python divergence after a change to one engine | **High** | One route silently answers the old way | Delete the fallbacks, or gate them behind an explicit dev-only switch and add a cross-engine test that runs both. |
 | Ingest writes the store while the server runs | **Certain**, every ingest | **All analysis routes 503 with a non-retryable-looking body.** Verified: the read-only open fails (`Could not set lock on file …`) and every route answers `{"ok":false,"error":"store read failed","reason":"StoreUnavailable"}` with no `retryable`/`retry_after_ms`, unlike the old `StoreBusy` 503. The DuckDB message is logged in full, **including the store path, PID and username** — the exact leak `app.py`'s own docstring forbids. | Classify lock errors in `rust_compute` into a retryable 503 with the `StoreBusy` body, and scrub the DuckDB text before logging. Half a day. |
 | Missing/corrupt `.so`, or `libduckdb.so` moved | Medium | Service refuses to import: loud, correct | Already correct; the message names the build command. Add the DuckDB path to it. |
@@ -356,6 +356,18 @@ Two notes on the "clear error" question the brief asks:
    ordering it against `server/version.py`, one field in `/api/meta`. *Why:* it
    converts the highest-likelihood silent failure into a startup error, and makes
    "which engine is live" answerable without `strings`.
+
+   **Done** — `pyo3-identity`, commit `b590ff0`. `build.rs` bakes the crate
+   version, the engine crate's version, `git rev-parse --short=8 HEAD` with a
+   `-dirty` suffix, the build timestamp and the linked DuckDB; the module
+   exposes `__version__` (`0.1.0+<sha>[.dirty]`) and `build_info()`, and `git`
+   runs only at build time (`unknown` when there is no `.git`; verified by
+   building a copy outside the repository). `server/rust_compute.py` compares
+   the SHA with `.git/HEAD` — file reads, no subprocess, no comparison without
+   a repository — at import; a mismatch, a dirty build or a module without an
+   identity logs one warning, `MEGASPEED_STRICT_ENGINE=1` refuses to start, and
+   `/api/meta` carries `engine: {...}` beside the app's own identity. CI asserts
+   the installed module reports the checkout's SHA (`.github/workflows/server.yml`).
 2. **Fix the ingest-lock surface.** Map the DuckDB lock error to the existing
    retryable `StoreBusy` 503 and scrub path/PID/user from the logged text.
    *Why:* it is a certain, daily failure that currently looks like a broken store
