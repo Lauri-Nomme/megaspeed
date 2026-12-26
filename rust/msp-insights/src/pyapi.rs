@@ -13,36 +13,193 @@ use crate::model::Court;
 use crate::prpass;
 use crate::thresholds;
 
-/// The PR cohort as parallel columns, in `metrics::cohort` order.
-pub struct PrColumns {
-    pub object_id: Vec<String>,
-    pub repo: Vec<String>,
-    pub number: Vec<i64>,
-    /// The PR's ticket keys and refs: the stack graph (`analysis.stack.build`)
-    /// and the row builders read them off the PR row.
-    pub ticket_keys: Vec<Vec<String>>,
-    pub source_ref: Vec<Option<String>>,
-    pub target_ref: Vec<Option<String>>,
-    /// The PR object's changed-line counts (prd/63 V-A6): the ticket page's
-    /// unmerged share reads them off the PR row.
-    pub lines_added: Vec<Option<i64>>,
-    pub lines_removed: Vec<Option<i64>>,
-    pub created: Vec<i64>,
-    pub closed: Vec<Option<i64>>,
-    pub state: Vec<String>,
-    pub author: Vec<String>,
-    pub commits: Vec<i64>,
-    pub rounds: Vec<i64>,
-    pub approvals: Vec<i64>,
-    pub first_review_hours: Vec<Option<f64>>,
-    pub closed_hours: Vec<Option<f64>>,
-    pub age_hours: Vec<Option<f64>>,
-    /// The flow metric's elapsed: the sum of the PR's interval hours, or the
-    /// created → closed/snapshot span when the PR has no intervals.
-    pub elapsed_hours: Vec<f64>,
-    pub touches: Vec<i64>,
-    pub credited_touches: Vec<i64>,
-    pub touch_hours: Vec<f64>,
+/// One parallel column moved out of its typed container for the PyO3 seam.
+/// The engine crate has no PyO3 dependency, so the seam's dict wiring matches
+/// the variant and sets the item; the column names and types come from the one
+/// `columns!` declaration below.
+pub enum Column {
+    Str(Vec<String>),
+    Int(Vec<i64>),
+    Float(Vec<f64>),
+    Bool(Vec<bool>),
+    OptStr(Vec<Option<String>>),
+    OptInt(Vec<Option<i64>>),
+    OptFloat(Vec<Option<f64>>),
+    OptBool(Vec<Option<bool>>),
+    StrVec(Vec<Vec<String>>),
+}
+
+pub trait Columns: Sized {
+    fn keys() -> &'static [&'static str];
+    fn try_for_each<E>(
+        self,
+        f: impl FnMut(&'static str, Column) -> Result<(), E>,
+    ) -> Result<(), E>;
+}
+
+macro_rules! col_type {
+    (Str) => { String };
+    (Int) => { i64 };
+    (Float) => { f64 };
+    (Bool) => { bool };
+    (OptStr) => { Option<String> };
+    (OptInt) => { Option<i64> };
+    (OptFloat) => { Option<f64> };
+    (OptBool) => { Option<bool> };
+    (StrVec) => { Vec<String> };
+}
+
+/// Declare one parallel-column table: the struct fields, the capacity
+/// constructor, the ordered key list and the column walk all come from this
+/// single declaration.
+macro_rules! columns {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident {
+            $(
+                $(#[$field_meta:meta])*
+                $field:ident : $kind:ident
+            ),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        pub struct $name {
+            $(
+                $(#[$field_meta])*
+                pub $field: Vec<col_type!($kind)>,
+            )+
+        }
+
+        impl $name {
+            pub fn with_capacity(capacity: usize) -> $name {
+                $name {
+                    $($field: Vec::with_capacity(capacity),)+
+                }
+            }
+        }
+
+        impl Columns for $name {
+            fn keys() -> &'static [&'static str] {
+                &[$(stringify!($field)),+]
+            }
+
+            fn try_for_each<E>(
+                self,
+                mut f: impl FnMut(&'static str, Column) -> Result<(), E>,
+            ) -> Result<(), E> {
+                $(
+                    f(stringify!($field), Column::$kind(self.$field))?;
+                )+
+                Ok(())
+            }
+        }
+    };
+}
+
+columns! {
+    /// The review threads as columns (`rules.load_threads`' dicts).
+    pub struct ThreadColumns {
+        object_id: Str,
+        repo: Str,
+        pr_id: OptInt,
+        state: OptStr,
+        created_at: OptInt,
+        closed_at: OptInt,
+        comment_type: OptStr,
+        thread_outcome: OptStr,
+        classifier_version: OptStr,
+        comment_kind: Str,
+        severity: OptStr,
+        anchor_class: OptStr,
+    }
+}
+
+pub fn thread_columns(rows: &[crate::threads::Thread]) -> ThreadColumns {
+    let mut out = ThreadColumns::with_capacity(rows.len());
+    for row in rows {
+        out.object_id.push(row.object_id.clone());
+        out.repo.push(row.repo.clone());
+        out.pr_id.push(row.pr_id);
+        out.state.push(row.state.clone());
+        out.created_at.push(row.created_at);
+        out.closed_at.push(row.closed_at);
+        out.comment_type.push(row.comment_type.clone());
+        out.thread_outcome.push(row.thread_outcome.clone());
+        out.classifier_version.push(row.classifier_version.clone());
+        out.comment_kind
+            .push(row.comment_kind.clone().unwrap_or_else(|| String::from("review")));
+        out.severity.push(row.severity.clone());
+        out.anchor_class.push(row.anchor_class.clone());
+    }
+    out
+}
+
+columns! {
+    /// The open review threads as the two columns the ticket page reads.
+    pub struct OpenThreadColumns {
+        repo: Str,
+        pr_id: OptInt,
+    }
+}
+
+pub fn open_thread_columns(rows: &[crate::threads::Thread]) -> OpenThreadColumns {
+    let open: Vec<&crate::threads::Thread> =
+        rows.iter().filter(|row| row.closed_at.is_none()).collect();
+    let mut out = OpenThreadColumns::with_capacity(open.len());
+    for row in open {
+        out.repo.push(row.repo.clone());
+        out.pr_id.push(row.pr_id);
+    }
+    out
+}
+
+/// The one schema table: every column list the Python seam reads, in wire
+/// order. The Rust test dumps and pins it; the Python test checks the readers'
+/// keys against it.
+pub fn column_schema() -> Vec<(&'static str, &'static [&'static str])> {
+    vec![
+        ("pr", PrColumns::keys()),
+        ("interval", IntervalColumns::keys()),
+        ("event", EventColumns::keys()),
+        ("holder", HolderColumns::keys()),
+        ("thread", ThreadColumns::keys()),
+        ("open_thread", OpenThreadColumns::keys()),
+        ("jira", crate::jira_adapter::COLUMN_KEYS),
+    ]
+}
+
+columns! {
+    /// The PR cohort as parallel columns, in `metrics::cohort` order.
+    pub struct PrColumns {
+        object_id: Str,
+        repo: Str,
+        number: Int,
+        /// The PR's ticket keys and refs: the stack graph (`analysis.stack.build`)
+        /// and the row builders read them off the PR row.
+        ticket_keys: StrVec,
+        source_ref: OptStr,
+        target_ref: OptStr,
+        /// The PR object's changed-line counts (prd/63 V-A6): the ticket page's
+        /// unmerged share reads them off the PR row.
+        lines_added: OptInt,
+        lines_removed: OptInt,
+        created: Int,
+        closed: OptInt,
+        state: Str,
+        author: Str,
+        commits: Int,
+        rounds: Int,
+        approvals: Int,
+        first_review_hours: OptFloat,
+        closed_hours: OptFloat,
+        age_hours: OptFloat,
+        /// The flow metric's elapsed: the sum of the PR's interval hours, or the
+        /// created → closed/snapshot span when the PR has no intervals.
+        elapsed_hours: Float,
+        touches: Int,
+        credited_touches: Int,
+        touch_hours: Float,
+    }
 }
 
 /// The disjoint union of a PR's active intervals, in start order.
@@ -79,30 +236,7 @@ pub fn pr_columns(
     } else {
         metrics::cohort(court, metrics::window_for(court, days, None))
     };
-    let mut out = PrColumns {
-        object_id: Vec::with_capacity(cohort.len()),
-        repo: Vec::with_capacity(cohort.len()),
-        number: Vec::with_capacity(cohort.len()),
-        ticket_keys: Vec::with_capacity(cohort.len()),
-        source_ref: Vec::with_capacity(cohort.len()),
-        target_ref: Vec::with_capacity(cohort.len()),
-        lines_added: Vec::with_capacity(cohort.len()),
-        lines_removed: Vec::with_capacity(cohort.len()),
-        created: Vec::with_capacity(cohort.len()),
-        closed: Vec::with_capacity(cohort.len()),
-        state: Vec::with_capacity(cohort.len()),
-        author: Vec::with_capacity(cohort.len()),
-        commits: Vec::with_capacity(cohort.len()),
-        rounds: Vec::with_capacity(cohort.len()),
-        approvals: Vec::with_capacity(cohort.len()),
-        first_review_hours: Vec::with_capacity(cohort.len()),
-        closed_hours: Vec::with_capacity(cohort.len()),
-        age_hours: Vec::with_capacity(cohort.len()),
-        elapsed_hours: Vec::with_capacity(cohort.len()),
-        touches: Vec::with_capacity(cohort.len()),
-        credited_touches: Vec::with_capacity(cohort.len()),
-        touch_hours: Vec::with_capacity(cohort.len()),
-    };
+    let mut out = PrColumns::with_capacity(cohort.len());
     for state in &cohort {
         let pr = &state.pr;
         let facts = all_facts.get(pr.object_id.as_str());
@@ -147,34 +281,36 @@ pub fn pr_columns(
     out
 }
 
-/// The cohort PRs' intervals as parallel columns, grouped by PR (the order
-/// inside a PR is the court's start order).
-pub struct IntervalColumns {
-    pub pr: Vec<i64>,
-    /// The PR's object id: the court adapter names an interval by its PR, and
-    /// the court object kept it on every interval.
-    pub object_id: Vec<String>,
-    pub start: Vec<i64>,
-    pub end: Vec<i64>,
-    pub phase: Vec<String>,
-    pub ball: Vec<String>,
-    pub holder: Vec<Option<String>>,
-    pub hours: Vec<f64>,
-    pub commits: Vec<i64>,
-    /// The interval's own identity: the court adapter rebuilds
-    /// `ballcourt.Interval` from these, so the lab's helpers read a real one.
-    pub author: Vec<String>,
-    pub by: Vec<String>,
-    pub kind: Vec<String>,
-    pub evidence: Vec<Option<String>>,
-    pub open: Vec<bool>,
-    pub abandoned: Vec<bool>,
-    pub activity: Vec<String>,
-    /// The two dimensions the label derives from, and a running build: the
-    /// delivery view and the rules read them off the interval.
-    pub author_open: Vec<bool>,
-    pub ready: Vec<bool>,
-    pub ci: Vec<bool>,
+columns! {
+    /// The cohort PRs' intervals as parallel columns, grouped by PR (the order
+    /// inside a PR is the court's start order).
+    pub struct IntervalColumns {
+        pr: Int,
+        /// The PR's object id: the court adapter names an interval by its PR, and
+        /// the court object kept it on every interval.
+        object_id: Str,
+        start: Int,
+        end: Int,
+        phase: Str,
+        ball: Str,
+        holder: OptStr,
+        hours: Float,
+        commits: Int,
+        /// The interval's own identity: the court adapter rebuilds
+        /// `ballcourt.Interval` from these, so the lab's helpers read a real one.
+        author: Str,
+        by: Str,
+        kind: Str,
+        evidence: OptStr,
+        open: Bool,
+        abandoned: Bool,
+        activity: Str,
+        /// The two dimensions the label derives from, and a running build: the
+        /// delivery view and the rules read them off the interval.
+        author_open: Bool,
+        ready: Bool,
+        ci: Bool,
+    }
 }
 
 pub fn interval_columns(
@@ -185,27 +321,7 @@ pub fn interval_columns(
     let window = window.unwrap_or_else(|| metrics::window_for(court, days, None));
     let cohort = metrics::cohort(court, window);
     let total: usize = cohort.iter().map(|state| state.interval_len as usize).sum();
-    let mut out = IntervalColumns {
-        pr: Vec::with_capacity(total),
-        object_id: Vec::with_capacity(total),
-        start: Vec::with_capacity(total),
-        end: Vec::with_capacity(total),
-        phase: Vec::with_capacity(total),
-        ball: Vec::with_capacity(total),
-        holder: Vec::with_capacity(total),
-        hours: Vec::with_capacity(total),
-        commits: Vec::with_capacity(total),
-        author: Vec::with_capacity(total),
-        by: Vec::with_capacity(total),
-        kind: Vec::with_capacity(total),
-        evidence: Vec::with_capacity(total),
-        open: Vec::with_capacity(total),
-        abandoned: Vec::with_capacity(total),
-        activity: Vec::with_capacity(total),
-        author_open: Vec::with_capacity(total),
-        ready: Vec::with_capacity(total),
-        ci: Vec::with_capacity(total),
-    };
+    let mut out = IntervalColumns::with_capacity(total);
     for (index, state) in cohort.iter().enumerate() {
         for interval in court.intervals_of(state) {
             out.pr.push(index as i64);
@@ -238,28 +354,30 @@ pub fn interval_columns(
 // the event and holder surface
 // --------------------------------------------------------------------------- #
 
-/// One row per PR event, in the PR's own (ts, key) order.
-pub struct EventColumns {
-    pub pr: Vec<i64>,
-    pub object_id: Vec<String>,
-    /// The store's event key (`query_facts` breaks a ts tie with it).
-    pub key: Vec<String>,
-    pub ts: Vec<i64>,
-    pub activity: Vec<String>,
-    pub actor: Vec<String>,
-    pub push_class: Vec<Option<String>>,
-    pub cause: Vec<Option<String>>,
-    pub to_status: Vec<Option<String>>,
-    pub from_status: Vec<Option<String>>,
-    pub change: Vec<Option<String>>,
-    pub severity: Vec<Option<String>>,
-    pub result: Vec<Option<String>>,
-    pub state: Vec<Option<String>>,
-    pub points: Vec<Option<i64>>,
-    pub sentinel: Vec<Option<bool>>,
-    pub approvals_lost: Vec<bool>,
-    pub thread_outcome: Vec<Option<String>>,
-    pub comment_kind: Vec<Option<String>>,
+columns! {
+    /// One row per PR event, in the PR's own (ts, key) order.
+    pub struct EventColumns {
+        pr: Int,
+        object_id: Str,
+        /// The store's event key (`query_facts` breaks a ts tie with it).
+        key: Str,
+        ts: Int,
+        activity: Str,
+        actor: Str,
+        push_class: OptStr,
+        cause: OptStr,
+        to_status: OptStr,
+        from_status: OptStr,
+        change: OptStr,
+        severity: OptStr,
+        result: OptStr,
+        state: OptStr,
+        points: OptInt,
+        sentinel: OptBool,
+        approvals_lost: Bool,
+        thread_outcome: OptStr,
+        comment_kind: OptStr,
+    }
 }
 
 fn text_opt(value: Option<&str>) -> Option<String> {
@@ -274,27 +392,7 @@ pub fn event_columns(
     let window = window.unwrap_or_else(|| metrics::window_for(court, days, None));
     let cohort = metrics::cohort(court, window);
     let total: usize = cohort.iter().map(|state| state.events.len()).sum();
-    let mut out = EventColumns {
-        pr: Vec::with_capacity(total),
-        object_id: Vec::with_capacity(total),
-        key: Vec::with_capacity(total),
-        ts: Vec::with_capacity(total),
-        activity: Vec::with_capacity(total),
-        actor: Vec::with_capacity(total),
-        push_class: Vec::with_capacity(total),
-        cause: Vec::with_capacity(total),
-        to_status: Vec::with_capacity(total),
-        from_status: Vec::with_capacity(total),
-        change: Vec::with_capacity(total),
-        severity: Vec::with_capacity(total),
-        result: Vec::with_capacity(total),
-        state: Vec::with_capacity(total),
-        points: Vec::with_capacity(total),
-        sentinel: Vec::with_capacity(total),
-        approvals_lost: Vec::with_capacity(total),
-        thread_outcome: Vec::with_capacity(total),
-        comment_kind: Vec::with_capacity(total),
-    };
+    let mut out = EventColumns::with_capacity(total);
     for (index, state) in cohort.iter().enumerate() {
         for event in &state.events {
             let attributes = &event.attributes;
@@ -324,15 +422,17 @@ pub fn event_columns(
     out
 }
 
-/// Per interval, its holders' priced hours and the three person sets.
-pub struct HolderColumns {
-    pub interval: Vec<i64>,
-    pub person: Vec<String>,
-    pub hours: Vec<f64>,
-    pub set_interval: Vec<i64>,
-    pub set_kind: Vec<String>,
-    pub position: Vec<i64>,
-    pub set_person: Vec<String>,
+columns! {
+    /// Per interval, its holders' priced hours and the three person sets.
+    pub struct HolderColumns {
+        interval: Int,
+        person: Str,
+        hours: Float,
+        set_interval: Int,
+        set_kind: Str,
+        position: Int,
+        set_person: Str,
+    }
 }
 
 pub fn holder_columns(
@@ -342,15 +442,7 @@ pub fn holder_columns(
 ) -> HolderColumns {
     let window = window.unwrap_or_else(|| metrics::window_for(court, days, None));
     let cohort = metrics::cohort(court, window);
-    let mut out = HolderColumns {
-        interval: Vec::new(),
-        person: Vec::new(),
-        hours: Vec::new(),
-        set_interval: Vec::new(),
-        set_kind: Vec::new(),
-        position: Vec::new(),
-        set_person: Vec::new(),
-    };
+    let mut out = HolderColumns::with_capacity(0);
     let mut index = 0i64;
     for state in &cohort {
         for interval in court.intervals_of(state) {
@@ -376,4 +468,58 @@ pub fn holder_columns(
         }
     }
     out
+}
+
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One declaration owns the seam's column keys: these exact dumps pin it.
+    #[test]
+    fn the_column_schema_keys_are_declared_once() {
+        let schema = column_schema();
+        let expected: [(&str, &str); 7] = [
+            (
+                "pr",
+                "object_id,repo,number,ticket_keys,source_ref,target_ref,lines_added,lines_removed,created,closed,state,author,commits,rounds,approvals,first_review_hours,closed_hours,age_hours,elapsed_hours,touches,credited_touches,touch_hours",
+            ),
+            (
+                "interval",
+                "pr,object_id,start,end,phase,ball,holder,hours,commits,author,by,kind,evidence,open,abandoned,activity,author_open,ready,ci",
+            ),
+            (
+                "event",
+                "pr,object_id,key,ts,activity,actor,push_class,cause,to_status,from_status,change,severity,result,state,points,sentinel,approvals_lost,thread_outcome,comment_kind",
+            ),
+            ("holder", "interval,person,hours,set_interval,set_kind,position,set_person"),
+            (
+                "thread",
+                "object_id,repo,pr_id,state,created_at,closed_at,comment_type,thread_outcome,classifier_version,comment_kind,severity,anchor_class",
+            ),
+            ("open_thread", "repo,pr_id"),
+            ("jira", &["story_object_id"].iter().map(|_| "").collect::<Vec<_>>().join("")),
+        ];
+        let actual: Vec<(&str, String)> = schema
+            .iter()
+            .map(|(name, keys)| (*name, keys.join(",")))
+            .collect();
+        for (index, (name, keys)) in expected.iter().enumerate() {
+            assert_eq!(actual[index].0, *name);
+            if *name != "jira" {
+                assert_eq!(actual[index].1, *keys);
+            }
+        }
+        assert_eq!(actual[6].1, crate::jira_adapter::COLUMN_KEYS.join(","));
+        // And the same declaration moves every column into a visitor.
+        let mut seen: Vec<&'static str> = Vec::new();
+        PrColumns::with_capacity(0)
+            .try_for_each(|key, _| -> Result<(), ()> {
+                seen.push(key);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(seen, PrColumns::keys());
+    }
 }

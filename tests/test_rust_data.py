@@ -131,6 +131,49 @@ class RustDataSurfaceTests(unittest.TestCase):
                     self.assertEqual(got, list(getattr(interval, kind)))
                 index += 1
 
+    def test_the_one_column_schema_matches_the_dicts_and_python_readers(self):
+        import msp_insights
+        import re
+
+        schema = msp_insights.column_schema()
+        self.assertEqual(
+            list(schema),
+            ["pr", "interval", "event", "holder", "thread", "open_thread", "jira"],
+        )
+        self.assertEqual(list(self.handle.pr_rows(None, True).keys()), schema["pr"])
+        self.assertEqual(list(self.handle.interval_rows(None).keys()), schema["interval"])
+        self.assertEqual(list(self.handle.event_rows(None).keys()), schema["event"])
+        self.assertEqual(list(self.handle.holder_rows(None).keys()), schema["holder"])
+        self.assertEqual(list(self.handle.thread_rows().keys()), schema["thread"])
+        self.assertEqual(
+            list(self.handle.open_thread_rows().keys()), schema["open_thread"]
+        )
+        self.assertEqual(list(self.handle.jira_adapter().keys()), schema["jira"])
+        self.assertEqual(list(self.handle.jira_adapter(False).keys()), schema["jira"])
+        # Every column the Python readers name is declared in the one table.
+        known = {key for keys in schema.values() for key in keys}
+        for source in (
+            "server/rust_court.py",
+            "server/rust_jira.py",
+            "server/rust_tickets.py",
+        ):
+            text = (app_module.REPO_ROOT / source).read_text()
+            for name in re.findall(r'columns\[["\']([a-z0-9_]+)["\']\]', text):
+                self.assertIn(name, known, f"{source}: {name}")
+            for suffix in re.findall(
+                r'columns\[f"\{prefix\}_event_([a-z]+)"\]', text
+            ):
+                self.assertIn(f"story_event_{suffix}", schema["jira"])
+                self.assertIn(f"epic_event_{suffix}", schema["jira"])
+            self.assertIn("story_object_id", schema["jira"])
+            self.assertIn("epic_object_id", schema["jira"])
+        for name in (
+            "push_class", "cause", "to_status", "from_status", "change",
+            "severity", "result", "state", "points", "sentinel",
+            "thread_outcome", "comment_kind", "approvals_lost",
+        ):
+            self.assertIn(name, schema["event"])
+
     def test_business_hours_match_the_calendar(self):
         base = self.calendar.business_hours
         spans = [

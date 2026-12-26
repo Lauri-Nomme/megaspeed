@@ -468,35 +468,9 @@ impl Handle {
         all_prs: bool,
     ) -> PyResult<Py<PyAny>> {
         guard("pr_rows", || {
-            let columns = py.detach(|| {
-                pyapi::pr_columns(&self.court, self.calendar.as_ref(), days, all_prs)
-            });
-            let dict = PyDict::new(py);
-            dict.set_item("object_id", columns.object_id)?;
-            dict.set_item("repo", columns.repo)?;
-            dict.set_item("number", columns.number)?;
-            dict.set_item("ticket_keys", columns.ticket_keys)?;
-            dict.set_item("source_ref", columns.source_ref)?;
-            dict.set_item("target_ref", columns.target_ref)?;
-            dict.set_item("lines_added", columns.lines_added)?;
-            dict.set_item("lines_removed", columns.lines_removed)?;
-            dict.set_item("created", columns.created)?;
-            dict.set_item("closed", columns.closed)?;
-            dict.set_item("state", columns.state)?;
-            dict.set_item("author", columns.author)?;
-            dict.set_item("commits", columns.commits)?;
-            dict.set_item("rounds", columns.rounds)?;
-            dict.set_item("approvals", columns.approvals)?;
-            dict.set_item("first_review_hours", columns.first_review_hours)?;
-            dict.set_item("closed_hours", columns.closed_hours)?;
-            dict.set_item("age_hours", columns.age_hours)?;
-            dict.set_item("elapsed_hours", columns.elapsed_hours)?;
-            dict.set_item("touches", columns.touches)?;
-            dict.set_item("credited_touches", columns.credited_touches)?;
-            dict.set_item("touch_hours", columns.touch_hours)?;
-            Ok(dict.into_any().unbind())
-        })
-    }
+            let columns = py.detach(|| pyapi::pr_columns(&self.court, self.calendar.as_ref(), days, all_prs));
+            columns_to_dict(py, columns)
+        })}
 
     /// The cohort PRs' intervals as parallel columns (pr index, start, end,
     /// phase, ball, holder, hours, commits).
@@ -509,29 +483,8 @@ impl Handle {
     ) -> PyResult<Py<PyAny>> {
         guard("interval_rows", || {
             let columns = py.detach(|| pyapi::interval_columns(&self.court, days, window));
-            let dict = PyDict::new(py);
-            dict.set_item("pr", columns.pr)?;
-            dict.set_item("object_id", columns.object_id)?;
-            dict.set_item("start", columns.start)?;
-            dict.set_item("end", columns.end)?;
-            dict.set_item("phase", columns.phase)?;
-            dict.set_item("ball", columns.ball)?;
-            dict.set_item("holder", columns.holder)?;
-            dict.set_item("hours", columns.hours)?;
-            dict.set_item("commits", columns.commits)?;
-            dict.set_item("author", columns.author)?;
-            dict.set_item("by", columns.by)?;
-            dict.set_item("kind", columns.kind)?;
-            dict.set_item("evidence", columns.evidence)?;
-            dict.set_item("open", columns.open)?;
-            dict.set_item("abandoned", columns.abandoned)?;
-            dict.set_item("activity", columns.activity)?;
-            dict.set_item("author_open", columns.author_open)?;
-            dict.set_item("ready", columns.ready)?;
-            dict.set_item("ci", columns.ci)?;
-            Ok(dict.into_any().unbind())
-        })
-    }
+            columns_to_dict(py, columns)
+        })}
 
     /// One row per event the court keeps, for the window's PR cohort.
     #[pyo3(signature = (days=None, window=None))]
@@ -543,29 +496,8 @@ impl Handle {
     ) -> PyResult<Py<PyAny>> {
         guard("event_rows", || {
             let columns = py.detach(|| pyapi::event_columns(&self.court, days, window));
-            let dict = PyDict::new(py);
-            dict.set_item("pr", columns.pr)?;
-            dict.set_item("object_id", columns.object_id)?;
-            dict.set_item("key", columns.key)?;
-            dict.set_item("ts", columns.ts)?;
-            dict.set_item("activity", columns.activity)?;
-            dict.set_item("actor", columns.actor)?;
-            dict.set_item("push_class", columns.push_class)?;
-            dict.set_item("cause", columns.cause)?;
-            dict.set_item("to_status", columns.to_status)?;
-            dict.set_item("from_status", columns.from_status)?;
-            dict.set_item("change", columns.change)?;
-            dict.set_item("severity", columns.severity)?;
-            dict.set_item("result", columns.result)?;
-            dict.set_item("state", columns.state)?;
-            dict.set_item("points", columns.points)?;
-            dict.set_item("sentinel", columns.sentinel)?;
-            dict.set_item("approvals_lost", columns.approvals_lost)?;
-            dict.set_item("thread_outcome", columns.thread_outcome)?;
-            dict.set_item("comment_kind", columns.comment_kind)?;
-            Ok(dict.into_any().unbind())
-        })
-    }
+            columns_to_dict(py, columns)
+        })}
 
     /// Per interval: holders with their priced hours, and the three person
     /// sets the blocks read (in the Python list order).
@@ -578,17 +510,8 @@ impl Handle {
     ) -> PyResult<Py<PyAny>> {
         guard("holder_rows", || {
             let columns = py.detach(|| pyapi::holder_columns(&self.court, days, window));
-            let dict = PyDict::new(py);
-            dict.set_item("interval", columns.interval)?;
-            dict.set_item("person", columns.person)?;
-            dict.set_item("hours", columns.hours)?;
-            dict.set_item("set_interval", columns.set_interval)?;
-            dict.set_item("set_kind", columns.set_kind)?;
-            dict.set_item("position", columns.position)?;
-            dict.set_item("set_person", columns.set_person)?;
-            Ok(dict.into_any().unbind())
-        })
-    }
+            columns_to_dict(py, columns)
+        })}
 
     /// analysis.calendar.Calendar.business_hours for an arbitrary span.
     #[pyo3(signature = (t1, t2, person=None))]
@@ -775,71 +698,16 @@ impl Handle {
     fn thread_rows(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         guard("thread_rows", || {
             let rows = self.threads().map_err(runtime)?;
-            let dict = PyDict::new(py);
-            let mut object_id: Vec<String> = Vec::with_capacity(rows.len());
-            let mut repo: Vec<String> = Vec::with_capacity(rows.len());
-            let mut pr_id: Vec<Option<i64>> = Vec::with_capacity(rows.len());
-            let mut state: Vec<Option<String>> = Vec::with_capacity(rows.len());
-            let mut created: Vec<Option<i64>> = Vec::with_capacity(rows.len());
-            let mut closed: Vec<Option<i64>> = Vec::with_capacity(rows.len());
-            let mut comment_type: Vec<Option<String>> = Vec::with_capacity(rows.len());
-            let mut outcome: Vec<Option<String>> = Vec::with_capacity(rows.len());
-            let mut classifier: Vec<Option<String>> = Vec::with_capacity(rows.len());
-            let mut comment_kind: Vec<String> = Vec::with_capacity(rows.len());
-            let mut severity: Vec<Option<String>> = Vec::with_capacity(rows.len());
-            let mut anchor: Vec<Option<String>> = Vec::with_capacity(rows.len());
-            for row in rows.iter() {
-                object_id.push(row.object_id.clone());
-                repo.push(row.repo.clone());
-                pr_id.push(row.pr_id);
-                state.push(row.state.clone());
-                created.push(row.created_at);
-                closed.push(row.closed_at);
-                comment_type.push(row.comment_type.clone());
-                outcome.push(row.thread_outcome.clone());
-                classifier.push(row.classifier_version.clone());
-                comment_kind.push(
-                    row.comment_kind
-                        .clone()
-                        .unwrap_or_else(|| String::from("review")),
-                );
-                severity.push(row.severity.clone());
-                anchor.push(row.anchor_class.clone());
-            }
-            dict.set_item("object_id", object_id)?;
-            dict.set_item("repo", repo)?;
-            dict.set_item("pr_id", pr_id)?;
-            dict.set_item("state", state)?;
-            dict.set_item("created_at", created)?;
-            dict.set_item("closed_at", closed)?;
-            dict.set_item("comment_type", comment_type)?;
-            dict.set_item("thread_outcome", outcome)?;
-            dict.set_item("classifier_version", classifier)?;
-            dict.set_item("comment_kind", comment_kind)?;
-            dict.set_item("severity", severity)?;
-            dict.set_item("anchor_class", anchor)?;
-            Ok(dict.into_any().unbind())
-        })
-    }
+            columns_to_dict(py, pyapi::thread_columns(&rows))
+        })}
 
     /// The open review threads, in the two columns the ticket page reads: its
     /// PR rows carry the open-thread count and nothing else about a thread.
     fn open_thread_rows(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         guard("open_thread_rows", || {
             let rows = self.threads().map_err(runtime)?;
-            let open: Vec<_> = rows.iter().filter(|row| row.closed_at.is_none()).collect();
-            let dict = PyDict::new(py);
-            dict.set_item(
-                "repo",
-                open.iter().map(|row| row.repo.clone()).collect::<Vec<String>>(),
-            )?;
-            dict.set_item(
-                "pr_id",
-                open.iter().map(|row| row.pr_id).collect::<Vec<Option<i64>>>(),
-            )?;
-            Ok(dict.into_any().unbind())
-        })
-    }
+            columns_to_dict(py, pyapi::open_thread_columns(&rows))
+        })}
 
     /// `analysis.rules.load_pr_sizes`: one entry per PR whose size was
     /// captured, as `{diff_size, lines_added, lines_removed}`.
@@ -1383,6 +1251,37 @@ impl Handle {
         })}
 }
 
+/// One PyDict from one generated column declaration: the keys, values and
+/// order all come from `Column` / `Columns`.
+fn columns_to_dict<T: pyapi::Columns>(py: Python<'_>, columns: T) -> PyResult<Py<PyAny>> {
+    let dict = PyDict::new(py);
+    columns.try_for_each(|key, column| -> PyResult<()> {
+        match column {
+            pyapi::Column::Str(values) => dict.set_item(key, values)?,
+            pyapi::Column::Int(values) => dict.set_item(key, values)?,
+            pyapi::Column::Float(values) => dict.set_item(key, values)?,
+            pyapi::Column::Bool(values) => dict.set_item(key, values)?,
+            pyapi::Column::OptStr(values) => dict.set_item(key, values)?,
+            pyapi::Column::OptInt(values) => dict.set_item(key, values)?,
+            pyapi::Column::OptFloat(values) => dict.set_item(key, values)?,
+            pyapi::Column::OptBool(values) => dict.set_item(key, values)?,
+            pyapi::Column::StrVec(values) => dict.set_item(key, values)?,
+        }
+        Ok(())
+    })?;
+    Ok(dict.into_any().unbind())
+}
+
+/// The seam's one column schema table: group -> ordered column keys.
+#[pyfunction]
+fn column_schema(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let dict = PyDict::new(py);
+    for (group, keys) in port::pyapi::column_schema() {
+        dict.set_item(group, keys.to_vec())?;
+    }
+    Ok(dict.into_any().unbind())
+}
+
 /// Load a store once and return the handle.
 ///
 /// `calendar` is the default calendar config file and `data_dir` is the
@@ -1493,6 +1392,7 @@ fn msp_insights(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(open, module)?)?;
     module.add_function(wrap_pyfunction!(build_info, module)?)?;
     module.add_function(wrap_pyfunction!(_panic_guard, module)?)?;
+    module.add_function(wrap_pyfunction!(column_schema, module)?)?;
     module.add_class::<Handle>()?;
     module.add("__doc__", "The insights port: one court, coarse column queries.")?;
     module.add("__version__", env!("MSP_BUILD_IDENTITY"))?;

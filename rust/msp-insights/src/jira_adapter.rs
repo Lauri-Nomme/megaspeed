@@ -8,6 +8,20 @@
 use crate::jira::JiraData;
 use crate::json::*;
 
+/// The adapter's one column declaration (wire order); the Python reader test
+/// checks its keys against the adapter dict.
+pub const COLUMN_KEYS: &[&str] = &[
+    "story_object_id", "story_key", "story_actor", "story_state", "story_created",
+    "story_closed", "story_attributes", "epic_object_id", "epic_key", "epic_actor",
+    "epic_state", "epic_created", "epic_closed", "epic_attributes", "sprint_object_id",
+    "sprint_id", "sprint_no", "sprint_state", "sprint_start", "sprint_end",
+    "sprint_planned_end", "sprint_goal_class", "story_event_owner", "story_event_key",
+    "story_event_ts", "story_event_activity", "story_event_actor",
+    "story_event_attributes", "story_event_sprints", "epic_event_owner",
+    "epic_event_key", "epic_event_ts", "epic_event_activity", "epic_event_actor",
+    "epic_event_attributes", "epic_event_sprints",
+];
+
 /// The parallel columns `analysis.jira.load`'s consumer expects.
 ///
 /// `with_events = false` skips the event columns' population: a caller that
@@ -141,3 +155,5 @@ pub fn to_json(data: &JiraData, with_events: bool) -> Json {
         .set("epic_event_sprints", Json::Array(epic_event_sprints));
     out
 }
+
+
