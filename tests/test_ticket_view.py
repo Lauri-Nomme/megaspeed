@@ -29,6 +29,7 @@ from unittest import mock
 from urllib.parse import urlencode
 
 from analysis import ballcourt, jira, tickets
+from analysis.vocabulary import SEGMENT_KEYS
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
 from tests.support import court_fixture
@@ -311,7 +312,7 @@ class TicketCycleTests(StoreCase):
         self.assertEqual(payload["story"]["epic_key"], "DEL-1")
         self.assertEqual(payload["story"]["cycle_hours"], 90.0)
         segments = payload["segments"]
-        self.assertEqual(segments["order"], list(jira.SEGMENT_KEYS))
+        self.assertEqual(segments["order"], list(SEGMENT_KEYS))
         self.assertEqual(segments["measured"], 9)
         self.assertEqual(segments["total_hours"], 90.0)
         self.assertEqual(

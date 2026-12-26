@@ -33,6 +33,13 @@ from analysis import ballcourt
 from analysis import benchmark
 from analysis import jira
 from analysis.effort import ACTIVE_PHASES
+from analysis.vocabulary import (
+    LOG_DELAY_BUCKETS,
+    PHASE_BENCHMARK_BASIS,
+    PR_CYCLE_BASIS,
+    REVIEW_QUEUE,
+    SEGMENT_LABEL,
+)
 from ingest.store import iso, to_naive_utc
 
 #: The benchmark-contrast bases (prd/57 §3: every multiple is labelled with
@@ -373,7 +380,7 @@ def _segment_rows(court: ballcourt.BallCourt, cycle: jira.Cycle | None,
         )
         row: dict = {
             "key": key,
-            "label": jira.SEGMENT_LABEL[key],
+            "label": SEGMENT_LABEL[key],
             "bounds": [left, right],
             "from": _iso(t1),
             "to": _iso(t2),
@@ -751,7 +758,7 @@ def _worklogs(story: jira.Story | None, pr_rows: list[dict]) -> tuple[list[dict]
     rows.sort(key=lambda row: row["ts"] or "")
     logged = round(sum(row["hours"] for row in rows), 2)
     active = round(sum(pr["active_hours"] for pr in pr_rows), 2)
-    buckets = {name: 0 for name in jira.LOG_DELAY_BUCKETS}
+    buckets = {name: 0 for name in LOG_DELAY_BUCKETS}
     for row in rows:
         if row["bucket"] in buckets:
             buckets[row["bucket"]] += 1
@@ -945,7 +952,7 @@ def _attach_benchmarks(segments: dict, prs: list[dict], cohorts: dict) -> None:
         declined = str(pr.get("state") or "").lower() != "merged" and not pr.get("censored")
         if declined:
             block = benchmark.contrast(
-                None, cohorts["pr_cycles"], basis=ballcourt.PR_CYCLE_BASIS,
+                None, cohorts["pr_cycles"], basis=PR_CYCLE_BASIS,
             )
             block.update({
                 "declined": True,
@@ -967,7 +974,7 @@ def _attach_benchmarks(segments: dict, prs: list[dict], cohorts: dict) -> None:
                     "multiple": None,
                     "n": len(cohorts["phases"].get(phase, ())),
                     "min_n": benchmark.BENCHMARK_MIN_N,
-                    "basis": ballcourt.PHASE_BENCHMARK_BASIS,
+                    "basis": PHASE_BENCHMARK_BASIS,
                     "declined": True,
                     "note": "declined PR — not benchmarked against merged PRs",
                 }
@@ -976,12 +983,12 @@ def _attach_benchmarks(segments: dict, prs: list[dict], cohorts: dict) -> None:
             continue
         pr["cycle_benchmark"] = benchmark.contrast(
             None if pr.get("censored") else pr.get("cycle_hours"),
-            cohorts["pr_cycles"], basis=ballcourt.PR_CYCLE_BASIS,
+            cohorts["pr_cycles"], basis=PR_CYCLE_BASIS,
         )
         pr["phase_benchmarks"] = {
             phase: benchmark.contrast(
                 hours, cohorts["phases"].get(phase, ()),
-                basis=ballcourt.PHASE_BENCHMARK_BASIS,
+                basis=PHASE_BENCHMARK_BASIS,
             )
             for phase, hours in (pr.get("phase_hours") or {}).items()
         }
@@ -1398,7 +1405,7 @@ def _open_pr_state(open_prs: list[dict]) -> str:
             who = (
                 " + ".join(pr.get("waiting_on") or [])
                 or pr.get("holder_label")
-                or ballcourt.REVIEW_QUEUE
+                or REVIEW_QUEUE
             )
             bits.append(
                 f"waiting {jira.human_hours(pr['waiting_hours'])} on {who}"

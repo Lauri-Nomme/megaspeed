@@ -64,7 +64,6 @@ analysis views never depend on ingest refactors.
 
 from __future__ import annotations
 
-import json
 import math
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
@@ -75,39 +74,19 @@ from analysis import ballcourt
 from analysis.effort import (
     ACTIVE_PHASES, TICKET_TOUCHES, TOUCH_ACTIVITIES, TOUCH_HOURS,
 )
-from ingest.store import iso, to_naive_utc
+from analysis.vocabulary import (
+    BUSINESS_HOURS_PER_DAY,
+    LOG_DELAY_BUCKETS,
+    NO_JIRA_NOTE,
+    RISK_LABEL,
+    RISK_ORDER,
+    SEGMENT_KEYS,
+    SEGMENT_LABEL,
+    VERIFICATION_SEGMENTS,
+    ZERO_LOOPBACK_NOTE,
+)
+from ingest.store import iso
 from ingest.taxonomy import normalize_stage
-
-# --------------------------------------------------------------------------- #
-# the closed segment vocabulary (prd/21)
-# --------------------------------------------------------------------------- #
-# prd/63 V-C6: "waiting for a reviewer to be added" is its own interval. A PR
-# can sit for days before anyone is asked to review it — DEL-167 #53 waited
-# three business days with no reviewer on the roster — and that wait used to be
-# hidden inside "PR open → first review". The boundary is the first reviewer
-# *add* event on any of the story's PRs; a store that asks reviewers at open
-# supplies no add event, and the boundary falls back to `pr_open` (a measured
-# zero, not a missing boundary).
-SEGMENTS: tuple[tuple[str, str], ...] = (
-    ("created_ready", "created → ready"),
-    ("ready_sprint", "ready → sprint"),
-    ("sprint_in_progress", "sprint → in progress"),
-    ("in_progress_pr_open", "in progress → PR open"),
-    ("pr_open_reviewer_added", "waiting for a reviewer"),
-    ("pr_open_first_review", "reviewer added → first review"),
-    ("review_rounds", "review rounds"),
-    ("final_approval_merge", "final approval → merge"),
-    ("merge_done", "merge → done"),
-)
-#: prd/29: when the store's workflow has an ``in_verification`` stage, the last
-#: segment splits in two — the wait from the merge to QA picking the ticket up,
-#: and the QA time itself. The other seven stay where they are.
-VERIFICATION_SEGMENTS: tuple[tuple[str, str], ...] = (
-    ("merge_verification", "merge → verification"),
-    ("verification_done", "verification → done"),
-)
-SEGMENT_KEYS = tuple(key for key, _ in SEGMENTS)
-SEGMENT_LABEL = dict(SEGMENTS) | dict(VERIFICATION_SEGMENTS)
 #: Which two boundaries delimit each segment. A segment is measured only when
 #: both exist for that story. The first segment is ``created → ready``
 #: (concepts.md §5): refinement is the work inside it, not its name; the
@@ -179,12 +158,6 @@ def segment_keys(boundaries: dict, *, verification: bool = False) -> tuple[str, 
         return SEGMENT_KEYS[:-1] + tuple(key for key, _ in VERIFICATION_SEGMENTS)
     return SEGMENT_KEYS
 
-
-NO_JIRA_NOTE = (
-    "no Jira data in this store (no STORY objects): the ticket layer needs the "
-    "Jira ingest. The PR-side metrics are unaffected."
-)
-
 # v1 targets, stated in every payload that uses them (never a hidden constant).
 CARRY_OVER_SHARE_TARGET = 0.10     # ≤ 10% of stories may move between sprints
 #: prd/42 M5: a story added within the sprint's first day is planning jitter,
@@ -207,10 +180,6 @@ SEGMENT_TIE_POINTS = 1.0
 SPRINT_ON_TIME_TARGET = 0.80
 #: A one- or two-story sprint is not evidence about planning; say so, do not rank.
 SPRINT_MIN_STORIES = 3
-
-LOG_DELAY_BUCKETS = ("same_day", "next_day", "within_week", "late")
-#: concepts.md §1: a day is 8 business hours, never 24 and never a calendar day.
-BUSINESS_HOURS_PER_DAY = 8.0
 
 
 # --------------------------------------------------------------------------- #
@@ -662,10 +631,6 @@ def first_review(pr_state) -> datetime | None:
 
 def pr_merge(pr_state) -> datetime | None:
     return _pr_merge(pr_state)
-
-
-def sprint_id(object_id: str) -> int | None:
-    return _sprint_id(object_id)
 
 
 def attributes(event: dict) -> dict:
@@ -1953,10 +1918,6 @@ YIELD_SIGNALS: dict[str, tuple[str, ...]] = {
     "review": ("zero review rounds across every merged PR",),
     "verify": ("in_verification → in_progress", "done → ready"),
 }
-ZERO_LOOPBACK_NOTE = (
-    "no loop-back event in this store — check the workflow emits ready, "
-    "in_review and in_verification transitions"
-)
 
 
 def _is_completed(story: Story) -> bool:
@@ -2812,19 +2773,6 @@ def _membership(story: Story) -> dict:
 # --------------------------------------------------------------------------- #
 # 2c. sprint-at-risk (prd/52)
 # --------------------------------------------------------------------------- #
-#: The risk classes, in presentation order: a Jira-done story with unmerged code
-#: is the strongest lie, a person-held PR is next, an orphaned approval after
-#: that, and "no live PR at all" is the remaining gap.
-RISK_REASONS: tuple[tuple[str, str], ...] = (
-    ("done-but-unmerged", "Done in Jira, PR unmerged"),
-    ("stuck-on", "stuck on a person"),
-    ("approved-unmerged", "approved but never merged"),
-    ("no-live-pr", "no live PR"),
-)
-RISK_ORDER = {reason: index for index, (reason, _) in enumerate(RISK_REASONS)}
-RISK_LABEL = dict(RISK_REASONS)
-
-
 def _latest_interval(state):
     """The last measured interval — the status vector that holds the ball now."""
     return state.intervals[-1] if state.intervals else None

@@ -29,6 +29,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from analysis import ballcourt, jira, rules, verdict
+from analysis.vocabulary import SEGMENT_KEYS, VERIFICATION_SEGMENTS
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from tests.support import court_fixture
 
@@ -276,8 +277,8 @@ def ranked_store() -> Fixture:
 # --------------------------------------------------------------------------- #
 class PartitionTests(unittest.TestCase):
     def test_every_segment_belongs_to_exactly_one_station(self):
-        every = set(jira.SEGMENT_KEYS) | {
-            key for key, _label in jira.VERIFICATION_SEGMENTS
+        every = set(SEGMENT_KEYS) | {
+            key for key, _label in VERIFICATION_SEGMENTS
         }
         self.assertEqual(set(verdict.SEGMENT_TO_STATION), every)
         seen = []

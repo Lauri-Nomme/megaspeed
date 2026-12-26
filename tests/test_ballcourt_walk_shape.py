@@ -29,6 +29,7 @@ from pathlib import Path
 from unittest import mock
 
 from analysis import ballcourt
+from analysis.vocabulary import SNAPSHOT_PHASE
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from tests.support import court_fixture
 
@@ -313,7 +314,7 @@ class CommitCursorTests(WalkShapeCase):
         for state in court.prs:
             commits = state.commits
             for interval in state.intervals:
-                if interval.phase in ("closed", ballcourt.SNAPSHOT_PHASE):
+                if interval.phase in ("closed", SNAPSHOT_PHASE):
                     # the tail is a censoring stretch, never a measured phase
                     self.assertEqual(interval.commits, 0)
                     continue
@@ -330,7 +331,7 @@ class CommitCursorTests(WalkShapeCase):
         for state in court.prs:
             counted = sum(
                 interval.commits for interval in state.intervals
-                if interval.phase not in ("closed", ballcourt.SNAPSHOT_PHASE)
+                if interval.phase not in ("closed", SNAPSHOT_PHASE)
             )
             self.assertEqual(counted, len(state.commits))
 

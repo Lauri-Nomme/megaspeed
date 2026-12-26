@@ -17,6 +17,7 @@ import json
 from datetime import datetime, timedelta
 
 from analysis import jira
+from analysis.vocabulary import NO_JIRA_NOTE
 
 _EPOCH = datetime(1970, 1, 1)
 _MICRO = timedelta(microseconds=1)
@@ -141,7 +142,7 @@ def build(columns: dict, court, with_events: bool = True) -> jira.JiraData:
             "goal_class": columns["sprint_goal_class"][index],
         }
 
-    note = None if stories else jira.NO_JIRA_NOTE
+    note = None if stories else NO_JIRA_NOTE
     return jira.JiraData(
         stories=stories,
         sprints=sprints,

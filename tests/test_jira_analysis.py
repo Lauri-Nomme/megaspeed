@@ -27,6 +27,7 @@ from unittest import mock
 from urllib.parse import urlencode
 
 from analysis import ballcourt, calendar, jira, rules
+from analysis.vocabulary import SEGMENTS, SEGMENT_KEYS
 from ingest.store import connect, ensure_schema, verify, write_events, write_objects, write_run
 from server import app as app_module
 from tests.support import court_fixture
@@ -340,7 +341,7 @@ class WaitingTimeTests(StoreCase):
         self.assertEqual(
             metric["missing_boundaries"], {"in_review": 1, "in_verification": 1}
         )
-        self.assertEqual(metric["order"], list(jira.SEGMENT_KEYS))
+        self.assertEqual(metric["order"], list(SEGMENT_KEYS))
 
     def test_flow_efficiency_is_per_segment(self):
         metric = self.metric(balanced_fixture(), "waiting_time_decomposition")
@@ -1337,7 +1338,7 @@ class JiraInsightsApiTests(unittest.TestCase):
         if suggestion is not None:
             self.assertEqual(suggestion["metric"], "waiting_time_decomposition")
             self.assertIn(suggestion["evidence"]["segment"],
-                          [label for _key, label in jira.SEGMENTS])
+                          [label for _key, label in SEGMENTS])
 
 
 # --------------------------------------------------------------------------- #

@@ -32,6 +32,7 @@ from pathlib import Path
 from unittest import mock
 
 from analysis import ballcourt, jira, rules, tickets
+from analysis.vocabulary import SEGMENT_KEYS
 from ingest import jira_fixtures, taxonomy
 from ingest.bundle import read_bundle
 from ingest.config import Config, load_config, parse_status_map
@@ -522,7 +523,7 @@ class BackwardCompatTests(StoreCase):
     def test_an_unconfigured_store_keeps_the_same_segments(self):
         metric = self.metric(legacy_fixture(), "waiting_time_decomposition")
         self.assertTrue(metric["available"])
-        self.assertEqual(metric["order"], list(jira.SEGMENT_KEYS))
+        self.assertEqual(metric["order"], list(SEGMENT_KEYS))
         self.assertNotIn("merge_verification", metric["segments"])
         self.assertNotIn("verification_done", metric["segments"])
         # exactly today's numbers, merge→done at the end
@@ -556,7 +557,7 @@ class BackwardCompatTests(StoreCase):
         finally:
             con.close()
         keys = [row["key"] for row in payload["segments"]["rows"]]
-        self.assertEqual(keys, list(jira.SEGMENT_KEYS))
+        self.assertEqual(keys, list(SEGMENT_KEYS))
         self.assertIn("in_verification", payload["segments"]["boundaries"])
         self.assertFalse(
             payload["segments"]["boundaries"]["in_verification"]["available"]

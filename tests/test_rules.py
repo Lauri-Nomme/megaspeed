@@ -25,6 +25,7 @@ from unittest import mock
 from urllib.parse import urlencode
 
 from analysis import advice, ballcourt, rules
+from analysis.vocabulary import SENTINEL_WAIT_DEFINITION
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
 from tests.support import court_fixture
@@ -505,7 +506,7 @@ class ResponseTimeTests(StoreCase):
         self.assertGreater(fr["never_oldest_hours"], 0)
         # one canonical number, one definition, stated in the payload
         canonical = body["sentinel_wait"]
-        self.assertEqual(canonical["definition"], ballcourt.SENTINEL_WAIT_DEFINITION)
+        self.assertEqual(canonical["definition"], SENTINEL_WAIT_DEFINITION)
         self.assertIn("last peer answer", canonical["definition"])
         self.assertIsNone(canonical["median_hours"])   # no sentinel response yet
         self.assertEqual(canonical["never"], 1)
@@ -1077,7 +1078,7 @@ class SentinelQueueTests(StoreCase):
                          response["sentinel_wait"]["median_hours"])
         self.assertEqual(metric["n"], response["sentinel_wait"]["n"])
         self.assertEqual(metric["definition"],
-                         ballcourt.SENTINEL_WAIT_DEFINITION)
+                         SENTINEL_WAIT_DEFINITION)
 
     def test_emits_a_rotation_rule(self):
         suggestion = by_id(self.insights(self.fixture()), "sentinel-queue")

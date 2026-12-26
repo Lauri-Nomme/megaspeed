@@ -97,6 +97,13 @@ from analysis.jira import (
     WORKLOG_RATIO_HIGH, WORKLOG_RATIO_LOW,
 )
 from analysis.survival import Observation, kaplan_meier
+from analysis.vocabulary import (
+    BUSINESS_HOURS_PER_DAY,
+    CALENDAR,
+    CI,
+    REVIEW,
+    SENTINEL_WAIT_DEFINITION,
+)
 from ingest.store import iso, to_naive_utc, utcnow
 
 # v1 targets. Stated in every response that uses them (never a hidden constant).
@@ -375,7 +382,7 @@ def default_size_caps() -> dict:
 #: concepts.md §1 (prd/35): one `d` is 8 business hours — one working day,
 #: never 24 h and never a calendar day. One definition (`ballcourt`), re-exported
 #: here for the rule formatter; never a second literal.
-BUSINESS_HOURS_PER_DAY = ballcourt.BUSINESS_HOURS_PER_DAY
+BUSINESS_HOURS_PER_DAY = BUSINESS_HOURS_PER_DAY
 #: concepts.md §1: a working week is 5 d = 40 business hours. The one threshold
 #: behind every "waiting over a week" label and the critical-severity gate.
 WAITING_WEEK_HOURS = ballcourt.WAITING_WEEK_HOURS
@@ -1123,7 +1130,7 @@ def review_cost(court: ballcourt.BallCourt, window,
     start, end = window
     waits = [
         i.hours for i in court.intervals
-        if i.ball == ballcourt.REVIEW and _overlap(i, start, end)
+        if i.ball == REVIEW and _overlap(i, start, end)
     ]
     return {
         "hours_per_round": max(1.0, _median(waits) or DEFAULT_ROUND_HOURS),
@@ -1839,7 +1846,7 @@ def reviewer_responsiveness(court: ballcourt.BallCourt, window,
         if pr is None:
             continue
         rows.append(_pr_row(
-            pr, person=entry["person"], ball=ballcourt.REVIEW,
+            pr, person=entry["person"], ball=REVIEW,
             hours=round(entry["hours"], 2), waits=entry["waits"],
             required_hours=round(entry["required_hours"], 2),
             unrequired_hours=round(entry["unrequired_hours"], 2),
@@ -2591,7 +2598,7 @@ def sentinel_queue(court: ballcourt.BallCourt, window) -> dict:
     carries its definition in the payload.
     """
     sentinels = set(court.sentinels)
-    definition = ballcourt.SENTINEL_WAIT_DEFINITION
+    definition = SENTINEL_WAIT_DEFINITION
     if not sentinels:
         return {
             "available": False,
@@ -2681,7 +2688,7 @@ def vacation_blocking(court: ballcourt.BallCourt, window) -> dict:
             "note": "no calendar configured, so no vacations are known",
         }
 
-    pseudo = {ballcourt.REVIEW, ballcourt.CI, ballcourt.CALENDAR}
+    pseudo = {REVIEW, CI, CALENDAR}
     pr_meta = {state.pr["object_id"]: state.pr for state in court.prs}
     rows: list[dict] = []
     drill: list[dict] = []
@@ -2776,9 +2783,9 @@ def stale_prs(court: ballcourt.BallCourt, window,
     threshold = threshold or {}
     limit_hours = float(
         threshold.get("threshold_hours")
-        or ballcourt.STALE_BUSINESS_DAYS * ballcourt.BUSINESS_HOURS_PER_DAY
+        or ballcourt.STALE_BUSINESS_DAYS * BUSINESS_HOURS_PER_DAY
     )
-    limit_days = round(limit_hours / ballcourt.BUSINESS_HOURS_PER_DAY, 2)
+    limit_days = round(limit_hours / BUSINESS_HOURS_PER_DAY, 2)
     threshold_source = threshold.get("source") or (
         f"fixed ({ballcourt.STALE_BUSINESS_DAYS:g} business days)"
     )
@@ -3557,7 +3564,7 @@ def templates(
         if sp["over_age"]:
             reasons.append(
                 f"{sp['over_age']} open past "
-                f"{_human_hours(sp['limit_days'] * ballcourt.BUSINESS_HOURS_PER_DAY)}"
+                f"{_human_hours(sp['limit_days'] * BUSINESS_HOURS_PER_DAY)}"
             )
         if sp["ticket_done_open"]:
             reasons.append(f"{sp['ticket_done_open']} with the ticket already Done")

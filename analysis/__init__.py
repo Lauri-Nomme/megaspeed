@@ -20,8 +20,8 @@ loads ``config/calendar.default.yaml`` plus ``data/<tenant>/calendar.yaml``),
 (``hours_mode``), so a weekend-heavy wait can never be read as working time.
 """
 
+from .vocabulary import ASSUMPTION
 from .ballcourt import (
-    ASSUMPTION,
     BallCourt,
     Interval,
     blocking_graph,

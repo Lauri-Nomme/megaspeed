@@ -44,6 +44,7 @@ from datetime import datetime, timedelta
 
 from ingest.store import iso
 from analysis import ballcourt, jira
+from analysis.vocabulary import BUSINESS_HOURS_PER_DAY
 
 #: prd/59 §Data model: below this many finished items a percentile is noise.
 MIN_N = 20
@@ -71,10 +72,10 @@ STAGE_VIEWS = ("backlog", "ready", "in_progress", "in_review", "in_verification"
 #: days is abandoned work ("dead"), which the chase list lists separately
 #: ("no live PR — close or re-plan") and never chases.
 DEAD_BUSINESS_DAYS = 10.0
-DEAD_HOURS = DEAD_BUSINESS_DAYS * ballcourt.BUSINESS_HOURS_PER_DAY
+DEAD_HOURS = DEAD_BUSINESS_DAYS * BUSINESS_HOURS_PER_DAY
 #: prd/59 §How it replaces the constants: the fixed fallbacks the rules keep
 #: when a cohort is too small (or ``MEGASPEED_AGING_THRESHOLDS=fixed``).
-FIXED_STALE_HOURS = ballcourt.STALE_BUSINESS_DAYS * ballcourt.BUSINESS_HOURS_PER_DAY
+FIXED_STALE_HOURS = ballcourt.STALE_BUSINESS_DAYS * BUSINESS_HOURS_PER_DAY
 FIXED_SENTINEL_TAIL_HOURS = 24.0
 FIXED_MODE_ENV = "MEGASPEED_AGING_THRESHOLDS"
 LIVE_STATES = ("live", "unmerged")
@@ -870,7 +871,7 @@ def rule_thresholds(court: ballcourt.BallCourt, data: jira.JiraData | None,
 
     stale = pick(review, FIXED_STALE_HOURS, "5 business days", "merged PRs")
     stale["threshold_days"] = round(
-        stale["threshold_hours"] / ballcourt.BUSINESS_HOURS_PER_DAY, 2,
+        stale["threshold_hours"] / BUSINESS_HOURS_PER_DAY, 2,
     )
     tail = pick(
         segment_entry, FIXED_SENTINEL_TAIL_HOURS, "24 h",

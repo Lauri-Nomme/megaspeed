@@ -47,13 +47,19 @@ from datetime import datetime
 
 from analysis import advice as advice_crosscheck
 from analysis import aging, ballcourt, jira
+from analysis.vocabulary import (
+    BUSINESS_HOURS_PER_DAY,
+    SEGMENT_KEYS,
+    SYNTHETIC,
+    VERIFICATION_SEGMENTS,
+)
 from ingest.store import iso
 
 #: prd/58 §Analysis: a window with fewer finished stories cannot have a verdict.
 MIN_COMPLETED = 20
 #: One waiting week (concepts.md §1: 5 d = 40 business hours). A pool below it
 #: is not worth naming — the card says so instead of manufacturing a constraint.
-FLOOR_HOURS = 5.0 * ballcourt.BUSINESS_HOURS_PER_DAY
+FLOOR_HOURS = 5.0 * BUSINESS_HOURS_PER_DAY
 #: Stations whose removable pools are within this share of the leader are tied.
 TIE_SHARE = 0.10
 
@@ -122,8 +128,8 @@ SEGMENT_TO_STATION = {
 
 #: The guard the PRD asks for: the stations partition *every* segment the store
 #: can produce (including the two-way QA split), with no segment in two stations.
-_ALL_SEGMENTS = set(jira.SEGMENT_KEYS) | {
-    key for key, _label in jira.VERIFICATION_SEGMENTS
+_ALL_SEGMENTS = set(SEGMENT_KEYS) | {
+    key for key, _label in VERIFICATION_SEGMENTS
 }
 assert set(SEGMENT_TO_STATION) == _ALL_SEGMENTS, (
     "the six stations must partition the nine segments: "
@@ -532,7 +538,7 @@ def holders(court, delivery_rows=(), window=None, *,
             for person, hours in _window_holder_hours(court, interval, window).items():
                 # a role label is not a person (concepts.md §2): never report
                 # "review" as a holder beside the people it summarises.
-                if not person or person in bots or person in ballcourt.SYNTHETIC:
+                if not person or person in bots or person in SYNTHETIC:
                     continue
                 entry = acc.setdefault(person, {
                     "person": person, "hours": 0.0, "all_phase_hours": 0.0,
