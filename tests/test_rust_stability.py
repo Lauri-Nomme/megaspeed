@@ -25,16 +25,14 @@ from analysis import trend as trend_view
 from server import app as app_module
 from server import digest as digest_view
 from server import rust_compute
+from tests.support import reference
 
 EXTENSION = rust_compute.available()
 
 
 def _build_store():
-    path = Path(__file__).with_name("test_analysis_cache.py")
-    spec = importlib.util.spec_from_file_location("_analysis_cache_fixture", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.build_store
+    from tests.support.store_fixture import build_store
+    return build_store
 
 
 def micros(value):
@@ -62,14 +60,13 @@ class RustStabilityTests(unittest.TestCase):
         for patch in cls.patches:
             patch.start()
         with app_module.store_conn(cls.store) as con:
-            bundle = app_module._analysis_bundle(con, cls.tenant, cls.store)
-            cls.court = bundle.court
-            cls.jira = bundle.jira(con)
-            cls.sizes = bundle.sizes(con)
-            cls.threads = bundle.threads(con)
+            inputs = reference.build(con)
+            cls.court = inputs.court
+            cls.jira = inputs.jira
+            cls.sizes = inputs.sizes
+            cls.threads = inputs.threads
             cls.delivery = app_module._delivery_payload(
-                app_module._BundleInputs(bundle, con), cls.tenant, cls.store,
-                1882, None)
+                inputs, cls.tenant, cls.store, 1882, None)
         cls.window = rules.window_for(cls.court, 1882, cls.jira)
         cls.handle = rust_compute._handle(
             str(cls.store), cls.tenant, app_module.CALENDAR_CONFIG,
@@ -93,12 +90,6 @@ class RustStabilityTests(unittest.TestCase):
                 )
                 self.assertEqual(got, want)
 
-    def test_the_wrapper_falls_back_when_the_flag_is_off(self):
-        with mock.patch.dict(os.environ, {rust_compute.FLAG: "0"}):
-            self.assertIsNone(rust_compute.stability(
-                window=self.window, tenant=self.tenant, path=self.store,
-            ))
-
     def test_the_digest_flow_uses_the_same_strip(self):
         span = self.window[1] - self.window[0]
         previous = (self.window[0] - span, self.window[0])
@@ -106,10 +97,8 @@ class RustStabilityTests(unittest.TestCase):
             tenant=self.tenant, court=self.court, jira=self.jira,
             window=self.window, previous_window=previous, days=1882,
         )
-        with mock.patch.dict(os.environ, {rust_compute.FLAG: "0"}):
-            python_body = digest_view.flow(**kwargs)
-        with mock.patch.dict(os.environ, {rust_compute.FLAG: "1"}):
-            rust_body = digest_view.flow(path=self.store, **kwargs)
+        python_body = digest_view.flow(**kwargs)
+        rust_body = digest_view.flow(path=self.store, **kwargs)
         self.assertEqual(python_body, rust_body)
 
     def test_the_trend_carries_the_same_strip(self):

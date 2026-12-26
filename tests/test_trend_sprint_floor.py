@@ -27,6 +27,7 @@ from ingest.store import connect
 from server import app as app_module
 from tests.test_jira_analysis import Fixture, T0
 from tests.test_trend import get
+from tests.support import court_fixture
 
 
 def delivery_fixture(
@@ -72,8 +73,8 @@ class TrendCase(unittest.TestCase):
         self.path = Path(self.tmp.name) / "store.duckdb"
         delivery_fixture(self.committed, self.delivered).write(self.path)
         self.con = connect(self.path, read_only=True)
-        self.court = ballcourt.load(self.con)
-        self.data = jira.load(self.con, self.court)
+        self.court = court_fixture.load(self.con)
+        self.data = court_fixture.load_jira(self.con, self.court)
         self.window = rules.window_for(self.court, None, self.data)
 
     def tearDown(self):
@@ -203,8 +204,8 @@ def _small_sprints():
     path = Path(tmp.name) / "store.duckdb"
     delivery_fixture((2, 2), (1, 1)).write(path)
     con = connect(path, read_only=True)
-    court = ballcourt.load(con)
-    data = jira.load(con, court)
+    court = court_fixture.load(con)
+    data = court_fixture.load_jira(con, court)
     window = rules.window_for(court, None, data)
     tmp.cleanup()  # the connection holds the file open; unlink happens on close
     return con, court, data, window

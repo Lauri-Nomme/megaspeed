@@ -36,6 +36,7 @@ from urllib.parse import urlencode
 from analysis import ballcourt, jira, rules
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
+from tests.support import court_fixture
 
 REPO = "DEL/web"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday
@@ -255,8 +256,8 @@ class StoreCase(unittest.TestCase):
         (fx or twelve_stories()).write(target)
         con = connect(target, read_only=True)
         try:
-            court = ballcourt.load(con)
-            data = jira.load(con, court)
+            court = court_fixture.load(con)
+            data = court_fixture.load_jira(con, court)
             return con, court, data
         finally:
             con.close()
@@ -450,8 +451,8 @@ class NoJiraTests(StoreCase):
         fx.write(self.path)
         con = connect(self.path, read_only=True)
         try:
-            court = ballcourt.load(con)
-            data = jira.load(con, court)
+            court = court_fixture.load(con)
+            data = court_fixture.load_jira(con, court)
             window = rules.window_for(court, None, data)
             yield_payload = jira.first_pass_yield(court, data, window)
             stability = jira.stability(court, data, window)
@@ -504,8 +505,8 @@ class DelCombinedEvidenceTests(unittest.TestCase):
         path = _del_combined_path()
         con = connect(path, read_only=True)
         try:
-            cls.court = ballcourt.load(con)
-            cls.data = jira.load(con, cls.court)
+            cls.court = court_fixture.load(con)
+            cls.data = court_fixture.load_jira(con, cls.court)
         finally:
             con.close()
         cls.window = rules.window_for(cls.court, None, cls.data)

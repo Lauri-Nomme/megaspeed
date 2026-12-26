@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 
 from analysis import ballcourt, calendar as workcal, rules
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
+from tests.support import court_fixture
 
 REPO = "ENG/platform"
 T0 = datetime(2026, 1, 5, 9, 0)
@@ -170,7 +171,7 @@ class StoreCase(unittest.TestCase):
         fixture.write(self.path)
         con = connect(self.path, read_only=True)
         try:
-            return ballcourt.load(con, calendar=calendar)
+            return court_fixture.load(con, calendar=calendar)
         finally:
             con.close()
 

@@ -29,6 +29,7 @@ from pathlib import Path
 from analysis import ballcourt, calendar, jira, tickets
 from ingest.store import connect
 from tests.test_ticket_view import Fixture, StoreCase
+from tests.support import court_fixture
 
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday
 AS_OF = datetime(2026, 2, 1, 12, 0)
@@ -96,8 +97,8 @@ class FindingsStoreCase(StoreCase):
         (findings_fixture()).write(self.path)
         con = connect(self.path, read_only=True)
         try:
-            court = ballcourt.load(con)          # wall-clock: exact hours
-            data = jira.load(con, court)
+            court = court_fixture.load(con)          # wall-clock: exact hours
+            data = court_fixture.load_jira(con, court)
             payload = tickets.ticket(court, data, key)
         finally:
             con.close()
@@ -196,8 +197,8 @@ class DelCombinedTicketHonestyTests(unittest.TestCase):
         path = _del_combined_path()
         con = connect(path, read_only=True)
         try:
-            cls.court = ballcourt.load(con, calendar=calendar.load())
-            cls.data = jira.load(con, cls.court)
+            cls.court = court_fixture.load(con, calendar=calendar.load())
+            cls.data = court_fixture.load_jira(con, cls.court)
         finally:
             con.close()
 

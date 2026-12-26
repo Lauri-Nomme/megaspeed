@@ -42,6 +42,7 @@ from ingest.timeutil import to_naive_utc
 from ingest.transport import FixtureTransport
 from server import query
 from tests.test_reducer import ADA, ALAN, AS_OF, GRACE, T0, _activity, _pr
+from tests.support import court_fixture
 
 MINUTE = 60_000
 REPO = "ENG/platform"
@@ -331,8 +332,8 @@ class MetricsUnchangedTests(unittest.TestCase):
         )
 
     def test_ballcourt_reads_the_same_log(self):
-        full = ballcourt.load(self.with_replies)
-        stripped = ballcourt.load(self.without)
+        full = court_fixture.load(self.with_replies)
+        stripped = court_fixture.load(self.without)
         self.assertEqual(full.snapshot, stripped.snapshot)
         self.assertEqual(full.events, stripped.events)
         self.assertEqual(
@@ -341,8 +342,8 @@ class MetricsUnchangedTests(unittest.TestCase):
         )
 
     def test_review_rounds_are_identical(self):
-        full = ballcourt.load(self.with_replies)
-        stripped = ballcourt.load(self.without)
+        full = court_fixture.load(self.with_replies)
+        stripped = court_fixture.load(self.without)
         self.assertEqual(
             [(s.pr["object_id"], len(ballcourt.review_round_events(s)[0]))
              for s in full.prs],
@@ -358,8 +359,8 @@ class MetricsUnchangedTests(unittest.TestCase):
         )
 
     def test_comment_tax_is_identical(self):
-        full = ballcourt.load(self.with_replies)
-        stripped = ballcourt.load(self.without)
+        full = court_fixture.load(self.with_replies)
+        stripped = court_fixture.load(self.without)
         self.assertEqual(
             rules.comment_tax(full, rules.load_threads(self.with_replies),
                               rules.window_for(full)),
@@ -368,8 +369,8 @@ class MetricsUnchangedTests(unittest.TestCase):
         )
 
     def test_queues_and_delivery_are_identical(self):
-        full = ballcourt.load(self.with_replies)
-        stripped = ballcourt.load(self.without)
+        full = court_fixture.load(self.with_replies)
+        stripped = court_fixture.load(self.without)
         window = rules.window_for(full)
         self.assertEqual(
             ballcourt.queue_series(full, "person", window),

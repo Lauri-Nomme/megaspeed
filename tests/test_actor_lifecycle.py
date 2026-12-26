@@ -38,6 +38,7 @@ from ingest.pipeline import derive_review_rounds, recompute_derived
 from ingest.store import connect
 from tests.test_jira_analysis import Fixture, T0, AS_OF
 from tests.test_review_model import REPO, Store
+from tests.support import court_fixture
 
 BOT = "BiBi"
 
@@ -72,7 +73,7 @@ class StoreCase(unittest.TestCase):
         store.write(self.path)
         con = connect(self.path, read_only=True)
         try:
-            return ballcourt.load(con)
+            return court_fixture.load(con)
         finally:
             con.close()
 
@@ -80,8 +81,8 @@ class StoreCase(unittest.TestCase):
         fx.write(self.path)
         con = connect(self.path, read_only=True)
         try:
-            court = ballcourt.load(con)
-            data = jira.load(con, court)
+            court = court_fixture.load(con)
+            data = court_fixture.load_jira(con, court)
             window = rules.window_for(court, None, data)
             return court, data, window
         finally:
@@ -242,7 +243,7 @@ class NamedOwnerTests(StoreCase):
         court = self.court(self.sentinel_store())
         con = connect(self.path, read_only=True)
         try:
-            data = jira.load(con, court)
+            data = court_fixture.load_jira(con, court)
         finally:
             con.close()
         # a STORY is not needed: the ticket view answers from the PR join

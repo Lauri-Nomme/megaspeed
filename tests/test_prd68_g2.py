@@ -22,6 +22,7 @@ from pathlib import Path
 from analysis import ballcourt, jira, rules, trend
 from ingest.store import connect
 from tests.test_jira_analysis import AS_OF, T0, Fixture
+from tests.support import court_fixture
 
 
 class StoreCase(unittest.TestCase):
@@ -35,8 +36,8 @@ class StoreCase(unittest.TestCase):
     def load(self, fx: Fixture):
         fx.write(self.path)
         con = connect(self.path, read_only=True)
-        court = ballcourt.load(con)
-        data = jira.load(con, court)
+        court = court_fixture.load(con)
+        data = court_fixture.load_jira(con, court)
         window = rules.window_for(court, None, data)
         return con, court, data, window
 

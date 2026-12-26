@@ -410,6 +410,9 @@ fn write_body<W: std::io::Write>(
         Some(calendar) => calendar.describe(),
         None => String::from("wall-clock hours (no working-hours calendar configured)"),
     })?;
+    if let Some(error) = &court.calendar_error {
+        out.key("calendar_error")?.string(error)?;
+    }
     out.key("level")?.string(&options.level)?;
     out.key("policy_lab")?.value(&policy_lab)?;
 

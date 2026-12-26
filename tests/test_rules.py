@@ -27,6 +27,7 @@ from urllib.parse import urlencode
 from analysis import advice, ballcourt, rules
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
+from tests.support import court_fixture
 
 REPO = "ENG/platform"
 T0 = datetime(2026, 1, 5, 9, 0)
@@ -217,7 +218,7 @@ class Fixture:
     def court(self, path: Path) -> ballcourt.BallCourt:
         con = connect(path, read_only=True)
         try:
-            return ballcourt.load(con)
+            return court_fixture.load(con)
         finally:
             con.close()
 
@@ -260,7 +261,7 @@ class StoreCase(unittest.TestCase):
         con = connect(self.path, read_only=True)
         try:
             return (
-                ballcourt.load(con),
+                court_fixture.load(con),
                 rules.load_threads(con),
                 rules.load_pr_sizes(con),
                 rules.load_bots(con),
@@ -2002,8 +2003,12 @@ class InsightsApiTests(unittest.TestCase):
             "size3": _compare(289.0, better=False),
             "roundcap2": _compare(-13.0, better=True),
         })
+        # the advice report is the Python payload's input; the extension reads
+        # the persisted artefact instead, so this test forces that path
         with mock.patch.object(
             app_module, "_advice_payload", return_value=report,
+        ), mock.patch.object(
+            app_module.rust_compute, "insights", return_value=None,
         ):
             body = get("/api/insights", tenant="del", level="team", days=3650).json()
         self.assertEqual(

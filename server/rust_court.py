@@ -250,7 +250,7 @@ def build(handle, window, repo: str | None = None) -> ballcourt.BallCourt:
     """
     span = (_micros(window[0]), _micros(window[1]))
 
-    prs = handle.pr_rows(None)
+    prs = handle.pr_rows(None, True)
     keep = [
         index for index, row_repo in enumerate(prs["repo"])
         if repo is None or row_repo == repo
@@ -264,6 +264,7 @@ def build(handle, window, repo: str | None = None) -> ballcourt.BallCourt:
             "pr_id": prs["number"][index],
             "ticket_keys": list(prs["ticket_keys"][index]),
         }
+    source_facts = handle.source_facts()
     info = handle.calendar_info()
     calendar = _CalendarShim(handle, info) if info.get("available") else None
     intervals = [
@@ -321,11 +322,17 @@ def build(handle, window, repo: str | None = None) -> ballcourt.BallCourt:
         prs=states,
         snapshot=_dt(handle.snapshot),
         sentinels=set(handle.sentinels()),
+        # prd/104: which forges built the store (the mixed-forge caveats)
+        sources=frozenset(source_facts.get("sources") or ()),
+        source_facts=dict(source_facts.get("facts") or {}),
         events=handle.events,
         calendar=calendar,
+        # a broken calendar config: the payloads carry the reason (the shim has
+        # no error field of its own, the court does)
+        calendar_error=None if calendar is not None else info.get("error"),
         # the intervals' hours were priced by the handle with the process's own
-        # sentinel-after-peers setting; the flag is not re-read here
-        sentinel_after_peers=True,
+        # sentinel-after-peers setting, read once at open
+        sentinel_after_peers=handle.sentinel_after_peers,
         bots=set(bots),
     )
 

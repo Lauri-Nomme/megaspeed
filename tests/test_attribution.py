@@ -25,6 +25,7 @@ from pathlib import Path
 
 from analysis import ballcourt, rules
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
+from tests.support import court_fixture
 
 REPO = "ENG/platform"
 T0 = datetime(2026, 1, 5, 9, 0)
@@ -116,7 +117,7 @@ class Store:
     def court(self, path: Path) -> ballcourt.BallCourt:
         con = connect(path, read_only=True)
         try:
-            return ballcourt.load(con)
+            return court_fixture.load(con)
         finally:
             con.close()
 

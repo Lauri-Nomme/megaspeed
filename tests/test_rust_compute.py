@@ -31,6 +31,7 @@ from analysis import rules
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
 from server import rust_compute
+from tests.support import reference
 
 EXTENSION = rust_compute.available()
 
@@ -297,7 +298,7 @@ class RustInsightsParityTests(unittest.TestCase):
     def store_repo(self):
         """A repo the fixture store holds, read from the store (never pinned)."""
         with app_module.store_conn(self.store) as con:
-            court = app_module._analysis_bundle(con, "del", self.store).court
+            court = reference.build(con).court
         return sorted(court.repos)[0]
 
     def test_extension_body_equals_the_python_body(self):
@@ -309,8 +310,8 @@ class RustInsightsParityTests(unittest.TestCase):
                 self.assertIsNotNone(rust, "the extension refused a default request")
                 self.assertEqual(without_clock(python_body), without_clock(rust))
 
-    def test_the_route_with_the_flag_uses_rust_and_matches_the_default(self):
-        """The flag changes the engine, not the answer."""
+    def test_the_route_always_takes_the_extension(self):
+        """There is one engine: every /api/insights request reads the extension."""
         real = rust_compute.insights
         calls = []
 
@@ -321,22 +322,21 @@ class RustInsightsParityTests(unittest.TestCase):
         with mock.patch.object(rust_compute, "insights", side_effect=counted):
             for days, level in CONFIGS:
                 with self.subTest(days=days, level=level):
-                    # the default path first: it computes and persists the
-                    # policy-lab artefact the extension then reads.
-                    with mock.patch.dict(os.environ, {rust_compute.FLAG: "0"}):
-                        default = get(
-                            "/api/insights", tenant="del", days=days, level=level
-                        )
-                    self.assertEqual(default.status, 200, default.body)
-                    with mock.patch.dict(os.environ, {rust_compute.FLAG: "1"}):
-                        rust = get(
-                            "/api/insights", tenant="del", days=days, level=level
-                        )
-                    self.assertEqual(rust.status, 200, rust.body)
-                    self.assertEqual(
-                        without_clock(default.json()), without_clock(rust.json())
+                    # the first request computes and persists the policy-lab
+                    # artefact the extension reads; the second reuses it
+                    first = get(
+                        "/api/insights", tenant="del", days=days, level=level
                     )
-        self.assertEqual(len(calls), len(CONFIGS), "the route did not take the Rust path")
+                    self.assertEqual(first.status, 200, first.body)
+                    second = get(
+                        "/api/insights", tenant="del", days=days, level=level
+                    )
+                    self.assertEqual(second.status, 200, second.body)
+                    self.assertEqual(
+                        without_clock(first.json()), without_clock(second.json())
+                    )
+        self.assertEqual(len(calls), 2 * len(CONFIGS),
+                         "the route did not take the extension")
 
     def test_a_repo_scoped_body_equals_the_python_body(self):
         """The scoped court/ticket layer reproduce all four configurations."""
@@ -363,46 +363,32 @@ class RustInsightsParityTests(unittest.TestCase):
                 self.assertEqual(without_clock(python_body), without_clock(rust))
                 self.assertEqual(rust["metrics"]["pr_size"]["caps"], caps)
 
-    def test_the_route_scopes_and_caps_like_the_default_path(self):
+    def test_the_route_scopes_and_caps_like_the_python_body(self):
+        """The route's scope and caps reach the extension's body unchanged."""
         repo = self.store_repo()
-        caps = {"commits": 5, "lines": 200}
         cases = (
-            {"days": 1882, "repo": repo},
-            {"days": 28, "repo": repo},
-            {"days": 1882, "size_commits": 5, "size_lines": 200},
-            {"days": 1882, "size_commits": rules.SIZE_CAP_MAX,
-             "size_lines": rules.SIZE_CAP_MAX},
+            ({"days": 1882, "repo": repo}, dict(repo=repo), None),
+            ({"days": 28, "repo": repo}, dict(repo=repo), None),
+            ({"days": 1882, "size_commits": 5, "size_lines": 200}, {},
+             {"commits": 5, "lines": 200}),
+            ({"days": 1882, "size_commits": rules.SIZE_CAP_MAX,
+              "size_lines": rules.SIZE_CAP_MAX}, {},
+             {"commits": rules.SIZE_CAP_MAX, "lines": rules.SIZE_CAP_MAX}),
         )
-        real = rust_compute.insights
-        answers = []
-
-        def counted(**kwargs):
-            body = real(**kwargs)
-            answers.append(body)
-            return body
-
-        with mock.patch.object(rust_compute, "insights", side_effect=counted):
-            for query in cases:
-                with self.subTest(**query):
-                    with mock.patch.dict(os.environ, {rust_compute.FLAG: "0"}):
-                        default = get("/api/insights", tenant="del", **query)
-                    self.assertEqual(default.status, 200, default.body)
-                    with mock.patch.dict(os.environ, {rust_compute.FLAG: "1"}):
-                        rust = get("/api/insights", tenant="del", **query)
-                    self.assertEqual(rust.status, 200, rust.body)
-                    self.assertEqual(
-                        without_clock(default.json()), without_clock(rust.json())
-                    )
-        self.assertEqual(len(answers), len(cases))
-        self.assertTrue(all(body is not None for body in answers),
-                        "a request fell back to Python")
+        for query, scope, caps in cases:
+            with self.subTest(**query):
+                body = get("/api/insights", tenant="del", **query)
+                self.assertEqual(body.status, 200, body.body)
+                expected = self.python_body(
+                    query["days"], "team", repo=scope.get("repo"), caps=caps)
+                self.assertEqual(
+                    without_clock(expected), without_clock(body.json())
+                )
 
     def test_an_unknown_repo_is_the_same_400(self):
         query = {"tenant": "del", "days": 1882, "repo": "NOPE/none"}
-        with mock.patch.dict(os.environ, {rust_compute.FLAG: "0"}):
-            default = get("/api/insights", **query)
-        with mock.patch.dict(os.environ, {rust_compute.FLAG: "1"}):
-            rust = get("/api/insights", **query)
+        default = get("/api/insights", **query)
+        rust = get("/api/insights", **query)
         self.assertEqual(default.status, 400, default.body)
         self.assertEqual(rust.status, 400, rust.body)
         self.assertEqual(default.json(), rust.json())

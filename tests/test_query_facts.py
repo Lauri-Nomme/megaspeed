@@ -31,6 +31,7 @@ from pathlib import Path
 from analysis import aging, ballcourt, jira, query_facts, query_registry, rules
 from ingest.store import connect
 from tests.query_support import AS_OF, REPO, T0, Fixture
+from tests.support import court_fixture
 
 
 def rich_fixture() -> Fixture:
@@ -76,8 +77,8 @@ class EmitterCase(unittest.TestCase):
         rich_fixture().write(cls.path)
         con = connect(cls.path, read_only=True)
         try:
-            cls.court = ballcourt.load(con)
-            cls.data = jira.load(con, cls.court)
+            cls.court = court_fixture.load(con)
+            cls.data = court_fixture.load_jira(con, cls.court)
         finally:
             con.close()
         cls.window = (T0 - timedelta(days=1), cls.court.snapshot)
@@ -249,8 +250,8 @@ class LiveEmitterTests(unittest.TestCase):
     def setUpClass(cls):
         con = connect(Path(LIVE_STORE), read_only=True)
         try:
-            cls.court = ballcourt.load(con)
-            cls.data = jira.load(con, cls.court)
+            cls.court = court_fixture.load(con)
+            cls.data = court_fixture.load_jira(con, cls.court)
         finally:
             con.close()
         cls.window = (cls.court.snapshot - timedelta(days=28), cls.court.snapshot)

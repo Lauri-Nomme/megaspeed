@@ -28,6 +28,7 @@ from analysis import ballcourt, jira, rules
 from ingest.store import connect
 from tests.query_support import AS_OF, REPO, T0, Fixture
 from tests.test_query_api import ApiCase, call
+from tests.support import court_fixture
 
 
 def cohort_fixture() -> Fixture:
@@ -80,8 +81,8 @@ class CohortCase(ApiCase):
     def load(self, tenant):
         con = connect(self.root / f"{tenant}.duckdb", read_only=True)
         try:
-            court = ballcourt.load(con)
-            data = jira.load(con, court)
+            court = court_fixture.load(con)
+            data = court_fixture.load_jira(con, court)
         finally:
             con.close()
         return court, data

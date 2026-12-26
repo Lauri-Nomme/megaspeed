@@ -32,6 +32,7 @@ from analysis.benchmark import BENCHMARK_MIN_N
 from ingest.store import connect
 from server import app as app_module
 from tests.test_jira_analysis import Fixture, T0, AS_OF
+from tests.support import court_fixture
 
 REPO = "ENG/platform"
 
@@ -113,8 +114,8 @@ class StoreCase(unittest.TestCase):
     def load(self, fx: BenchFixture | None = None):
         (fx or contrast_fixture()).write(self.path)
         con = connect(self.path, read_only=True)
-        court = ballcourt.load(con)          # wall-clock: exact hours
-        data = jira.load(con, court)
+        court = court_fixture.load(con)          # wall-clock: exact hours
+        data = court_fixture.load_jira(con, court)
         return con, court, data
 
     def ticket(self, key: str = "ENG-99", fx: BenchFixture | None = None):

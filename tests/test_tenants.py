@@ -535,23 +535,34 @@ class TenantApiTests(unittest.TestCase):
                 self.assertEqual(health["tenant"], name)
                 self.assertEqual(health["events"], len(event_keys(_store)))
 
-    def test_analysis_cache_is_keyed_by_tenant(self):
-        """The ball-in-court build is cached per (tenant, store version)."""
+    def test_the_adapters_are_keyed_by_tenant(self):
+        """The court/Jira adapters are cached per (tenant, store version)."""
+        from server import rust_compute
+
+        def forget() -> None:
+            with rust_compute._lock:
+                rust_compute._handles.clear()
+            with rust_compute._inputs_lock:
+                rust_compute._store_inputs.clear()
 
         def fresh(name: str) -> dict:
-            app_module._analysis_cache = None  # force a rebuild from that store
+            forget()  # force a rebuild from that store
             reply = get("/api/blocking", tenant=name)
             self.assertEqual(reply.status, 200)
             return reply.json()
 
         expected = {name: fresh(name) for name in ("del", "fix")}
+        self.assertNotEqual(expected["del"], expected["fix"])
 
+        forget()
         for round_no in range(2):
             for name in ("del", "fix", "del", "fix"):
                 reply = get("/api/blocking", tenant=name)
                 self.assertEqual(reply.status, 200)
                 self.assertEqual(reply.json(), expected[name], f"round {round_no} tenant {name}")
-                self.assertEqual(app_module._analysis_cache[0][0], name)
+                with rust_compute._inputs_lock:
+                    keys = list(rust_compute._store_inputs)
+                self.assertTrue(any(key[1] == name for key in keys), name)
 
 
 if __name__ == "__main__":

@@ -31,6 +31,7 @@ from unittest import mock
 
 from analysis import ballcourt
 from ingest.store import connect, ensure_schema, iso, write_events, write_objects, write_run
+from tests.support import court_fixture
 
 REPO = "ENG/platform"
 T0 = datetime(2026, 1, 5, 9, 0)
@@ -224,13 +225,13 @@ class LoaderCase(unittest.TestCase):
         self.tmp.cleanup()
 
     def load(self, con=None):
-        return ballcourt.load(con if con is not None else self.con)
+        return court_fixture.load(con if con is not None else self.con)
 
 
 class ReadsEachRowOnceTests(LoaderCase):
     def test_no_attribute_payload_is_parsed_twice(self) -> None:
         shim = CountingJson(json)
-        with mock.patch.object(ballcourt, "json", shim):
+        with mock.patch.object(court_fixture, "json", shim):
             self.load()
         # Rows that store no attributes share the text "{}"; only a payload
         # that identifies one row may be counted.
@@ -243,7 +244,7 @@ class ReadsEachRowOnceTests(LoaderCase):
 
     def test_the_pr_refs_and_line_counts_come_from_one_parse(self) -> None:
         shim = CountingJson(json)
-        with mock.patch.object(ballcourt, "json", shim):
+        with mock.patch.object(court_fixture, "json", shim):
             court = self.load()
         prs = len(court.prs)
         self.assertEqual(prs, 3)
@@ -294,9 +295,9 @@ class StateMachineTests(unittest.TestCase):
 
     def test_the_state_is_advanced_in_place(self) -> None:
         state: dict = {}
-        first = ballcourt._state_after(self.pr, state, self.event("pr_opened", "AaAa"))
+        first = court_fixture._state_after(self.pr, state, self.event("pr_opened", "AaAa"))
         self.assertIs(first, state)
-        second = ballcourt._state_after(
+        second = court_fixture._state_after(
             self.pr, first,
             self.event("reviewer_changed", "AaAa", 2, change="added", people=("RrRr",)),
         )
@@ -305,20 +306,20 @@ class StateMachineTests(unittest.TestCase):
         self.assertEqual(state["pending"], frozenset({"RrRr"}))
 
     def test_a_terminal_event_ends_the_state(self) -> None:
-        state = ballcourt._state_after(self.pr, {}, self.event("pr_opened", "AaAa"))
+        state = court_fixture._state_after(self.pr, {}, self.event("pr_opened", "AaAa"))
         self.assertIs(
-            ballcourt._state_after(self.pr, state, self.event("pr_merged", "AaAa", 2)),
+            court_fixture._state_after(self.pr, state, self.event("pr_merged", "AaAa", 2)),
             None,
         )
 
     def test_the_derived_sets_are_snapshots_not_live_views(self) -> None:
-        state = ballcourt._state_after(self.pr, {}, self.event("pr_opened", "AaAa"))
-        state = ballcourt._state_after(
+        state = court_fixture._state_after(self.pr, {}, self.event("pr_opened", "AaAa"))
+        state = court_fixture._state_after(
             self.pr, state,
             self.event("reviewer_changed", "AaAa", 2, change="added", people=("RrRr",)),
         )
         pending = state["pending"]
-        state = ballcourt._state_after(self.pr, state, self.event("pr_approved", "RrRr", 3))
+        state = court_fixture._state_after(self.pr, state, self.event("pr_approved", "RrRr", 3))
         # the earlier interval's snapshot must not have changed underneath it
         self.assertEqual(pending, frozenset({"RrRr"}))
         self.assertEqual(state["pending"], frozenset())
@@ -327,9 +328,9 @@ class StateMachineTests(unittest.TestCase):
 class EventTimestampTests(LoaderCase):
     def test_the_short_timestamp_path_equals_the_shared_iso(self) -> None:
         naive = datetime(2026, 2, 27, 23, 59, 59)
-        self.assertEqual(ballcourt._event_ts(naive), iso(naive))
+        self.assertEqual(court_fixture._event_ts(naive), iso(naive))
         aware = naive.replace(tzinfo=timezone.utc)
-        self.assertEqual(ballcourt._event_ts(aware), iso(aware))
+        self.assertEqual(court_fixture._event_ts(aware), iso(aware))
 
     def test_every_loaded_event_carries_the_shared_iso_string(self) -> None:
         court = self.load()

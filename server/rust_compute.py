@@ -1,19 +1,15 @@
-"""Optional Rust compute for ``/api/insights`` (prd/73).
+"""The Rust compute engine (prd/73): the service's only analysis source.
 
-The PyO3 extension (``rust/msp-insights-py``) owns one loaded court and builds
-the same body the Python path builds. It is **optional and off by default**:
-``MEGASPEED_RUST_INSIGHTS=1`` makes ``/api/insights`` try it first, and every
-request it cannot answer -- an unknown repo scope, non-default PR-size caps, a
-missing policy-lab artefact, a stale import -- falls back to
-``server.app._insights_payload`` with a warning naming the reason.
-
-The extension is not a dependency of the service: if ``msp_insights`` cannot
-be imported, :func:`available` is false and the Python path is the whole
-service. ``rust/msp-insights-py/build.sh`` builds and installs the module.
+The PyO3 extension (``rust/msp-insights-py``) owns one loaded court per store
+version and answers every analysis route. It is a **hard dependency**: if
+``msp_insights`` cannot be imported, :func:`available` is false and
+``server.app`` refuses to import (so the process does not start).
+``rust/msp-insights-py/build.sh`` builds and installs the module.
 
 The court handle is cached per (store, tenant, calendar, tenants dir, service
-root, file stamps), the same identity the Python analysis bundle uses, so an
-ingest or a calendar edit loads a fresh court and nothing else changes.
+root, file stamps), so an ingest or a calendar edit loads a fresh court and
+nothing else changes. A request the extension cannot answer is a logged
+refusal, not a Python fallback.
 """
 
 from __future__ import annotations
@@ -37,7 +33,6 @@ else:
 
 LOG = logging.getLogger("megaspeed.rust_compute")
 
-FLAG = "MEGASPEED_RUST_INSIGHTS"
 MAX_HANDLES = 4
 
 _lock = threading.Lock()
@@ -67,13 +62,6 @@ def available() -> bool:
 def import_error() -> str | None:
     """Why the extension is unavailable, when it is."""
     return _IMPORT_ERROR
-
-
-def enabled() -> bool:
-    """The opt-in flag; unset, empty, 0/false/off/no keep the Python path."""
-    return os.environ.get(FLAG, "").strip().lower() not in {
-        "", "0", "false", "off", "no",
-    }
 
 
 def _stamp(path) -> tuple[int, int] | None:
@@ -145,8 +133,6 @@ def blocking_graph(*, tenant: str, path: Path, window=None, days=None,
                    calendar=None, data_dir=None,
                    service_root=None) -> dict | None:
     """analysis.ballcourt.blocking_graph, or ``None`` when Python must run it."""
-    if not enabled():
-        return None
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None
@@ -179,8 +165,6 @@ def court_adapter(*, tenant: str, path: Path, window, repo: str | None = None,
     stops reading the DuckDB-backed court. Any refusal returns ``None`` and the
     caller keeps the Python court.
     """
-    if not enabled():
-        return None
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None
@@ -213,8 +197,6 @@ def sprints(*, tenant: str, path: Path, window=None, days=None,
     lens in Python. A missing extension, the flag off, or any refusal returns
     ``None`` and logs.
     """
-    if not enabled():
-        return None
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None
@@ -277,8 +259,6 @@ def store_inputs(*, tenant: str, path: Path, calendar=None, data_dir=None,
     Cached per store version exactly like the handle: the object graphs are
     the same ones ``_analysis_bundle`` keeps, so a new key reuses them.
     """
-    if not enabled():
-        return None
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None
@@ -316,8 +296,6 @@ def done_keys(*, tenant: str, path: Path, calendar=None, data_dir=None,
     them from the ticket layer, and the extension already has it for the
     batched blocks — so the route does not build the Python layer to ask.
     """
-    if not enabled():
-        return None
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None
@@ -343,8 +321,6 @@ def query_context(*, tenant: str, path: Path, calendar=None, data_dir=None,
     and an all-time label wants the earliest instant. Both come from the
     extension's own court, so the cold request pays one court, not two.
     """
-    if not enabled():
-        return None
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None
@@ -382,8 +358,6 @@ def query_samples(metrics, window) -> dict | None:
     hit = session["batches"].get(key)
     if hit is not None:
         return hit
-    if not enabled():
-        return None
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         session["failed"] = True
@@ -423,8 +397,6 @@ def sprint_portfolio(*, tenant: str, path: Path, window=None, days=None,
     `/api/digest/sprints` does not run the lens and two trends in Python. A
     missing extension, the flag off, or any refusal returns ``None`` and logs.
     """
-    if not enabled():
-        return None
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None
@@ -466,8 +438,6 @@ def delivery(*, tenant: str, path: Path, window=None, days=None,
     the Python path raises the 404 with its own body. A missing extension, the
     flag off, or any other refusal returns ``None`` and logs.
     """
-    if not enabled():
-        return None
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None
@@ -508,8 +478,6 @@ def aging(*, tenant: str, path: Path, window=None, days=None,
     rebuild the derivation the Python memoises on the story. A missing
     extension, the flag off, or any refusal returns ``None`` and logs.
     """
-    if not enabled():
-        return None
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None
@@ -545,8 +513,6 @@ def queues(*, tenant: str, path: Path, window=None, days=None,
     scoped court is reused for `repo`. A missing extension, the flag off, or
     any refusal returns ``None`` and logs.
     """
-    if not enabled():
-        return None
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None
@@ -577,8 +543,6 @@ def stability(*, tenant: str, path: Path, window=None, days=None,
     dead count when Little's Law reports dead WIP. A missing extension, the
     flag off, or any refusal returns ``None`` and logs.
     """
-    if not enabled():
-        return None
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None
@@ -609,8 +573,6 @@ def metrics(*, names, tenant: str, path: Path, window=None, days=None,
     an unported name or any refusal returns ``None`` and logs, so the caller
     runs the Python metrics exactly as before.
     """
-    if not enabled():
-        return None
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
         return None

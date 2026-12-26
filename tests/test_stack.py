@@ -45,6 +45,7 @@ from ingest.store import (
     connect, ensure_schema, write_events, write_objects, write_run,
 )
 from server import app as app_module
+from tests.support import court_fixture
 
 REPO = "ENG/platform"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday
@@ -189,7 +190,7 @@ class StoreCase(unittest.TestCase):
         fixture.write(self.path)
         con = connect(self.path, read_only=True)
         try:
-            return ballcourt.load(con)
+            return court_fixture.load(con)
         finally:
             con.close()
 

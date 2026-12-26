@@ -29,6 +29,7 @@ from urllib.parse import urlencode
 from analysis import ballcourt, calendar, jira, rules
 from ingest.store import connect, ensure_schema, verify, write_events, write_objects, write_run
 from server import app as app_module
+from tests.support import court_fixture
 
 REPO = "ENG/platform"
 T0 = datetime(2026, 1, 5, 9, 0)
@@ -275,8 +276,8 @@ class StoreCase(unittest.TestCase):
         fixture.write(self.path)
         con = connect(self.path, read_only=True)
         try:
-            court = ballcourt.load(con)
-            data = jira.load(con, court)
+            court = court_fixture.load(con)
+            data = court_fixture.load_jira(con, court)
             window = rules.window_for(court, days, data)
             threads = rules.load_threads(con)
             bots = rules.load_bots(con)
@@ -1376,8 +1377,8 @@ class CombinedFixtureTests(unittest.TestCase):
         cls.con = connect(cls.cfg.db_path, read_only=True)
         # the committed calendar (prd/19): the same one the server attaches
         cls.calendar = calendar.load()
-        cls.court = ballcourt.load(cls.con, calendar=cls.calendar)
-        cls.data = jira.load(cls.con, cls.court)
+        cls.court = court_fixture.load(cls.con, calendar=cls.calendar)
+        cls.data = court_fixture.load_jira(cls.con, cls.court)
         cls.window = rules.window_for(cls.court, None, cls.data)
         cls.payload = rules.insights(
             cls.court, rules.load_threads(cls.con), cls.window,

@@ -41,6 +41,7 @@ from urllib.parse import urlencode
 from analysis import ballcourt, jira, tickets
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
+from tests.support import court_fixture
 
 REPO = "DEL/web"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday
@@ -352,8 +353,8 @@ class StoreCase(unittest.TestCase):
     def load(self, fx: Fixture | None = None):
         self.build(fx)
         con = connect(self.path, read_only=True)
-        court = ballcourt.load(con)
-        data = jira.load(con, court)
+        court = court_fixture.load(con)
+        data = court_fixture.load_jira(con, court)
         return con, court, data
 
     def epic(self, key: str = EPIC, tenant: str = "del") -> Reply:
@@ -577,13 +578,15 @@ class EpicEndpointTests(StoreCase):
                                 if o["object_type"] in ("EPIC", "STORY")])
         finally:
             con.close()
-        real = app_module.insights_rules.load_jira
-        with mock.patch.object(app_module.insights_rules, "load_jira",
-                               side_effect=real) as load_jira:
+        from server import rust_compute
+        real = rust_compute.store_inputs
+        with mock.patch.object(rust_compute, "store_inputs",
+                               side_effect=real) as store_inputs:
             self.assertEqual(self.epic(EPIC).status, 200)
             self.assertEqual(self.epic("DEMO-200").status, 200)
             self.assertEqual(self.index().status, 200)
-        self.assertEqual(load_jira.call_count, 1)
+        # one lookup per request; the build itself is once per store version
+        self.assertEqual(store_inputs.call_count, 3)
 
     def test_the_payload_is_cached_by_key(self):
         self.build()

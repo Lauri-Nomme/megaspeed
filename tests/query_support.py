@@ -19,6 +19,7 @@ from pathlib import Path
 
 from analysis import ballcourt, jira
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
+from tests.support import court_fixture
 
 REPO = "DEMO/widget"
 T0 = datetime(2026, 1, 5, 9, 0)
@@ -338,8 +339,8 @@ class Fixture:
     def load(self, path: Path):
         con = connect(path, read_only=True)
         try:
-            court = ballcourt.load(con)
-            data = jira.load(con, court)
+            court = court_fixture.load(con)
+            data = court_fixture.load_jira(con, court)
             return court, data
         finally:
             con.close()

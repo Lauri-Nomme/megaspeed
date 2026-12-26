@@ -29,6 +29,7 @@ from ingest.importer import import_bundle
 from ingest.scrape import scrape
 from ingest.store import connect
 from ingest.transport import FixtureTransport
+from tests.support import court_fixture
 
 
 def _store(root: Path) -> Path:
@@ -52,7 +53,7 @@ def _store(root: Path) -> Path:
 def _court(db: Path):
     con = connect(db, read_only=True)
     try:
-        return ballcourt.load(con)
+        return court_fixture.load(con)
     finally:
         con.close()
 

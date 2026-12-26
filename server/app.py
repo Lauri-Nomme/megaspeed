@@ -200,7 +200,17 @@ from ingest import taxonomy  # noqa: E402  (closed vocabularies, read-only)
 from server import digest as digest_view  # noqa: E402  (prd/95 tool digests)
 from server import query as query  # noqa: E402  (filters, paging, aggregation)
 from server import query_layer as query_layer  # noqa: E402  (prd/96 query protocol)
-from server import rust_compute  # noqa: E402  (prd/73: optional Rust insights)
+from server import rust_compute  # noqa: E402  (prd/73: the analysis engine)
+
+# The extension is a hard dependency now: it is the only source of the court,
+# the Jira layer, the threads and the sizes. Fail at import (so `python -m
+# server` refuses to start) rather than at the first analysis request.
+if not rust_compute.available():
+    raise RuntimeError(
+        "megaspeed requires the msp_insights extension: build it with "
+        "`cd rust/msp-insights-py && MSP_DUCKDB_DIR=... ./build.sh` and install "
+        "it in this interpreter's site-packages",
+    )
 from server import rust_court  # noqa: E402  (prd/96: the sample-only court stub)
 rust_compute.configure(
     calendar=CALENDAR_CONFIG, data_dir=TENANTS_DIR, service_root=REPO_ROOT,
@@ -223,8 +233,6 @@ LOG = os.environ.get("MEGASPEED_QUIET", "") not in ("1", "true")
 # layer, threads, bots and PR sizes (``_AnalysisBundle``) so a new ticket key or
 # a second endpoint never rebuilds them. Read-only; a store change or a tenant
 # switch invalidates it.
-_analysis_lock = threading.Lock()
-_analysis_cache: tuple[tuple, object] | None = None
 
 
 class StoreBusy(RuntimeError):
@@ -896,7 +904,7 @@ def ticket_detail(key: str, request: Request):
 
     The answer is cached per ``(tenant, store + calendar version, key)`` — the
     same invalidation as the ballcourt cache — and the Jira layer it is built
-    from is cached once per store version (``_analysis_bundle``), not rebuilt
+    from is cached once per store version by the store adapters, not rebuilt
     per key: a new key used to cost 300–418 ms of ``load_jira`` at 4,000
     stories.
     """
@@ -944,74 +952,28 @@ _ticket_cache: dict[tuple, dict | None] = {}
 TICKET_CACHE_SIZE = 256
 
 
-class _BundleInputs:
-    """The bundle behind the read surface (the fallback, or the flag off)."""
-
-    __slots__ = ("_bundle", "_con")
-
-    #: this court is the DuckDB reconstruction, not the extension's columns
-    adapted = False
-
-    def __init__(self, bundle, con) -> None:
-        self._bundle = bundle
-        self._con = con
-
-    @property
-    def court(self):
-        return self._bundle.court
-
-    @property
-    def jira(self):
-        return self._bundle.jira(self._con)
-
-    @property
-    def threads(self):
-        return self._bundle.threads(self._con)
-
-    @property
-    def open_threads(self):
-        # `ticket_view.ticket` filters the closed ones itself; the bundle has
-        # the whole list already built.
-        return self.threads
-
-    @property
-    def sizes(self):
-        return self._bundle.sizes(self._con)
-
-    @property
-    def bots(self):
-        return self._bundle.bots(self._con)
-
-    @property
-    def gaps(self):
-        # `store_gaps` reads the stories' targets, links and owner split; the
-        # bundle has the whole layer already.
-        return self.jira
-
-    def benchmarks(self):
-        return self._bundle.benchmarks(self._con)
-
-    @property
-    def epic_actors(self):
-        return _epic_actors(self._con)
+class StoreUnavailable(RuntimeError):
+    """The extension's store adapters refused: there is no Python fallback."""
 
 
 @contextlib.contextmanager
 def _store_inputs(tenant: str, path: Path):
-    """The read surface's court/Jira layer: the adapters, else the bundle.
+    """The read surface's court/Jira layer, from the extension's columns.
 
-    Both expose ``court``, ``jira``, ``threads``, ``open_threads``, ``sizes``,
-    ``benchmarks()`` and ``epic_actors``; the analysis views cannot tell them
-    apart. The adapter path opens no DuckDB connection at all once it is
-    cached: that is the point — the bundle is what the cold request stops
-    paying.
+    The service has no Python reconstruction: when ``store_inputs`` refuses
+    (no extension, no calendar/data dirs, or an adapter error) the request
+    fails with this error instead of building the DuckDB graph.
     """
-    adapted = rust_compute.store_inputs(tenant=tenant, path=path)
-    if adapted is not None:
-        yield adapted
-        return
-    with store_conn(path) as con:
-        yield _BundleInputs(_analysis_bundle(con, tenant, path), con)
+    adapted = rust_compute.store_inputs(
+        tenant=tenant, path=path, calendar=CALENDAR_CONFIG,
+        data_dir=TENANTS_DIR, service_root=REPO_ROOT,
+    )
+    if adapted is None:
+        raise StoreUnavailable(
+            "the msp_insights extension is required: its store adapters "
+            "refused (see the log line above for the reason)"
+        )
+    yield adapted
 
 
 def _ticket_payload(inputs, tenant: str, path: Path, key: str) -> dict | None:
@@ -1051,23 +1013,6 @@ _epics_lock = threading.Lock()
 _epics_cache: dict[str, dict] = {}
 _epic_activity_lock = threading.Lock()
 _epic_activity_cache: dict[str, dict] = {}
-
-
-def _epic_actors(con) -> dict[str, str]:
-    """``EPIC:<object_id>`` -> the object's ``actor`` (the epic's owner).
-
-    The analysis layer's epic dict carries the target window and the prd/86
-    split but not the object's ``actor`` — the owner chip needs it, and one
-    census read is cheaper than threading it through ``jira.load`` (prd/84 §7b:
-    the page labels the fact instead of calling the reporter an assignee).
-    """
-    return {
-        str(object_id): actor
-        for object_id, actor in con.execute(
-            "SELECT object_id, actor FROM objects"
-            " WHERE object_type = 'EPIC' AND actor IS NOT NULL"
-        ).fetchall()
-    }
 
 
 def _epic_payload(inputs, tenant: str, path: Path, key: str) -> dict | None:
@@ -1916,116 +1861,6 @@ def digest_what_next(request: Request):
 # --------------------------------------------------------------------------- #
 # analysis views (prd/05): read-only projections of the same event log
 # --------------------------------------------------------------------------- #
-class _AnalysisBundle:
-    """One store version's analysis inputs, built once and shared.
-
-    The ballcourt, the Jira layer (``load_jira``), the review threads, the bot
-    set and the PR sizes are all pure reads of *one store version* — none of
-    them depends on the ticket key, the window or the endpoint. They used to be
-    loaded per request (and ``load_jira`` per ticket *key*, so every new ticket
-    paid ~0.3 s at 4,000 stories, and ``/api/insights`` paid it again on every
-    call). Now the first analysis request for a store builds the court and each
-    later request — any key, any endpoint — reuses it; the other slots are
-    filled on first use so a page that never asks for the Jira layer never pays
-    for it.
-
-    The invalidation is the bundle's own key: ``(tenant, store stamp, calendar
-    key)``, exactly the store-stamp + calendar identity the ballcourt cache has
-    always used, so an ingest run or a calendar edit drops the whole bundle.
-
-    Everything downstream treats the bundle as read-only — the one write is
-    ``Story._cycle_cache``, an idempotent per-story memo of a pure function —
-    so sharing it between requests and threads cannot change an answer.
-    """
-
-    __slots__ = ("court", "_lock", "_jira", "_threads", "_bots", "_sizes",
-                 "_benchmarks")
-
-    def __init__(self, court) -> None:
-        self.court = court
-        # One lock for every slot: a slot is filled at most once per store
-        # version, and serialising the first build keeps a burst of concurrent
-        # requests from all paying the same 0.3 s.
-        self._lock = threading.Lock()
-        self._jira = None
-        self._threads = None
-        self._bots = None
-        self._sizes = None
-        self._benchmarks = None
-
-    def jira(self, con) -> jira_analysis.JiraData:
-        """The Jira half of the store, joined to this bundle's court."""
-        with self._lock:
-            if self._jira is None:
-                self._jira = insights_rules.load_jira(con, self.court)
-            return self._jira
-
-    def threads(self, con) -> list[dict]:
-        with self._lock:
-            if self._threads is None:
-                self._threads = insights_rules.load_threads(con)
-            return self._threads
-
-    def bots(self, con) -> set[str]:
-        with self._lock:
-            if self._bots is None:
-                self._bots = insights_rules.load_bots(con)
-            return self._bots
-
-    def sizes(self, con) -> dict[str, dict]:
-        with self._lock:
-            if self._sizes is None:
-                self._sizes = insights_rules.load_pr_sizes(con)
-            return self._sizes
-
-    def benchmarks(self, con) -> dict:
-        """prd/57: the per-duration cohorts, built once per store version.
-
-        Segment medians need every completed story's segments, so this is the
-        expensive slot — exactly the reason it lives on the bundle rather than
-        being recomputed for a new ticket key.
-        """
-        jira = self.jira(con)
-        with self._lock:
-            if self._benchmarks is None:
-                self._benchmarks = ticket_view.benchmark_cohorts(
-                    self.court, jira,
-                )
-            return self._benchmarks
-
-
-def _analysis_bundle(con, tenant: str, path: Path) -> _AnalysisBundle:
-    """The analysis inputs of one (tenant, store + calendar version).
-
-    One entry, not a dict: switching tenants rebuilds, but page switches within
-    a tenant never do. The stamp is per file, so another tenant's ingest run
-    cannot invalidate this one — and the calendar files are part of the key, so
-    editing ``data/<tenant>/calendar.yaml`` takes effect without a restart.
-
-    ``MEGASPEED_SENTINEL_AFTER_PEERS`` (prd/40) is process-level configuration,
-    read once per build: ``0``/``false``/``off``/``no`` turns the sentinel gate
-    off (the sentinel reviews in parallel with peers). It is deliberately not
-    part of the cache key — it is not a per-request value, and a restart is the
-    honest way to change it.
-    """
-    global _analysis_cache
-    key = (tenant, _file_stamp(path), _calendar_key(tenant))
-    with _analysis_lock:
-        if _analysis_cache is not None and _analysis_cache[0] == key:
-            return _analysis_cache[1]
-    calendar, error = _calendar_for(tenant)
-    sentinel_after_peers = os.environ.get(
-        "MEGASPEED_SENTINEL_AFTER_PEERS", ""
-    ).strip().lower() not in {"0", "false", "off", "no"}
-    bundle = _AnalysisBundle(analyse.load(
-        con, calendar=calendar, calendar_error=error,
-        sentinel_after_peers=sentinel_after_peers,
-    ))
-    with _analysis_lock:
-        _analysis_cache = (key, bundle)
-    return bundle
-
-
 # --------------------------------------------------------------------------- #
 # business-hours calendar (prd/19): per tenant, cached by file version
 # --------------------------------------------------------------------------- #
@@ -2098,16 +1933,12 @@ def _calendar_brief(tenant: str) -> dict:
 
 
 def _rust_insights(days, level, tenant, path, repo, caps):
-    """The Rust body when the flag is on and the extension can answer.
+    """The Rust body the analysis reads; ``None`` only if the extension refuses.
 
-    One switch for every caller of the analysis: ``/api/insights``,
-    ``/api/digest/overview`` and ``/api/verdict`` all read the same object, so
-    the choice is made here rather than in one route. ``None`` means the Python
-    path (logged by ``rust_compute``); an unknown repo raises ``ValueError`` so
-    the route still answers 400.
+    One entry point for every caller: ``/api/insights``,
+    ``/api/digest/overview`` and ``/api/verdict`` all read the same object. An
+    unknown repo raises ``ValueError`` so the route still answers 400.
     """
-    if not rust_compute.enabled():
-        return None
     return rust_compute.insights(
         days=_days(days), level=level, tenant=tenant, path=path, repo=repo,
         caps=caps, calendar=CALENDAR_CONFIG, data_dir=TENANTS_DIR,
@@ -2169,6 +2000,9 @@ def _repo_scope(court, jira, repo: str | None):
     """The court and ticket layer narrowed to one repo (prd/49)."""
     if not repo:
         return court, jira
+    # `StoreInputs.jira` is a build-on-first-read proxy; `scope_to_repo`
+    # clones a dataclass, so it needs the real object
+    jira = jira.resolve() if hasattr(jira, "resolve") else jira
     scoped_court = analyse.scope_to_repo(court, repo)
     scoped_jira = jira_analysis.scope_to_repo(jira, repo) if jira is not None else None
     return scoped_court, scoped_jira
@@ -4343,47 +4177,18 @@ def _query_bundle_key(tenant: str, path: Path) -> tuple:
     return (tenant, _file_stamp(path), _calendar_key(tenant))
 
 
-def _query_bundle(con, tenant: str, path: Path):
-    """Per-tenant LRU 2 with a per-key single-flight build (§9.6).
-
-    The digest layer's ``_analysis_bundle`` keeps its own one-entry cache and
-    its semantics are untouched; this wrapper adds the per-tenant retention and
-    the single-flight guard the query protocol promises. A second cold query
-    for the same key waits for the first build instead of paying it twice.
-    """
-    key = _query_bundle_key(tenant, path)
-    with _query_bundle_lock:
-        hit = _query_bundle_cache.get(key)
-        if hit is not None:
-            _query_bundle_cache.move_to_end(key)
-            return hit
-        flight = _query_bundle_flight.setdefault(key, threading.Lock())
-    with flight:
-        with _query_bundle_lock:
-            hit = _query_bundle_cache.get(key)
-            if hit is not None:
-                _query_bundle_cache.move_to_end(key)
-                return hit
-        bundle = _analysis_bundle(con, tenant, path)
-        with _query_bundle_lock:
-            _query_bundle_cache[key] = bundle
-            _query_bundle_cache.move_to_end(key)
-            while len(_query_bundle_cache) > QUERY_BUNDLE_LRU:
-                _query_bundle_cache.popitem(last=False)
-            _query_bundle_flight.pop(key, None)
-        return bundle
-
-
 def _query_inputs(con, tenant: str, path: Path):
-    """The query layer's court/Jira/threads/sizes: the adapters, else the bundle.
-
-    ``_query_bundle`` stays the flag-off/refusal fallback, with its LRU and
-    single-flight; the adapter path never builds it.
-    """
-    adapted = rust_compute.store_inputs(tenant=tenant, path=path)
-    if adapted is not None:
-        return adapted
-    return _BundleInputs(_query_bundle(con, tenant, path), con)
+    """The query layer's court/Jira/threads/sizes, from the extension."""
+    adapted = rust_compute.store_inputs(
+        tenant=tenant, path=path, calendar=CALENDAR_CONFIG,
+        data_dir=TENANTS_DIR, service_root=REPO_ROOT,
+    )
+    if adapted is None:
+        raise StoreUnavailable(
+            "the msp_insights extension is required: its store adapters "
+            "refused (see the log line above for the reason)"
+        )
+    return adapted
 
 
 def _query_cache_key(tenant: str, bundle_key: tuple, document: dict,
@@ -4599,7 +4404,7 @@ def _query_sample_envelope(document: dict, tenant: str, path: Path,
     Returns ``None`` when the flag is off, the document needs the bundle, or the
     extension refuses — the caller then runs the ordinary path unchanged.
     """
-    if not (_sample_document(document) and rust_compute.enabled()):
+    if not _sample_document(document):
         return None
     context = rust_compute.query_context(tenant=tenant, path=path)
     if context is None:

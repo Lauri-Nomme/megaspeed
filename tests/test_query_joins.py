@@ -15,6 +15,7 @@ import unittest
 from analysis import ballcourt, rules
 from tests.query_support import join_fixture
 from tests.test_query_api import ApiCase
+from tests.support import court_fixture
 
 
 class JoinCase(ApiCase):
@@ -176,7 +177,7 @@ class ClipTests(JoinCase):
         from ingest.store import connect
         con = connect(self.root / "demo.duckdb", read_only=True)
         try:
-            court = ballcourt.load(con)
+            court = court_fixture.load(con)
         finally:
             con.close()
         return court

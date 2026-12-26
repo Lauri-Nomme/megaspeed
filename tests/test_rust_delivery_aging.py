@@ -24,16 +24,14 @@ from tests.query_support import AS_OF, Fixture
 from server import app as app_module
 from server import digest as digest_view
 from server import rust_compute
+from tests.support import reference
 
 EXTENSION = rust_compute.available()
 
 
 def _build_store():
-    path = Path(__file__).with_name("test_analysis_cache.py")
-    spec = importlib.util.spec_from_file_location("_analysis_cache_fixture", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.build_store
+    from tests.support.store_fixture import build_store
+    return build_store
 
 
 def micros(value):
@@ -65,9 +63,9 @@ class RustDeliveryAgingTests(unittest.TestCase):
         for patch in cls.patches:
             patch.start()
         with app_module.store_conn(cls.store) as con:
-            bundle = app_module._analysis_bundle(con, cls.tenant, cls.store)
-            cls.court = bundle.court
-            cls.jira = bundle.jira(con)
+            inputs = reference.build(con)
+            cls.court = inputs.court
+            cls.jira = inputs.jira
         cls.done = app_module.jira_analysis.done_keys(cls.jira)
         cls.window = ballcourt.window_from_events(cls.court, 1882.0)
         cls.aging_window = aging_view.window_for(cls.court, cls.jira, 1882.0)
@@ -123,12 +121,11 @@ class RustDeliveryAgingTests(unittest.TestCase):
             self.handle.delivery(
                 window_us(self.window), None, None, "ZZZZ", "owes", True,
             )
-        with mock.patch.dict(os.environ, {rust_compute.FLAG: "1"}):
-            # the wrapper falls back, so the Python path owns the 404 body
-            self.assertIsNone(rust_compute.delivery(
-                window=self.window, person="ZZZZ", page=True,
-                tenant=self.tenant, path=self.store,
-            ))
+        # the wrapper falls back, so the Python path owns the 404 body
+        self.assertIsNone(rust_compute.delivery(
+            window=self.window, person="ZZZZ", page=True,
+            tenant=self.tenant, path=self.store,
+        ))
 
     def _python_page(self, window):
         """`_delivery_payload`'s Python assembly, without the extension."""
@@ -138,8 +135,7 @@ class RustDeliveryAgingTests(unittest.TestCase):
         payload["done_open"] = app_module.ticket_view.done_but_open(
             self.court, self.jira, payload)
         with app_module.store_conn(self.store) as con:
-            rows = app_module._analysis_bundle(
-                con, self.tenant, self.store).threads(con)
+            rows = app_module.insights_rules.load_threads(con)
         open_threads = {}
         for thread in rows:
             if thread.get("closed_at") is not None:
@@ -183,31 +179,19 @@ class RustDeliveryAgingTests(unittest.TestCase):
                 )
                 self.assertEqual(got, want)
 
-    def test_the_wrappers_fall_back_when_the_flag_is_off(self):
-        with mock.patch.dict(os.environ, {rust_compute.FLAG: "0"}):
-            self.assertIsNone(rust_compute.delivery(
-                window=self.window, tenant=self.tenant, path=self.store,
-            ))
-            self.assertIsNone(rust_compute.aging(
-                window=self.aging_window, tenant=self.tenant, path=self.store,
-            ))
-
     def test_an_unknown_stage_is_the_python_refusal(self):
-        with mock.patch.dict(os.environ, {rust_compute.FLAG: "1"}):
-            with self.assertRaises(ValueError):
-                rust_compute.aging(
-                    window=self.aging_window, stage="nope", tenant=self.tenant,
-                    path=self.store,
-                )
+        with self.assertRaises(ValueError):
+            rust_compute.aging(
+                window=self.aging_window, stage="nope", tenant=self.tenant,
+                path=self.store,
+            )
 
     def test_the_people_digest_reads_the_same_payloads(self):
-        with app_module.store_conn(self.store) as con:
+        with app_module.store_conn(self.store) as con, \
+                mock.patch.object(app_module.rust_compute, "delivery",
+                                  return_value=None):
             python_delivery = app_module._delivery_payload(
-                app_module._BundleInputs(
-                    app_module._analysis_bundle(con, self.tenant, self.store),
-                    con,
-                ),
-                self.tenant, self.store, 1882, None)
+                reference.build(con), self.tenant, self.store, 1882, None)
         rust_delivery = self.handle.delivery(
             window_us(self.window), None, None, None, None,
         )
@@ -280,12 +264,13 @@ class RustDeliveryPageTests(unittest.TestCase):
         for patch in cls.patches:
             patch.start()
         with app_module.store_conn(cls.store) as con:
-            bundle = app_module._analysis_bundle(con, cls.tenant, cls.store)
-            cls.court = bundle.court
-            cls.jira = bundle.jira(con)
-            cls.python_page = app_module._delivery_payload(
-                app_module._BundleInputs(bundle, con), cls.tenant, cls.store,
-                1882, None)
+            inputs = reference.build(con)
+            cls.court = inputs.court
+            cls.jira = inputs.jira
+            with mock.patch.object(app_module.rust_compute, "delivery",
+                                   return_value=None):
+                cls.python_page = app_module._delivery_payload(
+                    inputs, cls.tenant, cls.store, 1882, None)
         cls.window = ballcourt.window_from_events(cls.court, 1882.0)
         cls.handle = rust_compute._handle(
             str(cls.store), cls.tenant, app_module.CALENDAR_CONFIG,

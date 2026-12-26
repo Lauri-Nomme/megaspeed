@@ -42,6 +42,7 @@ from ingest.store import (
     connect, ensure_schema, write_events, write_objects, write_run,
 )
 from server import app as app_module
+from tests.support import court_fixture
 
 REPO = "SIM/lab"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday, no calendar attached
@@ -185,7 +186,7 @@ class StoreCase(unittest.TestCase):
         fixture.write(self.path)
         con = connect(self.path, read_only=True)
         try:
-            court = ballcourt.load(con)
+            court = court_fixture.load(con)
             return simulation.calibrate(court, conn=con)
         finally:
             con.close()
@@ -789,7 +790,7 @@ class BotPoolTests(StoreCase):
         )
         con = connect(self.path, read_only=True)
         try:
-            court = ballcourt.load(con)
+            court = court_fixture.load(con)
             with_bots = simulation.calibrate(
                 court, conn=con, include_bots=True
             )
@@ -808,7 +809,7 @@ class BotPoolTests(StoreCase):
         self.assertNotEqual(result["bottleneck"]["person"], "BiBi")
         con = connect(self.path, read_only=True)
         try:
-            court = ballcourt.load(con)
+            court = court_fixture.load(con)
             with_bots = simulation.calibrate(court, conn=con, include_bots=True)
         finally:
             con.close()

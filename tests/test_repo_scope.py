@@ -32,6 +32,7 @@ from server import app as app_module
 from server.harness import BrowserBridge
 from tests.test_jira_analysis import Fixture, T0
 from tests.test_server import get, make_store
+from tests.support import court_fixture
 
 REPO_A = "ENG/platform"
 REPO_B = "ENG/mobile"
@@ -78,8 +79,8 @@ class RepoScopeCohortTests(unittest.TestCase):
         self.fixture().write(self.path)
         con = connect(self.path, read_only=True)
         try:
-            court = ballcourt.load(con)
-            data = jira.load(con, court)
+            court = court_fixture.load(con)
+            data = court_fixture.load_jira(con, court)
             window = rules.window_for(court, None, data)
             threads = rules.load_threads(con)
             bots = rules.load_bots(con)

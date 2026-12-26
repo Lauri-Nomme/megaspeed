@@ -55,6 +55,7 @@ from ingest.store import (
     write_run,
 )
 from ingest.transport import FixtureJiraTransport
+from tests.support import court_fixture
 
 UTC = timezone.utc
 T0 = datetime(2026, 8, 17, 9, 0, tzinfo=UTC)
@@ -976,8 +977,8 @@ class LiveShapeFixtureTests(unittest.TestCase):
         report = verify(self.con, self.cfg.key_shape, self.cfg.ticket_projects)
         self.assertTrue(report["ok"], report["problems"])
         self.assertEqual(self.report["counts"]["target_dropped"], 0)
-        court = ballcourt.load(self.con)
-        data = jira.load(self.con, court)
+        court = court_fixture.load(self.con)
+        data = court_fixture.load_jira(self.con, court)
         story = tickets.ticket(court, data, "PROJ-101")["story"]
         self.assertEqual(story["target_start"], "2026-07-01")
         self.assertEqual(story["target_end"], "2026-08-07")
@@ -985,8 +986,8 @@ class LiveShapeFixtureTests(unittest.TestCase):
         self.assertEqual(story["target_end_field"], END_FIELD)
 
     def test_the_epic_carries_its_own_target_window(self):
-        court = ballcourt.load(self.con)
-        data = jira.load(self.con, court)
+        court = court_fixture.load(self.con)
+        data = court_fixture.load_jira(self.con, court)
         epic = tickets.ticket(court, data, "PROJ-1")["epic"]
         self.assertEqual(
             (epic["target_start"], epic["target_end"]),
@@ -995,8 +996,8 @@ class LiveShapeFixtureTests(unittest.TestCase):
         self.assertEqual(epic["target_end_field"], END_FIELD)
 
     def test_the_depend_outward_link_makes_the_other_ticket_the_blocker(self):
-        court = ballcourt.load(self.con)
-        data = jira.load(self.con, court)
+        court = court_fixture.load(self.con)
+        data = court_fixture.load_jira(self.con, court)
         subject = tickets.ticket(court, data, "PROJ-101")
         other = tickets.ticket(court, data, "PROJ-103")
         self.assertEqual(
@@ -1076,8 +1077,8 @@ class PreChangeStoreTests(StoreCase):
 
     def test_the_ticket_payload_is_unchanged(self):
         build_pre_change(self.cfg.db_path)
-        court = ballcourt.load(self.con)
-        data = jira.load(self.con, court)
+        court = court_fixture.load(self.con)
+        data = court_fixture.load_jira(self.con, court)
         payload = tickets.ticket(court, data, "DEL-167")
         self.assertIsNotNone(payload)
         story = payload["story"]
@@ -1088,8 +1089,8 @@ class PreChangeStoreTests(StoreCase):
 
     def test_the_epic_payload_is_unchanged(self):
         build_pre_change(self.cfg.db_path)
-        court = ballcourt.load(self.con)
-        data = jira.load(self.con, court)
+        court = court_fixture.load(self.con)
+        data = court_fixture.load_jira(self.con, court)
         payload = tickets.ticket(court, data, "DEL-1")
         self.assertEqual(payload["kind"], "epic")
         epic = payload["epic"]
@@ -1144,8 +1145,8 @@ class FixtureStoreTests(unittest.TestCase):
         self.assertTrue(report["ok"], report["problems"])
 
     def test_the_story_carries_the_target_and_both_link_directions(self):
-        court = ballcourt.load(self.con)
-        data = jira.load(self.con, court)
+        court = court_fixture.load(self.con)
+        data = court_fixture.load_jira(self.con, court)
         payload = tickets.ticket(court, data, "PROJ-101")
         story = payload["story"]
         self.assertEqual(story["target_end"], "2026-12-01")
@@ -1163,15 +1164,15 @@ class FixtureStoreTests(unittest.TestCase):
         self.assertIsNotNone(payload["links"]["out"][0]["since"])
 
     def test_a_malformed_target_is_dropped_and_counted(self):
-        court = ballcourt.load(self.con)
-        data = jira.load(self.con, court)
+        court = court_fixture.load(self.con)
+        data = court_fixture.load_jira(self.con, court)
         story = tickets.ticket(court, data, "PROJ-102")["story"]
         self.assertNotIn("target_end", story)
         self.assertNotIn("target_end_field", story)
 
     def test_the_inverse_side_shows_the_same_pair_once(self):
-        court = ballcourt.load(self.con)
-        data = jira.load(self.con, court)
+        court = court_fixture.load(self.con)
+        data = court_fixture.load_jira(self.con, court)
         payload = tickets.ticket(court, data, "PROJ-103")
         self.assertEqual(
             [(row["class"], row["other"], row["since"] is not None)

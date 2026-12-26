@@ -702,15 +702,17 @@ class ColdStartTests(WhatNextCase):
     must price the query, not that one-time build."""
 
     def test_cold_build_does_not_exceed_the_digest_budget(self):
-        original = app_module._analysis_bundle
+        """The digest's budget prices the request, not the store's first build."""
+        from server import rust_compute
+        original = rust_compute.store_inputs
 
         def slow(*args, **kwargs):
             time.sleep(0.05)
             return original(*args, **kwargs)
 
-        app_module._analysis_cache = None
-        app_module._query_bundle_cache.clear()
-        with mock.patch.object(app_module, "_analysis_bundle", side_effect=slow):
+        with rust_compute._inputs_lock:
+            rust_compute._store_inputs.clear()
+        with mock.patch.object(rust_compute, "store_inputs", side_effect=slow):
             reply = self.brief(blockers=1)
         self.assertEqual(reply.status, 200, reply.body)
         self.assertTrue(reply.json()["ok"])
@@ -719,16 +721,18 @@ class ColdStartTests(WhatNextCase):
         )
 
     def test_cold_build_does_not_exceed_the_query_budget(self):
-        original = app_module._query_bundle
+        """The query's deadline prices the document, not the first build."""
+        from server import rust_compute
+        original = rust_compute.store_inputs
 
         def slow(*args, **kwargs):
             time.sleep(0.2)
             return original(*args, **kwargs)
 
-        app_module._analysis_cache = None
-        app_module._query_bundle_cache.clear()
+        with rust_compute._inputs_lock:
+            rust_compute._store_inputs.clear()
         app_module._query_result_cache.clear()
-        with mock.patch.object(app_module, "_query_bundle", side_effect=slow), \
+        with mock.patch.object(rust_compute, "store_inputs", side_effect=slow), \
                 mock.patch.object(app_module, "QUERY_BUDGET_SECONDS", 0.05):
             reply = self.post(
                 {"shape": "aggregate",
