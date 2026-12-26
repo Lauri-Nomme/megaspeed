@@ -75,6 +75,28 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.58.17 — the digest and page routes off the bundle
+
+- **Twelve more routes read the adapters**, not `_analysis_bundle`: the eight
+  digests (flow, sprints, people, person, reviews, worklog, hygiene, what-next),
+  plus blocking, queues, delivery and aging. `StoreInputs` serves the whole read
+  surface lazily — court, JiraData, epic owners, threads, the new `pr_sizes()`,
+  benchmarks — and the columns grew the two fields the views needed (the store
+  event key, and `author_open`/`ready`/`ci`, which fixed 88 differing PR-entity
+  rows).
+- **Cold, where it matters**: flow 1645 → **1252 ms**, people 1683 → **1247**,
+  queues 1556 → **1229**, blocking 747 → **714**, delivery 1206 → **889**,
+  sprints 1536 → **1116**. Warm: flow 532 → **133**, people 568 → **107**,
+  queues 581 → **230**, reviews 114 → **45**.
+- **Honest caveat**: reviews (1053 → 1175), hygiene (1332 → 1534), aging
+  (1235 → 1261) and worklog (1142 → 1141) are still above Python cold — each
+  calls a Rust block whose first call builds **its own** Jira inputs on top of
+  the adapter's. They are 300–550 ms faster than v0.58.16, but the double build
+  is a named follow-up (cache the extension's Jira inputs per store).
+- A test makes `_analysis_bundle` raise on the flag-on path and all twelve answer.
+  Bodies identical at 1882/28; sweep **124 matched / 0 failed**.
+- Suite **2,852 / 694**, scrape 126; port gates unchanged.
+
 ## v0.58.16 — the ticket and epic pages read column adapters
 
 - **The last consumer group that needed `_analysis_bundle` is off it.** A
