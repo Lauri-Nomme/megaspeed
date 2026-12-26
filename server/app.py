@@ -2382,6 +2382,14 @@ def aging(request: Request):
 # entries unreachable.
 _advice_lock = threading.Lock()
 _advice_cache: dict[tuple, dict] = {}
+
+#: A build that *failed* is not a report: it used to be memoised forever, so one
+#: transient exception (a lock, an OOM) answered every later request with a 503
+#: that advertised itself as retryable while never retrying. The failure is kept
+#: for one cooldown so a hot loop cannot re-run the ~10 s simulation per attempt,
+#: then the next request tries again.
+ADVICE_FAILURE_TTL_S = 30.0
+_advice_failures: dict[tuple, tuple[float, dict]] = {}
 ADVICE_CACHE_SIZE = 32
 
 
@@ -2426,33 +2434,52 @@ def _write_advice_disk(path: Path, report: dict) -> None:
 
 def _advice_payload(con, tenant: str, path: Path, court, jira, window,
                     repo: str | None = None, adapted: bool = False) -> dict:
+    """The lab report for this key (see `_advice_report`)."""
+    return _advice_report(con, tenant, path, court, jira, window, repo,
+                          adapted=adapted)[0]
+
+
+def _advice_report(con, tenant: str, path: Path, court, jira, window,
+                   repo: str | None = None,
+                   adapted: bool = False) -> tuple[dict, bool]:
     key = (
         tenant, str(path), _file_stamp(path), _calendar_key(tenant),
         window[0], window[1], repo or "",
     )
     with _advice_lock:
         hit = _advice_cache.get(key)
+        failed = _advice_failures.get(key)
     if hit is not None:
-        return hit
+        return hit, True
+    if failed is not None:
+        if time.monotonic() - failed[0] < ADVICE_FAILURE_TTL_S:
+            return failed[1], False
+        with _advice_lock:
+            _advice_failures.pop(key, None)
     disk_path = _advice_disk_path(key)
     stored = _read_advice_disk(disk_path)
     if stored is not None:
         with _advice_lock:
             _advice_cache[key] = stored
-        return stored
+        return stored, True
     report, cacheable = _compute_advice(
         con, tenant, path, court, jira, window, repo, adapted=adapted)
     with _advice_lock:
-        if len(_advice_cache) >= ADVICE_CACHE_SIZE:
-            _advice_cache.clear()
-        _advice_cache[key] = report
+        if cacheable:
+            if len(_advice_cache) >= ADVICE_CACHE_SIZE:
+                _advice_cache.clear()
+            _advice_cache[key] = report
+        else:
+            _advice_failures[key] = (time.monotonic(), report)
+            if len(_advice_failures) >= ADVICE_CACHE_SIZE:
+                _advice_failures.clear()
     # A computed report is worth persisting even when it says "no validated
     # result": that verdict is deterministic for this store/window, and the
     # simulation behind it is the 12 s cold cost. Only an exception is
     # transient, so `_compute_advice` marks that case uncacheable.
     if cacheable:
         _write_advice_disk(disk_path, report)
-    return report
+    return report, cacheable
 
 
 # The policy lab is the one analysis input the extension cannot compute: it is
@@ -2490,17 +2517,26 @@ def _ensure_policy_lab(con, inputs, tenant: str, path: Path, days,
     try:
         if artifact.exists():
             return _read_advice_disk(artifact) or {}
-        report = _advice_payload(
+        report, cacheable = _advice_report(
             con, tenant, path, court, jira, window, repo,
             adapted=inputs.adapted,
         )
     finally:
         _advice_build_lock.release()
+    if cacheable and not artifact.exists():
+        # The report is the same deterministic answer the file would hold; the
+        # extension reads the *file*. A cached copy with the file removed (an
+        # operator clean, a rename) used to answer a permanent 503 because
+        # nothing re-wrote it. Materialise it here.
+        _write_advice_disk(artifact, report)
     if not artifact.exists():
         raise rust_compute.EngineUnavailable(
             "the policy lab could not build the artefact the insights body "
             f"needs: {report.get('note') or report.get('reason') or 'the simulation failed'}",
-            retryable=True,
+            # A stated no-result is persistent for this key; only a failed
+            # build (uncacheable) is worth retrying, and only after the
+            # cooldown that stops a hot loop.
+            retryable=not cacheable,
         )
     return report
 

@@ -305,12 +305,25 @@ ARTIFACT_MARKER = "no policy-lab artefact"
 
 
 def _refusal(what: str, exc: BaseException) -> EngineUnavailable:
-    """One analysis refusal, classified: only the artefact is worth a retry."""
-    text = str(exc)
-    artifact = ARTIFACT_MARKER in text
-    return EngineUnavailable(
-        f"{what} refused: {text}", retryable=artifact, artifact=artifact,
+    """One analysis refusal, classified: only the artefact is worth a retry.
+
+    The driver's own message is not part of the answer. It carries the store
+    path, the PID and sometimes the writing user, and `EngineUnavailable.detail`
+    is rendered into the 503 body — so the body says which *category* refused,
+    and the text stays on stderr (and only with MEGASPEED_DEBUG, because even
+    stderr is a journal, prd/02).
+    """
+    if _is_locked(exc):
+        raise StoreLocked(str(exc))
+    artifact = ARTIFACT_MARKER in str(exc)
+    if os.environ.get("MEGASPEED_DEBUG"):
+        LOG.debug("rust insights: %s refused: %s", what, exc)
+    detail = (
+        f"{what} needs its policy-lab artefact, which is missing"
+        if artifact else
+        f"{what} refused in the analysis engine"
     )
+    return EngineUnavailable(detail, retryable=artifact, artifact=artifact)
 
 
 def _unavailable(what: str) -> EngineUnavailable:

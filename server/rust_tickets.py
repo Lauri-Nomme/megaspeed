@@ -108,7 +108,19 @@ class StoreInputs:
     def _full_jira(self):
         with self._lock:
             if self._jira is None:
-                self._jira = rust_jira.build(self._jira_columns(), self.court)
+                try:
+                    self._jira = rust_jira.build(self._jira_columns(), self.court)
+                except Exception as exc:  # noqa: BLE001 - classified below
+                    # The lazy build can hit the ingest lock *inside a route
+                    # body*, after the wrapper's classifier has returned: the
+                    # extension opens the store the first time a column is
+                    # read. Without this, a lock here surfaces as a generic
+                    # "store read failed" 503 instead of the retryable one.
+                    from server import rust_compute
+
+                    if rust_compute._is_locked(exc):
+                        raise rust_compute.StoreLocked(str(exc)) from exc
+                    raise
             return self._jira
 
     @property

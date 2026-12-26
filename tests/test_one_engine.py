@@ -143,8 +143,11 @@ class RefusalTests(unittest.TestCase):
 
     def test_a_failed_lab_build_is_a_retryable_503(self):
         with mock.patch.object(
-            app_module, "_advice_payload",
-            return_value={"available": False, "note": "the model could not calibrate"},
+            app_module, "_advice_report",
+            return_value=(
+                {"available": False, "note": "the model could not calibrate"},
+                False,
+            ),
         ):
             reply = get("/api/insights", days=28, tenant="del")
         self.assertEqual(reply.status, 503, reply.body)
@@ -152,6 +155,47 @@ class RefusalTests(unittest.TestCase):
         self.assertIs(body["retryable"], True)
         self.assertIn("policy lab could not build", body["detail"])
         self.assertIn("could not calibrate", body["detail"])
+
+    def test_a_failed_build_is_not_memoised_forever(self):
+        """One exception used to answer every later request forever."""
+        with mock.patch.object(
+            app_module, "_compute_advice",
+            return_value=({"available": False, "note": "transient"}, False),
+        ):
+            first = get("/api/insights", days=28, tenant="del")
+        self.assertEqual(first.status, 503, first.body)
+        self.assertIs(first.json()["retryable"], True)
+        # The cooldown expires: the next attempt runs the lab again and the
+        # route answers the Rust body, not a permanent 503.
+        app_module._advice_failures.clear()
+        second = get("/api/insights", days=28, tenant="del")
+        self.assertEqual(second.status, 200, second.body)
+        self.assertIn("suggestions", second.json())
+
+    def test_the_refusal_detail_names_no_store_path(self):
+        """`EngineUnavailable.detail` is rendered; the driver message is not."""
+        exc = RuntimeError(
+            "Cannot open file '/vokk/home/someone/tenant.duckdb': pid 4242 "
+            "user someone")
+        refusal = rust_compute._refusal("the aging payload", exc)
+        self.assertEqual(refusal.reason, "the aging payload refused in the analysis engine")
+        for leak in ("/vokk", "tenant.duckdb", "4242", "someone"):
+            self.assertNotIn(leak, refusal.reason)
+
+    def test_a_lock_shaped_refusal_is_the_retryable_store_lock(self):
+        exc = RuntimeError(
+            "Could not set lock on file: Conflicting lock is held")
+        with self.assertRaises(rust_compute.StoreLocked):
+            rust_compute._refusal("the aging payload", exc)
+
+    def test_a_store_lock_is_a_retryable_503(self):
+        with mock.patch.object(
+            rust_compute, "aging",
+            side_effect=rust_compute.StoreLocked("lock during ingest"),
+        ):
+            reply = get("/api/aging", days=28, tenant="del")
+        self.assertEqual(reply.status, 503, reply.body)
+        self.assertIs(reply.json()["retryable"], True)
 
 
 @unittest.skipUnless(EXTENSION, "the msp_insights extension is not installed")
@@ -209,6 +253,17 @@ class ArtefactFlowTests(unittest.TestCase):
         get("/api/insights", days=28, tenant="del")
         warm = time.monotonic() - started
         self.assertLess(warm, max(built, 0.001), (warm, built))
+
+    def test_a_removed_artefact_is_rebuilt_not_bricked(self):
+        """A warm cache with the file deleted used to answer 503 forever."""
+        self.assertEqual(get("/api/insights", days=28, tenant="del").status, 200)
+        files = list((self.dir / ".cache" / "advice").glob("*.json"))
+        self.assertEqual(len(files), 1, files)
+        files[0].unlink()
+        again = get("/api/insights", days=28, tenant="del")
+        self.assertEqual(again.status, 200, again.body)
+        self.assertEqual(
+            len(list((self.dir / ".cache" / "advice").glob("*.json"))), 1)
 
     def test_the_verdict_and_the_overview_reuse_the_same_artefact(self):
         self.assertEqual(get("/api/insights", days=28, tenant="del").status, 200)
