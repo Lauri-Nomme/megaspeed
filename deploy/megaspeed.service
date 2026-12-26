@@ -11,6 +11,10 @@ Type=simple
 WorkingDirectory=%h/dev/megaspeed
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
+# Fail closed: a module built from another commit, a dirty tree, or Rust sources
+# edited after the build refuses to start instead of serving a mismatched engine
+# (docs/port-review-2.md §1). Override to 0 in the env file for a hotfix run.
+Environment=MEGASPEED_STRICT_ENGINE=1
 EnvironmentFile=-%h/.config/megaspeed/env
 ExecStart=%h/dev/megaspeed/.venv/bin/python -m server
 

@@ -315,3 +315,27 @@ ranking or the payload order, which is exactly the part of the system a
 reviewer cannot check by eye. The artefact's 10 s cold start and its two
 permanent-503 paths will be found in a day. This one will be found by a user
 noticing that a number changed.
+
+---
+
+## 6. Follow-up: the dev-case identity and the build story (`9c3b639`)
+
+Added after the review above; the review text is unchanged. This section is the
+authors' response, with the evidence, not an annotation on the claims.
+
+| review item | what changed | how it was checked |
+|---|---|---|
+| §1 row 1(a), §4 item 5 — "an uncommitted `.rs` edit with no rebuild is invisible" | `rust_compute.engine_status` now also compares the newest mtime under `rust/` with the module's `built_at`. The walk is `*.rs` + `Cargo.toml` only, skips `target/`, uses `os.scandir`/`stat` (no subprocess), allows 2 s of clock/fs slack, and is cached for the process — one pass at import. `/api/meta.engine` gained `source_newest` and `source_newest_at`; a newer source is a `problems` entry exactly like a stale SHA, so `MEGASPEED_STRICT_ENGINE=1` refuses. With no `rust/` (installed package, tarball) the check is silent. | Touching `rust/msp-insights/src/delivery.rs` to a future mtime made `/api/meta` answer `match: true` with `problems: ["the Rust source changed after the engine was built (rust/msp-insights/src/delivery.rs newer than built_at …)"]`; a fresh `MEGASPEED_STRICT_ENGINE=1 python -c 'from server import app'` exited 1 with the same sentence. Restoring the mtime cleared it. `tests/test_engine_identity.py` pins the problem, the strict refusal, the 2 s tolerance, the clean case, the `target/` skip and the one-walk cache; a root without `rust/` yields `problems: []`. |
+| §1 row 1(c), §7 — "the default is warn-only and `MEGASPEED_STRICT_ENGINE` appears nowhere in `deploy/`" | `deploy/megaspeed.service` sets `Environment=MEGASPEED_STRICT_ENGINE=1`, and the env template in `deploy/README.md` repeats it (so a manual run is closed too). The README now documents the `/api/meta` gate (`match` + `problems`) as the deployment check. | `grep -n MEGASPEED_STRICT_ENGINE deploy/*` shows the unit and the template; the "Build" and "Update" sections both end at the `curl`/`problems: []` gate. |
+| §3 "Build portability — still broken" | The two `build.rs` files now `include!` one `rust/duckdb_dir.rs`, which resolves `MSP_DUCKDB_DIR` or `<repo>/duckdb` — one documented location, not two `OUT_DIR`-relative guesses. `rust/msp-insights/tools/fetch-duckdb.sh` defaults to `<repo>/duckdb` (gitignored), `build.sh` derives its repo root from its own path instead of the hardcoded checkout and drops the `/tmp` probe, and CI fetches to the default and runs `cargo test` with no `MSP_DUCKDB_DIR`. | From the checkout: `env -u MSP_DUCKDB_DIR cargo test --release --manifest-path rust/msp-insights/Cargo.toml` → 51 passed; `env -u MSP_DUCKDB_DIR ./rust/msp-insights-py/build.sh` → installed and `ldd` resolves `<repo>/duckdb/libduckdb.so`. |
+| §3 "`deploy/README.md` — still no build step" | The README has a "Build the analysis engine (required)" section (the fetch script, `./build.sh`, the `/api/meta` gate) and the Update section rebuilds before restarting, because the unit runs the working tree. | The commands are the ones run for this review; `grep -n 'build.sh\|/api/meta' deploy/README.md` finds both. |
+
+Suite note: this tree is **2,880 passed / 26 skipped / 756 subtests**; the one
+failure (`test_verdict`'s exploit-rung lab note) reproduces on pristine `main`
+at `9357589` (**2,873 / 26 / 756**, the same failure), so it predates this unit
+and is not caused by the identity or build changes.
+
+Not touched here: the airgapped no-`.git` blind spot (§1 row 1(b)) still reports
+nothing when the module itself was built without git; the artefact's two
+permanent-503 paths, the lazy-adapter refusal shape, `EngineUnavailable.detail`
+and the query/`done_keys` dual paths are other units' items.

@@ -15,6 +15,8 @@ var/
 node_modules/
 dist/
 build/
+# the DuckDB 2.0 libraries tools/fetch-duckdb.sh downloads (the build default)
+duckdb/
 .pytest_cache/
 .playwright/
 *.log

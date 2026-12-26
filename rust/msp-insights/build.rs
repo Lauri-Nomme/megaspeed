@@ -7,16 +7,18 @@
 // library directly and speaks the C API from src/duck.rs.
 //
 // MSP_DUCKDB_DIR points at a directory holding libduckdb.so and duckdb.h
-// (tools/fetch-duckdb.sh downloads the release artifact).
+// (tools/fetch-duckdb.sh downloads the release artifact into `<repo>/duckdb/`,
+// which is the default these build scripts share — `../duckdb_dir.rs`).
 use std::env;
 use std::path::PathBuf;
 
+include!("../duckdb_dir.rs");
+
 fn main() {
-    let dir = env::var("MSP_DUCKDB_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env::var("OUT_DIR").unwrap()).join("../../../../../duckdb"));
+    let dir = duckdb_dir(&PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()));
     let header = dir.join("duckdb.h");
     println!("cargo:rerun-if-env-changed=MSP_DUCKDB_DIR");
+    println!("cargo:rerun-if-changed=../duckdb_dir.rs");
     println!("cargo:rerun-if-changed={}", header.display());
     if !header.exists() {
         panic!(

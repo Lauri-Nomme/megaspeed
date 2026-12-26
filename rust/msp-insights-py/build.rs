@@ -14,11 +14,12 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+include!("../duckdb_dir.rs");
+
 fn main() {
-    let dir = env::var("MSP_DUCKDB_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env::var("OUT_DIR").unwrap()).join("../../../../../duckdb"));
+    let dir = duckdb_dir(&PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()));
     println!("cargo:rerun-if-env-changed=MSP_DUCKDB_DIR");
+    println!("cargo:rerun-if-changed=../duckdb_dir.rs");
     println!("cargo:rustc-link-search=native={}", dir.display());
     println!("cargo:rustc-link-lib=dylib=duckdb");
     println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
