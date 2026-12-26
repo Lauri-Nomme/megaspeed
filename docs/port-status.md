@@ -4,11 +4,11 @@ The living map of the Python → Rust migration. Every unit that changes what is
 ported or who consumes it updates this file, so `git log docs/port-status.md`
 is the progress record.
 
-State: **v0.58.16 + the digest and page routes on the column adapters**. Python
-suite **2,852 passed / 26 skipped / 694 subtests** with this tree in place
-(**2,831 / 47 / 694** in a bare worktree, where the untracked evidence store is
-absent), scrape **126**, `cargo test --release` **45**, parity sweep **86 read
-cases + 24 catalog projections + 14 query documents, all matched**.
+State: **v0.58.17 + the single Jira build**. Python suite **2,853 passed / 26
+skipped / 702 subtests** with this tree in place (**2,832 / 47 / 702** in a bare
+worktree, where the untracked evidence store is absent), scrape **126**,
+`cargo test --release` **45**, parity sweep **86 read cases + 24 catalog
+projections + 14 query documents, all matched**.
 
 ## 1. At a glance
 
@@ -32,7 +32,7 @@ from the extension for the whole request.
 | `/api/insights` | `_insights_payload` → fallback only | Rust `insights()` | **yes** |
 | `/api/digest/overview` | `server/digest.py` (`overview`) | Rust `insights()` + views; the digest itself reads the adapters, but `_verdict_payload` still builds the bundle (the next unit) | partial |
 | `/api/verdict` | `analysis/verdict.py` | Rust `insights()` + Python view | **yes** |
-| `/api/digest/{flow,reviews,worklog,hygiene}` | `server/digest.py` | Rust `metrics()` for the metric blocks, Rust `stability()` for flow's strip and Rust `delivery()` for the lists hygiene reads; the court, the `JiraData`, the threads and the PR sizes come from the **adapters** (`_store_inputs`), never the bundle; the bundle is only the flag-off/refusal fallback | partial |
+| `/api/digest/{flow,reviews,worklog,hygiene}` | `server/digest.py` | Rust `metrics()` for the metric blocks, Rust `stability()` for flow's strip, Rust `delivery()` for hygiene's lists and `done_keys()` for its done keys; the court, threads and sizes come from the **adapters**, and the Jira layer is the **light** one (stories + their fields, no events) for reviews/worklog/hygiene — full only for flow (and the all-time window); the bundle is only the flag-off/refusal fallback | partial |
 | `/api/digest/people` | `server/digest.py` | Rust `queues()`, `delivery()` and `aging()`; adapter court/`JiraData`; Python view | partial |
 | `/api/digest/person/{pseudonym}` | `server/digest.py` | Rust `delivery()` for the rows/charges; adapter court/`JiraData`; Python view | partial |
 | `/api/digest/what-next` | `server/what_next.py` | adapter court/`JiraData`; the brief's own ranking in Python | partial |
@@ -47,7 +47,7 @@ from the extension for the whole request.
 | `/api/ticket/{key}`, `/api/epic/{key}`, `/api/epics` | `analysis/tickets.py` | the court and the `JiraData` are rebuilt from the extension's columns (`rust_court.build` + `server/rust_jira.py`, wrapped by `rust_compute.store_inputs`) when `MEGASPEED_RUST_INSIGHTS` is on; `analysis.tickets` runs unchanged on those objects. The **bundle is not built** and, once the adapters are cached, the route opens no DuckDB connection at all; the fallback is the whole bundle, taken on flag-off or on any adapter refusal | partial |
 | `/api/query` | `server/query_layer.py` (documents, dims, filters, aggregations) | Rust `query_samples()` for the six heavy emitters (+`cycle`), one substrate per document; when every metric is sample-served and no dimension needs the court, the route runs on a stub court (`rust_court.sample_court`) and **never builds the DuckDB bundle** — the cold request pays one court, not two. The remaining metrics and dimensions keep the bundle path | partial |
 | `/api/query/catalog` | `analysis/query_registry.py` | the registry projection (no court read) | n/a |
-| `/api/aging` | `analysis/aging.py` (view) | Rust `aging()` for thresholds/rows/feed; adapter court/`JiraData`; `rule_thresholds` + identity fields Python | partial |
+| `/api/aging` | `analysis/aging.py` (view) | Rust `aging()` for the rows/feed and the `rule_thresholds` block (default `thresholds=self`); adapter court; the Python `JiraData` is built only for `thresholds=fixed`, a repo scope or the fallback | partial |
 | `/api/delivery` | `ballcourt.delivery_list` (view) | Rust `delivery(..., page=True)` for the whole body — the list, `done_open`, the open-thread counts and the calendar/repo identity; the adapter inputs are only for the fallback, the bundle is the flag-off one | partial |
 | `/api/queues` | `analysis/ballcourt.py` (`queue_series`) | Rust `queues()` for the series and response table; adapter court/`JiraData` for the legend + calendar/repo fields | partial |
 | `/api/blocking` | `analysis/ballcourt.py` (`blocking_graph`) | Rust `blocking_graph()` for the whole graph; the adapter court for the repo validation and the calendar identity | partial |
@@ -87,8 +87,9 @@ worklog, hygiene, raw, what_next, describe, query`.
 | the sprint lens | payload equal at 1882/28/all-time (136 bands, scope, carry-over rows, at-risk); lens 80.2 → 52.5 ms (1882), 65.9 → 22.9 ms (28), 80.9 → 50.0 ms (all-time); `/api/sprints` 587 → 133 ms (1882), 474 → 136 ms (all-time), 122 → 71 ms (28); `/api/sprint/{id}` and `/api/digest/sprint/{id}` identical |
 | ticket/epic pages on the adapters | `/api/ticket/{key}`, `/api/epic/{key}`, `/api/epics`, `/api/digest/{ticket,epic}` bodies identical flag-off vs flag-on (a real story key and a real epic key, days 1882 and 28); the payloads are byte-identical with the bundle **not built** (pinned by `tests/test_rust_tickets.py`, which makes `_analysis_bundle` raise) and with `store_conn` refusing once the adapters are cached. Cold first request (fresh pair, medians of three runs): ticket 1172 → 1185 ms, epic 1133 → 1133, epics 1156 → 1144, digest/ticket 1185 → 1170, digest/epic 1132 → 1126 (run-to-run spread ±30); warm 13.2–16.2 → 0.9–2.2 ms |
 | digest/page routes on the adapters | `/api/digest/{flow,sprints,people,person,reviews,worklog,hygiene,what-next}`, `/api/blocking`, `/api/queues`, `/api/delivery`, `/api/aging` answered with `_analysis_bundle` **raising** (the test never lets the bundle be built) and byte-identical to flag-off at days 1882 and 28 — except `/api/delivery`'s `phase_benchmarks` key order, which comes from its own page builder (the Rust page vs the Python fallback, a difference the delivery port has always had; the dicts are equal). The 400 path (`/api/aging?kind=bogus`) is unchanged and also bundle-free |
-| digest/page cold (reference store) | fresh pair per route, first request: flow 1675 → **1251 ms**, people 1685 → **1242**, sprints unchanged (1129), blocking 760 → **711**, queues 1549 → **1242**, delivery 1227 → **894**, what-next 1289 → **1286**; worklog 1100 → **1129**, aging 1215 → **1269**, reviews 1070 → **1189**, hygiene 1342 → **1528** (see below). Warm, e.g. delivery 105 → 34, queues 580 → 235, flow 547 → 134, hygiene 184 → 103 |
-| why four of them are still above flag-off | `reviews`, `hygiene`, `worklog` and `aging` call a Rust block (`metrics()`/`aging()`), and the extension's first such call builds its **own** Jira inputs (~130 ms) — the adapter just built the Python `JiraData` from the same rows, so the route pays both. The adapter path's own pieces are at parity or cheaper (court 693 vs 691, Jira 290 vs 268, threads 60 vs 48, sizes 23 vs 10). Against v0.58.16 the same routes improved 300–550 ms (reviews 1479 → 1189, hygiene 1879 → 1528, aging 1587 → 1269, worklog 1454 → 1129) |
+| digest/page cold (reference store) | fresh pair per route, first request, flag-off → flag-on: delivery 1250 → **913 ms**, query 1841 → **961**, digest/sprints 1575 → **1233**, insights 2075 → **1505**, ticket 1211 → **1218**, epic 1194 → **1187**, flow 1793 → **1379**, reviews 1127 → **999**, people 1780 → **1357**, hygiene 1420 → **1184**, worklog 1212 → **961**, what-next 1339 → **1294**, blocking 786 → **745**, queues 1612 → **1309**, aging 1223 → **981**. Warm, e.g. delivery 106 → 35, queues 590 → 235, flow 562 → 140, hygiene 192 → 115 |
+| the single Jira build (v0.58.17) | the extension's `inputs()` (Jira + threads + sizes) now composes the ticket layer's cached `JiraData` instead of loading its own: after `metrics()` the first `delivery()`/`aging()` costs **42/31 ms**, not **189/154** — a route that reads both no longer builds Jira twice. The extension Jira build itself: **189–228 ms** first (scan + parse + threads + sizes), **20–41 ms** cached. And the four routes that only need story fields now read them from the light adapter layer (`jira_adapter(with_events=false)` + `rust_jira.build(..., with_events=false)`): **35 ms vs 302** for the full layer; `reviews` and `worklog` read it only through `store_gaps`, `hygiene` through `store_gaps` + the ported `done_keys()` (2,118 keys, equal), `aging` through the ported `rule_thresholds` (`batch::metrics(["aging"])`, equal) — the full layer is never built on the default path, pinned by a test that makes `StoreInputs._full_jira` raise |
+| the cold caveat this unit removes | v0.58.16's four rows were above flag-off (reviews 1070 → 1189, hygiene 1342 → 1528, aging 1215 → 1269, worklog 1100 → 1129) because each paid the adapter's `JiraData` **and** the extension's copy. Now: reviews 1127 → **999**, hygiene 1420 → **1184**, aging 1223 → **981**, worklog 1212 → **961** — all below flag-off, and the whole chest is 130–440 ms below v0.58.16's flag-on |
 | the adapters' cost (reference store) | first ticket request in a fresh process: extension court load ~345 ms, Python side of `rust_court.build` ~330 ms (columns ~85, objects ~245) against the loader's court ~695; Jira ~285 vs `load_jira` 257; open threads ~35 vs 48; benchmarks are shared. The same object graph, split across the same two halves: equal cold within the spread, and a warm request opens no DuckDB connection at all |
 
 Extension API: `open(store, tenant, calendar=None, data_dir=None,
@@ -105,7 +106,9 @@ limit=None, mode=None, repo=None)`,
 `blocking_graph(window=None, days=None, level="queue", repo=None)`,
 `jira_adapter()` (stories/epics/sprints and their events, with raw
 `attributes`), `thread_rows()`, `open_thread_rows()`, `pr_sizes()`, `first_pr`,
-`first_interval`, `sentinels`, `calendar_info`, `events`, `insights`.
+`first_interval`, `done_keys()`, `sentinels`, `calendar_info`, `events`,
+`insights`. `jira_adapter(with_events=true)` skips the event reads for the
+stories-only layer the gap views use.
 
 ## 4. Python-only, named
 

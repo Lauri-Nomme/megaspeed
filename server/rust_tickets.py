@@ -46,6 +46,18 @@ def _dt(micros):
     return None if micros is None else _EPOCH + timedelta(microseconds=int(micros))
 
 
+class _LazyJira:
+    """The `JiraData`, built when a view first reads a field off it."""
+
+    __slots__ = ("_inputs",)
+
+    def __init__(self, inputs) -> None:
+        self._inputs = inputs
+
+    def __getattr__(self, name):
+        return getattr(self._inputs._full_jira(), name)
+
+
 class StoreInputs:
     """What the read surface reads, from the adapters.
 
@@ -54,8 +66,9 @@ class StoreInputs:
     `open_threads`, `sizes`, `benchmarks()`, `epic_actors`.
     """
 
-    __slots__ = ("court", "_handle", "_lock", "_columns", "_jira", "_threads",
-                 "_open_threads", "_sizes", "_benchmarks", "_epic_actors")
+    __slots__ = ("court", "_handle", "_lock", "_columns", "_jira", "_gaps",
+                 "_threads", "_open_threads", "_sizes", "_benchmarks",
+                 "_epic_actors")
 
     def __init__(self, court, handle) -> None:
         self.court = court
@@ -64,6 +77,7 @@ class StoreInputs:
         self._lock = threading.RLock()
         self._columns = None
         self._jira = None
+        self._gaps = None
         self._threads = None
         self._open_threads = None
         self._sizes = None
@@ -77,11 +91,30 @@ class StoreInputs:
 
     @property
     def jira(self):
-        """The loader's `JiraData`, rebuilt from the story/epic/sprint columns."""
+        """The loader's `JiraData`, built on the first read.
+
+        A proxy, because some views take the layer and never touch it (the
+        worklog digest passes it only to its Python fallback, which the Rust
+        block makes unreachable), and building 37k event dicts for that would
+        be the duplicate this unit removes.
+        """
+        return _LazyJira(self)
+
+    def _full_jira(self):
         with self._lock:
             if self._jira is None:
                 self._jira = rust_jira.build(self._jira_columns(), self.court)
             return self._jira
+
+    @property
+    def gaps(self):
+        """The stories the reviews digest's data gaps read, without events."""
+        with self._lock:
+            if self._gaps is None:
+                columns = self._handle.jira_adapter(False)
+                self._gaps = rust_jira.build(
+                    columns, self.court, with_events=False)
+            return self._gaps
 
     @property
     def epic_actors(self) -> dict[str, str]:
@@ -129,7 +162,7 @@ class StoreInputs:
         with self._lock:
             if self._benchmarks is None:
                 self._benchmarks = ticket_view.benchmark_cohorts(
-                    self.court, self.jira)
+                    self.court, self._full_jira())
             return self._benchmarks
 
 

@@ -2638,7 +2638,7 @@ def worklog(*, tenant: str, court, jira, window, days: float | None,
 # /api/digest/hygiene — Q11, Q24 (the new composition)
 # --------------------------------------------------------------------------- #
 def hygiene(*, tenant: str, court, jira, threads: list[dict], delivery: dict,
-            window, days: float | None, path=None) -> dict:
+            window, days: float | None, path=None, done=None) -> dict:
     """The data inconsistencies in one place: the four lists, boundaries, labels.
 
     This is the digest prd/95 calls **new composition**: each piece already
@@ -2646,7 +2646,9 @@ def hygiene(*, tenant: str, court, jira, threads: list[dict], delivery: dict,
     decomposition's missing-boundary census, ``comment_tax``'s label counts),
     but no screen puts them together.
     """
-    done = jira_analysis.done_keys(jira)
+    # ``done`` is the ported ``done_keys`` when the caller has it (the
+    # extension's ticket layer); the Python layer is the fallback.
+    done = jira_analysis.done_keys(jira) if done is None else done
     done_open = delivery.get("done_open") or {}
     merged_open_rows = list(done_open.get("rows") or ())
     merged_open_keys = {row.get("key") for row in merged_open_rows if row.get("key")}

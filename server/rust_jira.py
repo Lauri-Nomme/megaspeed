@@ -56,10 +56,19 @@ def _events(columns, prefix: str, owner: str) -> list[list[dict]]:
     return [out.get(index, []) for index in range(len(columns[owner]))]
 
 
-def build(columns: dict, court) -> jira.JiraData:
-    """The Jira layer for ``court`` (whose PRs the stories join to)."""
-    story_events = _events(columns, "story", "story_object_id")
-    epic_events = _events(columns, "epic", "epic_object_id")
+def build(columns: dict, court, with_events: bool = True) -> jira.JiraData:
+    """The Jira layer for ``court`` (whose PRs the stories join to).
+
+    ``with_events`` = false is the stories-only layer (`StoreInputs.gaps`): the
+    reviews digest reads the target window, the links and the owner split, none
+    of which is an event, so it must not pay for 37k event dicts.
+    """
+    if with_events:
+        story_events = _events(columns, "story", "story_object_id")
+        epic_events = _events(columns, "epic", "epic_object_id")
+    else:
+        story_events = [[] for _ in columns["story_object_id"]]
+        epic_events = [[] for _ in columns["epic_object_id"]]
     # The story-key join the loader builds: a PR belongs to every key it names.
     prs_by_key: dict[str, list] = {}
     for state in court.prs:

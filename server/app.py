@@ -975,6 +975,12 @@ class _BundleInputs:
     def sizes(self):
         return self._bundle.sizes(self._con)
 
+    @property
+    def gaps(self):
+        # `store_gaps` reads the stories' targets, links and owner split; the
+        # bundle has the whole layer already.
+        return self.jira
+
     def benchmarks(self):
         return self._bundle.benchmarks(self._con)
 
@@ -1746,11 +1752,15 @@ def digest_reviews(request: Request):
     try:
         with _store_inputs(tenant, path) as inputs:
             court = inputs.court
-            jira = inputs.jira
+            # The view reads only the stories' targets/links/owner split
+            # (`store_gaps`), so the events are not built. The all-time
+            # window's floor is a story start (`created`, else its first
+            # event), and only that case needs the full layer.
+            jira = inputs.jira if days is None else inputs.gaps
             window = insights_rules.window_for(court, _days(days), jira)
             digest = digest_view.reviews(
-                tenant=tenant, court=court, jira=jira, sizes=inputs.sizes,
-                window=window, days=days, path=path,
+                tenant=tenant, court=court, jira=jira,
+                sizes=inputs.sizes, window=window, days=days, path=path,
             )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -1773,7 +1783,11 @@ def digest_worklog(request: Request):
     try:
         with _store_inputs(tenant, path) as inputs:
             court = inputs.court
-            jira = inputs.jira
+            # `worklog` reads the layer only through `store_gaps` (targets,
+            # links, owner split) — never its events — so the light layer is
+            # enough. The all-time window's story floor is the one case that
+            # needs the full layer.
+            jira = inputs.jira if days is None else inputs.gaps
             window = insights_rules.window_for(court, _days(days), jira)
             digest = digest_view.worklog(
                 tenant=tenant, court=court, jira=jira, window=window, days=days,
@@ -1800,11 +1814,15 @@ def digest_hygiene(request: Request):
     try:
         with _store_inputs(tenant, path) as inputs:
             court = inputs.court
-            jira = inputs.jira
+            # the done keys are the only part of the story events the view
+            # reads; the extension has them, so the light layer serves the
+            # story loop and `store_gaps` and the 37k event dicts are skipped
+            done = rust_compute.done_keys(tenant=tenant, path=path)
+            jira = inputs.gaps if done is not None else inputs.jira
             delivery = _delivery_payload(inputs, tenant, path, days, None)
             window = insights_rules.window_for(court, _days(days), jira)
             digest = digest_view.hygiene(
-                tenant=tenant, court=court, jira=jira,
+                tenant=tenant, court=court, jira=jira, done=done,
                 threads=inputs.threads, delivery=delivery, window=window,
                 days=days, path=path,
             )
@@ -2411,6 +2429,25 @@ def _aging_thresholds(tenant: str, path: Path, court, jira, window,
     return payload
 
 
+def _rule_thresholds(tenant: str, path: Path, court, jira, window,
+                     repo: str | None, mode: str) -> dict:
+    """The aging rules' thresholds: the ported block where it applies.
+
+    ``aging_view.rule_thresholds(mode="self")`` is the batched ``aging`` block
+    (`batch::metrics`), computed from the same substrate the page already
+    builds — so the default mode does not need the Python ticket layer at all.
+    ``mode="fixed"`` applies the setting's constants on top, and a repo scope
+    reads the scoped objects, so both keep the Python computation (and with it
+    the layer it reads).
+    """
+    if mode == "self" and repo is None:
+        blocks = rust_compute.metrics(
+            names=["aging"], tenant=tenant, path=path, window=window)
+        if blocks is not None:
+            return blocks["aging"]
+    return _aging_thresholds(tenant, path, court, jira, window, repo, mode)
+
+
 @app.get("/api/aging")
 def aging(request: Request):
     """In-flight age against the cohort's own p50/p85/p95, and the chase list.
@@ -2457,7 +2494,10 @@ def aging(request: Request):
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["aging"])))
             jira = inputs.jira
             court, jira = _repo_scope(inputs.court, jira, repo)
-            window = aging_view.window_for(court, jira, _days(days))
+            # the story floor only matters for the all-time window; passing the
+            # proxy otherwise would build the layer for a value it discards
+            window = aging_view.window_for(
+                court, jira if days is None else None, _days(days))
             key = (
                 tenant, str(path), _file_stamp(path), _calendar_key(tenant),
                 window[0], window[1], repo or "", kind, stage or "", only,
@@ -2487,9 +2527,8 @@ def aging(request: Request):
         "assumption": court.assumption,
         **court.calendar_warning(),
         "thresholds_mode": mode,
-        "rule_thresholds": _aging_thresholds(
-            tenant, path, court, jira, window, repo, mode,
-        ),
+        "rule_thresholds": _rule_thresholds(
+            tenant, path, court, jira, window, repo, mode),
     })
     with _aging_lock:
         if len(_aging_cache) >= AGING_CACHE_SIZE:

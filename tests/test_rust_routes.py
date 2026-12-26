@@ -199,6 +199,42 @@ class RustRouteInputTests(unittest.TestCase):
         self.assertEqual(got.status, 200)
         self.assertEqual(got.json(), expected.json())
 
+    def test_the_four_light_routes_never_build_the_full_layer(self):
+        """reviews/worklog/hygiene/aging read stories, gaps and the Rust blocks.
+
+        The four used to force the adapter's full `JiraData` (37k event dicts)
+        and the extension built its own copy beside it. The light layer
+        (`store_gaps`' fields, the joined PRs, `created`) and the ported
+        `done_keys`/`aging` blocks are everything they read, so the full layer
+        must not be touched at all.
+        """
+        from server import rust_tickets
+
+        def refuse(self):
+            raise AssertionError("the full JiraData was built")
+
+        routes = (
+            "/api/digest/reviews",
+            "/api/digest/worklog",
+            "/api/digest/hygiene",
+            "/api/aging",
+        )
+        for route in routes:
+            for days in (1882, 28):
+                with self.subTest(route=route, days=days):
+                    self.forget()
+                    with mock.patch.dict(os.environ,
+                                         {rust_compute.FLAG: "0"}):
+                        expected = get(route, days=days)
+                    self.forget()
+                    with mock.patch.dict(os.environ,
+                                         {rust_compute.FLAG: "1"}), \
+                            mock.patch.object(rust_tickets.StoreInputs,
+                                              "_full_jira", refuse):
+                        got = get(route, days=days)
+                    self.assertEqual(got.status, 200, route)
+                    self.assertEqual(got.json(), expected.json(), route)
+
     def test_the_error_paths_are_unchanged(self):
         self.forget()
         with mock.patch.dict(os.environ, {rust_compute.FLAG: "0"}):

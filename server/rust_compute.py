@@ -308,6 +308,33 @@ def store_inputs(*, tenant: str, path: Path, calendar=None, data_dir=None,
     return adapted
 
 
+def done_keys(*, tenant: str, path: Path, calendar=None, data_dir=None,
+              service_root=None) -> list[str] | None:
+    """`analysis.jira.done_keys` from the extension, or ``None``.
+
+    The story keys that reached their done boundary: the hygiene digest needs
+    them from the ticket layer, and the extension already has it for the
+    batched blocks — so the route does not build the Python layer to ask.
+    """
+    if not enabled():
+        return None
+    if _extension is None:
+        _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
+        return None
+    calendar = calendar or _CONFIG["calendar"]
+    data_dir = data_dir or _CONFIG["data_dir"]
+    service_root = service_root or _CONFIG["service_root"]
+    if calendar is None or data_dir is None or service_root is None:
+        _fallback("the service paths are not configured for the done keys")
+        return None
+    try:
+        handle = _handle(str(path), tenant, calendar, data_dir, service_root)
+        return handle.done_keys()
+    except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
+        _fallback(f"the done keys refused: {exc}")
+        return None
+
+
 def query_context(*, tenant: str, path: Path, calendar=None, data_dir=None,
                   service_root=None) -> dict | None:
     """The snapshot and the store floor from the handle, or ``None``.
