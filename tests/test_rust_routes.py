@@ -199,6 +199,52 @@ class RustRouteInputTests(unittest.TestCase):
         self.assertEqual(got.status, 200)
         self.assertEqual(got.json(), expected.json())
 
+    #: the routes the last unit moved off the bundle: they read the whole
+    #: court/ticket layer (insights, the verdict ladder, the lab, the sprint
+    #: page, trends) but through `_store_inputs`, never `_analysis_bundle`
+    HEAVY_ROUTES = (
+        ("/api/insights", {"days": 1882}),
+        ("/api/insights", {"days": 28, "level": "person"}),
+        ("/api/verdict", {"days": 1882}),
+        ("/api/verdict", {"days": 28}),
+        ("/api/digest/overview", {"days": 1882}),
+        ("/api/digest/overview", {"days": 28}),
+        ("/api/pr-size", {"days": 1882}),
+        ("/api/pr-size", {"days": 28}),
+        ("/api/sprints", {"days": 1882}),
+        ("/api/sprints", {"days": 28}),
+        ("/api/sprints", {}),
+        ("/api/sprint/active", {}),
+        ("/api/digest/sprint/active", {}),
+        ("/api/forecast", {"days": 1882}),
+        ("/api/forecast", {"days": 28}),
+        ("/api/trend", {"days": 1882}),
+        ("/api/trend", {"days": 28}),
+        ("/api/trend/compare", {"days": 1882, "split": "2026-01-20"}),
+        ("/api/trend/compare", {"days": 28, "split": "2026-01-20"}),
+        ("/api/simulate", {"days": 1882}),
+        ("/api/simulate", {"days": 28}),
+    )
+
+    def test_the_heavy_routes_answer_without_the_bundle(self):
+        for route, params in self.HEAVY_ROUTES:
+            with self.subTest(route=route, params=params):
+                self.forget()
+                with mock.patch.dict(os.environ, {rust_compute.FLAG: "0"}):
+                    expected = get(route, **params)
+                self.forget()
+
+                def refuse(*args, **kwargs):
+                    raise AssertionError(f"the bundle was built for {route}")
+
+                with mock.patch.dict(os.environ,
+                                     {rust_compute.FLAG: "1"}), \
+                        mock.patch.object(app_module, "_analysis_bundle",
+                                          refuse):
+                    got = get(route, **params)
+                self.assertEqual(got.status, expected.status, route)
+                self.assertEqual(got.json(), expected.json(), route)
+
     def test_the_four_light_routes_never_build_the_full_layer(self):
         """reviews/worklog/hygiene/aging read stories, gaps and the Rust blocks.
 

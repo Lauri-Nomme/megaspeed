@@ -949,6 +949,9 @@ class _BundleInputs:
 
     __slots__ = ("_bundle", "_con")
 
+    #: this court is the DuckDB reconstruction, not the extension's columns
+    adapted = False
+
     def __init__(self, bundle, con) -> None:
         self._bundle = bundle
         self._con = con
@@ -974,6 +977,10 @@ class _BundleInputs:
     @property
     def sizes(self):
         return self._bundle.sizes(self._con)
+
+    @property
+    def bots(self):
+        return self._bundle.bots(self._con)
 
     @property
     def gaps(self):
@@ -1264,7 +1271,8 @@ _sprint_cache: dict[tuple, tuple[dict | None, dict]] = {}
 SPRINT_CACHE_SIZE = 128
 
 
-def _sprint_payload(con, tenant: str, path: Path, wanted: str) -> tuple[dict | None, dict]:
+def _sprint_payload(inputs, tenant: str, path: Path,
+                    wanted: str) -> tuple[dict | None, dict]:
     """One sprint's surface and the address it resolved to (prd/85, prd/99 §2).
 
     ``wanted`` is any sprint address: the store's id, an ``S352`` label, a
@@ -1276,9 +1284,8 @@ def _sprint_payload(con, tenant: str, path: Path, wanted: str) -> tuple[dict | N
     with _sprint_lock:
         if cache_key in _sprint_cache:
             return _sprint_cache[cache_key]
-    bundle = _analysis_bundle(con, tenant, path)
-    court = bundle.court
-    jira = bundle.jira(con)
+    court = inputs.court
+    jira = inputs.jira
     window = insights_rules.window_for(court, None, jira)
     lens = rust_compute.sprints(window=window, tenant=tenant, path=path)
     if lens is None:
@@ -1287,7 +1294,8 @@ def _sprint_payload(con, tenant: str, path: Path, wanted: str) -> tuple[dict | N
         wanted, lens.get("sprints") or [], court.snapshot,
     )
     payload = ticket_view.sprint_detail(
-        court, jira, resolved["id"], benchmarks=bundle.benchmarks(con), window=window,
+        court, jira, resolved["id"], benchmarks=inputs.benchmarks(),
+        window=window,
     )
     if payload is not None:
         sid = payload["sprint"]["sprint_id"]
@@ -1300,7 +1308,7 @@ def _sprint_payload(con, tenant: str, path: Path, wanted: str) -> tuple[dict | N
         # and the honest answer is that sentence, not a 503.
         try:
             forecast = _forecast_answer(
-                con, tenant, path, bundle, days=None, repo=None,
+                inputs, tenant, path, days=None, repo=None,
                 target=f"sprint:{sid}", n=None, by=None,
                 horizon_weeks=forecast_view.DEFAULT_HORIZON_WEEKS,
             )
@@ -1363,8 +1371,8 @@ def sprint_surface(sprint_id: str, request: Request):
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
-        with store_conn(path) as con:
-            payload, resolved = _sprint_payload(con, tenant, path, wanted)
+        with _store_inputs(tenant, path) as inputs:
+            payload, resolved = _sprint_payload(inputs, tenant, path, wanted)
     except digest_view.SprintAddressError as exc:
         return JSONResponse(status_code=exc.status, content=exc.payload(tenant))
     except Exception as exc:  # noqa: BLE001
@@ -1421,16 +1429,17 @@ def digest_overview(request: Request):
     if error is not None:
         return error
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
-            verdict_payload = _verdict_payload(con, tenant, path, days, None)
-            insights = _insights_payload(
-                con, tenant, path, days, "team", None,
-                insights_rules.size_caps(None),
-            )
+        with _store_inputs(tenant, path) as inputs:
+            with store_conn(path) as con:
+                verdict_payload = _verdict_payload(
+                    inputs, con, tenant, path, days, None)
+                insights = _insights_payload(
+                    inputs, con, tenant, path, days, "team", None,
+                    insights_rules.size_caps(None),
+                )
             payload = digest_view.overview(
-                tenant=tenant, court=bundle.court, verdict=verdict_payload,
-                insights=insights, jira=bundle.jira(con), days=days,
+                tenant=tenant, court=inputs.court, verdict=verdict_payload,
+                insights=insights, jira=inputs.jira, days=days,
             )
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -1561,9 +1570,8 @@ def digest_sprint(sprint_id: str, request: Request):
     if error is not None:
         return error
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
-            payload, resolved = _sprint_payload(con, tenant, path, wanted)
+        with _store_inputs(tenant, path) as inputs:
+            payload, resolved = _sprint_payload(inputs, tenant, path, wanted)
             if payload is None:
                 return JSONResponse(
                     status_code=404,
@@ -1572,8 +1580,8 @@ def digest_sprint(sprint_id: str, request: Request):
                                        else f"unknown sprint {wanted}")},
                 )
             digest = digest_view.sprint(
-                tenant=tenant, court=bundle.court, payload=payload,
-                jira=bundle.jira(con),
+                tenant=tenant, court=inputs.court, payload=payload,
+                jira=inputs.jira,
             )
     except digest_view.SprintAddressError as exc:
         return JSONResponse(status_code=exc.status, content=exc.payload(tenant))
@@ -2016,15 +2024,6 @@ def _analysis_bundle(con, tenant: str, path: Path) -> _AnalysisBundle:
     with _analysis_lock:
         _analysis_cache = (key, bundle)
     return bundle
-
-
-def _ballcourt(con, tenant: str, path: Path):
-    """The interval timeline of one (tenant, store + calendar version).
-
-    A thin reader of :func:`_analysis_bundle`, kept for the views that need the
-    court and nothing else.
-    """
-    return _analysis_bundle(con, tenant, path).court
 
 
 # --------------------------------------------------------------------------- #
@@ -2586,7 +2585,8 @@ def _write_advice_disk(path: Path, report: dict) -> None:
         pass
 
 
-def _advice_payload(con, tenant: str, path: Path, court, jira, window, repo: str | None = None) -> dict:
+def _advice_payload(con, tenant: str, path: Path, court, jira, window,
+                    repo: str | None = None, adapted: bool = False) -> dict:
     key = (
         tenant, str(path), _file_stamp(path), _calendar_key(tenant),
         window[0], window[1], repo or "",
@@ -2601,7 +2601,8 @@ def _advice_payload(con, tenant: str, path: Path, court, jira, window, repo: str
         with _advice_lock:
             _advice_cache[key] = stored
         return stored
-    report, cacheable = _compute_advice(con, tenant, path, court, jira, window, repo)
+    report, cacheable = _compute_advice(
+        con, tenant, path, court, jira, window, repo, adapted=adapted)
     with _advice_lock:
         if len(_advice_cache) >= ADVICE_CACHE_SIZE:
             _advice_cache.clear()
@@ -2615,13 +2616,19 @@ def _advice_payload(con, tenant: str, path: Path, court, jira, window, repo: str
     return report
 
 
-def _compute_advice(con, tenant: str, path: Path, court, jira, window, repo: str | None = None) -> tuple[dict, bool]:
+def _compute_advice(con, tenant: str, path: Path, court, jira, window,
+                    repo: str | None = None,
+                    adapted: bool = False) -> tuple[dict, bool]:
     """The lab report and whether it may be persisted (exceptions are transient)."""
     try:
         refinement = jira_analysis.refinement_cost(court, jira, window)
-        calibration_court = rust_compute.court_adapter(
-            window=window, repo=repo, tenant=tenant, path=path,
-        ) or court
+        # the lab takes the adapter court already built for this store; only
+        # the bundle path rebuilds it from the columns
+        calibration_court = court if adapted else (
+            rust_compute.court_adapter(
+                window=window, repo=repo, tenant=tenant, path=path,
+            ) or court
+        )
         calibration = policy_lab.calibrate(
             calibration_court, window, conn=con, refinement=refinement,
         )
@@ -2696,7 +2703,7 @@ def _compute_advice(con, tenant: str, path: Path, court, jira, window, repo: str
     return report, True
 
 
-def _insights_payload(con, tenant: str, path: Path, days, level: str,
+def _insights_payload(inputs, con, tenant: str, path: Path, days, level: str,
                       repo: str | None, caps: dict) -> dict:
     """The rules payload for one (store, calendar, window, level, repo, caps).
 
@@ -2707,18 +2714,18 @@ def _insights_payload(con, tenant: str, path: Path, days, level: str,
     body = _rust_insights(days, level, tenant, path, repo, caps)
     if body is not None:
         return body
-    bundle = _analysis_bundle(con, tenant, path)
     # prd/21: the ticket layer is loaded before the window, because a
     # Jira-only store's earliest item is a story, not a PR.
-    jira = bundle.jira(con)
+    jira = inputs.jira
     # prd/49: a repo-scoped rule recomputes against that repo's cohort —
     # both the PR side and the stories joined to its PRs.
-    court, jira = _repo_scope(bundle.court, jira, repo)
+    court, jira = _repo_scope(inputs.court, jira, repo)
     window = insights_rules.window_for(court, _days(days), jira)
-    threads = bundle.threads(con)
-    bots = bundle.bots(con)
-    sizes = bundle.sizes(con)
-    cross_check = _advice_payload(con, tenant, path, court, jira, window, repo)
+    threads = inputs.threads
+    bots = inputs.bots
+    sizes = inputs.sizes
+    cross_check = _advice_payload(
+        con, tenant, path, court, jira, window, repo, adapted=inputs.adapted)
     payload = insights_rules.insights(
         court, threads, window, level=level, bots=bots, sizes=sizes,
         jira=jira, caps=caps,
@@ -2801,12 +2808,18 @@ def insights(request: Request):
     # prd/73: the Rust switch lives in _insights_payload, so every caller of
     # the analysis (this route, /api/digest/overview, /api/verdict) gets it.
     try:
-        with store_conn(path) as con:
-            try:
-                repo = _repo_param(request, _analysis_bundle(con, tenant, path).court)
-            except ValueError as exc:
-                return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["insights"])))
-            payload = _insights_payload(con, tenant, path, days, level, repo, caps)
+        with _store_inputs(tenant, path) as inputs:
+            # the advice cross-check calibrates against the store's own
+            # connection; the analysis inputs never touch the bundle
+            with store_conn(path) as con:
+                try:
+                    repo = _repo_param(request, inputs.court)
+                except ValueError as exc:
+                    return _bad_request(
+                        str(exc),
+                        valid=list(_params(ANALYSIS_PARAMS["insights"])))
+                payload = _insights_payload(
+                    inputs, con, tenant, path, days, level, repo, caps)
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
     return payload
@@ -2847,7 +2860,8 @@ def _attach_rule_samples(payload: dict, suggestions) -> dict:
     return payload
 
 
-def _verdict_payload(con, tenant: str, path: Path, days, repo: str | None) -> dict:
+def _verdict_payload(inputs, con, tenant: str, path: Path, days,
+                     repo: str | None) -> dict:
     """The verdict for one (store, calendar, window, repo), cached.
 
     Extracted from the route so ``/api/digest/overview`` reads **literally the
@@ -2855,9 +2869,8 @@ def _verdict_payload(con, tenant: str, path: Path, days, repo: str | None) -> di
     for. Raises ``ValueError`` for an unknown repo; the route turns that into a
     400, the digest route does the same.
     """
-    bundle = _analysis_bundle(con, tenant, path)
-    jira = bundle.jira(con)
-    court, jira = _repo_scope(bundle.court, jira, repo)
+    jira = inputs.jira
+    court, jira = _repo_scope(inputs.court, jira, repo)
     # The same window /api/insights uses, so the advice cache entry (and the
     # lab note on each rung) is literally the same object.
     window = insights_rules.window_for(court, _days(days), jira)
@@ -2869,7 +2882,8 @@ def _verdict_payload(con, tenant: str, path: Path, days, repo: str | None) -> di
         hit = _verdict_cache.get(key)
     if hit is not None:
         return hit
-    cross_check = _advice_payload(con, tenant, path, court, jira, window, repo)
+    cross_check = _advice_payload(
+        con, tenant, path, court, jira, window, repo, adapted=inputs.adapted)
     # The ladder needs the *ranked* suggestions (titles, impact hours),
     # exactly the list Rules shows. No new metric is computed here.
     insights = _rust_insights(
@@ -2877,8 +2891,8 @@ def _verdict_payload(con, tenant: str, path: Path, days, repo: str | None) -> di
     )
     if insights is None:
         insights = insights_rules.insights(
-            court, bundle.threads(con), window, level="team",
-            bots=bundle.bots(con), sizes=bundle.sizes(con), jira=jira,
+            court, inputs.threads, window, level="team",
+            bots=inputs.bots, sizes=inputs.sizes, jira=jira,
             policy_lab=cross_check,
             implied=(cross_check or {}).get("implied_yield"),
             aging=_aging_thresholds(
@@ -2934,14 +2948,17 @@ def verdict(request: Request):
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
-        with store_conn(path) as con:
-            try:
-                repo = _repo_param(request, _analysis_bundle(con, tenant, path).court)
-            except ValueError as exc:
-                return _bad_request(
-                    str(exc), valid=list(_params(ANALYSIS_PARAMS["verdict"])),
-                )
-            payload = _verdict_payload(con, tenant, path, days, repo)
+        with _store_inputs(tenant, path) as inputs:
+            with store_conn(path) as con:
+                try:
+                    repo = _repo_param(request, inputs.court)
+                except ValueError as exc:
+                    return _bad_request(
+                        str(exc),
+                        valid=list(_params(ANALYSIS_PARAMS["verdict"])),
+                    )
+                payload = _verdict_payload(
+                    inputs, con, tenant, path, days, repo)
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
     return JSONResponse(payload, headers={"X-Tenant": tenant})
@@ -2976,8 +2993,8 @@ def pr_size(request: Request):
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
-        with store_conn(path) as con:
-            payload = _pr_size_payload(con, tenant, path, caps)
+        with _store_inputs(tenant, path) as inputs:
+            payload = _pr_size_payload(inputs, tenant, path, caps)
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
     return JSONResponse(payload, headers={"X-Tenant": tenant})
@@ -2993,7 +3010,7 @@ _pr_size_cache: dict[tuple, dict] = {}
 PR_SIZE_CACHE_SIZE = 64
 
 
-def _pr_size_payload(con, tenant: str, path: Path, caps: dict) -> dict:
+def _pr_size_payload(inputs, tenant: str, path: Path, caps: dict) -> dict:
     cache_key = (
         tenant, _file_stamp(path), _calendar_key(tenant),
         caps["commits"], caps["lines"],
@@ -3001,12 +3018,11 @@ def _pr_size_payload(con, tenant: str, path: Path, caps: dict) -> dict:
     with _pr_size_lock:
         if cache_key in _pr_size_cache:
             return _pr_size_cache[cache_key]
-    bundle = _analysis_bundle(con, tenant, path)
-    court = bundle.court
-    jira = bundle.jira(con)
+    court = inputs.court
+    jira = inputs.jira
     window = insights_rules.window_for(court, None, jira)
     payload = insights_rules.pr_size_distribution(
-        court, window, bundle.sizes(con), caps=caps,
+        court, window, inputs.sizes, caps=caps,
     )
     start, end = window
     payload.update({
@@ -3203,10 +3219,9 @@ def sprints(request: Request):
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
-            court = bundle.court
-            jira = bundle.jira(con)
+        with _store_inputs(tenant, path) as inputs:
+            court = inputs.court
+            jira = inputs.jira
             window = insights_rules.window_for(court, _days(days), jira)
             payload = rust_compute.sprints(
                 window=window, tenant=tenant, path=path,
@@ -3309,7 +3324,7 @@ FORECAST_SERIES_CACHE_SIZE = 32
 FORECAST_CACHE_SIZE = 128
 
 
-def _forecast_answer(con, tenant: str, path: Path, bundle, *, days, repo,
+def _forecast_answer(inputs, tenant: str, path: Path, *, days, repo,
                      target: str, n, by, horizon_weeks: int) -> dict:
     """One forecast answer for one target — the endpoint's own assembly.
 
@@ -3320,8 +3335,8 @@ def _forecast_answer(con, tenant: str, path: Path, bundle, *, days, repo,
     between them. Raises ``ValueError`` for an unusable request.
     """
     stamp = _store_stamp(path)
-    jira = bundle.jira(con)
-    court, jira = _repo_scope(bundle.court, jira, repo)
+    jira = inputs.jira
+    court, jira = _repo_scope(inputs.court, jira, repo)
     window = insights_rules.window_for(court, _days(days), jira)
     resolved = forecast_view.resolve_request(
         court, jira, target=target, n=n, by=by, as_of=court.snapshot,
@@ -3455,17 +3470,16 @@ def forecast(request: Request):
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
+        with _store_inputs(tenant, path) as inputs:
             try:
-                repo = _repo_param(request, bundle.court)
+                repo = _repo_param(request, inputs.court)
             except ValueError as exc:
                 return _bad_request(
                     str(exc), valid=list(_params(ANALYSIS_PARAMS["forecast"]))
                 )
             try:
                 payload = _forecast_answer(
-                    con, tenant, path, bundle, days=days, repo=repo,
+                    inputs, tenant, path, days=days, repo=repo,
                     target=target, n=n, by=by, horizon_weeks=horizon_weeks,
                 )
             except ValueError as exc:
@@ -3528,15 +3542,14 @@ def trend(request: Request):
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
+        with _store_inputs(tenant, path) as inputs, store_conn(path) as con:
             # prd/49 + prd/63 A1: the trend is a scope-aware view like every
             # other analysis endpoint. The repo is validated against the store
             # (an unknown one is a 400 listing the real ones) and the cohort is
             # narrowed before any bucket is evaluated, so `repo=` cannot 400 a
             # view that persists the scope.
             try:
-                repo = _repo_param(request, bundle.court)
+                repo = _repo_param(request, inputs.court)
             except ValueError as exc:
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["trend"])))
             key = (
@@ -3547,8 +3560,8 @@ def trend(request: Request):
                 hit = _trend_cache.get(key)
             if hit is not None:
                 return JSONResponse(hit, headers={"X-Tenant": tenant})
-            jira = bundle.jira(con)
-            court, jira = _repo_scope(bundle.court, jira, repo)
+            jira = inputs.jira
+            court, jira = _repo_scope(inputs.court, jira, repo)
             window = insights_rules.window_for(court, _days(days), jira)
             wip = rust_compute.stability(
                 window=window, bucket=bucket, tenant=tenant, path=path, repo=repo,
@@ -3629,10 +3642,9 @@ def trend_compare(request: Request):
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
+        with _store_inputs(tenant, path) as inputs, store_conn(path) as con:
             try:
-                repo = _repo_param(request, bundle.court)
+                repo = _repo_param(request, inputs.court)
             except ValueError as exc:
                 return _bad_request(
                     str(exc),
@@ -3646,8 +3658,8 @@ def trend_compare(request: Request):
                 hit = _compare_cache.get(key)
             if hit is not None:
                 return JSONResponse(hit, headers={"X-Tenant": tenant})
-            jira = bundle.jira(con)
-            court, jira = _repo_scope(bundle.court, jira, repo)
+            jira = inputs.jira
+            court, jira = _repo_scope(inputs.court, jira, repo)
             window = insights_rules.window_for(court, _days(days), jira)
             payload = before_after_view.compare_metric(
                 court, jira, window,
@@ -3887,17 +3899,16 @@ def simulate(request: Request):
     if hit is not None:
         return JSONResponse(hit)
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
+        with _store_inputs(tenant, path) as inputs, store_conn(path) as con:
             try:
-                repo = _repo_param(request, bundle.court)
+                repo = _repo_param(request, inputs.court)
             except ValueError as exc:
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["simulate"])))
             # the calibration excludes the store's bot actors from the reviewer
             # pool by default (FR-7): a service account is not capacity to staff
-            jira = bundle.jira(con)
+            jira = inputs.jira
             # prd/49: the lab calibrates on the repo's own cohort.
-            court, jira = _repo_scope(bundle.court, jira, repo)
+            court, jira = _repo_scope(inputs.court, jira, repo)
             window = analyse.window_from_events(court, _days(days))
             # prd/68 F-04: a Jira-only store has no PR intervals, so the court
             # window collapses to the snapshot — every Jira measurement (the
@@ -3909,9 +3920,11 @@ def simulate(request: Request):
             refinement = jira_analysis.refinement_cost(court, jira, window)
             # the lab reads its court surface from the extension's columns when
             # the flag is on; the DuckDB-backed court remains the fallback
-            calibration_court = rust_compute.court_adapter(
-                window=window, repo=repo, tenant=tenant, path=path,
-            ) or court
+            calibration_court = court if inputs.adapted else (
+                rust_compute.court_adapter(
+                    window=window, repo=repo, tenant=tenant, path=path,
+                ) or court
+            )
             calibration = policy_lab.calibrate(
                 calibration_court, window, conn=con, refinement=refinement,
             )
@@ -4361,6 +4374,18 @@ def _query_bundle(con, tenant: str, path: Path):
         return bundle
 
 
+def _query_inputs(con, tenant: str, path: Path):
+    """The query layer's court/Jira/threads/sizes: the adapters, else the bundle.
+
+    ``_query_bundle`` stays the flag-off/refusal fallback, with its LRU and
+    single-flight; the adapter path never builds it.
+    """
+    adapted = rust_compute.store_inputs(tenant=tenant, path=path)
+    if adapted is not None:
+        return adapted
+    return _BundleInputs(_query_bundle(con, tenant, path), con)
+
+
 def _query_cache_key(tenant: str, bundle_key: tuple, document: dict,
                      tenant_source: str = "request") -> tuple:
     return (
@@ -4477,9 +4502,9 @@ def query_catalog(request: Request):
                     **query_layer.catalog_cohort_dimensions(),
                 }
             elif section == "values":
-                bundle = _query_bundle(con, tenant, path)
+                inputs = _query_inputs(con, tenant, path)
                 projection = query_facts.describe_values(
-                    name, bundle.court, bundle.jira(con), offset=offset,
+                    name, inputs.court, inputs.jira, offset=offset,
                 )
             else:
                 projection = query_layer.registry.catalog(section, name)
@@ -4679,7 +4704,7 @@ async def query_run(request: Request):
         try:
             if envelope is None:
                 with store_conn(path) as con:
-                    bundle = _query_bundle(con, tenant, path)
+                    inputs = _query_inputs(con, tenant, path)
                     deadline = time.monotonic() + QUERY_BUDGET_SECONDS
                     bundle_key = _query_bundle_key(tenant, path)
                     cache_key = _query_cache_key(
@@ -4689,9 +4714,9 @@ async def query_run(request: Request):
                     if cached is not None:
                         envelope = cached
                     else:
-                        data = bundle.jira(con)
+                        data = inputs.jira
                         threads = (
-                            bundle.threads(con)
+                            inputs.threads
                             if document.get("shape") == "rows"
                             and document.get("entity") == "thread" else None
                         )
@@ -4702,7 +4727,7 @@ async def query_run(request: Request):
                             else None
                         )
                         sizes = (
-                            bundle.sizes(con)
+                            inputs.sizes
                             if query_layer.needs_pr_sizes(document) else None
                         )
                         # the document's own metrics: a one-metric document builds
@@ -4713,8 +4738,8 @@ async def query_run(request: Request):
                         )
                         with rust_compute.query_session(tenant, path, wanted):
                             envelope = query_layer.execute(
-                                document, court=bundle.court, data=data,
-                                snapshot=bundle.court.snapshot, tenant=tenant,
+                                document, court=inputs.court, data=data,
+                                snapshot=inputs.court.snapshot, tenant=tenant,
                                 tenant_source=source, deadline=deadline,
                                 threads=threads, annotations=annotations,
                                 sizes=sizes,

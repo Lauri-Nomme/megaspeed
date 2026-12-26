@@ -162,6 +162,10 @@ def cases(base: dict, repo: str | None, person: str | None,
         yield "/api/epics", {"days": days}
         yield "/api/verdict", {"days": days}
         yield "/api/trend", {"days": days}
+        for metric in ("story_cycle", "cycle_median"):
+            yield "/api/trend/compare", {
+                "days": days, "metric": metric, "split": "2025-01-01",
+            }
         yield "/api/forecast", {"days": days}
         yield "/api/blocking", {"days": days}
         # the policy lab (Monte Carlo) — the slowest case in the matrix, so one
@@ -524,8 +528,10 @@ def cold_report(routes: list[str], ports: tuple[int, int], params: dict,
             continue
         # the keyed pages take no query string; `days` would be a 400
         route_params = (
-            {} if route.startswith(("/api/ticket/", "/api/epic/",
-                                    "/api/digest/ticket/", "/api/digest/epic/"))
+            {} if route.startswith((
+                "/api/ticket/", "/api/epic/", "/api/digest/ticket/",
+                "/api/digest/epic/", "/api/sprint/", "/api/digest/sprint/",
+            )) or route == "/api/pr-size"
             else params
         )
         with two_servers(ports, timeout, log_dir) as (python, rust):
@@ -715,7 +721,10 @@ def main() -> int:
             "/api/ticket/{ticket},/api/epic/{epic},"
             "/api/digest/flow,/api/digest/reviews,/api/digest/people,"
             "/api/digest/hygiene,/api/digest/worklog,/api/digest/what-next,"
-            "/api/blocking,/api/queues,/api/aging"
+            "/api/blocking,/api/queues,/api/aging,"
+            "/api/digest/overview,/api/verdict,/api/pr-size,/api/forecast,"
+            "/api/trend,/api/simulate,/api/sprint/{sprint},"
+            "/api/digest/sprint/{sprint}"
         ),
     )
     ap.add_argument("--cold-params", default="days=1882")

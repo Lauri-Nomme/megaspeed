@@ -96,6 +96,20 @@ impl DayIndex {
     }
 }
 
+/// `analysis.calendar._fmt_window`: "09:00-17:00", or "off".
+fn fmt_window(window: Option<(i64, i64)>) -> String {
+    match window {
+        None => String::from("off"),
+        Some((start, end)) => format!(
+            "{:02}:{:02}-{:02}:{:02}",
+            start / 60,
+            start % 60,
+            end / 60,
+            end % 60
+        ),
+    }
+}
+
 fn kind_name(kind: HolidayKind) -> &'static str {
     match kind {
         HolidayKind::Full => "full",
@@ -528,6 +542,68 @@ impl Calendar {
 
     pub fn timezone(&self) -> &str {
         &self.timezone
+    }
+
+    /// `analysis.calendar.Calendar.summary` for the shim court: the holiday
+    /// table and the vacations the extension priced (what `calendar_spans`
+    /// reads). `overrides` and `sources` are not retained by this loader, so
+    /// they are stated empty rather than invented.
+    pub fn summary_json(&self) -> serde_json::Value {
+        let weekdays: Vec<i64> = (1..=7)
+            .filter(|day| self.weekdays[*day])
+            .map(|day| day as i64)
+            .collect();
+        let dated: Vec<serde_json::Value> = self
+            .dated
+            .iter()
+            .map(|(day, (kind, name))| {
+                serde_json::json!({
+                    "date": day.format("%Y-%m-%d").to_string(),
+                    "type": kind_name(*kind),
+                    "name": name,
+                })
+            })
+            .collect();
+        let recurring: Vec<serde_json::Value> = self
+            .recurring
+            .iter()
+            .map(|((month, day), (kind, name))| {
+                serde_json::json!({
+                    "month_day": format!("{month:02}-{day:02}"),
+                    "type": kind_name(*kind),
+                    "name": name,
+                })
+            })
+            .collect();
+        let vacations: Vec<serde_json::Value> = self
+            .vacation_list()
+            .iter()
+            .map(|row| {
+                serde_json::json!({
+                    "person": row.person,
+                    "start": row.start.format("%Y-%m-%d").to_string(),
+                    "end": row.end.format("%Y-%m-%d").to_string(),
+                    "days": row.days,
+                    "business_days": row.business_days,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "hours_mode": "business",
+            "calendar_id": self.calendar_id(),
+            "timezone": self.timezone,
+            "weekdays": weekdays,
+            "working_hours": {"default": fmt_window(self.window)},
+            "overrides": {},
+            "holidays": {
+                "dated": dated,
+                "recurring": recurring,
+                "count": self.dated.len() + self.recurring.len(),
+            },
+            "vacations": vacations,
+            "sources": [],
+            "assumption": self.describe(),
+        })
     }
 
     pub fn describe(&self) -> String {
