@@ -985,6 +985,10 @@ pub(crate) fn cycle_time_emit(
 #[derive(Clone, Debug, Default)]
 pub struct SizeInfo {
     pub diff_size: Option<i64>,
+    /// The two halves the diff size is built from, for the ticket layer's
+    /// `analysis.rules.load_pr_sizes` shape (the metrics read `diff_size`).
+    pub lines_added: Option<i64>,
+    pub lines_removed: Option<i64>,
 }
 
 /// analysis.rules._diff_size: changed lines, or a combined `diff_size`.
@@ -1017,7 +1021,11 @@ pub fn load_pr_sizes(db: &mut Duckdb) -> Result<HashMap<String, SizeInfo>, Strin
         if size.is_none() && attributes.get("lines_added").is_none() {
             continue;
         }
-        out.insert(object_id, SizeInfo { diff_size: size });
+        out.insert(object_id, SizeInfo {
+            diff_size: size,
+            lines_added: attributes.get("lines_added").and_then(|value| value.as_i64()),
+            lines_removed: attributes.get("lines_removed").and_then(|value| value.as_i64()),
+        });
     }
     Ok(out)
 }

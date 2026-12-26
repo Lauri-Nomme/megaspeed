@@ -914,7 +914,7 @@ def ticket_detail(key: str, request: Request):
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
-        with _ticket_inputs(tenant, path) as inputs:
+        with _store_inputs(tenant, path) as inputs:
             payload = _ticket_payload(inputs, tenant, path, wanted)
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -945,7 +945,7 @@ TICKET_CACHE_SIZE = 256
 
 
 class _BundleInputs:
-    """The bundle behind the ticket pages (the fallback, or the flag off)."""
+    """The bundle behind the read surface (the fallback, or the flag off)."""
 
     __slots__ = ("_bundle", "_con")
 
@@ -971,6 +971,10 @@ class _BundleInputs:
         # the whole list already built.
         return self.threads
 
+    @property
+    def sizes(self):
+        return self._bundle.sizes(self._con)
+
     def benchmarks(self):
         return self._bundle.benchmarks(self._con)
 
@@ -980,15 +984,16 @@ class _BundleInputs:
 
 
 @contextlib.contextmanager
-def _ticket_inputs(tenant: str, path: Path):
-    """The ticket pages' court/Jira layer: the adapters, else the bundle.
+def _store_inputs(tenant: str, path: Path):
+    """The read surface's court/Jira layer: the adapters, else the bundle.
 
-    Both expose ``court``, ``jira``, ``threads``, ``benchmarks()`` and
-    ``epic_actors``; `analysis.tickets` cannot tell them apart. The adapter
-    path opens no DuckDB connection at all once it is cached: that is the
-    point — the bundle is what the cold request stops paying.
+    Both expose ``court``, ``jira``, ``threads``, ``open_threads``, ``sizes``,
+    ``benchmarks()`` and ``epic_actors``; the analysis views cannot tell them
+    apart. The adapter path opens no DuckDB connection at all once it is
+    cached: that is the point — the bundle is what the cold request stops
+    paying.
     """
-    adapted = rust_compute.ticket_adapters(tenant=tenant, path=path)
+    adapted = rust_compute.store_inputs(tenant=tenant, path=path)
     if adapted is not None:
         yield adapted
         return
@@ -1179,7 +1184,7 @@ def epic_detail(key: str, request: Request):
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
-        with _ticket_inputs(tenant, path) as inputs:
+        with _store_inputs(tenant, path) as inputs:
             payload = _epic_payload(inputs, tenant, path, wanted)
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
@@ -1227,7 +1232,7 @@ def epics_index(request: Request):
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
-        with _ticket_inputs(tenant, path) as inputs:
+        with _store_inputs(tenant, path) as inputs:
             payload = _epics_payload(inputs, tenant, path)
             if days:
                 activity = _epic_activity(inputs, tenant, path)
@@ -1448,10 +1453,9 @@ def digest_flow(request: Request):
     # the effective window the digest reports and measures over
     effective = 28 if days is None else days
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
-            court = bundle.court
-            jira = bundle.jira(con)
+        with _store_inputs(tenant, path) as inputs:
+            court = inputs.court
+            jira = inputs.jira
             window = insights_rules.window_for(court, _days(effective), jira)
             span = (
                 window[1] - window[0] if not days
@@ -1481,7 +1485,7 @@ def digest_epics(request: Request):
     if error is not None:
         return error
     try:
-        with _ticket_inputs(tenant, path) as inputs:
+        with _store_inputs(tenant, path) as inputs:
             payload = _epics_payload(inputs, tenant, path)
             if days:
                 activity = _epic_activity(inputs, tenant, path)
@@ -1512,7 +1516,7 @@ def digest_epic(key: str, request: Request):
     if error is not None:
         return error
     try:
-        with _ticket_inputs(tenant, path) as inputs:
+        with _store_inputs(tenant, path) as inputs:
             payload = _epic_payload(inputs, tenant, path, wanted)
             if payload is None:
                 # M-2: the key may be a story the store *does* hold. Answer the
@@ -1587,11 +1591,11 @@ def digest_sprints(request: Request):
     if error is not None:
         return error
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
-            court = bundle.court
-            jira = bundle.jira(con)
-            window = insights_rules.window_for(court, _days(days) if days else None, jira)
+        with _store_inputs(tenant, path) as inputs:
+            court = inputs.court
+            jira = inputs.jira
+            window = insights_rules.window_for(
+                court, _days(days) if days else None, jira)
             portfolio = rust_compute.sprint_portfolio(
                 window=window, tenant=tenant, path=path,
             )
@@ -1624,7 +1628,7 @@ def digest_ticket(key: str, request: Request):
     if error is not None:
         return error
     try:
-        with _ticket_inputs(tenant, path) as inputs:
+        with _store_inputs(tenant, path) as inputs:
             payload = _ticket_payload(inputs, tenant, path, wanted)
             if payload is None:
                 return JSONResponse(
@@ -1662,11 +1666,10 @@ def digest_people(request: Request):
     if error is not None:
         return error
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
-            court = bundle.court
-            jira = bundle.jira(con)
-            delivery = _delivery_payload(con, tenant, path, days, None)
+        with _store_inputs(tenant, path) as inputs:
+            court = inputs.court
+            jira = inputs.jira
+            delivery = _delivery_payload(inputs, tenant, path, days, None)
             window = analyse.window_from_events(court, _days(days))
             queues = rust_compute.queues(
                 window=window, level="person", tenant=tenant, path=path,
@@ -1712,11 +1715,10 @@ def digest_person(pseudonym: str, request: Request):
     if error is not None:
         return error
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
-            court = bundle.court
-            jira = bundle.jira(con)
-            delivery = _delivery_payload(con, tenant, path, days, None)
+        with _store_inputs(tenant, path) as inputs:
+            court = inputs.court
+            jira = inputs.jira
+            delivery = _delivery_payload(inputs, tenant, path, days, None)
             digest = digest_view.person(
                 tenant=tenant, court=court, delivery=delivery, jira=jira,
                 person=pseudonym, days=days,
@@ -1742,13 +1744,12 @@ def digest_reviews(request: Request):
     if error is not None:
         return error
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
-            court = bundle.court
-            jira = bundle.jira(con)
+        with _store_inputs(tenant, path) as inputs:
+            court = inputs.court
+            jira = inputs.jira
             window = insights_rules.window_for(court, _days(days), jira)
             digest = digest_view.reviews(
-                tenant=tenant, court=court, jira=jira, sizes=bundle.sizes(con),
+                tenant=tenant, court=court, jira=jira, sizes=inputs.sizes,
                 window=window, days=days, path=path,
             )
     except Exception as exc:  # noqa: BLE001
@@ -1770,10 +1771,9 @@ def digest_worklog(request: Request):
     if error is not None:
         return error
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
-            court = bundle.court
-            jira = bundle.jira(con)
+        with _store_inputs(tenant, path) as inputs:
+            court = inputs.court
+            jira = inputs.jira
             window = insights_rules.window_for(court, _days(days), jira)
             digest = digest_view.worklog(
                 tenant=tenant, court=court, jira=jira, window=window, days=days,
@@ -1798,15 +1798,14 @@ def digest_hygiene(request: Request):
     if error is not None:
         return error
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
-            court = bundle.court
-            jira = bundle.jira(con)
-            delivery = _delivery_payload(con, tenant, path, days, None)
+        with _store_inputs(tenant, path) as inputs:
+            court = inputs.court
+            jira = inputs.jira
+            delivery = _delivery_payload(inputs, tenant, path, days, None)
             window = insights_rules.window_for(court, _days(days), jira)
             digest = digest_view.hygiene(
                 tenant=tenant, court=court, jira=jira,
-                threads=bundle.threads(con), delivery=delivery, window=window,
+                threads=inputs.threads, delivery=delivery, window=window,
                 days=days, path=path,
             )
     except Exception as exc:  # noqa: BLE001
@@ -1862,10 +1861,9 @@ def digest_what_next(request: Request):
     if error is not None:
         return error
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
+        with _store_inputs(tenant, path) as inputs:
             digest = what_next_view.build(
-                tenant=tenant, court=bundle.court, jira=bundle.jira(con),
+                tenant=tenant, court=inputs.court, jira=inputs.jira,
                 days=(what_next_view.DAYS_DEFAULT if days is None else days),
                 blockers=(
                     what_next_view.BLOCKER_DEFAULT
@@ -2195,13 +2193,12 @@ def blocking(request: Request):
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
+        with _store_inputs(tenant, path) as inputs:
             try:
-                repo = _repo_param(request, bundle.court)
+                repo = _repo_param(request, inputs.court)
             except ValueError as exc:
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["blocking"])))
-            court, _jira = _repo_scope(bundle.court, None, repo)
+            court, _jira = _repo_scope(inputs.court, None, repo)
             window = analyse.window_from_events(court, _days(days))
             payload = rust_compute.blocking_graph(
                 window=window, level=level, repo=repo, tenant=tenant, path=path,
@@ -2234,14 +2231,13 @@ def queues(request: Request):
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
+        with _store_inputs(tenant, path) as inputs:
             try:
-                repo = _repo_param(request, bundle.court)
+                repo = _repo_param(request, inputs.court)
             except ValueError as exc:
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["queues"])))
-            jira = bundle.jira(con)
-            court, jira = _repo_scope(bundle.court, jira, repo)
+            jira = inputs.jira
+            court, jira = _repo_scope(inputs.court, jira, repo)
             window = analyse.window_from_events(court, _days(days))
             payload = rust_compute.queues(
                 window=window, level=level, bucket_hours=bucket_hours,
@@ -2272,7 +2268,7 @@ def queues(request: Request):
         return _store_error(exc)
 
 
-def _delivery_payload(con, tenant: str, path: Path, days, repo: str | None,
+def _delivery_payload(inputs, tenant: str, path: Path, days, repo: str | None,
                       person: str | None = None,
                       direction: str = "owes") -> dict:
     """The triage list for one (store, calendar, window, repo).
@@ -2284,26 +2280,26 @@ def _delivery_payload(con, tenant: str, path: Path, days, repo: str | None,
     person raises :class:`server.digest.PersonAddressError` (a 404 there).
     """
     # The extension answers the whole page — the list, `done_open` and the
-    # open-thread counts — so a cold request does not also load the Python
-    # court. The bundle below is only for the fallback (or the flag off).
+    # open-thread counts — so the inputs stay untouched. The fallback below
+    # reads them (the bundle, or the adapters when the extension's page is
+    # unavailable).
     page = rust_compute.delivery(
         days=_days(days), repo=repo, person=person, direction=direction,
         page=True, tenant=tenant, path=path,
     )
     if page is not None:
         return page
-    bundle = _analysis_bundle(con, tenant, path)
     # prd/34 §5: "ticket Done but PR open" needs the ticket layer's end
-    # state; the bundle caches it, so this costs one load per version.
-    jira = bundle.jira(con)
-    if repo and repo not in bundle.court.repos:
+    # state; the inputs cache it, so this costs one load per version.
+    jira = inputs.jira
+    if repo and repo not in inputs.court.repos:
         # the route no longer validates the scope itself (that needed the
         # bundle); the fallback keeps the same 400 the extension gives.
         raise ValueError(
             f"unknown repo {repo}: repo must be one of "
-            f"{', '.join(bundle.court.repos) or '(none in this store)'}"
+            f"{', '.join(inputs.court.repos) or '(none in this store)'}"
         )
-    court, jira = _repo_scope(bundle.court, jira, repo)
+    court, jira = _repo_scope(inputs.court, jira, repo)
     if person:
         # prd/102 §3: validate against the store's actors, never a pasted set.
         digest_view.resolve_person_kind(court, jira, person)
@@ -2317,7 +2313,7 @@ def _delivery_payload(con, tenant: str, path: Path, days, repo: str | None,
     payload["done_open"] = ticket_view.done_but_open(court, jira, payload)
     # prd/42 M6: the PR drawer shows open threads instead of a dash.
     open_threads: dict[tuple, int] = {}
-    for thread in bundle.threads(con):
+    for thread in inputs.threads:
         if thread.get("closed_at") is not None:
             continue
         pair = (thread.get("repo"), thread.get("pr_id"))
@@ -2364,10 +2360,10 @@ def delivery(request: Request):
         return _tenant_error(exc.args[0])
     repo = (request.query_params.get("repo") or "").strip() or None
     try:
-        with store_conn(path) as con:
+        with _store_inputs(tenant, path) as inputs:
             try:
                 payload = _delivery_payload(
-                    con, tenant, path, days, repo, person=person,
+                    inputs, tenant, path, days, repo, person=person,
                     direction=direction or "owes",
                 )
             except digest_view.PersonAddressError:
@@ -2454,14 +2450,13 @@ def aging(request: Request):
     except UnknownTenant as exc:
         return _tenant_error(exc.args[0])
     try:
-        with store_conn(path) as con:
-            bundle = _analysis_bundle(con, tenant, path)
+        with _store_inputs(tenant, path) as inputs:
             try:
-                repo = _repo_param(request, bundle.court)
+                repo = _repo_param(request, inputs.court)
             except ValueError as exc:
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["aging"])))
-            jira = bundle.jira(con)
-            court, jira = _repo_scope(bundle.court, jira, repo)
+            jira = inputs.jira
+            court, jira = _repo_scope(inputs.court, jira, repo)
             window = aging_view.window_for(court, jira, _days(days))
             key = (
                 tenant, str(path), _file_stamp(path), _calendar_key(tenant),

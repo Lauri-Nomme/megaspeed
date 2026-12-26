@@ -70,6 +70,7 @@ def _events(columns) -> dict[str, list]:
     count = len(columns["ts"])
     stamps = columns["ts"]
     object_ids = columns["object_id"]
+    keys = columns["key"]
     activities = columns["activity"]
     actors = columns["actor"]
     kinds = columns["comment_kind"]
@@ -92,6 +93,7 @@ def _events(columns) -> dict[str, list]:
             attributes["approvals_lost"] = True
         out.setdefault(object_ids[index], []).append(
             {
+                "key": keys[index],
                 "_ts": _dt(stamps[index]),
                 "activity": activities[index],
                 "actor": actors[index],
@@ -156,6 +158,9 @@ def _intervals(columns, holder_rows, pr_by_id) -> list:
     values = columns["hours"]
     abandoned = columns["abandoned"]
     activities = columns["activity"]
+    author_open = columns["author_open"]
+    ready = columns["ready"]
+    ci = columns["ci"]
     ball_people = sets["ball_people"]
     roster = sets["roster"]
     pending_all = sets["pending_all"]
@@ -193,6 +198,9 @@ def _intervals(columns, holder_rows, pr_by_id) -> list:
                 roster=tuple(roster.get(index, ())),
                 pending_all=tuple(pending_all.get(index, ())),
                 approved=tuple(approved.get(index, ())),
+                author_open=author_open[index],
+                ready=ready[index],
+                ci=ci[index],
                 # the column is the rounded business hours; the property
                 # rounds again, so the two agree exactly
                 business_seconds=values[index] * 3600.0,

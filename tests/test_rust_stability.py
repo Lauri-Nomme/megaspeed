@@ -68,7 +68,8 @@ class RustStabilityTests(unittest.TestCase):
             cls.sizes = bundle.sizes(con)
             cls.threads = bundle.threads(con)
             cls.delivery = app_module._delivery_payload(
-                con, cls.tenant, cls.store, 1882, None)
+                app_module._BundleInputs(bundle, con), cls.tenant, cls.store,
+                1882, None)
         cls.window = rules.window_for(cls.court, 1882, cls.jira)
         cls.handle = rust_compute._handle(
             str(cls.store), cls.tenant, app_module.CALENDAR_CONFIG,

@@ -93,7 +93,7 @@ class RustTicketAdapterTests(unittest.TestCase):
 
     def adapter_payloads(self) -> dict:
         _drop_caches()
-        with app_module._ticket_inputs(self.tenant, self.store) as inputs:
+        with app_module._store_inputs(self.tenant, self.store) as inputs:
             return {
                 "ticket": app_module._ticket_payload(
                     inputs, self.tenant, self.store, self.key),
@@ -113,7 +113,7 @@ class RustTicketAdapterTests(unittest.TestCase):
 
     def test_the_adapter_inputs_carry_the_loader_objects(self):
         with mock.patch.dict(os.environ, {rust_compute.FLAG: "1"}):
-            adapted = rust_compute.ticket_adapters(
+            adapted = rust_compute.store_inputs(
                 tenant=self.tenant, path=self.store)
         self.assertIsNotNone(adapted)
         self.assertEqual(
@@ -162,7 +162,7 @@ class RustTicketAdapterTests(unittest.TestCase):
 
     def test_the_flag_off_path_keeps_the_bundle(self):
         with mock.patch.dict(os.environ, {rust_compute.FLAG: "0"}):
-            self.assertIsNone(rust_compute.ticket_adapters(
+            self.assertIsNone(rust_compute.store_inputs(
                 tenant=self.tenant, path=self.store))
-            with app_module._ticket_inputs(self.tenant, self.store) as inputs:
+            with app_module._store_inputs(self.tenant, self.store) as inputs:
                 self.assertIsInstance(inputs, app_module._BundleInputs)

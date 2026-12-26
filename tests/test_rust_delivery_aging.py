@@ -203,7 +203,11 @@ class RustDeliveryAgingTests(unittest.TestCase):
     def test_the_people_digest_reads_the_same_payloads(self):
         with app_module.store_conn(self.store) as con:
             python_delivery = app_module._delivery_payload(
-                con, self.tenant, self.store, 1882, None)
+                app_module._BundleInputs(
+                    app_module._analysis_bundle(con, self.tenant, self.store),
+                    con,
+                ),
+                self.tenant, self.store, 1882, None)
         rust_delivery = self.handle.delivery(
             window_us(self.window), None, None, None, None,
         )
@@ -280,7 +284,8 @@ class RustDeliveryPageTests(unittest.TestCase):
             cls.court = bundle.court
             cls.jira = bundle.jira(con)
             cls.python_page = app_module._delivery_payload(
-                con, cls.tenant, cls.store, 1882, None)
+                app_module._BundleInputs(bundle, con), cls.tenant, cls.store,
+                1882, None)
         cls.window = ballcourt.window_from_events(cls.court, 1882.0)
         cls.handle = rust_compute._handle(
             str(cls.store), cls.tenant, app_module.CALENDAR_CONFIG,
