@@ -75,6 +75,27 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.58.19 — every route off the bundle; it is fallback-only
+
+- **The read surface no longer builds `_analysis_bundle`.** The last handlers
+  moved: `sprints` and the sprint detail, `verdict`, `pr-size`, `forecast`,
+  `trend`, `trend/compare`, `simulate`, and the query fallback. `_analysis_bundle`
+  is reachable at exactly **two call sites**, both fallbacks (`_store_inputs`
+  when the extension refuses, `_query_bundle` on the same condition).
+- **Cold**: insights 2041 → **1248 ms**, verdict 2562 → **1612**,
+  digest/overview 2688 → **1711**, simulate 3377 → **2934** (the lab reuses the
+  adapter's court instead of building a second one), digest/sprints 1570 →
+  **1126**. Two routes are named as not below flag-off: the sprint page
+  (+64 ms, 4.8 % — it is the one route needing the full `JiraData`) and
+  `pr-size` (+14 ms, 1.4 %).
+- **Test honesty**: the heavy-routes test no longer includes `/api/insights` —
+  its Rust path needs the persisted lab artefact, and on a fixture store the
+  lab's report is not cacheable, so Python answering is correct. Reproduced by
+  running `test_server.py` first in the same worker; the two cases are covered
+  by `test_rust_compute` with the artefact present.
+- Sweep **128 matched / 0 failed** (90 read + 24 catalog + 14 query). Suite
+  **2,854 / 721**, scrape 126; port gates and court dump unchanged.
+
 ## v0.58.18 — one ticket layer, a stories-only adapter, no cold regression left
 
 - **The double Jira build is gone.** The handle kept two Jira caches (`metrics()`
