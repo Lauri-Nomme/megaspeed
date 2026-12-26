@@ -4,16 +4,20 @@ The living map of the Python → Rust migration. Every unit that changes what is
 ported or who consumes it updates this file, so `git log docs/port-status.md`
 is the progress record.
 
-State: **v0.58.19 + the reconstruction deleted from the shipped package**. The
-extension is the only analysis engine (a hard dependency: the service refuses
-to import without it); `ballcourt.load` and `jira.load` live in
-`tests/support/court_fixture.py` as the Python reference. Python suite **2,837
-passed / 26 skipped / 720 subtests** with this tree in place (**2,816 / 47 /
-720** in a bare worktree, where the untracked evidence store is absent), scrape
-**126**, `cargo test --release` **45**, parity sweep **90 read cases + 24
-catalog projections + 14 query documents, all matched** (now a determinism
-gate: both sides run the same engine — the cross-engine parity is the
-`test_rust_*` tests against the fixture reference).
+State: **v0.58.19 + the reconstruction deleted from the shipped package, the
+vocabulary split out**. The extension is the only analysis engine (a hard
+dependency: the service refuses to import without it); `ballcourt.load` and
+`jira.load` live in `tests/support/court_fixture.py` as the Python reference.
+The closed vocabularies now live in `analysis/vocabulary.py` (the product's
+words) and `tests/support/vocabulary.py` (the participant statuses only the
+reference reads), so `ballcourt.py`/`jira.py` hold their classes and their
+metric helpers. Python suite **2,837 passed / 26 skipped / 720 subtests** with
+this tree in place (**2,816 / 47 / 720** in a bare worktree, where the
+untracked evidence store is absent), scrape **126**, `cargo test --release`
+**45**, parity sweep **90 read cases + 24 catalog projections + 14 query
+documents, all matched** (now a determinism gate: both sides run the same
+engine — the cross-engine parity is the `test_rust_*` tests against the fixture
+reference).
 
 ## 1. At a glance
 
@@ -24,8 +28,8 @@ gate: both sides run the same engine — the cross-engine parity is the
 | routes with Rust analysis reads | **30** — every analysis route takes its court/Jira/threads/sizes from the extension's columns. There is no Python path and no `MEGASPEED_RUST_INSIGHTS` flag; a refusal is a 503, and `server/app.py` refuses to import without the extension |
 | ported metric blocks + top-level keys | **31** |
 | extension queries | **23** (adds the batched `metrics`, `stability`, `queues`, `delivery`, `aging`, `sprint_portfolio`, `sprints`, `blocking_graph`, `query_samples`, `jira_adapter`/`thread_rows`/`open_thread_rows` and `pr_sizes`) |
-| Python deleted | **1,251 lines**: `ballcourt.load`/`_timeline`/state machine (836), `jira.load` (175), `rules.load_jira` (5), the bundle and its fallbacks (233), the flag (38). The loaders live in `tests/support/court_fixture.py` (1,016 lines) as the reference |
-| Python deletable today | **0** (the vocabulary/classes/helpers remain, §5c) |
+| Python deleted | **1,259 lines**: `ballcourt.load`/`_timeline`/state machine (836), `jira.load` (175), `rules.load_jira` (5), the bundle and its fallbacks (233), the flag (38). The loaders live in `tests/support/court_fixture.py` (1,016 lines) as the reference. The 29 constants the two modules owned (124 lines) moved out to `analysis/vocabulary.py` (144 lines, comments included), and 4 symbols nothing referenced were deleted (`PHASE_ORDER`, `STALLED_BASIS`, `REVIEW_ACTIONS`, `sprint_id`) |
+| Python deletable today | **0** (the vocabulary is out; the classes and the helpers the views call remain, §5c) |
 
 ## 2. Consumers — route → Python code → where its data comes from
 
@@ -122,8 +126,9 @@ stories-only layer the gap views use.
 
 | module | lines | why it is still Python |
 |---|---:|---|
-| `analysis/ballcourt.py` | 2,409 | the vocabulary, the classes (`BallCourt`/`Interval`/`PRState`/`Charge`) and the view helpers the Python views still call; the **loader** (`load`, `_timeline`, the state machine, pricing, the SQL) lives in `tests/support/court_fixture.py` as the reference |
-| `analysis/jira.py` | 4,143 | the ticket vocabulary, `Story`/`JiraData`/`Cycle` and the Jira metric functions; the loader (`load` + its SQL) lives in `tests/support/court_fixture.py` |
+| `analysis/ballcourt.py` | 2,331 | the classes (`BallCourt`/`Interval`/`PRState`/`Charge`) and the view helpers the Python views still call; the vocabulary is `analysis/vocabulary.py`, the **loader** (`load`, `_timeline`, the state machine, pricing, the SQL) lives in `tests/support/court_fixture.py` as the reference |
+| `analysis/jira.py` | 4,091 | `Story`/`JiraData`/`Cycle` and the Jira metric functions; the vocabulary is `analysis/vocabulary.py`, the loader (`load` + its SQL) lives in `tests/support/court_fixture.py` |
+| `analysis/vocabulary.py` | 144 | values only, no logic: the phases/balls/roles (`SYNTHETIC`, `REVIEW_QUEUE`, `READY_TO_MERGE`), the ticket kinds, `BUSINESS_HOURS_PER_DAY` (one definition, both layers), the segment vocabulary, the risk classes and the basis strings every payload quotes. `tests/support/vocabulary.py` (38 lines) holds the participant statuses/activity sets only the Python reference reads |
 | `analysis/calendar.py` | 1,024 | arbitrary spans; only `business_hours` is exposed |
 | `analysis/tickets.py` | 2,724 | the ticket/sprint/epic pages' own logic; its inputs now come from the adapters (court, `JiraData`, threads, benchmarks), but the segments/PR rows/worklogs/answers are computed here |
 | `analysis/simulation.py` | 2,398 | the policy lab (a side effect the Rust reads) |
@@ -150,8 +155,8 @@ the deleted path). 1,251 shipped lines went; the loaders (1,016 lines) moved to
 parity test now compares against.
 
 - `ballcourt.py` / `jira.py` / `calendar.py` as *modules* still hold the
-  vocabulary, the classes and the helpers the views call (§5c); the loaders
-  inside them are gone.
+  classes and the helpers the views call (§5c); the loaders inside them are
+  gone, and the vocabulary is `analysis/vocabulary.py`.
 - The extension is a **hard dependency**: `server/app.py` raises at import when
   `msp_insights` is unavailable, so the process refuses to start instead of
   answering 503s.
@@ -173,30 +178,30 @@ gone. Three remain, and they are not alike:
 
 So the deletion is done: **no route needs the reconstruction, and no code path
 builds it** — `_analysis_bundle` has no callers left. What remains for the
-*modules* is the vocabulary/classes/helpers split (§5c), and the lab is the one
-hard dependency for the Python rules path (it needs `simulation.py`, not the
-loaders).
+*modules* is the helpers/classes split (§5c; the vocabulary is already out),
+and the lab is the one hard dependency for the Python rules path (it needs
+`simulation.py`, not the loaders).
 
 ## 5c. What deleting `ballcourt.py` actually requires
 
-An inventory of every importer (grep, not memory) says the loaders are not just
-consumed by three views — the analysis package itself imports them. `ballcourt`
-is imported by 14 modules, in three distinct roles:
+The role split is now done for the first role. A call/reference graph over
+`analysis/`, `server/`, `tools/`, `tests/`, `ingest/` and `bench/` (name loads,
+attribute loads resolved through each file's aliases, and the
+`mock.patch.object(mod, "name")` string form) says:
 
-| role | examples | what deletion needs |
+| role | state | now |
 |---|---|---|
-| **vocabulary** | `BUSINESS`, `REVIEW`, `CI`, `WAITING`, `SENTINEL`, `STALE`, `SYNTHETIC`, `PHASE`, `PR` | move to a small vocabulary module (or `ingest.taxonomy`); trivial, but every view imports them, so it must happen before the module can go |
-| **helpers** | `delivery_list`, `primary_ticket`, `ticket_maps`, `window_bounds`, `first_review`, `review_round_events`, `phase_of`, `pending_at_close`, `holder_attribution`, `open_charges`, `queue_series`, `blocking_graph`, `response_times` | most are **already ported** as blocks/queries; the Python callers (`aging`, `verdict`, `digest`, `rules`, `jira`, `query_facts`, `tickets`) must call the extension or the column adapter instead of the function |
-| **classes** | `BallCourt`, `Interval`, `PRState` (and `Charge`) | type hints in the adapters and a few builders; replaced by the adapter's own light structs — the adapters now carry the fields the views read (`key` on events, `author_open`/`ready`/`ci` on intervals, the PR line counts), proven by the 2,758-row PR entity surface and the route bodies |
+| **vocabulary** | **done** | 29 constants moved to `analysis/vocabulary.py` (144 lines): `SNAPSHOT_PHASE`, `REVIEW`, `CI`, `CALENDAR`, `READY`, `SYNTHETIC`, `REVIEW_QUEUE`, `READY_TO_MERGE`, `STORY_KINDS`, `EPIC_KIND`, `LIVE_TICKET_STATE`, `BUSINESS_HOURS_PER_DAY` (one definition, both layers), `ASSUMPTION`, `SENTINEL_WAIT_DEFINITION`, `LEGEND_BASIS`, the four benchmark bases, the segment vocabulary (`SEGMENTS`, `VERIFICATION_SEGMENTS`, `SEGMENT_KEYS`, `SEGMENT_LABEL`), `LOG_DELAY_BUCKETS`, the two stated notes and the risk classes (`RISK_REASONS`/`RISK_ORDER`/`RISK_LABEL`). The 10 participant statuses/activity sets only the Python reference reads (`STATUS_*`, `STALE_ON_PUSH`, `BUILD_RESULTS`, `REVIEWER_ACTIONS`, `AUTHOR_ACTIONS`, `REVIEW_EVIDENCE`, `TERMINAL`) moved to `tests/support/vocabulary.py` (38 lines) instead of the shipped package |
+| **helpers** | **kept — all of them have a caller** | ballcourt 34 functions (22 called from outside the module, 12 only from within: `charge_for` and `phase_benchmarks` under `delivery_list`, `derived_phases` under `phase_run`, the rest private); jira 85 (51 from outside). Every name on the retire list is still referenced: `delivery_list` (aging/query_facts/rules/verdict), `queue_series` (query_facts, `server/app.py`), `blocking_graph` (query_facts, `server/app.py`), `person_legend` (`server/app.py`), `response_times` (rules), `first_review`/`review_round_events`/`pending_at_close` (rules + query_facts), `primary_ticket`/`ticket_maps` (aging, tickets, verdict, query_facts), `holder_attribution` (aging, tickets), `phase_of`/`open_charges`/`phase_cohort`/`pr_cycle_cohort` (tickets, query_facts), `window_bounds`/`window_from_events` (simulation, `server/app.py`), `scope_to_repo` (`server/app.py`), `load_bots` (rules). The 4 symbols nothing referenced went: `PHASE_ORDER`, `STALLED_BASIS`, `REVIEW_ACTIONS` (rules/simulation keep their own sets) and `jira.sprint_id` (a public alias; the reference imports `_sprint_id`) |
+| **classes** | **kept** | `BallCourt`, `Interval`, `PRState`, `Charge` and `Story`, `JiraData`, `Cycle` — all four + three are referenced outside their module: the adapters type on them, the fixture builds them. Replacing them is the adapter's own light structs, proven by the 2,758-row PR entity surface and the route bodies, not this unit |
 
 So the honest statement is: **the reconstruction is gone from the shipped
-package** (v0.58.19) — `load`/`_timeline`/pricing and `jira.load` live only in
-the test harness, and every route reads the extension. What keeps
-`ballcourt.py`/`jira.py` in the package is the other two roles: the vocabulary
-(152 + 166 lines) and the classes (255 + 156), plus the helpers the Python
-views, the query layer and the lab still call (1,849 + 3,527 lines). Deleting
-those is one unit per role, not one unit total; `calendar.py` remains for
-`/api/calendar` and the week/day helpers.
+package**, the vocabulary is out of the metric modules, and what keeps
+`ballcourt.py`/`jira.py` is the helpers the Python views, the query layer and
+the lab still call plus the classes the adapters type on. `ballcourt.py` is
+2,331 lines (was 2,409), `jira.py` 4,091 (was 4,143), the package 27,930 (was
+27,888: +144 vocabulary, −124 constants, −8 dead, plus comments and spacing).
+`calendar.py` remains for `/api/calendar` and the week/day helpers.
 
 ## 5b. Before any deletion: the parity sweep
 
@@ -301,6 +306,7 @@ porting unit adds its new parameters to the matrix.
 | delivery page cold fix | `4d157ed` | `done_open` + open-thread counts into the extension; the route skips the bundle | cold `/api/delivery` 1251 → 562 ms (was 1629), warm 112 → 50 ms; bodies equal at 1882/28 + person/repo, 400/404 unchanged; sweep 74/74 |
 | digest/page routes on the adapters | `b2ce8c6` | `StoreInputs` (lazy Jira/threads/sizes, `pr_sizes`), event keys + interval dimensions in the columns; the twelve routes take `_store_inputs` | bodies equal at 1882/28 (bundle never built); flow 1675 → 1251, people 1685 → 1242, blocking 760 → 711, queues 1549 → 1242, delivery 1227 → 894; reviews/hygiene/worklog/aging still above flag-off by the Rust block's own Jira inputs; 3 new tests; sweep 86 + 24 + 14 |
 | ticket/epic pages on the adapters | `f6bce8f` | `jira_adapter` columns + `rust_jira` (`JiraData`, open threads), `TicketInputs`; the five routes take the adapters and skip the bundle | bodies equal for ticket/epic/epics/digests at 1882/28; cold ticket 1172 → 1185, epic 1133 → 1133, epics 1156 → 1144, digest/ticket 1185 → 1170, digest/epic 1132 → 1126 (spread ±30); warm 13.2–16.2 → 0.9–2.2 ms; 6 new tests; sweep 82 + 24 + 14 |
+| the vocabulary out of the metric modules | `af9e165` | the 29 closed-vocabulary constants move to `analysis/vocabulary.py` (values only: phases/balls/roles, ticket kinds, one `BUSINESS_HOURS_PER_DAY`, segments, risk classes, the basis strings); the 10 participant statuses/activity sets only the reference derives with move to `tests/support/vocabulary.py`; 4 unreferenced symbols deleted (`PHASE_ORDER`, `STALLED_BASIS`, `REVIEW_ACTIONS`, `sprint_id`); every helper on the retire list keeps a caller and the 7 classes stay; the query determinism test stopped comparing `bytes`, which counts the `server_ms` digits (`248edcc`: it failed about 1 run in 25 on main too) | `ballcourt.py` 2,409 → 2,331, `jira.py` 4,143 → 4,091, vocabulary 144 (+38 test); package 27,888 → 27,930; suite unchanged 2,816/47/720 (2,837/26/720 with the store); sweep 128; `--court-dump` identical; body diff 0 at four configs; cargo 45 |
 
 ## 7. Keeping this current
 
