@@ -3022,11 +3022,6 @@ def metrics(court: ballcourt.BallCourt, threads: list[dict], window,
     }
 
 
-def load_jira(con, court: ballcourt.BallCourt) -> jira_analysis.JiraData:
-    """The Jira half of the store, joined to the PR timelines on the story key."""
-    return jira_analysis.load(con, court)
-
-
 # --------------------------------------------------------------------------- #
 # suggestion engine: one metric -> one or more rule templates
 # --------------------------------------------------------------------------- #
