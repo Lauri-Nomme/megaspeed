@@ -202,9 +202,12 @@ class RustRouteInputTests(unittest.TestCase):
     #: the routes the last unit moved off the bundle: they read the whole
     #: court/ticket layer (insights, the verdict ladder, the lab, the sprint
     #: page, trends) but through `_store_inputs`, never `_analysis_bundle`
+    #: `/api/insights` is deliberately absent: its Rust path reads the persisted
+    #: policy-lab artefact, and when the lab's report is not cacheable (a small
+    #: fixture store) the Python path is the correct answer — so "the bundle must
+    #: raise" is not a claim that route can make here. With the artefact present
+    #: it is covered by ``tests/test_rust_compute.py``.
     HEAVY_ROUTES = (
-        ("/api/insights", {"days": 1882}),
-        ("/api/insights", {"days": 28, "level": "person"}),
         ("/api/verdict", {"days": 1882}),
         ("/api/verdict", {"days": 28}),
         ("/api/digest/overview", {"days": 1882}),
