@@ -158,6 +158,11 @@ pub struct IntervalColumns {
     pub open: Vec<bool>,
     pub abandoned: Vec<bool>,
     pub activity: Vec<String>,
+    /// The two dimensions the label derives from, and a running build: the
+    /// delivery view and the rules read them off the interval.
+    pub author_open: Vec<bool>,
+    pub ready: Vec<bool>,
+    pub ci: Vec<bool>,
 }
 
 pub fn interval_columns(
@@ -185,6 +190,9 @@ pub fn interval_columns(
         open: Vec::with_capacity(total),
         abandoned: Vec::with_capacity(total),
         activity: Vec::with_capacity(total),
+        author_open: Vec::with_capacity(total),
+        ready: Vec::with_capacity(total),
+        ci: Vec::with_capacity(total),
     };
     for (index, state) in cohort.iter().enumerate() {
         for interval in court.intervals_of(state) {
@@ -206,6 +214,9 @@ pub fn interval_columns(
             out.open.push(interval.open);
             out.abandoned.push(interval.abandoned);
             out.activity.push(interval.activity.to_string());
+            out.author_open.push(interval.author_open);
+            out.ready.push(interval.ready);
+            out.ci.push(interval.ci);
         }
     }
     out
@@ -243,6 +254,8 @@ pub fn metric_block(
 pub struct EventColumns {
     pub pr: Vec<i64>,
     pub object_id: Vec<String>,
+    /// The store's event key (`query_facts` breaks a ts tie with it).
+    pub key: Vec<String>,
     pub ts: Vec<i64>,
     pub activity: Vec<String>,
     pub actor: Vec<String>,
@@ -276,6 +289,7 @@ pub fn event_columns(
     let mut out = EventColumns {
         pr: Vec::with_capacity(total),
         object_id: Vec::with_capacity(total),
+        key: Vec::with_capacity(total),
         ts: Vec::with_capacity(total),
         activity: Vec::with_capacity(total),
         actor: Vec::with_capacity(total),
@@ -298,6 +312,7 @@ pub fn event_columns(
             let attributes = &event.attributes;
             out.pr.push(index as i64);
             out.object_id.push(state.pr.object_id.clone());
+            out.key.push(event.key.clone());
             out.ts.push(event.ts);
             out.activity.push(event.activity.to_string());
             out.actor.push(event.actor.to_string());

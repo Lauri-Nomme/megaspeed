@@ -343,6 +343,9 @@ impl Handle {
         dict.set_item("open", columns.open)?;
         dict.set_item("abandoned", columns.abandoned)?;
         dict.set_item("activity", columns.activity)?;
+        dict.set_item("author_open", columns.author_open)?;
+        dict.set_item("ready", columns.ready)?;
+        dict.set_item("ci", columns.ci)?;
         Ok(dict.into_any().unbind())
     }
 
@@ -373,6 +376,7 @@ impl Handle {
         let dict = PyDict::new(py);
         dict.set_item("pr", columns.pr)?;
         dict.set_item("object_id", columns.object_id)?;
+        dict.set_item("key", columns.key)?;
         dict.set_item("ts", columns.ts)?;
         dict.set_item("activity", columns.activity)?;
         dict.set_item("actor", columns.actor)?;
@@ -693,6 +697,26 @@ impl Handle {
             open.iter().map(|row| row.pr_id).collect::<Vec<Option<i64>>>(),
         )?;
         Ok(dict.into_any().unbind())
+    }
+
+    /// `analysis.rules.load_pr_sizes`: one entry per PR whose size was
+    /// captured, as `{diff_size, lines_added, lines_removed}`.
+    fn pr_sizes(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let sizes = py
+            .detach(|| -> Result<_, String> {
+                let mut db = Duckdb::open_read_only(&self.store)?;
+                port::rules::load_pr_sizes(&mut db)
+            })
+            .map_err(runtime)?;
+        let out = PyDict::new(py);
+        for (object_id, info) in sizes {
+            let entry = PyDict::new(py);
+            entry.set_item("diff_size", info.diff_size)?;
+            entry.set_item("lines_added", info.lines_added)?;
+            entry.set_item("lines_removed", info.lines_removed)?;
+            out.set_item(object_id, entry)?;
+        }
+        Ok(out.into_any().unbind())
     }
 
     /// The first PR's creation and the first interval start: the all-time

@@ -63,7 +63,8 @@ class RustQueueSeriesTests(unittest.TestCase):
             cls.court = bundle.court
             cls.jira = bundle.jira(con)
             cls.delivery = app_module._delivery_payload(
-                con, cls.tenant, cls.store, 1882, None)
+                app_module._BundleInputs(bundle, con), cls.tenant, cls.store,
+                1882, None)
         cls.window = ballcourt.window_from_events(cls.court, 1882.0)
         cls.handle = rust_compute._handle(
             str(cls.store), cls.tenant, app_module.CALENDAR_CONFIG,

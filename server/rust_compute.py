@@ -266,13 +266,13 @@ def query_session(tenant: str, path, metrics=()):
         _QUERY_SESSION.reset(token)
 
 
-_ticket_lock = threading.Lock()
-_ticket_inputs: dict[tuple, object] = {}
+_inputs_lock = threading.Lock()
+_store_inputs: dict[tuple, object] = {}
 
 
-def ticket_adapters(*, tenant: str, path: Path, calendar=None, data_dir=None,
-                    service_root=None):
-    """The ticket pages' court/Jira adapters, or ``None`` for the bundle path.
+def store_inputs(*, tenant: str, path: Path, calendar=None, data_dir=None,
+                 service_root=None):
+    """The read surface's court/Jira adapters, or ``None`` for the bundle path.
 
     Cached per store version exactly like the handle: the object graphs are
     the same ones ``_analysis_bundle`` keeps, so a new key reuses them.
@@ -286,11 +286,11 @@ def ticket_adapters(*, tenant: str, path: Path, calendar=None, data_dir=None,
     data_dir = data_dir or _CONFIG["data_dir"]
     service_root = service_root or _CONFIG["service_root"]
     if calendar is None or data_dir is None or service_root is None:
-        _fallback("the service paths are not configured for the ticket adapters")
+        _fallback("the service paths are not configured for the store adapters")
         return None
     key = _identity(str(path), tenant, calendar, data_dir, service_root)
-    with _ticket_lock:
-        hit = _ticket_inputs.get(key)
+    with _inputs_lock:
+        hit = _store_inputs.get(key)
     if hit is not None:
         return hit
     try:
@@ -299,12 +299,12 @@ def ticket_adapters(*, tenant: str, path: Path, calendar=None, data_dir=None,
         handle = _handle(str(path), tenant, calendar, data_dir, service_root)
         adapted = rust_tickets.build(handle)
     except Exception as exc:  # noqa: BLE001 - any refusal is a fallback
-        _fallback(f"the ticket adapters refused: {exc}")
+        _fallback(f"the store adapters refused: {exc}")
         return None
-    with _ticket_lock:
-        if len(_ticket_inputs) >= MAX_HANDLES:
-            _ticket_inputs.clear()
-        _ticket_inputs[key] = adapted
+    with _inputs_lock:
+        if len(_store_inputs) >= MAX_HANDLES:
+            _store_inputs.clear()
+        _store_inputs[key] = adapted
     return adapted
 
 

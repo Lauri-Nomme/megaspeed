@@ -154,8 +154,10 @@ def cases(base: dict, repo: str | None, person: str | None,
             yield "/api/insights", {"days": days, "repo": repo}
             yield "/api/insights", {"days": days, "repo": repo, "level": "person"}
         for digest in ("overview", "flow", "people", "reviews", "worklog",
-                       "hygiene", "sprints", "epics"):
+                       "hygiene", "sprints", "epics", "what-next"):
             yield f"/api/digest/{digest}", {"days": days}
+        if person:
+            yield f"/api/digest/person/{person}", {"days": days}
         yield "/api/sprints", {"days": days}
         yield "/api/epics", {"days": days}
         yield "/api/verdict", {"days": days}
@@ -710,7 +712,10 @@ def main() -> int:
         "--cold-routes",
         default=(
             "/api/delivery,/api/query,/api/digest/sprints,/api/insights,"
-            "/api/ticket/{ticket},/api/epic/{epic}"
+            "/api/ticket/{ticket},/api/epic/{epic},"
+            "/api/digest/flow,/api/digest/reviews,/api/digest/people,"
+            "/api/digest/hygiene,/api/digest/worklog,/api/digest/what-next,"
+            "/api/blocking,/api/queues,/api/aging"
         ),
     )
     ap.add_argument("--cold-params", default="days=1882")

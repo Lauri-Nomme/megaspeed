@@ -327,11 +327,10 @@ pub fn load(
     for (index, (object_id, pr)) in objects.prs.iter().enumerate() {
         let mut pr_events = std::mem::take(&mut by_pr[index]);
         pr_events.sort_by(|left, right| (left.ts, &left.key).cmp(&(right.ts, &right.key)));
-        // The store key is only the ordering tiebreak; nothing outside load
-        // reads it, so free its allocation before the events are retained.
-        for event in &mut pr_events {
-            event.key = String::new();
-        }
+        // The store key stays on the event: `query_facts` breaks a timestamp
+        // tie with it (the loader's dict carries it too), and the column
+        // surface needs one per row. It is the event's own key, not a copy of
+        // the SQL text, so the cost is one allocation per row.
         let mut commits = objects
             .commits_by_pr
             .get(&(pr.repo.clone(), pr.pr_id))
