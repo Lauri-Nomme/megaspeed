@@ -71,7 +71,7 @@ flowchart LR
   end
 
   subgraph RS["Rust extension — msp_insights"]
-    HANDLE["PyO3 Handle<br/>rust/msp-insights-py/src/lib.rs<br/>40 methods + module fns"]
+    HANDLE["PyO3 Handle<br/>rust/msp-insights-py/src/lib.rs<br/>39 methods + module fns"]
     ENGINE["Engine<br/>rust/msp-insights/src/*.rs<br/>court · substrate · blocks · rows<br/>payloads · insights · query_samples"]
     DUCK["duck.rs<br/>DuckDB 2.0 C API<br/>version check · read-only open"]
   end
@@ -385,11 +385,11 @@ flowchart LR
   LOAD --> DUCK
 ```
 
-`Handle` surface (40 methods, grouped):
+`Handle` surface (39 methods, grouped):
 
 | group | methods |
 |---|---|
-| store & court getters | `store`, `store_floor`, `snapshot`, `events`, `prs`, `intervals`, `repos`, `tenant`, `first_pr`, `first_interval`, `bots`, `sentinels`, `sentinel_after_peers`, `source_facts` |
+| store & court getters | `store`, `store_floor`, `snapshot`, `events`, `prs`, `intervals`, `repos`, `first_pr`, `first_interval`, `bots`, `sentinels`, `sentinel_after_peers`, `source_facts` |
 | calendar | `calendar_info`, `calendar_summary`, `business_hours`, `day_bounds`, `working_days` |
 | column adapters | `pr_rows`, `interval_rows`, `event_rows`, `holder_rows`, `thread_rows`, `open_thread_rows`, `jira_adapter`, `pr_sizes` |
 | analysis payloads | `insights`, `delivery`, `aging`, `queues`, `blocking_graph`, `stability`, `sprints`, `sprint_portfolio`, `sprint_outcomes`, `pr_size_distribution`, `done_keys` |
