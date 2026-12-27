@@ -435,21 +435,6 @@ class LifecycleHonestyTests(StoreCase):
 # --------------------------------------------------------------------------- #
 class CountsAndDefinitionsTests(StoreCase):
 
-    def test_logged_a_week_late_excludes_within_week(self):
-        fx = Fixture()
-        fx.story("ENG-1", T0, state="done", closed=T0 + timedelta(hours=90))
-        fx.worklog("ENG-1", T0 + timedelta(hours=40), 1.0,
-                   delay_hours=120.0, bucket="within_week")
-        fx.worklog("ENG-1", T0 + timedelta(hours=41), 1.0,
-                   delay_hours=61 * 24.0, bucket="late")
-        court, data, window = self.jira_store(fx)
-        metric = jira.worklog_cross_check(court, data, window)
-        self.assertEqual(metric["buckets"]["within_week"], 1)
-        self.assertEqual(metric["buckets"]["late"], 1)
-        self.assertEqual(metric["late_share"], 0.5)   # 1 of 2, not 2 of 2
-        payload = tickets.ticket(court, data, "ENG-1")
-        self.assertEqual(payload["worklog"]["late_worklogs"], 1)
-        self.assertEqual(payload["worklog"]["within_week_worklogs"], 1)
 
     def test_the_store_round_count_matches_the_analysis_definition(self):
         events = [

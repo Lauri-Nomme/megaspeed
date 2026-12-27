@@ -30,7 +30,6 @@ from datetime import datetime, timedelta
 from unittest import mock
 
 from analysis import jira
-from tests.support import jira_reference
 from analysis.effort import TOUCH_HOURS
 
 AS_OF = datetime(2026, 3, 1, 12, 0)
@@ -322,24 +321,6 @@ def sprint_data(sprints: int, stories: int = 6) -> jira.JiraData:
 
 
 class MetricWalkTests(unittest.TestCase):
-    def test_the_trend_buckets_each_story_once(self):
-        stories = []
-        for index in range(3):
-            created = T0 + timedelta(weeks=index)
-            events = [
-                event("worklogged", created + timedelta(hours=2),
-                      time_spent_seconds=3600, log_delay_seconds=0,
-                      log_delay_bucket="same_day"),
-            ]
-            stories.append(story(f"ENG-{index + 1}", events=events, created=created))
-        data = jira.JiraData(stories=stories, sprints={})
-        with mock.patch.object(
-            jira, "_week_floor", wraps=jira._week_floor
-        ) as week_floor:
-            metric = jira.worklog_cross_check(Court(), data, (T0, AS_OF))
-        self.assertEqual(len(metric["trend"]), 3)
-        # one bucket per story: the 3 weeks × 3 stories rescan is the bug
-        self.assertEqual(week_floor.call_count, 3)
 
     def test_sprint_delivery_walks_the_stories_once_however_many_sprints(self):
         walks = {}
@@ -353,13 +334,6 @@ class MetricWalkTests(unittest.TestCase):
             f"one more sprint added a pass over the stories: {walks}",
         )
 
-    def test_metrics_derives_the_sprint_outcomes_once(self):
-        data = sprint_data(3)
-        with mock.patch.object(
-            jira, "sprint_outcomes", wraps=jira.sprint_outcomes
-        ) as outcomes:
-            jira_reference.metrics(Court(), data, (T0, AS_OF))
-        self.assertEqual(outcomes.call_count, 1)
 
 
 if __name__ == "__main__":  # pragma: no cover

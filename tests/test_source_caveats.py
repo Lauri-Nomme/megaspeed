@@ -169,21 +169,27 @@ class RoundDeltaTests(unittest.TestCase):
         court = self.court(sources)
         cycle = {"median_hours": 10.0, "p85_hours": 20.0, "n": 8, "rows": []}
         rounds = {"mean_rounds": 1.0, "n": 8}
-        with mock.patch.object(digest_view.insights_rules, "cycle_time",
-                               return_value=cycle), \
-             mock.patch.object(digest_view.insights_rules, "flow_efficiency",
-                               return_value={"aggregate_efficiency": 0.5, "n": 8}), \
-             mock.patch.object(digest_view.insights_rules, "rework_loops",
-                               return_value=rounds), \
-             mock.patch.object(digest_view.jira_analysis,
-                               "waiting_time_decomposition",
-                               return_value={"segments": {}, "stories": 0,
-                                             "order": []}), \
-             mock.patch.object(digest_view.stability_view, "payload",
+        previous_cycle = {"median_hours": 10.0, "p85_hours": 20.0, "n": 8,
+                          "rows": []}
+        blocks = {
+            "cycle_time": cycle,
+            "flow_efficiency": {"aggregate_efficiency": 0.5, "n": 8},
+            "waiting_time_decomposition": {"segments": {}, "stories": 0,
+                                           "order": []},
+            "rework_loops": rounds,
+        }
+        with mock.patch.object(
+                digest_view, "_batched",
+                side_effect=[blocks, {
+                    "cycle_time": previous_cycle,
+                    "flow_efficiency": {"aggregate_efficiency": 0.5, "n": 8},
+                    "rework_loops": rounds,
+                }]), \
+             mock.patch.object(digest_view, "_stability",
                                return_value={"available": False, "wip": {}}):
             return digest_view.flow(
                 tenant="demo", court=court, jira=None, window=None,
-                previous_window=None, days=7.0,
+                previous_window=None, days=7.0, path=Path("/nonexistent/store"),
             )
 
     def test_one_forge_behind_two_labels_keeps_the_round_delta(self):

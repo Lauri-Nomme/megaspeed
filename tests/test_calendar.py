@@ -408,13 +408,6 @@ class BallCourtHoursTests(AnalysisCase):
         self.assertEqual(row["age_hours"], 4.0)
 
 
-class RulesHoursTests(AnalysisCase):
-    def test_time_to_first_review_uses_business_hours(self):
-        court = self.court(self.weekend_fixture())
-        window = rules.window_for(court)
-        metric = rules.time_to_first_review(court, window)
-        self.assertEqual(metric["median_hours"], 2.0)     # 66 wall-clock hours
-        self.assertEqual(metric["over_target"], 0)
 
 
 

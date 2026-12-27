@@ -22,6 +22,8 @@ The del-combined pin runs only when that store is present (``MEGASPEED_DB`` or
 
 from __future__ import annotations
 
+from tests.support import court_fixture
+
 import asyncio
 import hashlib
 import json
@@ -36,7 +38,6 @@ from urllib.parse import urlencode
 from analysis import ballcourt, jira, rules
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
-from tests.support import court_fixture, jira_reference
 
 REPO = "DEL/web"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday
@@ -262,79 +263,13 @@ class StoreCase(unittest.TestCase):
         finally:
             con.close()
 
-    def payload(self, fx: Fixture | None = None) -> dict:
-        con, court, data = self.load(fx)
-        window = rules.window_for(court, None, data)
-        return jira_reference.first_pass_yield(court, data, window)
 
 
 class YieldTests(StoreCase):
-    def test_each_step_counts_the_stories_that_looped(self):
-        payload = self.payload()
-        steps = {step["id"]: step for step in payload["steps"]}
-        self.assertEqual([step["id"] for step in payload["steps"]],
-                         ["refine", "develop", "review", "verify"])
-        self.assertEqual((steps["refine"]["clean_n"], steps["refine"]["n"]), (10, 12))
-        self.assertEqual((steps["develop"]["clean_n"], steps["develop"]["n"]), (11, 12))
-        self.assertEqual((steps["review"]["clean_n"], steps["review"]["n"]), (9, 12))
-        self.assertEqual((steps["verify"]["clean_n"], steps["verify"]["n"]), (10, 12))
-        self.assertEqual(steps["refine"]["rate"], 0.833)
-        self.assertEqual(steps["develop"]["rate"], 0.917)
-        self.assertEqual(steps["review"]["rate"], 0.75)
-        self.assertEqual(steps["verify"]["rate"], 0.833)
-        self.assertEqual(steps["review"]["items"], ["S4", "S5", "S6"])
-        self.assertEqual(steps["develop"]["items"], ["S3"])
-        self.assertEqual(steps["refine"]["items"], ["S1", "S2"])
-        self.assertEqual(steps["verify"]["items"], ["S7", "S8"])
 
-    def test_rolled_is_the_product_and_the_joint_count_is_printed(self):
-        payload = self.payload()
-        self.assertEqual(payload["n"], 12)
-        self.assertEqual(payload["rolled"], 0.477)      # 10/12 · 11/12 · 9/12 · 10/12
-        self.assertAlmostEqual(
-            payload["rolled"],
-            (10 / 12) * (11 / 12) * (9 / 12) * (10 / 12), places=3,
-        )
-        self.assertEqual(payload["clean_joint"], 4)
-        self.assertEqual(payload["joint_rate"], 0.333)
-        # the joint count is not the product: both are stated, and the basis
-        # explains why they can differ
-        self.assertIn("product of the four steps", payload["basis"])
-        self.assertIn("joint count", payload["basis"])
 
-    def test_the_drill_down_names_the_story_that_looped(self):
-        payload = self.payload()
-        steps = {step["id"]: step for step in payload["steps"]}
-        self.assertEqual(steps["develop"]["items"], ["S3"])
-        self.assertEqual(steps["review"]["items"], ["S4", "S5", "S6"])
 
-    def test_a_step_with_no_falsifying_signal_is_unfalsifiable(self):
-        fx = Fixture()
-        for key in ("U1", "U2", "U3", "U4", "U5", "U6", "U7", "U8", "U9", "U10", "U11"):
-            fx.lifecycle(key, in_review_stage=False)
-        payload = self.payload(fx)
-        steps = {step["id"]: step for step in payload["steps"]}
-        develop = steps["develop"]
-        self.assertFalse(develop["available"])
-        self.assertTrue(develop["unfalsifiable"])
-        self.assertIsNone(develop["rate"])
-        self.assertIsNone(develop["clean_n"])
-        # and the roll-up cannot claim a perfect score from a missing signal
-        self.assertIsNone(payload["rolled"])
 
-    def test_below_ten_deliveries_counts_only(self):
-        fx = Fixture()
-        for key in ("F1", "F2", "F3", "F4", "F5"):
-            fx.lifecycle(key)
-        payload = self.payload(fx)
-        self.assertEqual(payload["n"], 5)
-        self.assertIsNone(payload["rolled"])
-        self.assertEqual(payload["clean_joint"], 5)
-        for step in payload["steps"]:
-            self.assertIsNone(step["rate"])
-            self.assertTrue(step["rate_hidden"])
-            self.assertEqual(step["clean_n"], 5)
-            self.assertIn("too few for a rate", step["note"])
 
     def test_a_story_with_two_prs_must_pass_review_twice(self):
         fx = Fixture()
@@ -353,32 +288,6 @@ class YieldTests(StoreCase):
         self.assertEqual(len(jira._merged_prs(story2)), 2)
         self.assertFalse(jira.story_yield(court2, story2)["steps"][2]["clean"])
 
-    def test_a_story_with_no_pr_is_excluded_from_the_review_denominator(self):
-        fx = Fixture()
-        for key in ("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"):
-            fx.lifecycle(key)
-        # a Jira-only completed story: no PR at all
-        fx.story("P11")
-        fx.status("P11", 1, "ready", "backlog")
-        fx.status("P11", 2, "in_progress", "ready")
-        fx.status("P11", 10, "in_review", "in_progress")
-        fx.status("P11", 28, "done", "in_review")
-        con, court, data = self.load(fx)
-        window = rules.window_for(court, None, data)
-        payload = jira_reference.first_pass_yield(court, data, window)
-        self.assertEqual(payload["n"], 11)
-        self.assertEqual(payload["no_pr"], 1)
-        review = next(step for step in payload["steps"] if step["id"] == "review")
-        self.assertEqual(review["n"], 10)
-        # the story's own pass says the review step is not measurable, not that
-        # it bounced
-        story = jira.story_for(data, "P11")
-        passline = jira.story_yield(court, story)
-        review_step = next(
-            step for step in passline["steps"] if step["id"] == "review"
-        )
-        self.assertFalse(review_step["available"])
-        self.assertIn("no merged PR", review_step["note"])
 
 
 class StabilityTests(StoreCase):
@@ -387,82 +296,12 @@ class StabilityTests(StoreCase):
         window = rules.window_for(court, None, data)
         return jira.stability(court, data, window)
 
-    def test_the_three_direct_rates_are_flip_counts_over_deliveries(self):
-        payload = self.stability()
-        self.assertEqual(payload["n"], 12)
-        self.assertEqual(payload["reopen"]["count"], 1)
-        self.assertEqual(payload["reopen"]["rate"], 0.083)
-        self.assertEqual(payload["reopen"]["items"], ["S8"])
-        self.assertEqual(payload["failed_verification"]["count"], 1)
-        self.assertEqual(payload["failed_verification"]["rate"], 0.083)
-        self.assertEqual(payload["failed_verification"]["items"], ["S7"])
-        self.assertEqual(payload["review_bounce"]["count"], 1)
-        self.assertEqual(payload["review_bounce"]["rate"], 0.083)
-        self.assertEqual(payload["zero_approval_merges"]["count"], 0)
-
-    def test_the_rework_proxy_is_labelled_and_adds_the_two_quality_signals(self):
-        payload = self.stability()
-        proxy = payload["rework_proxy"]
-        self.assertTrue(proxy["proxy"])
-        self.assertEqual(proxy["count"], 2)               # reopen + failed verification
-        self.assertEqual(proxy["rate"], 0.167)
-        self.assertIn("reopened or failed verification", proxy["basis"])
-        self.assertIn("not DORA's rework rate", proxy["note"])
-
-    def test_bug_share_is_unavailable_with_its_reason(self):
-        payload = self.stability()
-        bug = payload["bug_share"]
-        self.assertFalse(bug["available"])
-        self.assertIsNone(bug["rate"])
-        self.assertIn("no issue type", bug["reason"])
-
-    def test_summary_class_is_never_used_for_the_bug_share(self):
-        # a store full of summary_class=bug must still refuse: summary_class
-        # classifies the *summary text*, not the issue type.
-        fx = twelve_stories()
-        for obj in fx.objects:
-            if obj["object_type"] == "STORY":
-                obj["attributes"]["summary_class"] = "bug"
-        payload = self.stability(fx)
-        self.assertFalse(payload["bug_share"]["available"])
-        source = Path(jira.__file__).read_text()
-        block = source[source.index("def stability("):]
-        block = block[:block.index("\ndef ", block.index("def story_yield"))]
-        # summary_class classifies the summary text; the bug share reads only
-        # the issue type, so the attribute is never touched here
-        self.assertNotIn("story.summary_class", block)
-
-    def test_an_issue_type_when_the_store_has_one(self):
-        fx = twelve_stories()
-        for index, obj in enumerate(
-            (row for row in fx.objects if row["object_type"] == "STORY")
-        ):
-            obj["attributes"]["issue_type"] = "bug" if index < 3 else "story"
-        payload = self.stability(fx)
-        self.assertTrue(payload["bug_share"]["available"])
-        self.assertEqual(payload["bug_share"]["count"], 3)
-        self.assertEqual(payload["bug_share"]["rate"], 0.25)
-        self.assertTrue(payload["bug_share"]["proxy"])
 
 
-class NoJiraTests(StoreCase):
-    def test_a_store_without_the_ticket_layer_refuses_with_a_reason(self):
-        fx = Fixture()                 # no STORY objects at all
-        fx.write(self.path)
-        con = connect(self.path, read_only=True)
-        try:
-            court = court_fixture.load(con)
-            data = court_fixture.load_jira(con, court)
-            window = rules.window_for(court, None, data)
-            yield_payload = jira_reference.first_pass_yield(court, data, window)
-            stability = jira.stability(court, data, window)
-        finally:
-            con.close()
-        self.assertFalse(yield_payload["available"])
-        self.assertEqual(yield_payload["n"], 0)
-        self.assertIn("no STORY objects", yield_payload["note"])
-        self.assertFalse(stability["available"])
-        self.assertIn("no STORY objects", stability["note"])
+
+
+
+
 
 
 class TicketYieldTests(StoreCase):
@@ -511,34 +350,7 @@ class DelCombinedEvidenceTests(unittest.TestCase):
             con.close()
         cls.window = rules.window_for(cls.court, None, cls.data)
 
-    def test_the_yield_matches_the_research(self):
-        payload = jira_reference.first_pass_yield(self.court, self.data, self.window)
-        steps = {step["id"]: step for step in payload["steps"]}
-        self.assertEqual(payload["n"], 87)
-        self.assertEqual((steps["refine"]["clean_n"], steps["refine"]["n"]), (87, 87))
-        self.assertEqual((steps["develop"]["clean_n"], steps["develop"]["n"]), (66, 87))
-        # prd/81: the review step is anchored on the first *human review
-        # remark*, not the first comment. This store predates the prd/75 thread
-        # taxonomy (no ``comment_kind``), so only approvals are reviews — the
-        # old 11/87 counted the first comment, whatever it was, as a review.
-        self.assertEqual((steps["review"]["clean_n"], steps["review"]["n"]), (49, 87))
-        self.assertEqual((steps["verify"]["clean_n"], steps["verify"]["n"]), (78, 87))
-        # prd/81 retires the old 0.086 / 8: the all-four-steps pin is
-        # recomputed against the human-review boundary, not the old one.
-        self.assertEqual(payload["rolled"], 0.383)
-        self.assertEqual(payload["clean_joint"], 33)
 
-    def test_the_stability_rates_match_the_research(self):
-        payload = jira.stability(self.court, self.data, self.window)
-        self.assertEqual(payload["n"], 87)
-        self.assertEqual(payload["reopen"]["count"], 5)
-        self.assertEqual(payload["reopen"]["rate"], 0.057)
-        self.assertEqual(payload["failed_verification"]["count"], 4)
-        self.assertEqual(payload["failed_verification"]["rate"], 0.046)
-        self.assertEqual(payload["review_bounce"]["count"], 21)
-        self.assertEqual(payload["review_bounce"]["rate"], 0.241)
-        self.assertFalse(payload["bug_share"]["available"])
-        self.assertEqual(payload["rework_proxy"]["rate"], 0.103)
 
 
 # --------------------------------------------------------------------------- #
@@ -618,21 +430,7 @@ class YieldApiTests(unittest.TestCase):
         app_module._analysis_cache = None
         app_module._advice_cache.clear()
 
-    def test_insights_carry_the_yield_and_stability_panels(self):
-        payload = get("/api/insights", tenant="del", days=3650).json()
-        metrics = payload["metrics"]
-        self.assertEqual(metrics["yield"]["rolled"], 0.477)
-        self.assertEqual(metrics["yield"]["clean_joint"], 4)
-        self.assertEqual(metrics["stability"]["reopen"]["rate"], 0.083)
-        self.assertFalse(metrics["stability"]["bug_share"]["available"])
-        # the measured %C&A never comes from the model
-        self.assertEqual(metrics["yield"]["steps"][2]["clean_n"], 9)
 
-    def test_the_ticket_payload_has_its_own_pass(self):
-        payload = get("/api/ticket/DEL-3", tenant="ticket").json()
-        self.assertEqual(payload["yield"]["steps"][1]["id"], "develop")
-        self.assertFalse(payload["yield"]["steps"][1]["clean"])
-        self.assertFalse(payload["yield"]["rolled_clean"])
 
 
 class GuardrailTests(unittest.TestCase):

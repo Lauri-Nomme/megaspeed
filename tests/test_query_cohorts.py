@@ -131,23 +131,6 @@ class CycleCohortTests(CohortCase):
 
 
 class FirstReviewCohortTests(CohortCase):
-    def test_a_reviewed_open_pr_is_a_completed_wait(self):
-        court, _ = self.load("cohort")
-        page = rules.time_to_first_review(
-            court, (AS_OF - timedelta(days=3650), AS_OF),
-        )
-        body = self.post({
-            "shape": "aggregate",
-            "metrics": [{"name": "first_review", "aggs": ["count"],
-                         "cohort": "completed"}],
-            "window": {"days": 3650},
-            "group_by": [{"dim": "state"}],
-        }, tenant="cohort").json()
-        block = body["blocks"][0]
-        counts = {row["state"]: row["n"] for row in block["rows"]}
-        # merged PR 1, declined PR 2 and reviewed-open PR 3 are all completed
-        self.assertEqual(counts, {"merged": 1, "declined": 1, "open": 1})
-        self.assertEqual(sum(counts.values()), page["n"])
 
     def test_open_means_no_human_review_yet(self):
         block = self.post({

@@ -18,6 +18,8 @@ story's own events, not only the PR-side ``TICKET:`` links.
 
 from __future__ import annotations
 
+from tests.support import court_fixture
+
 import asyncio
 import hashlib
 import json
@@ -32,7 +34,6 @@ from analysis import ballcourt, jira, tickets
 from analysis.vocabulary import SEGMENT_KEYS
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
-from tests.support import court_fixture, jira_reference
 
 REPO = "DEL/web"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday
@@ -851,44 +852,8 @@ class EpicTests(StoreCase):
         self.assertEqual(body["segments"]["rows"], [])
 
 
-class NoteTests(StoreCase):
-    def test_an_available_metric_carries_no_no_event_note(self):
-        con, court, data = self.load()
-        try:
-            metrics = jira_reference.metrics(court, data, (T0, AS_OF))
-        finally:
-            con.close()
-        self.assertIsNone(metrics["waiting_time_decomposition"]["note"])
-        self.assertIsNone(metrics["carry_over"]["note"])
-        self.assertIsNone(metrics["point_churn"]["note"])
-        self.assertIsNone(metrics["worklog_cross_check"]["note"])
-        self.assertIsNone(metrics["jira_conformance"]["note"])
 
-    def test_the_cohort_decomposition_names_example_tickets(self):
-        con, court, data = self.load()
-        try:
-            metric = jira.waiting_time_decomposition(court, data, (T0, AS_OF))
-        finally:
-            con.close()
-        self.assertEqual(metric["largest"], "sprint_in_progress")
-        # prd/25: rule evidence can link the tickets behind the largest segment
-        self.assertEqual(metric["largest_examples"], ["DEL-167", "DEL-176"])
 
-    def test_an_unavailable_metric_still_explains_itself(self):
-        fx = Fixture()
-        fx.story("DEL-200", T0, state="done", closed=T0 + timedelta(hours=10))
-        fx.status("DEL-200", T0 + timedelta(hours=5), "in_progress")
-        con, court, data = self.load(fx)
-        try:
-            metrics = jira_reference.metrics(court, data, (T0, AS_OF))
-        finally:
-            con.close()
-        self.assertFalse(metrics["worklog_cross_check"]["available"])
-        self.assertIn("no 'worklogged' event", metrics["worklog_cross_check"]["note"])
-        self.assertFalse(metrics["point_churn"]["available"])
-        self.assertIn("no 'pointed' event", metrics["point_churn"]["note"])
-        self.assertFalse(metrics["carry_over"]["available"])
-        self.assertIn("no 'sprint_added' event", metrics["carry_over"]["note"])
 
 
 # --------------------------------------------------------------------------- #

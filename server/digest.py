@@ -40,7 +40,6 @@ from datetime import datetime, timezone
 from analysis import jira as jira_analysis
 from analysis import query_facts as query_view
 from analysis import rules as insights_rules
-from analysis import stability as stability_view
 from analysis import verdict as verdict_analysis
 from server import rust_compute
 from analysis.effort import ACTIVE_PHASES
@@ -75,29 +74,14 @@ def size(payload: dict) -> int:
 
 
 def _stability(path, tenant, court, jira, window, paths=None):
-    """The stability strip from the extension; a refusal raises.
-
-    ``path is None`` is the *reference* mode the cross-engine tests use (no
-    store, the Python view as the oracle). Every route passes a store, so a
-    refusal there is a 503, never a Python strip. ``paths`` is the caller's
-    ``rust_compute.Paths`` (the route's effective calendar/tenants dirs).
-    """
-    if path is None:
-        return stability_view.payload(court, jira, window)
+    """The stability strip from the extension; a refusal raises."""
     return rust_compute.stability(
         window=window, tenant=tenant, path=path, paths=paths,
     )
 
 
 def _batched(path, tenant, names, window, paths=None):
-    """The ported metric blocks over one window; a refusal raises.
-
-    ``path is None`` is the reference mode (see :func:`_stability`): the
-    callers then compute the Python blocks, which is what the cross-engine
-    tests compare. A route always passes the store.
-    """
-    if path is None:
-        return None
+    """The ported metric blocks over one window; a refusal raises."""
     return rust_compute.metrics(
         names=names, tenant=tenant, path=path, window=window, paths=paths,
     )
@@ -633,16 +617,8 @@ def overview(*, tenant: str, court, verdict: dict, insights: dict, jira,
 # /api/digest/flow — Q3, Q4, Q5, Q6
 # --------------------------------------------------------------------------- #
 def flow(*, tenant: str, court, jira, window, previous_window,
-         days: float | None, path=None, paths=None) -> dict:
-    """Cycle + tail, efficiency, the waiting split, and the previous-window delta.
-
-    Every metric is the function the Rules/Aging pages call: ``cycle_time`` for
-    the merged PR cycle, ``flow_efficiency`` for active ÷ elapsed,
-    ``waiting_time_decomposition`` for the story segments,
-    ``rework_loops`` for the rounds, and the stability strip for WIP.
-    """
-    # The stability strip is the full Stability view payload, not the ported
-    # `stability` block the insights body carries, so it stays Python here.
+         days: float | None, path, paths=None) -> dict:
+    """Cycle + tail, efficiency, the waiting split, and the previous-window delta."""
     names = [
         "cycle_time", "flow_efficiency", "waiting_time_decomposition",
         "rework_loops",
@@ -655,25 +631,14 @@ def flow(*, tenant: str, court, jira, window, previous_window,
         ["cycle_time", "flow_efficiency", "rework_loops"],
         previous_window, paths,
     )
-    if current is None:
-        cycle = insights_rules.cycle_time(court, window)
-        flow_eff = insights_rules.flow_efficiency(court, window)
-        decomposition = jira_analysis.waiting_time_decomposition(court, jira, window)
-        rounds = insights_rules.rework_loops(court, window)
-    else:
-        cycle = current["cycle_time"]
-        flow_eff = current["flow_efficiency"]
-        decomposition = current["waiting_time_decomposition"]
-        rounds = current["rework_loops"]
+    cycle = current["cycle_time"]
+    flow_eff = current["flow_efficiency"]
+    decomposition = current["waiting_time_decomposition"]
+    rounds = current["rework_loops"]
     wip = _stability(path, tenant, court, jira, window, paths)
-    if previous_blocks is None:
-        previous_cycle = insights_rules.cycle_time(court, previous_window)
-        previous_eff = insights_rules.flow_efficiency(court, previous_window)
-        previous_rounds = insights_rules.rework_loops(court, previous_window)
-    else:
-        previous_cycle = previous_blocks["cycle_time"]
-        previous_eff = previous_blocks["flow_efficiency"]
-        previous_rounds = previous_blocks["rework_loops"]
+    previous_cycle = previous_blocks["cycle_time"]
+    previous_eff = previous_blocks["flow_efficiency"]
+    previous_rounds = previous_blocks["rework_loops"]
     previous_wip = _stability(
         path, tenant, court, jira, previous_window, paths,
     )
@@ -2458,23 +2423,17 @@ def person(*, tenant: str, court, delivery: dict, jira, person: str,
 # /api/digest/reviews — Q19, Q20, Q21
 # --------------------------------------------------------------------------- #
 def reviews(*, tenant: str, court, jira, sizes: dict, window,
-            days: float | None, path=None, paths=None) -> dict:
+            days: float | None, path, paths=None) -> dict:
     """First human review, rounds, size caps and the oversize PRs' cost."""
     blocks = _batched(
         path, tenant,
         ["time_to_first_review", "rework_loops", "pr_size", "review_cost"],
         window, paths,
     )
-    if blocks is None:
-        first = insights_rules.time_to_first_review(court, window)
-        rounds = insights_rules.rework_loops(court, window)
-        pr_size = insights_rules.pr_size(court, window, sizes)
-        cost = insights_rules.review_cost(court, window)
-    else:
-        first = blocks["time_to_first_review"]
-        rounds = blocks["rework_loops"]
-        pr_size = blocks["pr_size"]
-        cost = blocks["review_cost"]
+    first = blocks["time_to_first_review"]
+    rounds = blocks["rework_loops"]
+    pr_size = blocks["pr_size"]
+    cost = blocks["review_cost"]
     per_round = cost.get("hours_per_round") or 0.0
     large = [row for row in pr_size.get("rows") or () if row.get("large")]
     large.sort(key=lambda row: (-(row.get("commits") or 0), row.get("id") or ""))
@@ -2584,14 +2543,10 @@ def reviews(*, tenant: str, court, jira, sizes: dict, window,
 # /api/digest/worklog — Q22
 # --------------------------------------------------------------------------- #
 def worklog(*, tenant: str, court, jira, window, days: float | None,
-            path=None, paths=None) -> dict:
+            path, paths=None) -> dict:
     """Logged vs active hours, the late share and the per-story delay rows."""
     blocks = _batched(path, tenant, ["worklog_cross_check"], window, paths)
-    check = (
-        jira_analysis.worklog_cross_check(court, jira, window)
-        if blocks is None
-        else blocks["worklog_cross_check"]
-    )
+    check = blocks["worklog_cross_check"]
     kpis = [
         _k("logged", _r(check.get("logged_hours")), "h", check.get("worklogs")),
         _k("active (PR)", _r(check.get("active_hours")), "h",
@@ -2651,7 +2606,7 @@ def worklog(*, tenant: str, court, jira, window, days: float | None,
 # /api/digest/hygiene — Q11, Q24 (the new composition)
 # --------------------------------------------------------------------------- #
 def hygiene(*, tenant: str, court, jira, threads: list[dict], delivery: dict,
-            window, days: float | None, path=None, done=None,
+            window, days: float | None, path, done=None,
             paths=None) -> dict:
     """The data inconsistencies in one place: the four lists, boundaries, labels.
 
@@ -2692,13 +2647,8 @@ def hygiene(*, tenant: str, court, jira, threads: list[dict], delivery: dict,
         ["waiting_time_decomposition", "comment_tax"],
         store_window, paths,
     )
-    if store_blocks is None:
-        decomposition = jira_analysis.waiting_time_decomposition(
-            court, jira, store_window)
-        labels = insights_rules.comment_tax(court, threads, store_window)
-    else:
-        decomposition = store_blocks["waiting_time_decomposition"]
-        labels = store_blocks["comment_tax"]
+    decomposition = store_blocks["waiting_time_decomposition"]
+    labels = store_blocks["comment_tax"]
     missing = decomposition.get("missing_boundaries") or {}
     missing_total = sum(int(value) for value in missing.values())
     kinds = labels.get("kinds") or {}

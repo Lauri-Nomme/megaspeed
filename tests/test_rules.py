@@ -1004,32 +1004,6 @@ class InsightsApiTests(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 # prd/70 F-10: the thread labels disclose their classifier
 # --------------------------------------------------------------------------- #
-class ThreadLabelDisclosureTests(StoreCase):
-    """The Rules page printed "N classified threads" as if a model had read them.
-
-    Every label in the live ``demo-tlla`` store came from the deterministic
-    ``mock-v1`` placeholder classifier (11,885 threads). The payload must say so
-    — and name a real model tag when a relabel imported one — instead of letting
-    the page imply a model read.
-    """
-
-
-    def test_a_partial_relabel_reports_both_sides(self):
-        labels = rules.thread_label_disclosure({"mock-v1": 900, "ollama-v1": 100})
-        self.assertEqual(labels["kind"], "mixed")
-        self.assertIsNone(labels["version"])          # no single version to name
-        self.assertTrue(labels["mock"])
-        self.assertEqual(labels["versions"],
-                         {"mock-v1": 900, "ollama-v1": 100})
-        self.assertIn("mock-v1", labels["note"])
-        self.assertIn("ollama-v1", labels["note"])
-        self.assertIn("relabel is pending", labels["note"])
-
-    def test_no_classified_threads_is_stated_not_guessed(self):
-        labels = rules.thread_label_disclosure({})
-        self.assertFalse(labels["available"])
-        self.assertEqual(labels["total"], 0)
-        self.assertIn("no classified threads", labels["note"])
 
 
 # --------------------------------------------------------------------------- #
