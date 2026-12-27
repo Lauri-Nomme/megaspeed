@@ -693,6 +693,26 @@ def sprints(*, tenant: str, path: Path, window=None, days=None,
         raise _refusal("the sprint lens", exc) from None
 
 
+def sprint_outcomes(*, tenant: str, path: Path, repo: str | None = None,
+                    paths: Paths | None = None) -> dict:
+    """The minimal sprint facts from `SprintFacts`: memberships, outcomes,
+    boundaries and the earliest delivery (the sprint views' shared input).
+
+    One extension call over the cached ticket layer; `repo` scopes it like
+    `sprints()`. A refusal raises :class:`EngineUnavailable`.
+    """
+    if _extension is None:
+        raise _unavailable("the sprint outcomes")
+    paths = paths or DEFAULT_PATHS
+    try:
+        handle = _handle(str(path), tenant, paths)
+        return handle.sprint_outcomes(repo)
+    except ValueError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a refusal is a 503
+        raise _refusal("the sprint outcomes", exc) from None
+
+
 _QUERY_SESSION: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "megaspeed_query_session", default=None,
 )
@@ -721,6 +741,7 @@ def query_session(tenant: str, path, metrics=(), paths: Paths | None = None):
         "metrics": tuple(metrics),
         "paths": paths or DEFAULT_PATHS,
         "batches": {},
+        "lenses": {},
     })
     engine = query_facts.IN_SESSION.set(True)
     try:
@@ -871,6 +892,30 @@ def query_samples(metrics, window, paths: Paths | None = None) -> dict | None:
         raise _refusal("the query sample batch", exc) from None
     session["batches"][key] = batch
     return batch
+
+
+def query_sprint_lens(window):
+    """The query row layer's sprint lens, from the current query session.
+
+    ``window`` is the document's window (the old ``jira.sprints`` argument).
+    Cached per window in the session; outside a session returns ``None``.
+    """
+    session = _QUERY_SESSION.get()
+    if session is None:
+        return None
+    key = (_micros(window[0]), _micros(window[1]))
+    hit = session["lenses"].get(key)
+    if hit is not None:
+        return hit
+    if _extension is None:
+        raise _unavailable("the sprint lens")
+    try:
+        handle = _handle(session["path"], session["tenant"], session["paths"])
+        lens = handle.sprints(key, None, None)
+    except Exception as exc:  # noqa: BLE001 - a refusal is a 503
+        raise _refusal("the sprint lens", exc) from None
+    session["lenses"][key] = lens
+    return lens
 
 
 def sprint_portfolio(*, tenant: str, path: Path, window=None, days=None,

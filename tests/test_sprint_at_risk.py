@@ -29,7 +29,7 @@ from urllib.parse import urlencode
 from analysis import ballcourt, jira, rules
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
-from tests.support import court_fixture
+from tests.support import court_fixture, rust_sprint
 
 REPO = "DEL/api"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday
@@ -256,7 +256,7 @@ class StoreCase(unittest.TestCase):
             court = court_fixture.load(con)
             data = court_fixture.load_jira(con, court)
             window = rules.window_for(court, None, data)
-            return jira.sprints(court, data, window), court
+            return rust_sprint.lens(self.path, window), court
         finally:
             con.close()
 

@@ -885,6 +885,32 @@ impl Handle {
             Ok(pythonize::pythonize(py, &block)?.unbind())
         })}
 
+    /// The minimal sprint facts (`SprintFacts`): each story's membership,
+    /// its per-sprint outcome and the closed sprint boundaries. Only the
+    /// fields the Python views read; the lens already carries the bands.
+    #[pyo3(signature = (repo=None))]
+    fn sprint_outcomes(
+        &self,
+        py: Python<'_>,
+        repo: Option<String>,
+    ) -> PyResult<Py<PyAny>> {
+        guard("sprint_outcomes", || {
+            self.check_repo(repo.as_deref())?;
+            let block = py
+                .detach(|| -> Result<serde_json::Value, String> {
+                    let ctx = self.context(
+                        Some((0, 0)),
+                        None,
+                        repo.as_deref(),
+                        Load::Jira,
+                        Floor::Interval,
+                    )?;
+                    Ok(port::sprint::outcomes_json(ctx.court(), ctx.data()))
+                })
+                .map_err(runtime)?;
+            Ok(pythonize::pythonize(py, &block)?.unbind())
+        })}
+
     /// analysis.jira.sprints: the sprint lens — bands, scope and carry-over,
     /// plus the active sprint's at-risk forecast.
     ///

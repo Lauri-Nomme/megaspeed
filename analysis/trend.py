@@ -596,10 +596,15 @@ def trend(
         )
     else:
         sprints = None
-    outcomes = (
-        jira_analysis.sprint_outcomes(court, data)[1]
-        if metric in ("throughput_stories", "cumulative_flow") else None
-    )
+    outcomes = None
+    if metric == "throughput_stories":
+        outcomes = {}
+        for story in data.stories:
+            done = jira_analysis.story_done_at(story)
+            outcomes[story.key] = {
+                "done_at": done,
+                "delivered": done is not None and not jira_analysis.story_unmerged_prs(story),
+            }
     stories = list(data.stories) if metric == "arrival_stories" else None
     flow: dict = {}
     if metric == "cumulative_flow":

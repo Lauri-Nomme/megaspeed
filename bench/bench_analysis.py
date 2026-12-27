@@ -71,7 +71,7 @@ for name, fn in [
     ("jira.point_churn", lambda: jira_analysis.point_churn(court, jira, window)),
     ("jira.worklog_cross_check", lambda: jira_analysis.worklog_cross_check(court, jira, window)),
     ("jira.conformance", lambda: jira_analysis.conformance(court, jira, window)),
-    ("jira.sprints", lambda: jira_analysis.sprints(court, jira, window)),
+    ("jira.sprints", lambda: __import__("server.rust_compute", fromlist=["x"]).sprints(window=window, tenant="bench", path=DB)),
     ("stack.metrics", lambda: stack_analysis.metrics(court, window)),
     ("rules.flow_efficiency", lambda: insights_rules.flow_efficiency(court, window)),
     ("rules.comment_tax", lambda: insights_rules.comment_tax(court, threads, window)),

@@ -50,7 +50,10 @@ def main() -> int:
         "point_churn": lambda: jira_mod.point_churn(court, data, window),
         "refinement_cost": lambda: jira_mod.refinement_cost(court, data, window),
         "carry_over": lambda: jira_mod.carry_over(court, data, window),
-        "sprint_delivery": lambda: jira_mod.sprint_delivery(court, data, window),
+        "sprint_delivery": lambda: __import__(
+            "server.rust_compute", fromlist=["x"]
+        ).metrics(names=["sprint_delivery"], tenant=tenant, path=args.store,
+                  window=window)["sprint_delivery"],
         "jira_conformance": lambda: jira_mod.conformance(court, data, window),
         "worklog_cross_check": lambda: jira_mod.worklog_cross_check(court, data, window),
         "waiting_time_decomposition": lambda: jira_mod.waiting_time_decomposition(

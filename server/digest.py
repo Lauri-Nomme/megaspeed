@@ -1528,7 +1528,8 @@ def sprint_cohorts(state: str) -> dict:
     }
 
 
-def _carry_out(court, jira, band: dict, sid, limit: int = 6) -> dict:
+def _carry_out(court, jira, band: dict, sid, limit: int = 6,
+               facts: dict | None = None) -> dict:
     """The stories a closed sprint did not deliver, and where they went next.
 
     prd/100 §3: "carried out" is only half the fact; the other half is the
@@ -1547,10 +1548,16 @@ def _carry_out(court, jira, band: dict, sid, limit: int = 6) -> dict:
     ids = [sprint.get("id") for sprint in ordered]
     by_id = {sprint.get("id"): sprint for sprint in ordered}
     later = ids[ids.index(sid) + 1:] if sid in ids else []
-    memberships = jira_analysis.sprint_outcomes(court, jira)[0]
+    memberships = (facts or {}).get("memberships")
+    stories = {story.key: story for story in getattr(jira, "stories", ())}
     all_rows: list[dict] = []
     for key in keys:
-        history = list((memberships.get(key) or {}).get("sprints") or ())
+        if memberships is not None:
+            entry = memberships.get(key) or {}
+        else:
+            story = stories.get(key)
+            entry = (jira_analysis._membership(story) if story is not None else {})
+        history = list(entry.get("sprints") or ())
         destination = next(
             (candidate for candidate in later if candidate in history), None,
         )
@@ -1573,7 +1580,8 @@ def _carry_out(court, jira, band: dict, sid, limit: int = 6) -> dict:
     }
 
 
-def sprint(*, tenant: str, court, payload: dict, jira, days: float | None = None) -> dict:
+def sprint(*, tenant: str, court, payload: dict, jira, days: float | None = None,
+           facts: dict | None = None) -> dict:
     """The sprint head, at-risk top N, carry counts and the forecast/refusal.
 
     prd/100: a closed sprint is not a live one. Its outcome KPIs are the state
@@ -1749,7 +1757,9 @@ def sprint(*, tenant: str, court, payload: dict, jira, days: float | None = None
         "cohorts": sprint_cohorts(state),
     }
     if closed:
-        extra["carry_out"] = _carry_out(court, jira, band, sprint_id)
+        extra["carry_out"] = _carry_out(
+            court, jira, band, sprint_id, facts=facts,
+        )
     return _envelope(
         tenant=tenant, court=court, days=days, answer=answer, kpis=kpis,
         rows=rows, rows_total=len(risk.get("rows") or ()), caveats=caveats, gaps=gaps,

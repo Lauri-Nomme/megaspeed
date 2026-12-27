@@ -1563,6 +1563,119 @@
       "sha256": "003b10376279a4e3c260cee4d3404eb303c4863c9e8d9b27f3d29357b7c85ba8"
     }
   },
+  "sprint_outcomes": {
+    "boundaries": {
+      "1": {
+        "closed": true,
+        "end": "2026-01-19T09:00:00Z"
+      }
+    },
+    "first_delivery": "2026-01-09T03:00:00Z",
+    "memberships": {
+      "DEL-167": {
+        "added": "2026-01-06T05:00:00Z",
+        "adds": 1,
+        "at_start": false,
+        "carried_over": false,
+        "current_sprint": 1,
+        "first_sprint": 1,
+        "last_sprint": 1,
+        "removed": null,
+        "sprints": [
+          1
+        ]
+      },
+      "DEL-176": {
+        "added": "2026-01-06T07:00:00Z",
+        "adds": 1,
+        "at_start": false,
+        "carried_over": false,
+        "current_sprint": 1,
+        "first_sprint": 1,
+        "last_sprint": 1,
+        "removed": null,
+        "sprints": [
+          1
+        ]
+      },
+      "DEL-181": {
+        "added": "2026-01-06T09:00:00Z",
+        "adds": 1,
+        "at_start": false,
+        "carried_over": false,
+        "current_sprint": 1,
+        "first_sprint": 1,
+        "last_sprint": 1,
+        "removed": null,
+        "sprints": [
+          1
+        ]
+      },
+      "DEL-190": {
+        "added": "2026-01-06T11:00:00Z",
+        "adds": 1,
+        "at_start": false,
+        "carried_over": false,
+        "current_sprint": 1,
+        "first_sprint": 1,
+        "last_sprint": 1,
+        "removed": null,
+        "sprints": [
+          1
+        ]
+      },
+      "DEL-201": {
+        "added": "2026-01-06T13:00:00Z",
+        "adds": 1,
+        "at_start": false,
+        "carried_over": false,
+        "current_sprint": 1,
+        "first_sprint": 1,
+        "last_sprint": 1,
+        "removed": null,
+        "sprints": [
+          1
+        ]
+      }
+    },
+    "outcomes": {
+      "DEL-167": {
+        "delivered": true,
+        "done_at": "2026-01-09T03:00:00Z",
+        "outcomes": {
+          "1": "by_end"
+        }
+      },
+      "DEL-176": {
+        "delivered": true,
+        "done_at": "2026-01-09T05:00:00Z",
+        "outcomes": {
+          "1": "by_end"
+        }
+      },
+      "DEL-181": {
+        "delivered": true,
+        "done_at": "2026-01-09T07:00:00Z",
+        "outcomes": {
+          "1": "by_end"
+        }
+      },
+      "DEL-190": {
+        "delivered": true,
+        "done_at": "2026-01-09T09:00:00Z",
+        "outcomes": {
+          "1": "by_end"
+        }
+      },
+      "DEL-201": {
+        "delivered": true,
+        "done_at": "2026-01-09T11:00:00Z",
+        "outcomes": {
+          "1": "by_end"
+        }
+      }
+    }
+  },
   "stability": {
     "flow_digest": {
       "bytes": 1990,

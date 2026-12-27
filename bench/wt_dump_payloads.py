@@ -35,7 +35,7 @@ for level in ("team", "person"):
         court, threads, window, level=level, bots=bots, sizes=sizes, jira=jira
     )
 out["decomposition"] = jira_analysis.waiting_time_decomposition(court, jira, window)
-out["sprints"] = jira_analysis.sprints(court, jira, window)
+out["sprints"] = __import__("server.rust_compute", fromlist=["x"]).sprints(window=window, tenant="bench", path=DB)
 out["carry_over"] = jira_analysis.carry_over(court, jira, window)
 out["churn"] = jira_analysis.point_churn(court, jira, window)
 out["worklog"] = jira_analysis.worklog_cross_check(court, jira, window)

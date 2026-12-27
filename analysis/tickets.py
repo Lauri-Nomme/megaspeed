@@ -2524,7 +2524,8 @@ def sprint_history(bands: list[dict], active: int | None, focus: int | None,
 
 def sprint_detail(court: ballcourt.BallCourt, data: jira.JiraData | None,
                   sprint_id: int | str, benchmarks: dict | None = None,
-                  window: tuple[datetime, datetime] | None = None) -> dict | None:
+                  window: tuple[datetime, datetime] | None = None,
+                  lens: dict | None = None, facts: dict | None = None) -> dict | None:
     """One sprint as a commitment (prd/85 §10): scope, burn, risk, carry-over.
 
     The page's questions are all about **one** sprint, and answering them used
@@ -2544,7 +2545,10 @@ def sprint_detail(court: ballcourt.BallCourt, data: jira.JiraData | None,
     if window is None:
         from analysis import rules as insights_rules
         window = insights_rules.window_for(court, None, data)
-    lens = jira.sprints(court, data, window)
+    if lens is None or facts is None:
+        raise ValueError(
+            "sprint_detail needs the extension's sprint lens and outcomes"
+        )
     bands = {band["sprint_id"]: band for band in lens.get("sprints") or []}
     if sid is None:
         # prd/85 §1: `?view=sprint` with no id opens the sprint in flight.
@@ -2552,7 +2556,8 @@ def sprint_detail(court: ballcourt.BallCourt, data: jira.JiraData | None,
     band = bands.get(sid)
     if band is None:
         return None
-    memberships, outcomes, _boundaries = jira.sprint_outcomes(court, data)
+    memberships = facts.get("memberships") or {}
+    outcomes = facts.get("outcomes") or {}
     by_key = {story.key: story for story in data.stories}
     cohorts = benchmarks if benchmarks is not None else benchmark_cohorts(court, data)
     verification = jira.uses_verification(data)
@@ -2619,11 +2624,7 @@ def sprint_detail(court: ballcourt.BallCourt, data: jira.JiraData | None,
             "the page as points × age in the current segment"
         ),
     }
-    first_delivery = None
-    for story in data.stories:
-        stamp = outcomes.get(story.key, {}).get("done_at")
-        if stamp is not None and (first_delivery is None or stamp < first_delivery):
-            first_delivery = stamp
+    first_delivery = jira._sprint_datetime(facts.get("first_delivery"))
     history = sprint_history(
         lens.get("sprints") or [], lens.get("active"), sid, first_delivery,
     )
@@ -2657,7 +2658,7 @@ def sprint_detail(court: ballcourt.BallCourt, data: jira.JiraData | None,
                 "segment": None,
                 "hours": None,
                 "state": (by_key.get(key).state if by_key.get(key) else None),
-                "outcome": (outcomes.get(key) or {}).get("outcomes", {}).get(sid),
+                "outcome": (outcomes.get(key) or {}).get("outcomes", {}).get(str(sid)),
             }
             for key in band.get("carried_out") or []
         ]

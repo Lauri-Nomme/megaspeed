@@ -14,7 +14,7 @@ Covers the three server-side findings:
 
 from __future__ import annotations
 
-from tests.support import court_fixture
+from tests.support import court_fixture, rust_sprint
 
 import tempfile
 import unittest
@@ -108,7 +108,7 @@ class DatelessSprintTests(StoreCase):
     def test_an_event_only_sprint_exposes_unknown_dates_and_state(self):
         con, court, data, _window = self.load(sprint_fixture())
         try:
-            payload = jira.sprints(court, data, self.window(data, court))
+            payload = rust_sprint.lens(self.path, self.window(data, court))
         finally:
             con.close()
         row = self.by_sprint(payload, 99)
@@ -125,7 +125,7 @@ class DatelessSprintTests(StoreCase):
     def test_a_real_sprint_reports_known_dates_and_state(self):
         con, court, data, _window = self.load(sprint_fixture())
         try:
-            payload = jira.sprints(court, data, self.window(data, court))
+            payload = rust_sprint.lens(self.path, self.window(data, court))
         finally:
             con.close()
         first = self.by_sprint(payload, 1)
@@ -140,7 +140,7 @@ class FutureSprintTests(StoreCase):
     def test_a_future_sprint_band_is_its_plan_not_the_snapshot(self):
         con, court, data, _window = self.load(future_fixture())
         try:
-            payload = jira.sprints(court, data, self.window(data, court))
+            payload = rust_sprint.lens(self.path, self.window(data, court))
         finally:
             con.close()
         sprint = self.by_sprint(payload, 7)
@@ -160,7 +160,7 @@ class FutureSprintTests(StoreCase):
     def test_a_zero_story_future_placeholder_is_not_a_band(self):
         con, court, data, _window = self.load(future_fixture())
         try:
-            payload = jira.sprints(court, data, self.window(data, court))
+            payload = rust_sprint.lens(self.path, self.window(data, court))
         finally:
             con.close()
         placeholder = self.by_sprint(payload, 8)

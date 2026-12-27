@@ -112,6 +112,14 @@ class RustSprintPortfolioTests(unittest.TestCase):
                     "the active sprint is the same answer in both payloads",
                 )
 
+    def test_the_outcome_facts_match_the_golden(self):
+        """The minimal SprintFacts map the Python views read (recorded from
+        the Python sprint_outcomes before it was retired)."""
+        want = golden.load("small_parity.json")["sprint_outcomes"]
+        got = rust_compute.sprint_outcomes(
+            tenant=self.tenant, path=self.store, paths=self.paths)
+        self.assertEqual(golden.normalise(got), want)
+
     def test_the_filtered_portfolio_matches_the_sprint_route(self):
         """`bands_in_window` is the route's own filter over the lens bands."""
         for key, days in (("1882", 1882.0), ("28", 28.0)):

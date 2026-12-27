@@ -230,6 +230,7 @@ def engine_paths() -> rust_compute.Paths:
 # prd/96: the query layer's sample emitters come from the extension when it is
 # available; a document asks for its metrics and one substrate builds them.
 query_facts.SAMPLE_SOURCE = rust_compute.query_samples
+query_facts.SPRINT_LENS_SOURCE = rust_compute.query_sprint_lens
 from server import tenants as tenantreg  # noqa: E402  (tenant = data/<name>.duckdb)
 from server import version as build  # noqa: E402  (prd/32: tag + short SHA)
 from server import what_next as what_next_view  # noqa: E402  (prd/98 the brief)
@@ -1294,12 +1295,15 @@ def _sprint_payload(inputs, tenant: str, path: Path,
     lens = rust_compute.sprints(
         window=window, tenant=tenant, path=path, paths=engine_paths(),
     )
+    facts = rust_compute.sprint_outcomes(
+        tenant=tenant, path=path, paths=engine_paths(),
+    )
     resolved = digest_view.resolve_sprint_address(
         wanted, lens.get("sprints") or [], court.snapshot,
     )
     payload = ticket_view.sprint_detail(
         court, jira, resolved["id"], benchmarks=inputs.benchmarks(),
-        window=window,
+        window=window, lens=lens, facts=facts,
     )
     if payload is not None:
         sid = payload["sprint"]["sprint_id"]
@@ -1351,8 +1355,8 @@ def _sprint_payload(inputs, tenant: str, path: Path,
     with _sprint_lock:
         if len(_sprint_cache) >= SPRINT_CACHE_SIZE:
             _sprint_cache.clear()
-        _sprint_cache[cache_key] = (payload, resolved)
-    return payload, resolved
+        _sprint_cache[cache_key] = (payload, resolved, facts)
+    return payload, resolved, facts
 
 
 @app.get("/api/sprint/{sprint_id}")
@@ -1376,7 +1380,7 @@ def sprint_surface(sprint_id: str, request: Request):
         return _tenant_error(exc.args[0])
     try:
         with _store_inputs(tenant, path) as inputs:
-            payload, resolved = _sprint_payload(inputs, tenant, path, wanted)
+            payload, resolved, _facts = _sprint_payload(inputs, tenant, path, wanted)
     except digest_view.SprintAddressError as exc:
         return JSONResponse(status_code=exc.status, content=exc.payload(tenant))
     except Exception as exc:  # noqa: BLE001
@@ -1576,7 +1580,7 @@ def digest_sprint(sprint_id: str, request: Request):
         return error
     try:
         with _store_inputs(tenant, path) as inputs:
-            payload, resolved = _sprint_payload(inputs, tenant, path, wanted)
+            payload, resolved, facts = _sprint_payload(inputs, tenant, path, wanted)
             if payload is None:
                 return JSONResponse(
                     status_code=404,
@@ -1586,7 +1590,7 @@ def digest_sprint(sprint_id: str, request: Request):
                 )
             digest = digest_view.sprint(
                 tenant=tenant, court=inputs.court, payload=payload,
-                jira=inputs.jira,
+                jira=inputs.jira, facts=facts,
             )
     except digest_view.SprintAddressError as exc:
         return JSONResponse(status_code=exc.status, content=exc.payload(tenant))
@@ -3098,8 +3102,14 @@ def _forecast_answer(inputs, tenant: str, path: Path, *, days, repo,
     jira = inputs.jira
     court, jira = _repo_scope(inputs.court, jira, repo)
     window = insights_rules.window_for(court, _days(days), jira)
+    facts = None
+    if target.startswith("sprint:"):
+        facts = rust_compute.sprint_outcomes(
+            tenant=tenant, path=path, repo=repo, paths=engine_paths(),
+        )
     resolved = forecast_view.resolve_request(
         court, jira, target=target, n=n, by=by, as_of=court.snapshot,
+        facts=facts,
     )
     # a closed sprint is a backtest: the sample stops at its start, so the
     # model cannot see the outcome it is being asked to explain.

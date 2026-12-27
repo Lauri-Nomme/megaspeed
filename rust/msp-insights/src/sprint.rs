@@ -1414,6 +1414,79 @@ fn conform_items(rows: &mut rowpipe::RowSet, fold: &Conform<'_>) {
     }
 }
 
+
+/// The minimal sprint facts the Python views read, from `SprintFacts`: each
+/// story's membership, its per-sprint outcome and the closed boundaries.
+/// Times are ISO strings like the lens payload; dates the views compare live
+/// under `first_delivery` (the earliest done across the store).
+pub fn outcomes_json(court: &Court, data: &JiraData) -> Json {
+    let facts = SprintFacts::build(data, court);
+    let mut memberships = jobject();
+    let mut outcomes = jobject();
+    let mut first_delivery: Option<i64> = None;
+    for story in &data.stories {
+        if let Some(membership) = facts.memberships.get(&story.key) {
+            let mut out = jobject();
+            out.set(
+                "sprints",
+                Json::Array(
+                    membership
+                        .sprints
+                        .iter()
+                        .map(|sid| Json::from(*sid))
+                        .collect(),
+                ),
+            )
+            .set(
+                "first_sprint",
+                jopt_int(membership.sprints.first().copied()),
+            )
+            .set("last_sprint", jopt_int(membership.sprints.last().copied()))
+            .set("current_sprint", jopt_int(membership.current))
+            .set("added", jopt_str(membership.first_add.map(metrics::iso)))
+            .set("removed", jopt_str(membership.last_remove.map(metrics::iso)))
+            .set("at_start", Json::from(membership.at_start))
+            .set("carried_over", Json::from(membership.sprints.len() > 1))
+            .set("adds", Json::from(membership.adds as i64));
+            memberships.set(&story.key, out);
+        }
+        if let Some(outcome) = facts.outcomes.get(&story.key) {
+            if let Some(done) = outcome.done_at {
+                first_delivery = Some(match first_delivery {
+                    Some(current) => current.min(done),
+                    None => done,
+                });
+            }
+            let per = jobject_of(
+                outcome
+                    .outcomes
+                    .iter()
+                    .map(|(sid, verdict)| (sid.to_string(), jstr(*verdict)))
+                    .collect(),
+            );
+            let mut out = jobject();
+            out.set("done_at", jopt_str(outcome.done_at.map(metrics::iso)))
+                .set("outcomes", per)
+                .set("delivered", Json::from(outcome.delivered));
+            outcomes.set(&story.key, out);
+        }
+    }
+    let mut boundaries = jobject();
+    for (sid, end) in &facts.boundaries {
+        let mut entry = jobject();
+        entry
+            .set("closed", Json::from(facts.closed(*sid)))
+            .set("end", jopt_str(end.map(metrics::iso)));
+        boundaries.set(&sid.to_string(), entry);
+    }
+    let mut out = jobject();
+    out.set("memberships", memberships)
+        .set("outcomes", outcomes)
+        .set("boundaries", boundaries)
+        .set("first_delivery", jopt_str(first_delivery.map(metrics::iso)));
+    out
+}
+
 /// analysis.jira.conformance: the ticket-layer order check (value pass).
 pub fn conformance(
     court: &Court,
@@ -1447,4 +1520,114 @@ pub fn conformance_streamed(
     let mut rows = rowpipe::RowSet::new(cap);
     conform_items(&mut rows, &fold);
     (out, rows)
+}
+
+#[cfg(test)]
+mod facts_tests {
+    use super::*;
+    use crate::jira::StoryEvent;
+    use crate::json::{at, get_int, get_text};
+    use crate::model::Attributes;
+
+    const SEC: i64 = 1_000_000;
+
+    fn sprint(id: i64, end: Option<i64>, state: &str) -> SprintRow {
+        SprintRow {
+            object_id: format!("SPRINT:demo#{id}"),
+            id: Some(id),
+            sprint_no: Some(10 + id),
+            state: Some(state.to_string()),
+            start: Some(0),
+            end: end.map(|value| value * SEC),
+            planned_end: None,
+            goal_class: None,
+        }
+    }
+
+    fn story(key: &str, done: Option<i64>, added: &[(i64, i64, bool)]) -> Story {
+        let mut events = Vec::new();
+        for (index, (ts, sid, at_start)) in added.iter().enumerate() {
+            events.push(StoryEvent {
+                key: format!("{key}:{index}"),
+                ts: *ts * SEC,
+                activity: String::from("sprint_added"),
+                actor: String::from("AaAa"),
+                raw_attributes: String::from("{}"),
+                attributes: Attributes {
+                    sprint_id: Some(*sid),
+                    at_start: Some(*at_start),
+                    ..Attributes::default()
+                },
+                sprints: Vec::new(),
+            });
+        }
+        Story {
+            object_id: format!("STORY:{key}"),
+            key: key.to_string(),
+            attributes: String::from("{}"),
+            actor: Some(String::from("AaAa")),
+            state: done.map(|_| String::from("done")),
+            created: Some(0),
+            closed: done.map(|value| value * SEC),
+            points: Some(3),
+            issue_type: None,
+            summary_class: None,
+            epic_key: None,
+            assignee: None,
+            reporter: None,
+            owner_kind: None,
+            target_start: None,
+            target_end: None,
+            target_start_field: None,
+            target_end_field: None,
+            events,
+            prs: Vec::new(),
+        }
+    }
+
+    /// Membership, per-sprint verdicts and `first_delivery` in one compact map.
+    #[test]
+    fn outcomes_json_carries_membership_verdicts_and_boundaries() {
+        let court = Court {
+            snapshot: 100 * SEC,
+            ..Court::default()
+        };
+        let data = JiraData {
+            stories: vec![
+                story("DEMO-1", Some(50), &[(10, 1, true), (60, 2, false)]),
+                story("DEMO-2", Some(120), &[(10, 1, true)]),
+                story("DEMO-3", None, &[(10, 2, false)]),
+            ],
+            epic_rows: Vec::new(),
+            sprint_rows: vec![sprint(1, Some(100), "closed"), sprint(2, None, "active")],
+            sprints: 2,
+            epics: 0,
+            epic_states: BTreeMap::new(),
+            events: 0,
+            note: None,
+        };
+        let out = outcomes_json(&court, &data);
+        assert_eq!(get_text(&out, "first_delivery"), Some("1970-01-01T00:00:50Z"));
+        let members = at(&out, "memberships");
+        let one = at(members, "DEMO-1");
+        assert_eq!(get_int(one, "adds"), Some(2));
+        assert_eq!(at(one, "sprints").as_array().map(|a| a.len()), Some(2));
+        assert_eq!(get_int(one, "current_sprint"), Some(2));
+        assert_eq!(at(one, "carried_over").as_bool(), Some(true));
+        assert_eq!(get_text(one, "added"), Some("1970-01-01T00:00:10Z"));
+        let outcomes = at(&out, "outcomes");
+        let one_outcome = at(outcomes, "DEMO-1");
+        assert_eq!(at(one_outcome, "outcomes").get("1").and_then(Json::as_str), Some("by_end"));
+        assert_eq!(at(one_outcome, "outcomes").get("2").and_then(Json::as_str), Some("by_end"));
+        assert_eq!(at(one_outcome, "delivered").as_bool(), Some(true));
+        let two_outcome = at(outcomes, "DEMO-2");
+        assert_eq!(at(two_outcome, "outcomes").get("1").and_then(Json::as_str), Some("late"));
+        let three_outcome = at(outcomes, "DEMO-3");
+        assert_eq!(at(three_outcome, "done_at"), &Json::Null);
+        assert_eq!(at(three_outcome, "outcomes").get("2").and_then(Json::as_str), Some("never"));
+        assert_eq!(at(three_outcome, "delivered").as_bool(), Some(false));
+        let boundaries = at(&out, "boundaries");
+        assert_eq!(at(boundaries, "1").get("closed").and_then(Json::as_bool), Some(true));
+        assert_eq!(at(boundaries, "2").get("closed").and_then(Json::as_bool), Some(false));
+    }
 }

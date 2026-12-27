@@ -40,7 +40,7 @@ from urllib.parse import urlencode
 from analysis import ballcourt, jira
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
-from tests.support import court_fixture
+from tests.support import court_fixture, rust_sprint
 
 REPO = "DEL/web"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday
@@ -255,7 +255,7 @@ class StoreCase(unittest.TestCase):
                 min(story.start for story in data.stories)
                 if not days else end - timedelta(days=days)
             )
-            return jira.sprints(court, data, (start, end))
+            return rust_sprint.lens(self.path, (start, end))
         finally:
             con.close()
 
@@ -524,7 +524,7 @@ class NoJiraTests(StoreCase):
         try:
             court = court_fixture.load(con)
             data = court_fixture.load_jira(con, court)
-            payload = jira.sprints(court, data, (T0, court.snapshot))
+            payload = rust_sprint.lens(self.path, (T0, court.snapshot))
         finally:
             con.close()
         self.assertFalse(payload["available"])

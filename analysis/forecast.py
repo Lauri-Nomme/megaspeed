@@ -187,7 +187,7 @@ def interval_label(how_many: dict | None) -> str:
 # --------------------------------------------------------------------------- #
 # the throughput series
 # --------------------------------------------------------------------------- #
-def _delivered_at(story, outcomes: dict) -> datetime | None:
+def _delivered_at(story) -> datetime | None:
     """When a story was *delivered*: its final done boundary and no open PR.
 
     prd/37 / concepts.md §6: Jira done with a named PR still open is
@@ -197,9 +197,8 @@ def _delivered_at(story, outcomes: dict) -> datetime | None:
     """
     if jira_analysis.story_unmerged_prs(story):
         return None
-    outcome = outcomes.get(story.key) or {}
     cycle = jira_analysis.cycle_for(story)
-    return cycle.boundaries.get("done") or outcome.get("done_at")
+    return cycle.boundaries.get("done") or jira_analysis.story_done_at(story)
 
 
 def throughput(court, data, window) -> dict:
@@ -230,12 +229,8 @@ def throughput(court, data, window) -> dict:
             "note": "no store: nothing to measure",
         }
     story_basis = bool(data is not None and getattr(data, "stories", None))
-    outcomes: dict[str, dict] = {}
     stories = []
     if story_basis:
-        _memberships, outcomes, _boundaries = jira_analysis.sprint_outcomes(
-            court, data
-        )
         stories = list(data.stories)
 
     bounds = trend_view.bucket_bounds(court, data if story_basis else None, window)
@@ -249,7 +244,7 @@ def throughput(court, data, window) -> dict:
         if story_basis:
             count = 0
             for story in stories:
-                done_at = _delivered_at(story, outcomes)
+                done_at = _delivered_at(story)
                 if done_at is not None and low <= done_at < high:
                     count += 1
         else:
@@ -609,12 +604,14 @@ def edge_caveat() -> str:
 # --------------------------------------------------------------------------- #
 # the whole answer
 # --------------------------------------------------------------------------- #
-def sprint_scope(court, data, sid: int) -> dict:
+def sprint_scope(court, data, sid: int, facts: dict | None = None) -> dict:
     """One sprint's committed scope and delivered count (the sprint lens' own).
 
     ``delivered`` is prd/37's "done by the close/snapshot and no open PR", the
     same number the sprint strip prints, so the forecast's ``delivered_now`` can
-    never disagree with the band above it.
+    never disagree with the band above it. ``facts`` is the extension's
+    ``sprint_outcomes()`` payload (memberships/outcomes); the route always
+    passes it.
     """
     sprint = next(
         (row for row in data.sprints.values() if row.get("id") == sid),
@@ -622,7 +619,10 @@ def sprint_scope(court, data, sid: int) -> dict:
     )
     if sprint is None:
         raise ValueError(f"unknown sprint {sid}")
-    memberships, outcomes, boundaries = jira_analysis.sprint_outcomes(court, data)
+    if facts is None:
+        raise ValueError("the sprint scope needs the extension's sprint outcomes")
+    memberships = facts.get("memberships") or {}
+    outcomes = facts.get("outcomes") or {}
     stories = [
         story for story in data.stories
         if sid in (memberships.get(story.key) or {}).get("sprints", [])
@@ -631,7 +631,7 @@ def sprint_scope(court, data, sid: int) -> dict:
     unmerged = 0
     for story in stories:
         outcome = outcomes.get(story.key) or {}
-        if outcome.get("outcomes", {}).get(sid) == "by_end":
+        if (outcome.get("outcomes") or {}).get(str(sid)) == "by_end":
             if outcome.get("delivered"):
                 delivered += 1
             else:
@@ -667,7 +667,8 @@ def sprint_scope(court, data, sid: int) -> dict:
 def resolve_request(court, data, *, target: str | None, n: int | None,
                     by: str | None, as_of: datetime,
                     periods: int | None = None,
-                    default_periods: int = 4) -> dict:
+                    default_periods: int = 4,
+                    facts: dict | None = None) -> dict:
     """Turn the endpoint's target/date into ``n``, ``periods``, ``by``, ``start``.
 
     ``target=sprint:<id>`` forecasts that sprint's committed scope from its own
@@ -688,7 +689,7 @@ def resolve_request(court, data, *, target: str | None, n: int | None,
             sid = int(resolved_target.split(":", 1)[1])
         except ValueError:
             raise ValueError("target=sprint:<id> needs an integer sprint id") from None
-        scope = sprint_scope(court, data, sid)
+        scope = sprint_scope(court, data, sid, facts=facts)
         n = scope["stories"] if n is None else n
         if by in (None, "", "sprint"):
             raw = scope["planned_end"] or scope["end"]

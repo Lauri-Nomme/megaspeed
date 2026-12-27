@@ -29,6 +29,18 @@ from tests.test_yield import _del_combined_path
 from tests.support import court_fixture
 
 REPO = "DEL/api"
+
+
+def _rust_facts(store: Path) -> dict:
+    from server import app as app_module, rust_compute
+    paths = rust_compute.Paths(
+        calendar=store.parent / "no-calendar-for-forecast-tests.yaml",
+        data_dir=store.parent,
+        service_root=app_module.REPO_ROOT,
+    )
+    return rust_compute.sprint_outcomes(
+        tenant=store.stem, path=store, paths=paths,
+    )
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday
 #: Thirteen full weeks from T0, then a partial week containing the snapshot.
 AS_OF = T0 + timedelta(days=7 * 13, hours=12)   # Monday 6 Apr 2026, 12:00
@@ -403,7 +415,7 @@ class ThroughputTests(StoreCase):
         try:
             resolved = forecast.resolve_request(
                 court, data, target="sprint:2", n=None, by="sprint",
-                as_of=court.snapshot,
+                as_of=court.snapshot, facts=_rust_facts(self.path),
             )
             payload = forecast.payload(
                 court, data,
@@ -633,6 +645,7 @@ class DelCombinedForecastTests(unittest.TestCase):
         resolved = forecast.resolve_request(
             self.court, self.data, target="sprint:3", n=None, by="sprint",
             as_of=self.court.snapshot,
+            facts=_rust_facts(_del_combined_path()),
         )
         self.assertEqual(resolved["n"], 30)
         self.assertEqual(resolved["delivered_now"], 25)

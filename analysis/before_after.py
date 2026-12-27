@@ -445,13 +445,11 @@ def _items(court, data, window, metric: str) -> list[dict]:
     if metric == "story_cycle":
         if data is None:
             return []
-        _members, outcomes, _bounds = jira_analysis.sprint_outcomes(court, data)
         for story in data.stories:
             created = story.start
             if created is None or not (start <= created <= end):
                 continue
-            outcome = outcomes.get(story.key) or {}
-            done = outcome.get("done_at")
+            done = jira_analysis.story_done_at(story)
             if done is None:
                 rows.append({"start": created, "hours": None, "censored": True})
                 continue

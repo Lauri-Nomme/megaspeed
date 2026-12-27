@@ -1136,7 +1136,12 @@ def _rows_worklog(court, data) -> list[dict]:
 def _rows_sprint(court, data, window) -> list[dict]:
     if data is None or not data.sprints:
         return []
-    payload = jira_analysis.sprints(court, data, window)
+    source = SPRINT_LENS_SOURCE
+    payload = source(window) if source is not None else None
+    if payload is None:
+        raise SampleRefused(
+            "sprint", "the sprint entity rows need the analysis engine's sprint lens",
+        )
     rows: list[dict] = []
     for band in payload.get("sprints") or ():
         rows.append({
@@ -1760,6 +1765,12 @@ RUST_SAMPLES = (
 #: :func:`emit` refuses rather than computing a second answer. Inside an engine
 #: session (:data:`IN_SESSION`) a ``None`` return is a refusal too.
 SAMPLE_SOURCE = None
+
+#: The server installs a callable ``window -> lens payload`` for the sprint
+#: entity rows (the extension's ``sprints()``); outside a query session it
+#: returns ``None`` and the rows refuse rather than recompute the lens in
+#: Python.
+SPRINT_LENS_SOURCE = None
 
 #: Set by ``server.rust_compute.query_session``: inside it the extension is the
 #: **only** sample source. Every metric is the engine's; there is no shipped

@@ -40,7 +40,7 @@ from urllib.parse import urlencode
 from analysis import ballcourt, jira, rules, tickets
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
-from tests.support import court_fixture
+from tests.support import court_fixture, rust_sprint
 
 REPO = "DEL/web"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday
@@ -338,6 +338,14 @@ class StoreCase(unittest.TestCase):
     def sprint(self, sid: int | str = S2, tenant: str = "del") -> Reply:
         return get(f"/api/sprint/{sid}", tenant=tenant)
 
+    def detail(self, court, data, sprint_id):
+        window = rules.window_for(court, None, data)
+        return tickets.sprint_detail(
+            court, data, sprint_id,
+            lens=rust_sprint.lens(self.path, window),
+            facts=rust_sprint.facts(self.path),
+        )
+
     def lens(self, tenant: str = "del") -> dict:
         reply = get("/api/sprints", tenant=tenant)
         self.assertEqual(reply.status, 200, reply.body)
@@ -351,8 +359,8 @@ class SprintDetailTests(StoreCase):
     def test_the_band_is_the_sprint_lens_own_row(self):
         con, court, data = self.load()
         try:
-            detail = tickets.sprint_detail(court, data, S2)
-            lens = jira.sprints(court, data, rules.window_for(court, None, data))
+            detail = self.detail(court, data, S2)
+            lens = rust_sprint.lens(self.path, rules.window_for(court, None, data))
         finally:
             con.close()
         band = next(row for row in lens["sprints"] if row["sprint_id"] == S2)
@@ -371,7 +379,7 @@ class SprintDetailTests(StoreCase):
     def test_one_row_per_member_with_its_membership(self):
         con, court, data = self.load()
         try:
-            detail = tickets.sprint_detail(court, data, S2)
+            detail = self.detail(court, data, S2)
         finally:
             con.close()
         rows = {row["key"]: row for row in detail["stories"]}
@@ -398,7 +406,7 @@ class SprintDetailTests(StoreCase):
         """prd/85 §3/§11: the staircase and the head cannot disagree."""
         con, court, data = self.load()
         try:
-            detail = tickets.sprint_detail(court, data, S2)
+            detail = self.detail(court, data, S2)
         finally:
             con.close()
         adopted = [row for row in detail["stories"] if row["at_start"] is False]
@@ -410,7 +418,7 @@ class SprintDetailTests(StoreCase):
     def test_a_done_member_is_not_censored_and_has_its_close(self):
         con, court, data = self.load()
         try:
-            detail = tickets.sprint_detail(court, data, S2)
+            detail = self.detail(court, data, S2)
         finally:
             con.close()
         row = next(item for item in detail["stories"] if item["key"] == "DEMO-202")
@@ -421,7 +429,7 @@ class SprintDetailTests(StoreCase):
     def test_at_risk_is_this_sprints_undelivered_rows(self):
         con, court, data = self.load()
         try:
-            detail = tickets.sprint_detail(court, data, S2)
+            detail = self.detail(court, data, S2)
         finally:
             con.close()
         risk = detail["at_risk"]
@@ -439,7 +447,7 @@ class SprintDetailTests(StoreCase):
     def test_carry_over_counts_equal_the_lists(self):
         con, court, data = self.load()
         try:
-            detail = tickets.sprint_detail(court, data, S2)
+            detail = self.detail(court, data, S2)
         finally:
             con.close()
         carry = detail["carry_over"]
@@ -457,7 +465,7 @@ class SprintDetailTests(StoreCase):
     def test_a_closed_sprint_reports_its_measured_miss(self):
         con, court, data = self.load()
         try:
-            detail = tickets.sprint_detail(court, data, S1)
+            detail = self.detail(court, data, S1)
         finally:
             con.close()
         self.assertEqual(detail["sprint"]["state"], "closed")
@@ -470,7 +478,7 @@ class SprintDetailTests(StoreCase):
     def test_history_has_at_most_twelve_bars_and_every_sprint(self):
         con, court, data = self.load()
         try:
-            detail = tickets.sprint_detail(court, data, S2)
+            detail = self.detail(court, data, S2)
         finally:
             con.close()
         history = detail["history"]
@@ -486,8 +494,8 @@ class SprintDetailTests(StoreCase):
     def test_an_unknown_sprint_is_none_and_active_resolves(self):
         con, court, data = self.load()
         try:
-            self.assertIsNone(tickets.sprint_detail(court, data, 99999))
-            active = tickets.sprint_detail(court, data, "active")
+            self.assertIsNone(self.detail(court, data, 99999))
+            active = self.detail(court, data, "active")
         finally:
             con.close()
         self.assertEqual(active["sprint"]["sprint_id"], S2)
@@ -497,8 +505,8 @@ class SprintDetailTests(StoreCase):
         fx.story("DEMO-301", T0)
         con, court, data = self.load(fx)
         try:
-            self.assertIsNone(tickets.sprint_detail(court, data, 1))
-            self.assertIsNone(tickets.sprint_detail(court, data, "active"))
+            self.assertIsNone(self.detail(court, data, 1))
+            self.assertIsNone(self.detail(court, data, "active"))
         finally:
             con.close()
 
