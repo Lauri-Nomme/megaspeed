@@ -734,11 +734,12 @@ def calibrate(court, window=None, conn=None, bots=None,
     """Derive the model from the store. Every number here is recomputable.
 
     ``window`` defaults to the whole store (``ballcourt.window_from_events``).
-    ``conn`` is used for the optional diff-size column and for the bot list:
-    unless ``include_bots`` is set, the reviewer pool excludes every pseudonym
-    the store marks ``actor_kind: bot`` *and* every name passed in ``bots``, so
-    the obvious call ``calibrate(court, window, conn=con)`` cannot staff a
-    service account as a reviewer. ``include_bots=True`` is for debugging only.
+    ``sizes`` is the adapter's PR-size map (``object_id -> {diff_size, ...}``)
+    and ``store_bots`` the adapter's bot pseudonyms; the lab does not open the
+    store itself. Unless ``include_bots`` is set, the reviewer pool excludes
+    every name in ``store_bots`` and in ``bots``, so a service account is never
+    staffed as a reviewer. ``include_bots=True`` is for debugging only; the
+    legacy ``conn`` argument is accepted and ignored.
 
     ``refinement`` is the measured created → ready cost (prd/42 M3, the
     extension's ``refinement_cost`` block); the policy lab's refinement knob

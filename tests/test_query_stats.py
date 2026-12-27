@@ -5,7 +5,7 @@ Pinned here:
 * ``corr``/``slope`` run only for the registry-pinned pairs (``rounds_cycle``
   on ``rounds``, ``size_wait`` on ``first_review``), the page's exclusions are
   counted and applied, and the size pair reports its partial-capture coverage;
-* ``histogram`` returns ``rules.pr_size_distribution``'s own edges and counts —
+* ``histogram`` returns the extension ``pr_size_distribution``'s own edges and counts —
   never a model-provided edge;
 * ``reference`` draws a threshold from ``all``/``previous``/``window`` with its
   own ``n``, names both populations, and ``share_over`` counts the **filtered**

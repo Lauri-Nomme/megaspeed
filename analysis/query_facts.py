@@ -360,7 +360,7 @@ def pr_size_histogram(court, window, sizes: dict[str, dict] | None,
                       bins: str) -> dict:
     """The page's own PR-size histogram: same edges, same counts.
 
-    ``rules.pr_size_distribution`` is the equality source, so the server never
+    The extension's ``pr_size_distribution`` is the equality source, so the server never
     re-derives a bin edge and never accepts one from the model. ``eligible`` is
     the page's PR cohort (created in the window, all states); ``coverage`` is
     the sized subset over it.
