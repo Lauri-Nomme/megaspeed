@@ -70,6 +70,8 @@ _CHEAP_COURT = frozenset({
     # members derived from those fields alone
     "calendar_id", "hours_mode", "assumption", "calendar_warning",
     "business_hours", "role_of",
+    # the handle's in-memory court, not the Python object graph (see `repos`)
+    "repos",
 })
 
 
@@ -92,6 +94,8 @@ class _LazyCourt:
         self._inputs = inputs
 
     def __getattr__(self, name):
+        if name == "repos":
+            return self._inputs.repos
         if name in _CHEAP_COURT:
             return getattr(self._inputs._cheap_court(), name)
         return getattr(self._inputs._full_court(), name)
@@ -127,7 +131,7 @@ class StoreInputs:
 
     __slots__ = ("_handle", "_window", "_lock", "_shell", "_court", "_columns",
                  "_jira", "_gaps", "_threads", "_open_threads", "_sizes",
-                 "_bots", "_benchmarks", "_epic_actors")
+                 "_bots", "_benchmarks", "_epic_actors", "_repos")
 
     def __init__(self, handle, window) -> None:
         self._handle = handle
@@ -146,6 +150,7 @@ class StoreInputs:
         self._bots = None
         self._benchmarks = None
         self._epic_actors = None
+        self._repos = None
 
     @property
     def court(self):
@@ -278,6 +283,22 @@ class StoreInputs:
                 except Exception as exc:  # noqa: BLE001 - classified below
                     _rethrow_locked(exc)
             return self._open_threads
+
+    @property
+    def repos(self) -> list[str]:
+        """The store's PR repositories, from the handle's in-memory court.
+
+        `_repo_param` validates `?repo=` against this without building the
+        Python court object graph; the handle's court is loaded at open, and
+        its `repos` getter answers from that in-memory court.
+        """
+        with self._lock:
+            if self._repos is None:
+                try:
+                    self._repos = list(self._handle.repos)
+                except Exception as exc:  # noqa: BLE001 - classified below
+                    _rethrow_locked(exc)
+            return self._repos
 
     #: The court/Jira layer came from the extension's columns (not the bundle):
     #: the policy lab's own court build is redundant, and the routes hand it

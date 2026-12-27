@@ -2039,18 +2039,22 @@ ANALYSIS_PARAMS = {
 }
 
 
-def _repo_param(request: Request, court) -> str | None:
+def _repo_param(request: Request, inputs) -> str | None:
     """The requested repo scope (prd/49), validated against the store's PRs.
 
     An unknown repo is a 400 listing the real ones, never an empty view: a typo
-    that silently answers "0 open items" looks like a finding.
+    that silently answers "0 open items" looks like a finding. The known list
+    comes from `StoreInputs.repos` (the handle's in-memory court), so a
+    `?repo=` request does not materialise the Python court graph.
     """
     repo = (request.query_params.get("repo") or "").strip() or None
-    if repo and repo not in court.repos:
-        raise ValueError(
-            f"unknown repo {repo}: repo must be one of "
-            f"{', '.join(court.repos) or '(none in this store)'}"
-        )
+    if repo:
+        known = inputs.repos
+        if repo not in known:
+            raise ValueError(
+                f"unknown repo {repo}: repo must be one of "
+                f"{', '.join(known) or '(none in this store)'}"
+            )
     return repo
 
 
@@ -2106,10 +2110,12 @@ def blocking(request: Request):
     try:
         with _store_inputs(tenant, path) as inputs:
             try:
-                repo = _repo_param(request, inputs.court)
+                repo = _repo_param(request, inputs)
             except ValueError as exc:
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["blocking"])))
-            court, _jira = _repo_scope(inputs.court, None, repo)
+            court = inputs.court
+            if days is None:
+                court, _jira = _repo_scope(court, None, repo)
             window = analyse.window_from_events(court, _days(days))
             payload = rust_compute.blocking_graph(
                 window=window, level=level, repo=repo, tenant=tenant, path=path,
@@ -2143,10 +2149,12 @@ def queues(request: Request):
     try:
         with _store_inputs(tenant, path) as inputs:
             try:
-                repo = _repo_param(request, inputs.court)
+                repo = _repo_param(request, inputs)
             except ValueError as exc:
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["queues"])))
-            court, _jira = _repo_scope(inputs.court, None, repo)
+            court = inputs.court
+            if days is None:
+                court, _jira = _repo_scope(court, None, repo)
             window = analyse.window_from_events(court, _days(days))
             # prd/42 M7: a pseudonym legend by role (sentinel / bot / author /
             # reviewer / story owner) — never a real name (prd/02). A repo scope
@@ -2304,7 +2312,7 @@ def aging(request: Request):
     try:
         with _store_inputs(tenant, path) as inputs:
             try:
-                repo = _repo_param(request, inputs.court)
+                repo = _repo_param(request, inputs)
             except ValueError as exc:
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["aging"])))
             # the story floor only matters for the all-time window; an explicit
@@ -2735,7 +2743,7 @@ def insights(request: Request):
     try:
         with _store_inputs(tenant, path) as inputs:
             try:
-                repo = _repo_param(request, inputs.court)
+                repo = _repo_param(request, inputs)
             except ValueError as exc:
                 return _bad_request(
                     str(exc),
@@ -2863,7 +2871,7 @@ def verdict(request: Request):
     try:
         with _store_inputs(tenant, path) as inputs:
             try:
-                repo = _repo_param(request, inputs.court)
+                repo = _repo_param(request, inputs)
             except ValueError as exc:
                 return _bad_request(
                     str(exc),
@@ -3250,7 +3258,7 @@ def forecast(request: Request):
     try:
         with _store_inputs(tenant, path) as inputs:
             try:
-                repo = _repo_param(request, inputs.court)
+                repo = _repo_param(request, inputs)
             except ValueError as exc:
                 return _bad_request(
                     str(exc), valid=list(_params(ANALYSIS_PARAMS["forecast"]))
@@ -3327,7 +3335,7 @@ def trend(request: Request):
             # narrowed before any bucket is evaluated, so `repo=` cannot 400 a
             # view that persists the scope.
             try:
-                repo = _repo_param(request, inputs.court)
+                repo = _repo_param(request, inputs)
             except ValueError as exc:
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["trend"])))
             key = (
@@ -3427,7 +3435,7 @@ def trend_compare(request: Request):
     try:
         with _store_inputs(tenant, path) as inputs, store_conn(path) as con:
             try:
-                repo = _repo_param(request, inputs.court)
+                repo = _repo_param(request, inputs)
             except ValueError as exc:
                 return _bad_request(
                     str(exc),
@@ -3684,7 +3692,7 @@ def simulate(request: Request):
     try:
         with _store_inputs(tenant, path) as inputs:
             try:
-                repo = _repo_param(request, inputs.court)
+                repo = _repo_param(request, inputs)
             except ValueError as exc:
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["simulate"])))
             # the calibration excludes the store's bot actors from the reviewer

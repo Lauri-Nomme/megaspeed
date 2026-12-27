@@ -104,6 +104,12 @@ class LazyCourtTests(unittest.TestCase):
             ("/api/aging", {"days": 28}),
             ("/api/queues", {"days": 28}),
             ("/api/queues", {"days": 1882}),
+            # repo validation reads the handle's in-memory repos, not the
+            # Python court graph; an explicit window needs no scoped court.
+            ("/api/blocking", {"days": 28, "repo": "DEL/web"}),
+            ("/api/aging", {"days": 28, "repo": "DEL/web"}),
+            ("/api/queues", {"days": 28, "repo": "DEL/web"}),
+            ("/api/queues", {"days": 1882, "repo": "DEL/web"}),
         )
         for route, query in routes:
             with self.subTest(route=route, query=query):
@@ -115,6 +121,15 @@ class LazyCourtTests(unittest.TestCase):
                     got = get(route, **query)
                 self.assertEqual(got.status, 200, got.body)
                 self.assertEqual(got.json(), expected.json(), route)
+
+    def test_repo_validation_does_not_build_the_court(self):
+        inputs = self.inputs()
+        with mock.patch.object(
+            rust_court, "build",
+            side_effect=AssertionError("the Python court was built"),
+        ):
+            self.assertEqual(inputs.repos, ["DEL/web"])
+            self.assertEqual(inputs.court.repos, ["DEL/web"])
 
     def test_an_all_time_blocking_window_still_reads_the_graph(self):
         """No `days` means the floor is the first interval: the court is read."""
