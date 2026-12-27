@@ -100,11 +100,10 @@ class RustCourtAdapterTests(unittest.TestCase):
 
     def test_the_lab_calibrates_identically(self):
         blocks = blocks_for(self.store, self.tenant, paths=self.paths)
-        with app_module.store_conn(self.store) as con:
-            want = policy_lab.calibrate(
-                self.court, self.window, conn=con, blocks=blocks)
-            got = policy_lab.calibrate(
-                self.adapter, self.window, conn=con, blocks=blocks)
+        want = policy_lab.calibrate(
+            self.court, self.window, blocks=blocks)
+        got = policy_lab.calibrate(
+            self.adapter, self.window, blocks=blocks)
         self.assertEqual(got, want)
 
     def test_the_blocking_graph_matches_python(self):

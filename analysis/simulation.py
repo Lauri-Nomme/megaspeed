@@ -727,7 +727,7 @@ def _refinement_block(refinement: dict | None) -> dict:
     }
 
 
-def calibrate(court, window=None, conn=None, bots=None,
+def calibrate(court, window=None, bots=None,
               include_bots: bool = False, refinement: dict | None = None,
               blocks=None, sizes: dict | None = None,
               store_bots: set[str] | None = None) -> dict:
@@ -738,8 +738,7 @@ def calibrate(court, window=None, conn=None, bots=None,
     and ``store_bots`` the adapter's bot pseudonyms; the lab does not open the
     store itself. Unless ``include_bots`` is set, the reviewer pool excludes
     every name in ``store_bots`` and in ``bots``, so a service account is never
-    staffed as a reviewer. ``include_bots=True`` is for debugging only; the
-    legacy ``conn`` argument is accepted and ignored.
+    staffed as a reviewer. ``include_bots=True`` is for debugging only.
 
     ``refinement`` is the measured created → ready cost (prd/42 M3, the
     extension's ``refinement_cost`` block); the policy lab's refinement knob
@@ -749,8 +748,7 @@ def calibrate(court, window=None, conn=None, bots=None,
     with ``rust_compute.metrics``); there is no shipped Python fallback.
     """
     # `store_bots`/`sizes` are the adapter's own projections (the extension's
-    # bots getter and pr_sizes()); `conn` stays accepted for older callers but
-    # the lab no longer opens the store for them.
+    # bots getter and pr_sizes()); the lab never opens the store itself.
     bots = set() if include_bots else (set(bots or ()) | set(store_bots or ()))
     start, end = window or ballcourt.window_from_events(court, None)
     # The rates below divide by *observed* time. A store younger than the

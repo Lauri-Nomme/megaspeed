@@ -39,7 +39,7 @@ class AdviceDiskCacheTests(unittest.TestCase):
 
     def call(self, window=(0, 1)):
         return app_module._advice_payload(
-            None, "t", self.store, None, None, window, None
+            "t", self.store, None, None, window, None
         )
 
     def files(self):

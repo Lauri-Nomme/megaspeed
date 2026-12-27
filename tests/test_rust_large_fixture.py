@@ -138,7 +138,7 @@ class LargeStoreParityTests(unittest.TestCase):
                 cls.court, cls.jira, cls.threads, cls.sizes)
             started = time.perf_counter()
             cls.lab = app_module._ensure_policy_lab(
-                con, inputs, cls.tenant, cls.store, 1882, None)
+                inputs, cls.tenant, cls.store, 1882, None)
             cls.lab_seconds = time.perf_counter() - started
         finally:
             con.close()
@@ -201,10 +201,9 @@ class LargeStoreParityTests(unittest.TestCase):
                     golden.entry(blocks[name]), GOLD["blocks"][name], name)
 
     def rust_body(self, days, level, *, repo=None, caps=None):
-        with app_module.store_conn(self.store) as con:
-            with app_module._store_inputs(self.tenant, self.store) as inputs:
-                app_module._ensure_policy_lab(
-                    con, inputs, self.tenant, self.store, days, repo)
+        with app_module._store_inputs(self.tenant, self.store) as inputs:
+            app_module._ensure_policy_lab(
+                inputs, self.tenant, self.store, days, repo)
         return rust_compute.insights(
             days=days, level=level, tenant=self.tenant, path=self.store,
             repo=repo, caps=caps or rules.default_size_caps(),

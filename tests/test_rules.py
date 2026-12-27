@@ -843,7 +843,7 @@ class InsightsApiTests(unittest.TestCase):
         app_module._advice_disk_path(key).unlink(missing_ok=True)
         app_module._advice_cache.clear()
 
-        def write(con, tenant, path, court, jira, window, repo=None, adapted=False, **kwargs):
+        def write(tenant, path, court, jira, window, repo=None, adapted=False, **kwargs):
             app_module._write_advice_disk(app_module._advice_disk_path(key), report)
             return report, True
 

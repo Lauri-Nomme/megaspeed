@@ -364,6 +364,20 @@ class ArtefactFlowTests(unittest.TestCase):
         warm = time.monotonic() - started
         self.assertLess(warm, max(built, 0.001), (warm, built))
 
+    def test_the_rust_backed_routes_open_no_store_connection(self):
+        """The extension's handle holds the court; no per-request DuckDB open."""
+        for route in ("/api/insights", "/api/verdict", "/api/digest/overview"):
+            self.assertEqual(get(route, days=28, tenant="del").status, 200)
+
+        def refuse(path=None):
+            raise AssertionError("store_conn opened on a Rust-backed route")
+
+        with mock.patch.object(app_module, "store_conn", refuse):
+            for route in ("/api/insights", "/api/verdict",
+                          "/api/digest/overview", "/api/simulate"):
+                reply = get(route, days=28, tenant="del")
+                self.assertEqual(reply.status, 200, (route, reply.body))
+
     def test_a_removed_artefact_is_rebuilt_not_bricked(self):
         """A warm cache with the file deleted used to answer 503 forever."""
         self.assertEqual(get("/api/insights", days=28, tenant="del").status, 200)

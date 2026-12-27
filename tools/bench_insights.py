@@ -55,7 +55,7 @@ def phases(con, tenant: str, store: Path, days: int, level: str) -> dict:
     window = timed("window_for", lambda: insights_rules.window_for(bundle.court, days, jira))
     cross = timed(
         "advice",
-        lambda: srv._advice_payload(con, tenant, store, bundle.court, jira, window, None),
+        lambda: srv._advice_payload(tenant, store, bundle.court, jira, window, None),
     )
     aging = timed(
         "aging",

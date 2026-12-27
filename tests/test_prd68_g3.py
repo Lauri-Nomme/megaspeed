@@ -125,7 +125,7 @@ class CalibrationRefinementTests(StoreCase):
             cost = blocks_for(self.path)(
                 ["refinement_cost"], window)["refinement_cost"]
             calibration = simulation.calibrate(
-                court, window, conn=con, refinement=cost,
+                court, window, refinement=cost,
                 blocks=blocks_for(self.path))
         finally:
             con.close()

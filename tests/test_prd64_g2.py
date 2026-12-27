@@ -180,7 +180,7 @@ class RefinementUnmeasuredTests(PrOnlyCase):
             cost = blocks_for(self.path)(
                 ["refinement_cost"], window)["refinement_cost"]
             calibration = simulation.calibrate(
-                court, window, conn=con, refinement=cost,
+                court, window, refinement=cost,
                 blocks=blocks_for(self.path),
             )
             self.assertTrue(calibration["ok"])
@@ -216,7 +216,7 @@ class RefinementUnmeasuredTests(PrOnlyCase):
             cost = blocks_for(self.path)(
                 ["refinement_cost"], window)["refinement_cost"]
             calibration = simulation.calibrate(
-                court, window, conn=con, refinement=cost,
+                court, window, refinement=cost,
                 blocks=blocks_for(self.path),
             )
             comparisons: dict[str, dict | None] = {}
@@ -564,14 +564,10 @@ class DelCombinedRefinementTests(unittest.TestCase):
         )
         cls.cost = blocks_for(cls.path, paths=paths)(
             ["refinement_cost"], cls.window)["refinement_cost"]
-        con = connect(cls.path, read_only=True)
-        try:
-            cls.calibration = simulation.calibrate(
-                cls.court, cls.window, conn=con, refinement=cls.cost,
-                blocks=blocks_for(cls.path, paths=paths),
-            )
-        finally:
-            con.close()
+        cls.calibration = simulation.calibrate(
+            cls.court, cls.window, refinement=cls.cost,
+            blocks=blocks_for(cls.path, paths=paths),
+        )
 
     def test_del_combined_measures_a_refinement_segment(self):
         self.assertIsNotNone(self.cost["hours"])

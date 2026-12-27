@@ -85,7 +85,7 @@ t0 = time.perf_counter()
 payload = ticket_view.ticket(court, jira, "DEL-167")
 print(f"{'ticket(DEL-167)':<46} {(time.perf_counter()-t0)*1000:9.1f} ms   payload {len(json.dumps(payload, default=str))} bytes")
 
-calib = timed("simulation.calibrate", lambda: policy_lab.calibrate(court, None, conn=con))
+calib = timed("simulation.calibrate", lambda: policy_lab.calibrate(court, None))
 for reps in (1, 8):
     timed(f"simulation.simulate baseline reps={reps}", lambda reps=reps: policy_lab.simulate(calib, None, replications=reps))
 timed("simulation.simulate scenario reps=8", lambda: policy_lab.simulate(

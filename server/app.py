@@ -1439,13 +1439,12 @@ def digest_overview(request: Request):
         return error
     try:
         with _store_inputs(tenant, path) as inputs:
-            with store_conn(path) as con:
-                verdict_payload = _verdict_payload(
-                    inputs, con, tenant, path, days, None)
-                insights = _insights_payload(
-                    inputs, con, tenant, path, days, "team", None,
-                    insights_rules.size_caps(None),
-                )
+            verdict_payload = _verdict_payload(
+                inputs, tenant, path, days, None)
+            insights = _insights_payload(
+                inputs, tenant, path, days, "team", None,
+                insights_rules.size_caps(None),
+            )
             payload = digest_view.overview(
                 tenant=tenant, court=inputs.court, verdict=verdict_payload,
                 insights=insights, jira=inputs.jira, days=days,
@@ -2415,17 +2414,17 @@ def _write_advice_disk(path: Path, report: dict) -> bool:
         return False
 
 
-def _advice_payload(con, tenant: str, path: Path, court, jira, window,
+def _advice_payload(tenant: str, path: Path, court, jira, window,
                     repo: str | None = None, adapted: bool = False,
                     sizes: dict | None = None,
                     store_bots: set[str] | None = None) -> dict:
     """The lab report for this key (see `_advice_report`)."""
-    return _advice_report(con, tenant, path, court, jira, window, repo,
+    return _advice_report(tenant, path, court, jira, window, repo,
                           adapted=adapted, sizes=sizes,
                           store_bots=store_bots)[0]
 
 
-def _advice_report(con, tenant: str, path: Path, court, jira, window,
+def _advice_report(tenant: str, path: Path, court, jira, window,
                    repo: str | None = None,
                    adapted: bool = False,
                    sizes: dict | None = None,
@@ -2451,7 +2450,7 @@ def _advice_report(con, tenant: str, path: Path, court, jira, window,
             _advice_cache[key] = stored
         return stored, True
     report, cacheable = _compute_advice(
-        con, tenant, path, court, jira, window, repo, adapted=adapted,
+        tenant, path, court, jira, window, repo, adapted=adapted,
         sizes=sizes, store_bots=store_bots)
     with _advice_lock:
         if cacheable:
@@ -2480,7 +2479,7 @@ _advice_build_lock = threading.Lock()
 ADVICE_BUILD_WAIT_S = 120.0
 
 
-def _ensure_policy_lab(con, inputs, tenant: str, path: Path, days,
+def _ensure_policy_lab(inputs, tenant: str, path: Path, days,
                        repo: str | None) -> dict:
     """Build (or find) the artefact `/api/insights` needs, under one lock.
 
@@ -2511,7 +2510,7 @@ def _ensure_policy_lab(con, inputs, tenant: str, path: Path, days,
         # None for both, so the old `or {}` early return that handed the
         # corrupt file straight back to the extension is gone.
         report, cacheable = _advice_report(
-            con, tenant, path, court, jira, window, repo,
+            tenant, path, court, jira, window, repo,
             adapted=inputs.adapted,
             sizes=inputs.sizes, store_bots=inputs.bots,
         )
@@ -2551,7 +2550,7 @@ def _ensure_policy_lab(con, inputs, tenant: str, path: Path, days,
     return report
 
 
-def _rust_insights_ready(con, inputs, tenant: str, path: Path, days, level: str,
+def _rust_insights_ready(inputs, tenant: str, path: Path, days, level: str,
                          repo: str | None, caps: dict) -> dict:
     """The Rust insights body, building its one missing input if it must."""
     try:
@@ -2559,11 +2558,11 @@ def _rust_insights_ready(con, inputs, tenant: str, path: Path, days, level: str,
     except rust_compute.EngineUnavailable as exc:
         if not exc.artifact:
             raise
-    _ensure_policy_lab(con, inputs, tenant, path, days, repo)
+    _ensure_policy_lab(inputs, tenant, path, days, repo)
     return _rust_insights(days, level, tenant, path, repo, caps)
 
 
-def _compute_advice(con, tenant: str, path: Path, court, jira, window,
+def _compute_advice(tenant: str, path: Path, court, jira, window,
                     repo: str | None = None,
                     adapted: bool = False,
                     sizes: dict | None = None,
@@ -2667,7 +2666,7 @@ def _compute_advice(con, tenant: str, path: Path, court, jira, window,
     return report, True
 
 
-def _insights_payload(inputs, con, tenant: str, path: Path, days, level: str,
+def _insights_payload(inputs, tenant: str, path: Path, days, level: str,
                       repo: str | None, caps: dict) -> dict:
     """The rules payload for one (store, calendar, window, level, repo, caps).
 
@@ -2675,7 +2674,7 @@ def _insights_payload(inputs, con, tenant: str, path: Path, days, level: str,
     ``/api/digest/reviews`` read the page's own ranked list. Raises
     ``ValueError`` for an unknown repo (the route maps it to a 400).
     """
-    return _rust_insights_ready(con, inputs, tenant, path, days, level, repo, caps)
+    return _rust_insights_ready(inputs, tenant, path, days, level, repo, caps)
 
 
 @app.get("/api/insights")
@@ -2735,17 +2734,14 @@ def insights(request: Request):
     # the analysis (this route, /api/digest/overview, /api/verdict) gets it.
     try:
         with _store_inputs(tenant, path) as inputs:
-            # the advice cross-check calibrates against the store's own
-            # connection; the analysis inputs never touch the bundle
-            with store_conn(path) as con:
-                try:
-                    repo = _repo_param(request, inputs.court)
-                except ValueError as exc:
-                    return _bad_request(
-                        str(exc),
-                        valid=list(_params(ANALYSIS_PARAMS["insights"])))
-                payload = _insights_payload(
-                    inputs, con, tenant, path, days, level, repo, caps)
+            try:
+                repo = _repo_param(request, inputs.court)
+            except ValueError as exc:
+                return _bad_request(
+                    str(exc),
+                    valid=list(_params(ANALYSIS_PARAMS["insights"])))
+            payload = _insights_payload(
+                inputs, tenant, path, days, level, repo, caps)
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
     return payload
@@ -2786,7 +2782,7 @@ def _attach_rule_samples(payload: dict, suggestions) -> dict:
     return payload
 
 
-def _verdict_payload(inputs, con, tenant: str, path: Path, days,
+def _verdict_payload(inputs, tenant: str, path: Path, days,
                      repo: str | None) -> dict:
     """The verdict for one (store, calendar, window, repo), cached.
 
@@ -2809,12 +2805,12 @@ def _verdict_payload(inputs, con, tenant: str, path: Path, days,
     if hit is not None:
         return hit
     cross_check = _advice_payload(
-        con, tenant, path, court, jira, window, repo, adapted=inputs.adapted,
+        tenant, path, court, jira, window, repo, adapted=inputs.adapted,
         sizes=inputs.sizes, store_bots=inputs.bots)
     # The ladder needs the *ranked* suggestions (titles, impact hours),
     # exactly the list Rules shows. No new metric is computed here.
     insights = _rust_insights_ready(
-        con, inputs, tenant, path, days, "team", repo,
+        inputs, tenant, path, days, "team", repo,
         insights_rules.size_caps(None),
     )
     payload = verdict_view.verdict(
@@ -2866,16 +2862,15 @@ def verdict(request: Request):
         return _tenant_error(exc.args[0])
     try:
         with _store_inputs(tenant, path) as inputs:
-            with store_conn(path) as con:
-                try:
-                    repo = _repo_param(request, inputs.court)
-                except ValueError as exc:
-                    return _bad_request(
-                        str(exc),
-                        valid=list(_params(ANALYSIS_PARAMS["verdict"])),
-                    )
-                payload = _verdict_payload(
-                    inputs, con, tenant, path, days, repo)
+            try:
+                repo = _repo_param(request, inputs.court)
+            except ValueError as exc:
+                return _bad_request(
+                    str(exc),
+                    valid=list(_params(ANALYSIS_PARAMS["verdict"])),
+                )
+            payload = _verdict_payload(
+                inputs, tenant, path, days, repo)
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
     return JSONResponse(payload, headers={"X-Tenant": tenant})
@@ -3687,7 +3682,7 @@ def simulate(request: Request):
     if hit is not None:
         return JSONResponse(hit)
     try:
-        with _store_inputs(tenant, path) as inputs, store_conn(path) as con:
+        with _store_inputs(tenant, path) as inputs:
             try:
                 repo = _repo_param(request, inputs.court)
             except ValueError as exc:
@@ -4150,7 +4145,7 @@ def _query_bundle_key(tenant: str, path: Path) -> tuple:
     return (tenant, _file_stamp(path), _calendar_key(tenant))
 
 
-def _query_inputs(con, tenant: str, path: Path):
+def _query_inputs(tenant: str, path: Path):
     """The query layer's court/Jira/threads/sizes, from the extension."""
     adapted = rust_compute.store_inputs(
         tenant=tenant, path=path, paths=engine_paths(),
@@ -4279,7 +4274,7 @@ def query_catalog(request: Request):
                     **query_layer.catalog_cohort_dimensions(),
                 }
             elif section == "values":
-                inputs = _query_inputs(con, tenant, path)
+                inputs = _query_inputs(tenant, path)
                 projection = query_facts.describe_values(
                     name, inputs.court, inputs.jira, offset=offset,
                 )
@@ -4504,7 +4499,7 @@ async def query_run(request: Request):
         try:
             if envelope is None:
                 with store_conn(path) as con:
-                    inputs = _query_inputs(con, tenant, path)
+                    inputs = _query_inputs(tenant, path)
                     deadline = time.monotonic() + QUERY_BUDGET_SECONDS
                     bundle_key = _query_bundle_key(tenant, path)
                     cache_key = _query_cache_key(

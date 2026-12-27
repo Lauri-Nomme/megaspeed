@@ -298,10 +298,9 @@ class RustInsightsParityTests(unittest.TestCase):
 
     def rust_body(self, days, level, repo=None, caps=None, store=None):
         store = store or self.store
-        with app_module.store_conn(store) as con:
-            with app_module._store_inputs("del", store) as inputs:
-                app_module._ensure_policy_lab(
-                    con, inputs, "del", store, days, repo)
+        with app_module._store_inputs("del", store) as inputs:
+            app_module._ensure_policy_lab(
+                inputs, "del", store, days, repo)
         return rust_compute.insights(
             days=days,
             level=level,

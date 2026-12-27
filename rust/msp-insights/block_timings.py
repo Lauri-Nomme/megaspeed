@@ -45,7 +45,7 @@ def main() -> int:
     court = bundle.court
     window = rules.window_for(court, args.days, jira)
     caps = rules.size_caps({"commits": None, "lines": None})
-    cross = srv._advice_payload(con, tenant, args.store, court, jira, window, None)
+    cross = srv._advice_payload(tenant, args.store, court, jira, window, None)
     aging = srv._rule_thresholds(tenant, args.store, window, None, "auto")
     done = jira_mod.done_keys(jira)
 
