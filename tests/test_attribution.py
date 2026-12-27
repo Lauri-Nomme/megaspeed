@@ -17,7 +17,6 @@ Pinned here, each against a hand-built store (no fixture generator):
 
 from __future__ import annotations
 
-from tests.support import insights_reference
 
 import hashlib
 import tempfile
@@ -123,12 +122,6 @@ class Store:
         finally:
             con.close()
 
-    def threads(self, path: Path) -> list[dict]:
-        con = connect(path, read_only=True)
-        try:
-            return insights_reference.load_threads(con)
-        finally:
-            con.close()
 
 
 class Case(unittest.TestCase):
@@ -192,15 +185,6 @@ class MultiReviewerAttributionTests(Case):
         self.assertEqual(review["summary"]["hours"], 31.0)
         self.assertEqual(review["summary"]["items"], 1)
 
-    def test_responsiveness_sees_the_non_responder(self):
-        court = self.load(self.store())
-        window = rules.window_for(court)
-        metric = insights_reference.reviewer_responsiveness(court, window)
-        people = {p["person"]: p for p in metric["people"]}
-        self.assertEqual(people["RrRr"]["review_median_hours"], 30.0)
-        # the reviewer who never answered is now visible, with the same wait
-        self.assertEqual(people["SsSs"]["review_median_hours"], 30.0)
-        self.assertEqual(people["SsSs"]["review_n"], 1)
 
     def test_a_responder_off_the_roster_is_not_retro_charged(self):
         """prd/40: with a roster, the status vector is the truth.
@@ -370,50 +354,11 @@ class CycleTimeCensoringTests(Case):
             metric["censored"]["open_median_age_hours"], expected_age, places=1
         )
 
-    def test_the_suggestion_carries_the_censoring(self):
-        court = self.load(self.store())
-        window = rules.window_for(court)
-        payload = insights_reference.insights(court, [], window)
-        suggestion = next(s for s in payload["suggestions"] if s["id"] == "cycle-time")
-        self.assertEqual(suggestion["evidence"]["merged_prs"], 4)
-        self.assertEqual(suggestion["evidence"]["cohort_prs"], 6)
-        self.assertEqual(suggestion["evidence"]["open_censored_prs"], 1)
-        self.assertIn("censored", suggestion["evidence"]["censoring"])
-        self.assertEqual(payload["sample"]["merged"], 4)
-        self.assertEqual(payload["sample"]["open_censored"], 1)
 
 
 # --------------------------------------------------------------------------- #
 # DES-3: the comment tax is a floor, not a flattering estimate
 # --------------------------------------------------------------------------- #
-class CommentTaxHonestyTests(Case):
-    def test_unresolved_threads_are_not_booked_as_acted_on(self):
-        store = Store()
-        store.pr(1, "AaAa")
-        for index, outcome in enumerate(("acted_on", "unresolved", "unresolved"), start=1):
-            store.objects.append({
-                "object_type": "THREAD",
-                "object_id": f"THREAD:{REPO}#1:{index}",
-                "repo": REPO,
-                "pr_id": 1,
-                "ticket_keys": [],
-                "actor": None,
-                "state": "resolved",
-                "created_at": T0,
-                "closed_at": None,
-                "head_commit": None,
-                "message_class": None,
-                "attributes": {"severity": "suggestion", "anchor_class": "general",
-                               "comment_type": "suggestion", "thread_outcome": outcome},
-            })
-        court = self.load(store)
-        window = rules.window_for(court)
-        metric = rules.comment_tax(court, store.threads(self.path), window)
-        self.assertEqual(metric["classified"], 3)
-        self.assertEqual(metric["acted_on"], 1)
-        self.assertEqual(metric["unresolved"], 2)
-        self.assertEqual(metric["wasted"], 0)
-        self.assertIn("floor", metric["outcome_note"])
 
 
 if __name__ == "__main__":

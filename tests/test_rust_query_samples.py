@@ -201,8 +201,7 @@ class PortedDocumentParityTests(_StoreCase):
 
     Runs each of the three ported metrics through the document layer at 28 and
     1882 days, team and person, plus an empty window and a no-Jira store: the
-    samples come from ``query_reference`` in one run and from the extension in
-    the other, and the whole envelope must be equal.
+    envelopes equal the ones recorded from the retired Python reference.
     """
 
     @classmethod

@@ -16,7 +16,6 @@ Pinned here:
 
 from __future__ import annotations
 
-from tests.support import insights_reference
 
 import json
 import unittest
@@ -93,6 +92,14 @@ def stats_fixture() -> Fixture:
           diff_size=30)
     fx.review_comment(30, "RrRr", 4)
     return fx
+
+
+def _nearest_rank(values, q: float, digits: int = 2):
+    ordered = sorted(float(value) for value in values if value is not None)
+    if not ordered:
+        return None
+    index = max(0, min(len(ordered) - 1, __import__("math").ceil(q * len(ordered)) - 1))
+    return round(ordered[index], digits)
 
 
 class StatsCase(ApiCase):
@@ -335,7 +342,7 @@ class ReferenceTests(StatsCase):
             values.append(court.business_hours(
                 first["actor"], pr["created_ts"], first["_ts"],
             ))
-        return insights_reference._percentile(values, 0.85), len(values)
+        return _nearest_rank(values, 0.85), len(values)
 
     def test_previous_is_the_default_and_names_both_populations(self):
         reply = self.post(self.document())

@@ -4,7 +4,7 @@ docs/port-review.md §6.6/§7 and port-review-2 §4.8: the checked-in replacemen
 for a hand-run store.  `tests/support/large_store_fixture.py` writes 720 PRs
 across four repositories over a year (fixed seed, no clock); the golden values
 in `tests/support/golden/large_store.json` were recorded from the Python
-reference (`tests/support/insights_reference.py` + `court_fixture.py`) before
+reference (`insights_reference.py` + `court_fixture.py`, since deleted) before
 the reference was retired.
 
 What is compared:

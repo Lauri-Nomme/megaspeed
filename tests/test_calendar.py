@@ -23,7 +23,6 @@ Cases pinned (prd/19):
 
 from __future__ import annotations
 
-from tests.support import insights_reference
 
 import asyncio
 import hashlib
@@ -417,21 +416,7 @@ class RulesHoursTests(AnalysisCase):
         self.assertEqual(metric["median_hours"], 2.0)     # 66 wall-clock hours
         self.assertEqual(metric["over_target"], 0)
 
-    def test_insights_report_the_mode(self):
-        court = self.court(self.weekend_fixture())
-        window = rules.window_for(court)
-        payload = insights_reference.insights(court, [], window)
-        self.assertEqual(payload["hours_mode"], "business")
-        self.assertIn("business hours", payload["assumption"])
-        self.assertIn("business", payload["note"])
 
-    def test_without_a_calendar_the_insights_stay_wall_clock(self):
-        court = self.court(self.weekend_fixture(), calendar=False)
-        window = rules.window_for(court)
-        payload = insights_reference.insights(court, [], window)
-        self.assertEqual(payload["hours_mode"], "wall-clock")
-        self.assertEqual(payload["metrics"]["time_to_first_review"]["median_hours"], 66.0)
-        self.assertFalse(payload["metrics"]["vacation_blocking"]["available"])
 
 
 class VacationBlockingTests(AnalysisCase):
@@ -449,65 +434,8 @@ class VacationBlockingTests(AnalysisCase):
             fx.event(1, "pr_approved", "RrRr", at(2026, 7, 20, 10))
         return fx
 
-    def test_a_vacation_blocks_an_item_with_no_delegation(self):
-        # RrRr's vacation comes from a tenant-style override in the calendar
-        self.cal = workcal.load(config_path=write_calendar(self.root, DEFAULT_YAML.replace(
-            "LaNo:\n    - {start: 2026-07-06, end: 2026-07-17}",
-            "RrRr:\n    - {start: 2026-07-06, end: 2026-07-17}",
-        )))
-        court = self.court(self.vacation_fixture())
-        metric = insights_reference.vacation_blocking(court, rules.window_for(court))
-        self.assertTrue(metric["available"])
-        self.assertEqual(metric["n"], 1)
-        self.assertEqual(metric["blocked_items"], 1)
-        self.assertEqual(metric["delegated_items"], 0)
-        # the ten working days of the vacation, at 8 h each
-        self.assertEqual(metric["blocked_hours"], 80.0)
-        vacation = metric["vacations"][0]
-        self.assertEqual(vacation["person"], "RrRr")
-        self.assertEqual(vacation["business_days"], 10)
 
-    def test_delegation_clears_the_block(self):
-        self.cal = workcal.load(config_path=write_calendar(self.root, DEFAULT_YAML.replace(
-            "LaNo:\n    - {start: 2026-07-06, end: 2026-07-17}",
-            "RrRr:\n    - {start: 2026-07-06, end: 2026-07-17}",
-        )))
-        court = self.court(self.vacation_fixture(delegated=True))
-        metric = insights_reference.vacation_blocking(court, rules.window_for(court))
-        self.assertEqual(metric["delegated_items"], 1)
-        self.assertEqual(metric["blocked_items"], 0)
-        self.assertEqual(metric["blocked_hours"], 0.0)
-        payload = insights_reference.insights(court, [], rules.window_for(court))
-        self.assertIsNone(next(
-            (s for s in payload["suggestions"] if s["metric"] == "vacation_blocking"), None
-        ))
 
-    def test_the_insight_names_the_period_and_the_cost(self):
-        self.cal = workcal.load(config_path=write_calendar(self.root, DEFAULT_YAML.replace(
-            "LaNo:\n    - {start: 2026-07-06, end: 2026-07-17}",
-            "RrRr:\n    - {start: 2026-07-06, end: 2026-07-17}",
-        )))
-        court = self.court(self.vacation_fixture())
-        window = rules.window_for(court)
-        team = insights_reference.insights(court, [], window, level="team")
-        suggestion = next(s for s in team["suggestions"] if s["id"] == "vacation-blocking")
-        self.assertEqual(suggestion["metric"], "vacation_blocking")
-        self.assertEqual(suggestion["severity"], "critical")     # 80 h >= 40 h
-        self.assertEqual(suggestion["impact_hours"], 80.0)
-        self.assertEqual(suggestion["evidence"]["blocked_items"], 1)
-        self.assertEqual(suggestion["evidence"]["vacations"], 1)
-        # team level does not name the person
-        self.assertNotIn("RrRr", json.dumps(suggestion))
-        self.assertIn("delegat", suggestion["suggestion"])
-
-        person = insights_reference.insights(court, [], window, level="person")
-        named = next(
-            s for s in person["suggestions"] if s["metric"] == "vacation_blocking"
-        )
-        self.assertEqual(named["id"], "vacation-RrRr-2026-07-06")
-        self.assertEqual(named["scope"], {"kind": "person", "person": "RrRr"})
-        self.assertIn("RrRr on vacation 2026-07-06 → 2026-07-17", named["title"])
-        self.assertIn("1 item waited", named["title"])
 
 
 # --------------------------------------------------------------------------- #

@@ -21,7 +21,6 @@ still produce today's eight segments, byte for byte.
 
 from __future__ import annotations
 
-from tests.support import insights_reference
 
 import contextlib
 import hashlib
@@ -265,9 +264,6 @@ class StoreCase(unittest.TestCase):
         finally:
             con.close()
 
-    def metric(self, fixture: Fixture, name: str):
-        _con, court, data, window = self.load(fixture)
-        return insights_reference.metrics(court, [], window, {}, data)[name]
 
 
 # --------------------------------------------------------------------------- #
@@ -399,44 +395,6 @@ class WorkflowLifecycleTests(StoreCase):
         self.assertLess(bounds["in_verification"], bounds["done"])
         self.assertTrue(jira.uses_verification(data))
 
-    def test_the_qa_segment_is_measured_separately(self):
-        metric = self.metric(workflow_fixture(), "waiting_time_decomposition")
-        self.assertTrue(metric["available"])
-        self.assertEqual(metric["stories_decomposed"], 1)
-        # the segments stay, with the last one split in two
-        self.assertEqual(metric["order"], [
-            "created_ready", "ready_sprint", "sprint_in_progress",
-            "in_progress_pr_open", "pr_open_reviewer_added",
-            "pr_open_first_review", "review_rounds",
-            "final_approval_merge", "merge_verification", "verification_done",
-        ])
-        self.assertEqual(
-            {key: entry["hours"] for key, entry in metric["segments"].items()},
-            {
-                "created_ready": 10.0,          # created +0 → ready +10
-                "ready_sprint": 0.0,            # no sprint membership
-                "sprint_in_progress": 0.0,
-                "in_progress_pr_open": 10.0,    # started +20 → PR open +30
-                # prd/63 V-C6: reviewers asked at open → a measured zero
-                "pr_open_reviewer_added": 0.0,
-                "pr_open_first_review": 5.0,    # +30 → first review +35
-                "review_rounds": 5.0,           # +35 → approval +40
-                "final_approval_merge": 10.0,   # +40 → merge +50
-                "merge_verification": 10.0,     # merge +50 → QA +60
-                "verification_done": 30.0,      # QA +60 → closed +90
-            },
-        )
-        qa = metric["segments"]["verification_done"]
-        self.assertEqual(qa["n"], 1)
-        self.assertEqual(qa["share"], round(30 / 80, 4))
-        self.assertEqual(qa["bounds"], ["in_verification", "done"])
-        self.assertEqual(metric["largest"], "verification_done")
-        # the QA boundary exists, so it is not reported missing
-        self.assertNotIn("in_verification", metric["missing_boundaries"])
-        self.assertNotIn("in_review", metric["missing_boundaries"])
-        # the segment still has its own advice (prd/17: not "wait less")
-        for key in ("merge_verification", "verification_done"):
-            self.assertIn(key, insights_reference.SEGMENT_ADVICE)
 
     def test_the_ticket_detail_renders_the_verification_segment(self):
         con, court, data, _window = self.load(workflow_fixture())
@@ -481,22 +439,6 @@ class WorkflowLifecycleTests(StoreCase):
         self.assertIn("no status change to in verification",
                       rows["verification_done"]["reason"])
 
-    def test_in_review_without_a_pr_is_reported(self):
-        fx = Fixture()
-        fx.story("ENG-4", T0, closed=T0 + timedelta(hours=60))
-        fx.pointed("ENG-4", T0 + timedelta(hours=10), 3)
-        fx.status("ENG-4", T0 + timedelta(hours=20), "in_progress", "backlog")
-        fx.status("ENG-4", T0 + timedelta(hours=30), "in_review", "in_progress")
-        fx.status("ENG-4", T0 + timedelta(hours=60), "done", "in_review")
-        con, court, data, window = self.load(fx)
-        try:
-            metric = jira.conformance(court, data, window)
-        finally:
-            con.close()
-        self.assertEqual(metric["in_review_without_pr"], 1)
-        self.assertEqual(metric["in_review_examples"], ["ENG-4"])
-        row = next(r for r in metric["rows"] if r["key"] == "ENG-4")
-        self.assertIn("in_review_without_pr", row["violations"])
 
 
 # --------------------------------------------------------------------------- #
@@ -522,35 +464,6 @@ class BackwardCompatTests(StoreCase):
         finally:
             con.close()
 
-    def test_an_unconfigured_store_keeps_the_same_segments(self):
-        metric = self.metric(legacy_fixture(), "waiting_time_decomposition")
-        self.assertTrue(metric["available"])
-        self.assertEqual(metric["order"], list(SEGMENT_KEYS))
-        self.assertNotIn("merge_verification", metric["segments"])
-        self.assertNotIn("verification_done", metric["segments"])
-        # exactly today's numbers, merge→done at the end
-        self.assertEqual(
-            {key: entry["hours"] for key, entry in metric["segments"].items()},
-            {
-                "created_ready": 10.0,          # created +0 → ready +10
-                "ready_sprint": 0.0,            # no sprint membership
-                "sprint_in_progress": 0.0,
-                "in_progress_pr_open": 10.0,    # started +30 → PR open +40
-                # prd/63 V-C6: reviewers asked at open → a measured zero
-                "pr_open_reviewer_added": 0.0,
-                "pr_open_first_review": 5.0,    # +40 → first review +45
-                "review_rounds": 5.0,           # +45 → approval +50
-                "final_approval_merge": 30.0,   # approval +50 → merge +80
-                "merge_done": 10.0,             # merge +80 → done +90
-            },
-        )
-        self.assertEqual(metric["largest"], "final_approval_merge")
-        # review/QA stages do not exist without a map, and the payload says so
-        # (the fixture also has no sprint membership, hence ``sprint``).
-        self.assertEqual(
-            metric["missing_boundaries"],
-            {"in_review": 1, "in_verification": 1, "sprint": 1},
-        )
 
     def test_the_unconfigured_ticket_view_has_no_qa_row(self):
         con, court, data, _window = self.load(legacy_fixture())

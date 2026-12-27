@@ -27,7 +27,6 @@ abandoned-only ``dead`` count. Each test fails on `fb046ec`:
 
 from __future__ import annotations
 
-from tests.support import aging_reference
 
 import unittest
 from datetime import timedelta
@@ -125,70 +124,9 @@ class ReplanTests(StoreCase):
     def window(self, court, data):
         return aging.window_for(court, data, 30)
 
-    def test_only_live_keeps_the_window_scoped_replan_feed(self):
-        fixture, court, data = self.load(prless_store())
-        live = aging_reference.payload(court, data, kind="story", only="live",
-                             window=self.window(court, data))
-        self.assertEqual(live["rows"], [])
-        # the feed is window-scoped: DEL-700 (outside) is not an item here
-        self.assertEqual([item["ticket"] for item in live["feed"]["replan"]],
-                         ["DEL-701", "DEL-702", "DEL-703"])
-        # the hidden note's "— see re-plan" now names a section that renders
-        self.assertIn("see re-plan", live["hidden"]["note"])
-        self.assertEqual(live["counts"]["no_live_pr"],
-                         len(live["feed"]["replan"]))
 
-    def test_the_replan_items_carry_the_holder_the_rows_do(self):
-        fixture, court, data = self.load(prless_store())
-        live = aging_reference.payload(court, data, kind="story", only="live",
-                             window=self.window(court, data))
-        by_ticket = {item["ticket"]: item for item in live["feed"]["replan"]}
-        self.assertEqual(by_ticket["DEL-701"]["holder"], [{
-            "person": "LaNo", "role": "owner",
-            "hours": by_ticket["DEL-701"]["age_hours"],
-        }])
-        self.assertEqual(by_ticket["DEL-702"]["kind"], "story")
-        self.assertEqual(by_ticket["DEL-702"]["live"], "dead")
 
-    def test_no_live_pr_counts_dead_and_unobserved_while_dead_stays_abandoned(self):
-        fixture, court, data = self.load(prless_store())
-        window = self.window(court, data)
-        for only in ("all", "live"):
-            with self.subTest(only=only):
-                payload = aging_reference.payload(court, data, kind="story", only=only,
-                                        window=window)
-                counts = payload["counts"]
-                on_screen = payload["rows"]
-                # dead + unobserved: the re-plan feed's own population
-                self.assertEqual(counts["no_live_pr"], 3)
-                self.assertEqual(counts["no_live_pr"],
-                                 len(payload["feed"]["replan"]))
-                # `dead` is the abandoned-only number, never "no live PR"
-                self.assertEqual(
-                    counts["dead"],
-                    len([row for row in on_screen if row["live"] == "dead"]),
-                )
-        everything = aging_reference.payload(court, data, kind="story", only="all",
-                                   window=window)
-        self.assertEqual(everything["counts"]["dead"], 1)          # DEL-702
-        self.assertEqual(
-            everything["counts"]["no_live_pr"],
-            len([row for row in everything["rows"]
-                 if row["live"] in ("dead", "unobserved")]),       # 1 + 2
-        )
 
-    def test_only_all_is_unchanged_by_the_feed_fix(self):
-        fixture, court, data = self.load(prless_store())
-        window = self.window(court, data)
-        payload = aging_reference.payload(court, data, kind="story", only="all",
-                                window=window)
-        self.assertEqual([row["ticket"] for row in payload["rows"]],
-                         ["DEL-701", "DEL-702", "DEL-703"])
-        self.assertEqual([item["ticket"] for item in payload["feed"]["replan"]],
-                         ["DEL-701", "DEL-702", "DEL-703"])
-        self.assertEqual(payload["counts"]["open"], 3)
-        self.assertEqual(payload["counts"]["dead"], 1)
-        self.assertEqual(payload["hidden"]["no_live_pr"], 0)
 
 
 if __name__ == "__main__":

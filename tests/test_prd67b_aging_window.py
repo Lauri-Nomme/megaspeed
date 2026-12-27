@@ -22,7 +22,6 @@ hidden. The percentile cohort is untouched (it already used the window).
 
 from __future__ import annotations
 
-from tests.support import aging_reference
 
 import unittest
 from datetime import timedelta
@@ -78,65 +77,8 @@ class WindowScopeTests(StoreCase):
         self.assertEqual(aging.story_thresholds(court, data, window)["story_cycle"]["p85"],
                          26.0)
 
-    def test_the_payload_counts_and_the_replan_feed_follow_the_window(self):
-        fixture, court, data = self.load(window_store())
-        window = aging.window_for(court, data, 30)
-        payload = aging_reference.payload(court, data, kind="story", window=window)
-        self.assertEqual([row["ticket"] for row in payload["rows"]],
-                         ["DEL-400", "DEL-402", "DEL-403"])
-        self.assertEqual(payload["counts"]["open"], 3)
-        self.assertEqual(payload["counts"]["live"], 1)
-        self.assertEqual(payload["counts"]["dead"], 1)
-        # the re-plan feed is windowed too: DEL-401 is not an all-time item here
-        self.assertEqual([item["ticket"] for item in payload["feed"]["replan"]],
-                         ["DEL-402", "DEL-403"])
-        self.assertEqual([item["ticket"] for item in payload["feed"]["items"]],
-                         ["DEL-400"])
-        # and the view says how many rows it hid
-        self.assertEqual(payload["hidden"]["outside_window"], 1)
-        self.assertEqual(payload["hidden"]["no_live_pr"], 0)
-        self.assertEqual(payload["hidden"]["total"], 1)
-        self.assertEqual(payload["hidden"]["note"],
-                         "1 open item is outside this window — see re-plan")
 
-    def test_all_or_zero_days_is_the_whole_store(self):
-        fixture, court, data = self.load(window_store())
-        for days in (None, 0):
-            with self.subTest(days=days):
-                payload = aging_reference.payload(
-                    court, data, kind="story", window=aging.window_for(court, data, days),
-                )
-                self.assertEqual([row["ticket"] for row in payload["rows"]],
-                                 ["DEL-400", "DEL-401", "DEL-402", "DEL-403"])
-                self.assertEqual(payload["counts"]["open"], 4)
-                self.assertEqual(payload["hidden"]["total"], 0)
-                self.assertIsNone(payload["hidden"]["note"])
-                self.assertEqual(
-                    [item["ticket"] for item in payload["feed"]["replan"]],
-                    ["DEL-401", "DEL-402", "DEL-403"],
-                )
 
-    def test_only_live_filters_after_the_window_and_counts_what_it_hides(self):
-        fixture, court, data = self.load(window_store())
-        window = aging.window_for(court, data, 30)
-        live = aging_reference.payload(court, data, kind="story", only="live", window=window)
-        self.assertEqual([row["ticket"] for row in live["rows"]], ["DEL-400"])
-        self.assertEqual(live["counts"]["open"], 1)
-        self.assertEqual(live["counts"]["dead"], 0)
-        # prd/68 F-06: the re-plan feed survives `only=live` (window-scoped):
-        # the default tab's "see re-plan" now names rows that render.
-        self.assertEqual(
-            [item["ticket"] for item in live["feed"]["replan"]],
-            ["DEL-402", "DEL-403"],
-        )
-        self.assertEqual(live["counts"]["no_live_pr"], 2)
-        self.assertEqual(live["hidden"]["outside_window"], 1)
-        self.assertEqual(live["hidden"]["no_live_pr"], 2)
-        self.assertEqual(live["hidden"]["total"], 3)
-        self.assertEqual(
-            live["hidden"]["note"],
-            "3 open items are outside this window or have no live PR — see re-plan",
-        )
 
     def test_no_window_means_no_filter_for_other_callers(self):
         fixture, court, data = self.load(window_store())
@@ -144,17 +86,6 @@ class WindowScopeTests(StoreCase):
         self.assertEqual(len(rows), 4)
 
 
-class HiddenNoteTests(unittest.TestCase):
-    def test_the_sentence_is_grammatical_and_absent_when_nothing_is_hidden(self):
-        self.assertIsNone(aging_reference.hidden_note(0, 0))
-        self.assertEqual(aging_reference.hidden_note(1, 0),
-                         "1 open item is outside this window — see re-plan")
-        self.assertEqual(aging_reference.hidden_note(0, 1),
-                         "1 open item has no live PR — see re-plan")
-        self.assertEqual(aging_reference.hidden_note(0, 2),
-                         "2 open items have no live PR — see re-plan")
-        self.assertEqual(aging_reference.hidden_note(2, 0),
-                         "2 open items are outside this window — see re-plan")
 
 
 if __name__ == "__main__":

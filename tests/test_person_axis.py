@@ -28,7 +28,6 @@ from urllib.parse import urlencode
 from analysis import ballcourt
 from ingest.store import iso
 from tests.query_support import AS_OF, REPO, Fixture, temp_store
-from tests.support import query_reference
 from server import digest as digest_view
 from server import what_next as what_next_view
 from tests.test_query_api import ApiCase, call
@@ -272,29 +271,6 @@ class PhaseOfTests(unittest.TestCase):
         )
         self.assertEqual(ballcourt.phase_of(_interval("review")), "review")
         self.assertEqual(ballcourt.phase_of(None), "no events")
-
-
-class EpisodePinningTests(unittest.TestCase):
-    """prd/102 P6: the open charge and the open cohort are one walker."""
-
-    def test_the_open_charge_equals_the_open_review_wait_sample(self):
-        fx = axis_fixture()
-        tmp, path = temp_store(fx)
-        self.addCleanup(tmp.cleanup)
-        court, data = fx.load(path)
-        charges = ballcourt.open_charges(court)
-        window = (AS_OF - timedelta(hours=400), AS_OF)
-        samples = {
-            sample.sample_id: sample
-            for sample in query_reference.emit("review_wait", court, data, window).samples
-            if sample.cohort == "open"
-        }
-        object_id = "PR:DEMO/widget#100"
-        sample = samples[f"ReVw|{object_id}|open"]
-        charge = charges[(object_id, "ReVw")]
-        self.assertEqual(charge.hours, sample.value)
-        self.assertEqual(charge.asked_since, sample.start)
-        self.assertEqual(charge.hours, 40)
 
 
 # --------------------------------------------------------------------------- #
