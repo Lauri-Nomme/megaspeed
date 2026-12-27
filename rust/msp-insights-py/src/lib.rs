@@ -1038,7 +1038,7 @@ impl Handle {
     /// `window=(start_us, end_us)` or `days=` (the queues route's
     /// `window_from_events`); `level` is "person" (default) or "queue";
     /// `bucket_hours` defaults to the Python rule. `repo` scopes the court.
-    #[pyo3(signature = (window=None, days=None, level=None, bucket_hours=None, repo=None))]
+    #[pyo3(signature = (window=None, days=None, level=None, bucket_hours=None, repo=None, legend=false))]
     fn queues(
         &self,
         py: Python<'_>,
@@ -1047,6 +1047,7 @@ impl Handle {
         level: Option<String>,
         bucket_hours: Option<f64>,
         repo: Option<String>,
+        legend: bool,
     ) -> PyResult<Py<PyAny>> {
         guard("queues", || {
             let level = level.unwrap_or_else(|| String::from("person"));
@@ -1060,7 +1061,7 @@ impl Handle {
                         window,
                         days,
                         repo.as_deref(),
-                        Load::None,
+                        if legend { Load::Jira } else { Load::None },
                         Floor::Interval,
                     )?;
                     let sub = port::substrate::Substrate::build(
@@ -1068,14 +1069,36 @@ impl Handle {
                         ctx.window,
                         None,
                     );
-                    port::queues::series(
+                    let mut block = port::queues::series(
                         ctx.court(),
                         &sub,
                         self.calendar.as_ref(),
                         &level,
                         ctx.window,
                         bucket_hours,
-                    )
+                    )?;
+                    if legend {
+                        // the rules window: a Jira-only store's event window
+                        // collapses to the snapshot, and the legend still
+                        // describes the requested timeframe
+                        let data = ctx.data();
+                        let legend_window = if ctx.window.1 <= ctx.window.0 {
+                            let first_story = data
+                                .stories
+                                .iter()
+                                .filter_map(|story| story.start())
+                                .min();
+                            port::metrics::window_for(ctx.court(), days, first_story)
+                        } else {
+                            ctx.window
+                        };
+                        block["legend"] = port::legend::person_legend(
+                            ctx.court(),
+                            data,
+                            legend_window,
+                        );
+                    }
+                    Ok(block)
                 })
                 .map_err(runtime)?;
             Ok(pythonize::pythonize(py, &block)?.unbind())

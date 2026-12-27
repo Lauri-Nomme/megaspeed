@@ -97,10 +97,14 @@ class LazyCourtTests(unittest.TestCase):
             ("/api/delivery", {}),
             # these read the snapshot/calendar and nothing from the graph:
             # the window is snapshot-anchored and the payload's `calendar_id`
-            # comes from the calendar shim
+            # comes from the calendar shim. `/api/queues` folds its legend in
+            # the extension now, so it no longer builds the Python Jira/court
+            # adapters for an explicit `days` either.
             ("/api/blocking", {"days": 28}),
             ("/api/blocking", {"days": 1882}),
             ("/api/aging", {"days": 28}),
+            ("/api/queues", {"days": 28}),
+            ("/api/queues", {"days": 1882}),
         )
         for route, query in routes:
             with self.subTest(route=route, query=query):
@@ -136,10 +140,13 @@ class LazyCourtTests(unittest.TestCase):
             calls.append(window)
             return original(handle, window, repo=repo, base=base)
 
+        # all-time queues reads the first interval for its floor, so it is
+        # the one queues shape that builds the graph; the explicit-days shapes
+        # are in the no-build list above
         with mock.patch.object(rust_court, "build", counted):
-            first = get("/api/queues", days=28)
+            first = get("/api/queues")
             self.assertEqual(first.status, 200, first.body)
-            second = get("/api/queues", days=28)
+            second = get("/api/queues")
             self.assertEqual(second.status, 200, second.body)
         # one build for both requests: the per-store cache still holds it
         self.assertEqual(len(calls), 1)
@@ -229,7 +236,7 @@ class LazyCourtTests(unittest.TestCase):
             "Conflicting lock is held in /usr/bin/python3 (PID 4242) by user x"
         )
         for route, query, patch in (
-            ("/api/queues", {"days": 28},
+            ("/api/queues", {},
              mock.patch.object(rust_court, "build", side_effect=lock)),
             ("/api/blocking", {"days": 28},
              mock.patch.object(rust_court, "shell", side_effect=lock)),

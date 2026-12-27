@@ -966,11 +966,13 @@ def aging(*, tenant: str, path: Path, window=None, days=None,
 
 def queues(*, tenant: str, path: Path, window=None, days=None,
            level: str = "person", bucket_hours=None, repo: str | None = None,
-           paths: Paths | None = None) -> dict:
+           legend: bool = False, paths: Paths | None = None) -> dict:
     """analysis.ballcourt.queue_series; a refusal raises.
 
     One substrate for the response-time table's pending-at-close set; the
-    scoped court is reused for `repo`.
+    scoped court is reused for `repo`. ``legend=True`` folds the pseudonym
+    legend (`ballcourt.person_legend`) into the same payload, from the same
+    ticket layer the extension already caches.
     """
     if _extension is None:
         raise _unavailable("the queues")
@@ -980,7 +982,7 @@ def queues(*, tenant: str, path: Path, window=None, days=None,
             str(path), tenant, paths,
         )
         window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
-        return handle.queues(window_us, days, level, bucket_hours, repo)
+        return handle.queues(window_us, days, level, bucket_hours, repo, legend)
     except Exception as exc:  # noqa: BLE001 - a refusal is a 503
         raise _refusal("the queues", exc) from None
 

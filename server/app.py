@@ -2142,27 +2142,18 @@ def queues(request: Request):
                 repo = _repo_param(request, inputs.court)
             except ValueError as exc:
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["queues"])))
-            jira = inputs.jira
-            court, jira = _repo_scope(inputs.court, jira, repo)
+            court, _jira = _repo_scope(inputs.court, None, repo)
             window = analyse.window_from_events(court, _days(days))
-            payload = rust_compute.queues(
-                window=window, level=level, bucket_hours=bucket_hours,
-                tenant=tenant, path=path, repo=repo, paths=engine_paths(),
-            )
             # prd/42 M7: a pseudonym legend by role (sentinel / bot / author /
             # reviewer / story owner) — never a real name (prd/02). A repo scope
             # lists only the people who act in that repo (prd/49), and prd/67
-            # W-02 lists only the people who acted in *this window*.
-            #
-            # A Jira-only store has no PR intervals, so `window_from_events`
-            # collapses to the snapshot (a point in time). The legend's own clock
-            # is the story-extended one the Rules tab uses, so "no activity in
-            # this window" stays a statement about the chosen timeframe.
-            legend_window = window
-            if window[1] <= window[0]:
-                legend_window = insights_rules.window_for(court, _days(days), jira)
-            payload["legend"] = analyse.person_legend(
-                court, jira.stories, window=legend_window,
+            # W-02 lists only the people who acted in *this window*. The
+            # extension folds it into the queues payload from its cached
+            # ticket layer, so the route never builds the Python Jira adapter.
+            payload = rust_compute.queues(
+                window=window, level=level, bucket_hours=bucket_hours,
+                legend=True, tenant=tenant, path=path, repo=repo,
+                paths=engine_paths(),
             )
             # prd/44 DES-5: the calendar identity travels with the hours.
             payload["calendar_id"] = court.calendar_id

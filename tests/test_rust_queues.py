@@ -85,6 +85,13 @@ class RustQueueSeriesTests(unittest.TestCase):
                     self.assertEqual(golden.entry(got)["bytes"], want["bytes"], key)
                     self.assertEqual(sorted(got), want["keys"])
 
+    def test_the_folded_legend_matches_the_python_definition(self):
+        window = (micros(self.window[0]), micros(self.window[1]))
+        got = self.handle.queues(window, None, "person", None, None, True)
+        want = ballcourt.person_legend(self.court, self.jira.stories, window=self.window)
+        self.assertEqual(got["legend"], want)
+        self.assertIn("legend", got)
+
     def test_the_people_digest_reads_the_same_streams(self):
         rust_queues = self.handle.queues(
             (micros(self.window[0]), micros(self.window[1])),

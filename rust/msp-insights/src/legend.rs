@@ -201,3 +201,149 @@ pub fn person_legend(court: &Court, data: &JiraData, window: (i64, i64)) -> Json
         .set("note", Json::from(note));
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Attributes, Event, Pr, PrState};
+    use crate::jira::Story;
+
+    fn pr(id: &str, actor: &str, created: i64, events: Vec<Event>) -> PrState {
+        PrState {
+            pr: Pr {
+                object_id: format!("PR:demo/widget#{id}"),
+                repo: String::from("demo/widget"),
+                pr_id: id.parse().unwrap(),
+                ticket_keys: Vec::new(),
+                actor: actor.to_string(),
+                state: String::from("open"),
+                created_ts: created,
+                closed_ts: None,
+                source_ref: None,
+                target_ref: None,
+                lines_added: None,
+                lines_removed: None,
+            },
+            events,
+            commits: Vec::new(),
+            interval_start: 0,
+            interval_len: 0,
+        }
+    }
+
+    fn event(ts: i64, activity: &'static str, actor: &'static str) -> Event {
+        Event {
+            key: String::new(),
+            ts,
+            activity,
+            actor,
+            attributes: Attributes::default(),
+            people: Vec::new(),
+            thread_outcome: None,
+            comment_kind: None,
+        }
+    }
+
+    fn story(key: &str, actor: &str, created: i64, done: i64) -> Story {
+        Story {
+            object_id: format!("STORY:{key}"),
+            key: key.to_string(),
+            attributes: String::from("{}"),
+            actor: Some(actor.to_string()),
+            state: Some(String::from("done")),
+            created: Some(created),
+            closed: Some(done),
+            points: None,
+            issue_type: None,
+            summary_class: None,
+            epic_key: None,
+            assignee: None,
+            reporter: None,
+            owner_kind: None,
+            target_start: None,
+            target_end: None,
+            target_start_field: None,
+            target_end_field: None,
+            events: Vec::new(),
+            prs: Vec::new(),
+        }
+    }
+
+    fn fixture() -> (Court, JiraData) {
+        let mut court = Court {
+            snapshot: 1_000,
+            ..Court::default()
+        };
+        court.sentinels.insert(String::from("SsSs"));
+        court.bots.insert(String::from("BiBi"));
+        court.bots.insert(String::from("ZzZz"));
+        court.prs = vec![
+            pr("1", "AaAa", 10, vec![
+                event(120, "pr_approved", "SsSs"),
+                event(40, "pr_approved", "TtTt"),
+            ]),
+            pr("2", "BbBb", 150, vec![
+                event(160, "comment_added", "BiBi"),
+                event(170, "pr_unapproved", "CcCc"),
+            ]),
+        ];
+        let data = JiraData {
+            stories: vec![
+                story("DEMO-1", "PpPp", 120, 180),
+                story("DEMO-2", "OoOo", 10, 20),
+                story("DEMO-3", "QqQq", 50, 500),
+            ],
+            epic_rows: Vec::new(),
+            sprint_rows: Vec::new(),
+            sprints: 0,
+            epics: 0,
+            epic_states: BTreeMap::new(),
+            events: 0,
+            note: None,
+        };
+        (court, data)
+    }
+
+    /// prd/67 W-02: the window drops people with no activity, keeps a bot only
+    /// when it acted, counts an owned story only when its work intersects the
+    /// window, and reports how many roster people were hidden.
+    #[test]
+    fn window_filters_people_and_counts_hidden() {
+        let (court, data) = fixture();
+        let legend = person_legend(&court, &data, (100, 200));
+        assert_eq!(get_int(&legend, "hidden"), Some(4));
+        let people = at(&legend, "people");
+        let rows = people.as_array().unwrap();
+        let names: Vec<&str> = rows
+            .iter()
+            .map(|row| get_text(row, "person").unwrap())
+            .collect();
+        assert_eq!(names, vec!["SsSs", "BiBi", "PpPp", "QqQq", "BbBb", "CcCc"]);
+        let by_name = |name: &str| -> &Json {
+            rows.iter()
+                .find(|row| get_text(row, "person") == Some(name))
+                .unwrap()
+        };
+        assert_eq!(get_text(by_name("SsSs"), "role"), Some("sentinel"));
+        assert_eq!(get_int(by_name("SsSs"), "approvals"), Some(1));
+        assert_eq!(get_text(by_name("BiBi"), "role"), Some("bot"));
+        assert_eq!(get_int(by_name("PpPp"), "stories_owned"), Some(1));
+        assert_eq!(get_text(by_name("PpPp"), "role"), Some("story owner"));
+        assert_eq!(get_int(by_name("CcCc"), "prs_authored"), Some(0));
+        assert_eq!(get_text(by_name("CcCc"), "role"), Some("reviewer"));
+        assert_eq!(get_int(by_name("BbBb"), "prs_authored"), Some(1));
+        let note = get_text(&legend, "note").unwrap();
+        assert!(note.starts_with("4 people with no activity in this window are hidden"));
+        assert!(note.contains("pseudonyms only"));
+    }
+
+    /// A window holding every instant still drops an idle bot (it did not act).
+    #[test]
+    fn idle_bot_is_hidden_in_a_window() {
+        let (court, data) = fixture();
+        let legend = person_legend(&court, &data, (0, 1_000));
+        assert_eq!(get_int(&legend, "hidden"), Some(1));
+        let rows = at(&legend, "people").as_array().unwrap();
+        assert!(!rows.iter().any(|row| get_text(row, "person") == Some("ZzZz")));
+    }
+}
