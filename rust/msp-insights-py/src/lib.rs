@@ -194,14 +194,14 @@ impl Handle {
     /// batched metrics and the delivery page must not build it twice, and the
     /// Python adapter already built a `JiraData` from the same rows.
     fn inputs(&self) -> Result<Arc<payload::Inputs>, String> {
-        if let Some(inputs) = self.inputs.lock().unwrap().as_ref() {
+        if let Some(inputs) = port::guard::lock(&self.inputs).as_ref() {
             return Ok(inputs.clone());
         }
         let data = self.jira()?;
         let threads = self.threads()?;
         let sizes = self.size_map()?;
         let inputs = Arc::new(payload::Inputs { data, threads, sizes });
-        let mut guard = self.inputs.lock().unwrap();
+        let mut guard = port::guard::lock(&self.inputs);
         if let Some(existing) = guard.as_ref() {
             return Ok(existing.clone());
         }
@@ -212,12 +212,12 @@ impl Handle {
     /// `analysis.rules.load_pr_sizes`, cached: the reviews digest and the size
     /// blocks share one read of the PR objects.
     fn size_map(&self) -> Result<Arc<HashMap<String, port::rules::SizeInfo>>, String> {
-        if let Some(sizes) = self.sizes.lock().unwrap().as_ref() {
+        if let Some(sizes) = port::guard::lock(&self.sizes).as_ref() {
             return Ok(sizes.clone());
         }
         let mut db = Duckdb::open_read_only(&self.store)?;
         let sizes = Arc::new(port::rules::load_pr_sizes(&mut db)?);
-        let mut guard = self.sizes.lock().unwrap();
+        let mut guard = port::guard::lock(&self.sizes);
         if let Some(existing) = guard.as_ref() {
             return Ok(existing.clone());
         }
@@ -226,12 +226,12 @@ impl Handle {
     }
 
     fn jira(&self) -> Result<Arc<port::jira::JiraData>, String> {
-        if let Some(data) = self.tickets.lock().unwrap().as_ref() {
+        if let Some(data) = port::guard::lock(&self.tickets).as_ref() {
             return Ok(data.clone());
         }
         let mut db = Duckdb::open_read_only(&self.store)?;
         let data = Arc::new(port::jira::load(&mut db, &self.court)?);
-        let mut guard = self.tickets.lock().unwrap();
+        let mut guard = port::guard::lock(&self.tickets);
         if let Some(existing) = guard.as_ref() {
             return Ok(existing.clone());
         }
@@ -240,12 +240,12 @@ impl Handle {
     }
 
     fn threads(&self) -> Result<Arc<Vec<port::threads::Thread>>, String> {
-        if let Some(rows) = self.thread_rows.lock().unwrap().as_ref() {
+        if let Some(rows) = port::guard::lock(&self.thread_rows).as_ref() {
             return Ok(rows.clone());
         }
         let mut db = Duckdb::open_read_only(&self.store)?;
         let rows = Arc::new(port::threads::load(&mut db)?);
-        let mut guard = self.thread_rows.lock().unwrap();
+        let mut guard = port::guard::lock(&self.thread_rows);
         if let Some(existing) = guard.as_ref() {
             return Ok(existing.clone());
         }
@@ -254,13 +254,11 @@ impl Handle {
     }
 
     fn scoped_court(&self, repo: &str) -> Arc<PortCourt> {
-        if let Some(court) = self.scoped_courts.lock().unwrap().get(repo) {
+        if let Some(court) = port::guard::lock(&self.scoped_courts).get(repo) {
             return court.clone();
         }
         let court = Arc::new(self.court.scope_to_repo(repo));
-        self.scoped_courts
-            .lock()
-            .unwrap()
+        port::guard::lock(&self.scoped_courts)
             .insert(repo.to_string(), court.clone());
         court
     }
@@ -272,7 +270,7 @@ impl Handle {
         data: &port::jira::JiraData,
         scope: &str,
     ) -> Arc<HashMap<String, port::cycle::Cycle>> {
-        if let Some(hit) = self.cycles.lock().unwrap().get(scope) {
+        if let Some(hit) = port::guard::lock(&self.cycles).get(scope) {
             return hit.clone();
         }
         let map: HashMap<String, port::cycle::Cycle> = data
@@ -281,9 +279,7 @@ impl Handle {
             .map(|story| (story.key.clone(), port::cycle::build(story, court)))
             .collect();
         let map = Arc::new(map);
-        self.cycles
-            .lock()
-            .unwrap()
+        port::guard::lock(&self.cycles)
             .insert(scope.to_string(), map.clone());
         map
     }
@@ -293,13 +289,11 @@ impl Handle {
         repo: &str,
         data: &port::jira::JiraData,
     ) -> Arc<port::jira::JiraData> {
-        if let Some(scoped) = self.scoped_jira.lock().unwrap().get(repo) {
+        if let Some(scoped) = port::guard::lock(&self.scoped_jira).get(repo) {
             return scoped.clone();
         }
         let scoped = Arc::new(port::jira::scope_to_repo(data, &self.court, repo));
-        self.scoped_jira
-            .lock()
-            .unwrap()
+        port::guard::lock(&self.scoped_jira)
             .insert(repo.to_string(), scoped.clone());
         scoped
     }

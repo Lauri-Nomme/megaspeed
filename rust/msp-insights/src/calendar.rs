@@ -197,7 +197,7 @@ fn flow_fields(text: &str) -> Vec<&str> {
     inner.split(',').map(|field| field.trim()).collect()
 }
 
-fn easter_sunday(year: i32) -> NaiveDate {
+fn easter_sunday(year: i32) -> Result<NaiveDate, String> {
     let a = year % 19;
     let (b, c) = (year / 100, year % 100);
     let (d, e) = (b / 4, b % 4);
@@ -209,7 +209,8 @@ fn easter_sunday(year: i32) -> NaiveDate {
     let m = (a + 11 * h + 22 * l) / 451;
     let month = (h + l - 7 * m + 114) / 31;
     let day = ((h + l - 7 * m + 114) % 31) + 1;
-    NaiveDate::from_ymd_opt(year, month as u32, day as u32).unwrap()
+    NaiveDate::from_ymd_opt(year, month as u32, day as u32)
+        .ok_or_else(|| format!("easter year {year} is not a representable Gregorian date"))
 }
 
 /// "09:00–17:00", "09:00-17:00", "9-17" -> (540, 1020) minutes; "off" -> None.
@@ -297,9 +298,20 @@ fn parse_calendar(text: &str, into: &mut Calendar, layer: &str) -> Result<(), St
                             .map_err(|_| format!("timezone {:?} is not a known IANA zone", into.timezone))?;
                     }
                     "weekdays" => {
+                        let items = parse_list(value);
+                        if items.is_empty() {
+                            return Err(format!(
+                                "{layer}: weekdays must be a non-empty list (1 = Monday)"
+                            ));
+                        }
                         let mut flags = [false; 8];
-                        for item in parse_list(value) {
+                        for item in items {
                             let day: usize = item.parse().map_err(|_| format!("weekday {item:?}"))?;
+                            if !(1..=7).contains(&day) {
+                                return Err(format!(
+                                    "{layer}: weekday {day} is outside 1-7 (ISO, 1 = Monday)"
+                                ));
+                            }
                             flags[day] = true;
                         }
                         into.weekdays = flags;
@@ -307,7 +319,10 @@ fn parse_calendar(text: &str, into: &mut Calendar, layer: &str) -> Result<(), St
                     "easter" => {
                         for item in parse_list(value) {
                             let year: i32 = item.parse().map_err(|_| format!("easter year {item:?}"))?;
-                            let sunday = easter_sunday(year);
+                            let sunday = easter_sunday(year)?;
+                            let good_friday = sunday
+                                .checked_sub_signed(Duration::days(2))
+                                .ok_or_else(|| format!("easter year {year} has no Good Friday"))?;
                             into.dated.insert(
                                 sunday,
                                 (
@@ -316,7 +331,7 @@ fn parse_calendar(text: &str, into: &mut Calendar, layer: &str) -> Result<(), St
                                 ),
                             );
                             into.dated.insert(
-                                sunday - Duration::days(2),
+                                good_friday,
                                 (HolidayKind::Full, Some(format!("suur reede {year}"))),
                             );
                         }
@@ -920,11 +935,44 @@ impl Calendar {
     }
 
     fn local(&self, micros: i64) -> NaiveDateTime {
-        let utc = Utc
-            .timestamp_micros(micros)
-            .single()
-            .unwrap_or_else(|| Utc.timestamp_micros(0).single().unwrap());
+        let utc = Utc.timestamp_micros(micros).single().unwrap_or_default();
         utc.with_timezone(&self.tz).naive_local()
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_calendar() -> Calendar {
+        Calendar::load("../../config/calendar.default.yaml", None).unwrap()
+    }
+
+    #[test]
+    fn easter_dates_match_the_anonymous_gregorian_algorithm() {
+        for (year, month, day) in [(2025, 4, 20), (2026, 4, 5), (2027, 3, 28), (2028, 4, 16)] {
+            assert_eq!(
+                easter_sunday(year).unwrap(),
+                NaiveDate::from_ymd_opt(year, month, day).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_weekday_and_easter_values_are_refusals_not_panics() {
+        let mut calendar = base_calendar();
+        let err = parse_calendar("weekdays: [0]\n", &mut calendar, "test")
+            .expect_err("weekday 0 must be refused");
+        assert!(err.contains("weekday 0"), "{err}");
+        let err = parse_calendar("weekdays: [8]\n", &mut calendar, "test")
+            .expect_err("weekday 8 must be refused");
+        assert!(err.contains("weekday 8"), "{err}");
+        let err = parse_calendar("weekdays: []\n", &mut calendar, "test")
+            .expect_err("an empty weekday list must be refused");
+        assert!(err.contains("non-empty"), "{err}");
+        let err = parse_calendar("easter: [999999999]\n", &mut calendar, "test")
+            .expect_err("an unrepresentable easter year must be refused");
+        assert!(err.contains("easter year"), "{err}");
+    }
+}

@@ -18,6 +18,7 @@
 //! `PyRuntimeError`, and `tests/test_rust_panic.py` proves the whole path.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Mutex, MutexGuard};
 
 /// A panic payload as text: `panic!("{x}")` and `panic_any(String)` both.
 pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
@@ -28,6 +29,18 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     } else {
         String::from("unknown panic payload")
     }
+}
+
+/// Lock a cache, recovering the value if an earlier holder panicked.
+///
+/// A panic while a standard `Mutex` is held poisons it, and every later
+/// `lock().unwrap()` panics forever — one failed request would turn every
+/// subsequent request into a 503 until restart. The handle's caches hold only
+/// `Arc`s of immutable values built before the lock is taken (or insert-only
+/// maps of them), so the inner value is consistent after a panic; recovering it
+/// is the right behaviour.
+pub fn lock<T>(cell: &Mutex<T>) -> MutexGuard<'_, T> {
+    cell.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Run `body`, turning a panic into the same `Err(String)` a refusal uses.
@@ -59,6 +72,25 @@ mod tests {
             catch::<i64>("a query", || Err(String::from("store is locked"))).unwrap_err(),
             "store is locked"
         );
+    }
+
+    #[test]
+    fn a_poisoned_lock_recovers_its_value() {
+        use std::sync::Arc;
+        let cell = Arc::new(Mutex::new(7i64));
+        let other = cell.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = other.lock().unwrap();
+            panic!("poison the lock");
+        })
+        .join();
+        assert!(cell.is_poisoned());
+        {
+            let mut guard = lock(&cell);
+            assert_eq!(*guard, 7);
+            *guard = 8;
+        }
+        assert_eq!(*lock(&cell), 8);
     }
 
     #[test]

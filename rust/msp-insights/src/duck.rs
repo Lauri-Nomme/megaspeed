@@ -80,7 +80,6 @@ extern "C" {
     fn duckdb_fetch_chunk(result: DuckdbResult) -> *mut DuckdbDataChunk;
     fn duckdb_destroy_data_chunk(chunk: *mut *mut DuckdbDataChunk);
     fn duckdb_data_chunk_get_size(chunk: *mut DuckdbDataChunk) -> Idx;
-    fn duckdb_data_chunk_get_column_count(chunk: *mut DuckdbDataChunk) -> Idx;
     fn duckdb_data_chunk_get_vector(chunk: *mut DuckdbDataChunk, column: Idx)
         -> *mut DuckdbVector;
     fn duckdb_vector_get_data(vector: *mut DuckdbVector) -> *mut c_void;
@@ -226,6 +225,10 @@ impl Duckdb {
                 duckdb_destroy_result(&mut result);
                 return Err(format!("{message}\n  sql: {}", &sql[..sql.len().min(200)]));
             }
+            if let Err(error) = check_columns(result.column_count as usize, types.len()) {
+                duckdb_destroy_result(&mut result);
+                return Err(error);
+            }
             Ok(Query {
                 result,
                 chunk: ptr::null_mut(),
@@ -238,18 +241,18 @@ impl Duckdb {
     }
 }
 
-impl Query {
-    fn check_columns(&self) -> Result<(), String> {
-        let count = unsafe { duckdb_data_chunk_get_column_count(self.chunk) } as usize;
-        if count != self.types.len() {
-            return Err(format!(
-                "query returned {count} columns, reader expected {}",
-                self.types.len()
-            ));
-        }
-        Ok(())
+/// The query's result schema must match the reader's column list; a mismatch
+/// is a refusal from `query()`, not a panic midway through iteration.
+fn check_columns(count: usize, expected: usize) -> Result<(), String> {
+    if count != expected {
+        return Err(format!(
+            "query returned {count} columns, reader expected {expected}"
+        ));
     }
+    Ok(())
+}
 
+impl Query {
     /// VARCHAR vectors hold 16-byte duckdb_string_t slots: a u32 length, then
     /// either 12 inline bytes (length <= 12) or an 8-byte pointer at offset 8.
     fn text_cell(&self, base: *const u8, row: usize) -> String {
@@ -318,9 +321,6 @@ impl Iterator for Query {
                 self.chunk = chunk;
                 self.size = size;
                 self.row = 0;
-                if let Err(err) = self.check_columns() {
-                    panic!("{err}");
-                }
             }
             let row = self.row;
             self.row += 1;
@@ -415,6 +415,13 @@ pub fn check_library_version() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_column_count_mismatch_is_a_refusal_not_a_panic() {
+        let err = check_columns(2, 3).expect_err("a mismatch must be refused");
+        assert_eq!(err, "query returned 2 columns, reader expected 3");
+        assert!(check_columns(3, 3).is_ok());
+    }
 
     #[test]
     fn a_library_from_another_line_is_refused() {

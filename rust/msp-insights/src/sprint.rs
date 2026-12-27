@@ -327,7 +327,7 @@ fn flag_sprint_lengths(rows: &mut [SprintRow_]) {
             .filter(|value| Some(*value) != days)
             .collect();
         if lengths.len() > 1 {
-            others.sort_by(|left, right| left.partial_cmp(right).unwrap());
+            others.sort_by(|left, right| left.total_cmp(right));
         } else {
             others.clear();
         }

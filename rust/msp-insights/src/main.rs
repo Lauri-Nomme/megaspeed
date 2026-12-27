@@ -486,7 +486,7 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
     }
     if args.timing {
         let mut sorted = seconds.clone();
-        sorted.sort_by(|left, right| left.partial_cmp(right).unwrap());
+        sorted.sort_by(|left, right| left.total_cmp(right));
         eprintln!(
             "block {name}: median {:.4}s over {} runs (run 0 includes lazy state)",
             sorted[sorted.len() / 2],

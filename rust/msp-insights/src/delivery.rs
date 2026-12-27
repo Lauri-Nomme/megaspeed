@@ -70,7 +70,9 @@ pub(crate) struct Cohort {
 impl Cohort {
     pub(crate) fn of(values: &[f64]) -> Cohort {
         let mut ordered: Vec<f64> = values.to_vec();
-        ordered.sort_by(|left, right| left.partial_cmp(right).unwrap());
+        // total_cmp orders a NaN deterministically (after +inf) instead of panicking
+        // on the partial ordering; finite valid inputs sort identically.
+        ordered.sort_by(|left, right| left.total_cmp(right));
         let median = if ordered.is_empty() {
             None
         } else {
@@ -1886,4 +1888,13 @@ mod tests {
         assert_eq!(sink.meta.stale, 2);
         assert_eq!(sink.meta.hours, 220.0);
     }
+    #[test]
+    fn cohort_sort_orders_nan_without_panicking() {
+        assert_eq!(Cohort::of(&[3.0, 1.0, 2.0]).median, Some(2.0));
+        let with_nan = Cohort::of(&[2.0, f64::NAN, 1.0]);
+        assert_eq!(with_nan.n, 3);
+        assert_eq!(with_nan.median, Some(2.0));
+        assert!(Cohort::of(&[f64::NAN]).median.unwrap().is_nan());
+    }
+
 }

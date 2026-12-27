@@ -94,8 +94,19 @@ pub fn hundredths(hours: f64) -> i64 {
     (hours * 100.0).round() as i64
 }
 
+/// ISO-8601 UTC seconds, as the API emits it.
+///
+/// Valid store timestamps are byte-identical to the Python's
+/// `isoformat(timespec="seconds") + "Z"`. A malformed micros value outside
+/// chrono's representable range (the Python's own `datetime` refuses outside
+/// year 1..9999) falls back to the Unix epoch instead of panicking: the payload
+/// builders are infallible, and one corrupt row must not become a panic the
+/// seam reports as a generic 503. `calendar::local` uses the same fallback.
 pub fn iso(micros: i64) -> String {
-    let utc: DateTime<Utc> = Utc.timestamp_micros(micros).single().unwrap();
+    let utc: DateTime<Utc> = Utc
+        .timestamp_micros(micros)
+        .single()
+        .unwrap_or_default();
     utc.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
@@ -130,13 +141,29 @@ pub fn cohort(court: &Court, window: (i64, i64)) -> Vec<&crate::model::PrState> 
         .collect()
 }
 
+/// The naive UTC datetime for `micros`, with the same epoch fallback as
+/// `iso` for an out-of-range value (malformed store data).
 pub fn naive(micros: i64) -> NaiveDateTime {
-    Utc.timestamp_micros(micros).single().unwrap().naive_utc()
+    Utc.timestamp_micros(micros)
+        .single()
+        .unwrap_or_default()
+        .naive_utc()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn out_of_range_micros_fall_back_to_epoch() {
+        assert_eq!(iso(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso(1_000_000), "1970-01-01T00:00:01Z");
+        assert_eq!(iso(i64::MIN), "1970-01-01T00:00:00Z");
+        assert_eq!(iso(i64::MAX), "1970-01-01T00:00:00Z");
+        assert_eq!(naive(i64::MAX), DateTime::<Utc>::UNIX_EPOCH.naive_utc());
+        assert_eq!(naive(i64::MIN), DateTime::<Utc>::UNIX_EPOCH.naive_utc());
+        assert_eq!(naive(1_500_000).and_utc().timestamp_subsec_micros(), 500_000);
+    }
 
     /// CPython values for the same lists, taken from sum() directly.
     #[test]
