@@ -24,6 +24,7 @@ from pathlib import Path
 from analysis import ballcourt, jira, rules, trend
 from ingest.store import connect
 from tests.test_jira_analysis import AS_OF, T0, Fixture
+from tests.support.engine_blocks import blocks_for
 
 
 class StoreCase(unittest.TestCase):
@@ -173,6 +174,7 @@ class FutureSprintTests(StoreCase):
         try:
             payload = trend.trend(
                 court, data, window, metric="on_time", bucket="sprint",
+                blocks=blocks_for(self.path),
             )
         finally:
             con.close()
@@ -193,6 +195,7 @@ class FutureSprintTests(StoreCase):
         try:
             payload = trend.trend(
                 court, data, window, metric="on_time", bucket="sprint",
+                blocks=blocks_for(self.path),
             )
         finally:
             con.close()
@@ -208,7 +211,10 @@ class NoPrTrendTests(StoreCase):
         con, court, data, window = self.load(jira_only_cohort())
         try:
             for metric in ("merged", "open", "arrival_prs"):
-                payload = trend.trend(court, data, window, metric=metric)
+                payload = trend.trend(
+                    court, data, window, metric=metric,
+                    blocks=blocks_for(self.path),
+                )
                 self.assertFalse(payload["available"], metric)
                 self.assertEqual(
                     payload["unavailable_reason"], "no PR objects in this store"
@@ -231,6 +237,7 @@ class NoPrTrendTests(StoreCase):
         try:
             payload = trend.trend(
                 court, data, window, metric="cumulative_flow",
+                blocks=blocks_for(self.path),
             )
         finally:
             con.close()

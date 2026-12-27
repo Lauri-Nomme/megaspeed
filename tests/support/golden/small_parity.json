@@ -1616,5 +1616,55 @@
     },
     "epic": "DEL-1",
     "key": "DEL-167"
+  },
+  "trend": {
+    "1882:cycle_median:sprint": {
+      "bytes": 11299,
+      "sha256": "127af88fb78ef34b694096989283de89efb6ebb86edd8862e2229061c2e67d15"
+    },
+    "1882:cycle_median:week": {
+      "bytes": 141160,
+      "sha256": "0b20689daee69f6824215f2db8c86f71265e88cdc47ec778279787b6e690fbe8"
+    },
+    "1882:flow_efficiency:sprint": {
+      "bytes": 11296,
+      "sha256": "2bb7220b1c14fc4f61626da3d001600efa5a32ab584a78ac67d7c4da6ab92709"
+    },
+    "1882:flow_efficiency:week": {
+      "bytes": 138209,
+      "sha256": "37b22a0f63ff412b1dc463284a2f41a4997e2c53299e3e35e032738f9269fd86"
+    },
+    "1882:on_time:sprint": {
+      "bytes": 11405,
+      "sha256": "83f8f769ccc5112d75036ce187cecff548a8e04217bfec0bfd46924a2504ccc0"
+    },
+    "1882:on_time:week": {
+      "bytes": 136482,
+      "sha256": "b1470c17f2381bb6e5d52f449488100e357ffc25eca097e0e7315cae6f2bee0d"
+    },
+    "28:cycle_median:sprint": {
+      "bytes": 5251,
+      "sha256": "be5c692847905c5e7a8430960135e1348bda9a50b6a2a93a94bd3a6515f827e9"
+    },
+    "28:cycle_median:week": {
+      "bytes": 7225,
+      "sha256": "4b581574b3aa80d5c0c1469a2eeb8773dafc3559de2eac7f827ba2e2a3760cb7"
+    },
+    "28:flow_efficiency:sprint": {
+      "bytes": 5248,
+      "sha256": "c61a77aa07f473d2dda999a88e9fa0bd045bfd03df35ba2ced5c6885e367d2c2"
+    },
+    "28:flow_efficiency:week": {
+      "bytes": 7178,
+      "sha256": "5717a94ea363b72d9a72c2e4edec544df9ee614e0c56e49a18aad3193b685c33"
+    },
+    "28:on_time:sprint": {
+      "bytes": 5357,
+      "sha256": "2a4741568081af0a1795af8c5ef7456f7f411a7cdb123b569d90a2afc61a6ef0"
+    },
+    "28:on_time:week": {
+      "bytes": 7299,
+      "sha256": "5383adb600c00b6b98c0dffa14a95c34e3907856f0f0dbbd47e51798f8aeec88"
+    }
   }
 }

@@ -31,10 +31,17 @@ from urllib.parse import urlencode
 from analysis import ballcourt, calendar, jira, rules, trend
 from ingest.store import connect, to_naive_utc
 from server import app as app_module
+from server import rust_compute
 from tests.test_jira_analysis import Fixture, T0, AS_OF
 from tests.support import court_fixture
+from tests.support.engine_blocks import blocks_for
 
 MICROSECOND = timedelta(microseconds=1)
+
+
+def _trend(path, *args, **kwargs):
+    kwargs.setdefault('blocks', blocks_for(path))
+    return trend.trend(*args, **kwargs)
 
 
 # --------------------------------------------------------------------------- #
@@ -137,7 +144,7 @@ class BucketBoundaryTests(StoreCase):
     def test_weeks_start_on_monday_and_the_window_clips_the_first(self):
         con, court, data, window = self.load()
         try:
-            payload = trend.trend(court, data, window, metric="cycle_median")
+            payload = _trend(self.path, court, data, window, metric="cycle_median")
         finally:
             con.close()
         points = payload["points"]
@@ -156,7 +163,7 @@ class BucketBoundaryTests(StoreCase):
     def test_only_the_bucket_containing_the_snapshot_is_in_progress(self):
         con, court, data, window = self.load()
         try:
-            payload = trend.trend(court, data, window, metric="cycle_median")
+            payload = _trend(self.path, court, data, window, metric="cycle_median")
         finally:
             con.close()
         flags = [point["in_progress"] for point in payload["points"]]
@@ -166,7 +173,7 @@ class BucketBoundaryTests(StoreCase):
     def test_sprint_buckets_use_the_sprints_measured_band(self):
         con, court, data, window = self.load()
         try:
-            payload = trend.trend(
+            payload = _trend(self.path,
                 court, data, window, metric="on_time", bucket="sprint",
             )
         finally:
@@ -192,7 +199,7 @@ class SprintLabelTests(StoreCase):
             three_week_fixture({1: 350, 2: 351, 3: 352})
         )
         try:
-            payload = trend.trend(
+            payload = _trend(self.path,
                 court, data, window, metric="on_time", bucket="sprint",
             )
         finally:
@@ -208,7 +215,7 @@ class SprintLabelTests(StoreCase):
     def test_a_store_without_the_number_falls_back_to_the_id(self):
         con, court, data, window = self.load()
         try:
-            payload = trend.trend(
+            payload = _trend(self.path,
                 court, data, window, metric="on_time", bucket="sprint",
             )
         finally:
@@ -226,7 +233,7 @@ class TrendValueTests(StoreCase):
     def test_cycle_median_points_match_the_window_metric(self):
         con, court, data, window = self.load()
         try:
-            payload = trend.trend(court, data, window, metric="cycle_median")
+            payload = _trend(self.path, court, data, window, metric="cycle_median")
         finally:
             con.close()
         values = [point["value"] for point in payload["points"]]
@@ -246,7 +253,9 @@ class TrendValueTests(StoreCase):
             for point in payload["points"]:
                 if point["value"] is None:
                     continue
-                expected = rules.cycle_time(court, _bucket(point))["median_hours"]
+                blocks = blocks_for(self.path)
+                expected = blocks(
+                    ["cycle_time"], _bucket(point))["cycle_time"]["median_hours"]
                 self.assertEqual(point["value"], expected, point["label"])
         finally:
             con.close()
@@ -254,8 +263,8 @@ class TrendValueTests(StoreCase):
     def test_flow_efficiency_and_wait_hours_match_the_window_metric(self):
         con, court, data, window = self.load()
         try:
-            flow = trend.trend(court, data, window, metric="flow_efficiency")
-            waits = trend.trend(court, data, window, metric="wait_hours")
+            flow = _trend(self.path, court, data, window, metric="flow_efficiency")
+            waits = _trend(self.path, court, data, window, metric="wait_hours")
         finally:
             con.close()
         self.assertTrue(flow["points"][0]["available"])
@@ -263,13 +272,16 @@ class TrendValueTests(StoreCase):
         con = connect(self.path, read_only=True)
         try:
             court = court_fixture.load(con)
+            blocks = blocks_for(self.path)
             for point in flow["points"]:
                 if not point["available"]:
                     continue
-                block = rules.flow_efficiency(court, _bucket(point))
+                block = blocks(
+                    ["flow_efficiency"], _bucket(point))["flow_efficiency"]
                 self.assertEqual(point["value"], block["aggregate_efficiency"])
             for point in waits["points"]:
-                block = rules.flow_efficiency(court, _bucket(point))
+                block = blocks(
+                    ["flow_efficiency"], _bucket(point))["flow_efficiency"]
                 self.assertEqual(point["value"], block["waiting_hours"])
         finally:
             con.close()
@@ -277,8 +289,8 @@ class TrendValueTests(StoreCase):
     def test_merged_and_open_counts_are_the_items_the_bucket_holds(self):
         con, court, data, window = self.load()
         try:
-            merged = trend.trend(court, data, window, metric="merged")
-            opened = trend.trend(court, data, window, metric="open")
+            merged = _trend(self.path, court, data, window, metric="merged")
+            opened = _trend(self.path, court, data, window, metric="open")
         finally:
             con.close()
         # PRs 1–4 merged in week 1; PR 5 merged in week 5 (4 Feb)
@@ -292,8 +304,8 @@ class TrendValueTests(StoreCase):
     def test_on_time_is_done_by_the_close_over_committed_per_sprint(self):
         con, court, data, window = self.load()
         try:
-            weekly = trend.trend(court, data, window, metric="on_time")
-            sprint = trend.trend(
+            weekly = _trend(self.path, court, data, window, metric="on_time")
+            sprint = _trend(self.path,
                 court, data, window, metric="on_time", bucket="sprint",
             )
         finally:
@@ -319,7 +331,7 @@ class TrendValueTests(StoreCase):
         """
         con, court, data, window = self.load()
         try:
-            payload = trend.trend(court, data, window, metric="merged")
+            payload = _trend(self.path, court, data, window, metric="merged")
         finally:
             con.close()
         summary = payload["summary"]
@@ -343,8 +355,8 @@ class TrendValueTests(StoreCase):
         """
         con, court, data, window = self.load()
         try:
-            cycles = trend.trend(court, data, window, metric="cycle_median")
-            on_time = trend.trend(
+            cycles = _trend(self.path, court, data, window, metric="cycle_median")
+            on_time = _trend(self.path,
                 court, data, window, metric="on_time", bucket="sprint",
             )
         finally:
@@ -357,7 +369,7 @@ class TrendValueTests(StoreCase):
         self.assertEqual(summary["below_min"], [{"label": "12 Jan", "n": 2}])
         self.assertEqual(summary["low_n_after_headline"], ["12 Jan"])
         # a partly-open bucket carries its censored cohort (1 PR still open)
-        flow = trend.trend(court, data, window, metric="flow_efficiency")
+        flow = _trend(self.path, court, data, window, metric="flow_efficiency")
         jan19 = next(p for p in flow["points"] if p["label"] == "19 Jan")
         self.assertTrue(jan19["available"])
         self.assertEqual(jan19["censored"], 1)
@@ -381,7 +393,7 @@ class TrendValueTests(StoreCase):
     def test_the_payload_names_the_metric_and_its_definition(self):
         con, court, data, window = self.load()
         try:
-            payload = trend.trend(court, data, window, metric="cycle_median")
+            payload = _trend(self.path, court, data, window, metric="cycle_median")
         finally:
             con.close()
         self.assertEqual(payload["metric"], "cycle_median")
@@ -403,7 +415,7 @@ class TrendValueTests(StoreCase):
               closed=T0 + timedelta(hours=4))
         con, court, data, window = self.load(fx)
         try:
-            payload = trend.trend(court, data, window, metric="merged",
+            payload = _trend(self.path, court, data, window, metric="merged",
                                   bucket="sprint")
         finally:
             con.close()
@@ -413,7 +425,7 @@ class TrendValueTests(StoreCase):
         # the weekly bucket still works on a PR-only store
         con, court, data, window = self.load(fx)
         try:
-            weekly = trend.trend(court, data, window, metric="merged")
+            weekly = _trend(self.path, court, data, window, metric="merged")
         finally:
             con.close()
         self.assertEqual(weekly["points"][0]["value"], 1)
@@ -422,9 +434,9 @@ class TrendValueTests(StoreCase):
         con, court, data, window = self.load()
         try:
             with self.assertRaises(ValueError):
-                trend.trend(court, data, window, metric="nope")
+                _trend(self.path, court, data, window, metric="nope")
             with self.assertRaises(ValueError):
-                trend.trend(court, data, window, metric="merged", bucket="nope")
+                _trend(self.path, court, data, window, metric="merged", bucket="nope")
         finally:
             con.close()
 
@@ -654,15 +666,16 @@ class Prd61TrendTests(StoreCase):
 
     def test_cycle_p85_equals_the_shared_cycle_time_function(self):
         con, court, data, window = self.load()
+        blocks = blocks_for(self.path)
         try:
-            payload = trend.trend(court, data, window, metric="cycle_p85")
-            block = rules.cycle_time(court, window)
+            payload = _trend(self.path, court, data, window, metric="cycle_p85")
+            block = blocks(["cycle_time"], window)["cycle_time"]
         finally:
             con.close()
         point = next(point for point in payload["points"]
                      if not point["in_progress"] and point["value"] is not None)
         # the point quotes the same function on its *own* bucket window
-        bucket_block = rules.cycle_time(court, _bucket(point))
+        bucket_block = blocks(["cycle_time"], _bucket(point))["cycle_time"]
         self.assertIn("p85_hours", block)
         self.assertEqual(point["value"], bucket_block["p85_hours"])
 
@@ -674,9 +687,15 @@ class Prd61TrendTests(StoreCase):
             "policy": True,
         }]
         try:
-            payload = trend.trend(
+            paths = rust_compute.Paths(
+                calendar=app_module.CALENDAR_CONFIG,
+                data_dir=self.path.parent,
+                service_root=app_module.REPO_ROOT,
+            )
+            payload = _trend(self.path,
                 court, data, window, metric="cycle_median",
                 annotations=entries,
+                blocks=blocks_for(self.path, paths=paths),
             )
         finally:
             con.close()

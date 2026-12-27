@@ -2597,7 +2597,17 @@ def _compute_advice(con, tenant: str, path: Path, court, jira, window,
                     adapted: bool = False) -> tuple[dict, bool]:
     """The lab report and whether it may be persisted (exceptions are transient)."""
     try:
-        refinement = jira_analysis.refinement_cost(court, jira, window)
+        measured = rust_compute.metrics(
+            names=["refinement_cost", "stability"],
+            tenant=tenant, path=path, window=window, repo=repo,
+            paths=engine_paths(),
+        )
+        refinement = measured["refinement_cost"]
+        def historical_blocks(names, win):
+            return rust_compute.metrics(
+                names=names, tenant=tenant, path=path, window=win,
+                repo=repo, paths=engine_paths(),
+            )
         # the lab takes the adapter court already built for this store; only
         # a caller whose court is not the adapted one rebuilds it from the columns
         calibration_court = court if adapted else (
@@ -2608,12 +2618,13 @@ def _compute_advice(con, tenant: str, path: Path, court, jira, window,
         )
         calibration = policy_lab.calibrate(
             calibration_court, window, conn=con, refinement=refinement,
+            blocks=historical_blocks,
         )
         # prd/62: the measured stability baselines the model does not simulate.
         # Passing them here means the Rules note and the Policy lab row quote one
         # source, and a guardrail cannot be held at a number the panel does not
         # show.
-        stability = jira_analysis.stability(court, jira, window)
+        stability = measured["stability"]
         comparisons: dict[str, dict | None] = {}
         if calibration.get("ok", True):
             for policy in advice_crosscheck.POLICIES:
@@ -3360,6 +3371,10 @@ def trend(request: Request):
             )
             payload = trend_view.trend(
                 court, jira, window, metric=metric, bucket=bucket,
+                blocks=lambda names, win: rust_compute.metrics(
+                    names=names, tenant=tenant, path=path, window=win,
+                    repo=repo, paths=engine_paths(),
+                ),
                 # prd/61: the team's dated changes and the calendar's own spans.
                 # Annotations live in the store, so the store stamp above already
                 # invalidates this cached answer after a write.
@@ -3709,7 +3724,28 @@ def simulate(request: Request):
             # the Rules page already uses when the court window is degenerate.
             if window[1] <= window[0]:
                 window = insights_rules.window_for(court, _days(days), jira)
-            refinement = jira_analysis.refinement_cost(court, jira, window)
+            stability_window = insights_rules.window_for(court, _days(days), jira)
+            measured = rust_compute.metrics(
+                names=["refinement_cost", "stability"],
+                tenant=tenant, path=path,
+                window=(window if window == stability_window else stability_window),
+                repo=repo, paths=engine_paths(),
+            )
+            if window == stability_window:
+                refinement = measured["refinement_cost"]
+                stability = measured["stability"]
+            else:
+                refined = rust_compute.metrics(
+                    names=["refinement_cost"], tenant=tenant, path=path,
+                    window=window, repo=repo, paths=engine_paths(),
+                )
+                refinement = refined["refinement_cost"]
+                stability = measured["stability"]
+            def historical_blocks(names, win):
+                return rust_compute.metrics(
+                    names=names, tenant=tenant, path=path, window=win,
+                    repo=repo, paths=engine_paths(),
+                )
             # the lab reads its court surface from the extension's adapters;
             # the DuckDB-backed court is used only if no adapter court can be built
             calibration_court = court if inputs.adapted else (
@@ -3720,13 +3756,11 @@ def simulate(request: Request):
             )
             calibration = policy_lab.calibrate(
                 calibration_court, window, conn=con, refinement=refinement,
+                blocks=historical_blocks,
             )
             # prd/62: the measured stability panel travels with the comparison so
             # the guardrail's held-constant baselines are the panel's numbers —
             # measured on the Rules page's own window, so the two surfaces agree.
-            stability = jira_analysis.stability(
-                court, jira, insights_rules.window_for(court, _days(days), jira)
-            )
             payload = policy_lab.simulate(
                 calibration, scenario, seed=seed, tolerance=tolerance,
                 replications=replications, held_constant=stability,

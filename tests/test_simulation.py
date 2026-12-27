@@ -42,6 +42,7 @@ from ingest.store import (
     connect, ensure_schema, write_events, write_objects, write_run,
 )
 from server import app as app_module
+from tests.support.engine_blocks import blocks_for
 from tests.support import court_fixture
 
 REPO = "SIM/lab"
@@ -187,7 +188,8 @@ class StoreCase(unittest.TestCase):
         con = connect(self.path, read_only=True)
         try:
             court = court_fixture.load(con)
-            return simulation.calibrate(court, conn=con)
+            return simulation.calibrate(
+                court, conn=con, blocks=blocks_for(self.path))
         finally:
             con.close()
 
@@ -792,7 +794,8 @@ class BotPoolTests(StoreCase):
         try:
             court = court_fixture.load(con)
             with_bots = simulation.calibrate(
-                court, conn=con, include_bots=True
+                court, conn=con, include_bots=True,
+                blocks=blocks_for(self.path),
             )
         finally:
             con.close()
@@ -810,7 +813,10 @@ class BotPoolTests(StoreCase):
         con = connect(self.path, read_only=True)
         try:
             court = court_fixture.load(con)
-            with_bots = simulation.calibrate(court, conn=con, include_bots=True)
+            with_bots = simulation.calibrate(
+                court, conn=con, include_bots=True,
+                blocks=blocks_for(self.path),
+            )
         finally:
             con.close()
         with_bot_result = simulation.run(with_bots, seed=7)

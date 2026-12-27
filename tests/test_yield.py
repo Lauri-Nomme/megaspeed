@@ -290,11 +290,6 @@ class YieldTests(StoreCase):
 
 
 
-class StabilityTests(StoreCase):
-    def stability(self, fx: Fixture | None = None) -> dict:
-        con, court, data = self.load(fx)
-        window = rules.window_for(court, None, data)
-        return jira.stability(court, data, window)
 
 
 

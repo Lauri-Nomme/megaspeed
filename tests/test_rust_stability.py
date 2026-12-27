@@ -26,6 +26,7 @@ from server import app as app_module
 from server import digest as digest_view
 from server import rust_compute
 from tests.support import golden, reference
+from tests.support.engine_blocks import blocks_for
 
 EXTENSION = rust_compute.available()
 
@@ -108,18 +109,38 @@ class RustStabilityTests(unittest.TestCase):
             self.GOLD["stability"]["flow_digest"],
         )
 
+    def test_the_trend_matches_the_golden(self):
+        blocks = blocks_for(self.store, self.tenant, paths=self.paths)
+        for days in (1882, 28):
+            window = rules.window_for(self.court, float(days), self.jira)
+            for metric in ("flow_efficiency", "cycle_median", "on_time"):
+                for bucket in ("week", "sprint"):
+                    with self.subTest(days=days, metric=metric, bucket=bucket):
+                        got = trend_view.trend(
+                            self.court, self.jira, window,
+                            metric=metric, bucket=bucket, blocks=blocks,
+                        )
+                        self.assertEqual(
+                            golden.entry(got, drop_clock=True),
+                            self.GOLD["trend"][
+                                f"{days}:{metric}:{bucket}"],
+                        )
+
     def test_the_trend_carries_the_same_strip(self):
         for bucket in ("week", "sprint"):
             with self.subTest(bucket=bucket):
+                blocks = blocks_for(
+                    self.store, self.tenant, paths=self.paths)
                 want = trend_view.trend(
                     self.court, self.jira, self.window,
                     metric="flow_efficiency", bucket=bucket,
+                    blocks=blocks,
                 )
                 strip = stability_view.payload(
                     self.court, self.jira, self.window, bucket=bucket)
                 got = trend_view.trend(
                     self.court, self.jira, self.window,
                     metric="flow_efficiency", bucket=bucket,
-                    stability=strip,
+                    blocks=blocks, stability=strip,
                 )
                 self.assertEqual(got, want)

@@ -28,6 +28,7 @@ from server import app as app_module
 from tests.test_jira_analysis import Fixture, T0
 from tests.test_trend import get
 from tests.support import court_fixture
+from tests.support.engine_blocks import blocks_for
 
 
 def delivery_fixture(
@@ -83,7 +84,8 @@ class TrendCase(unittest.TestCase):
 
     def payload(self, bucket: str, metric: str = "on_time") -> dict:
         return trend.trend(self.court, self.data, self.window,
-                           metric=metric, bucket=bucket)
+                           metric=metric, bucket=bucket,
+                           blocks=blocks_for(self.path))
 
 
 class MinNContractTests(unittest.TestCase):
@@ -130,10 +132,15 @@ class SprintBucketHeadlineTests(TrendCase):
 
     def test_a_sprint_under_five_committed_stories_is_low_n(self):
         # sprints that commit two stories each: below the story floor
-        con, court, data, window = _small_sprints()
+        path = Path(self.tmp.name) / "small.duckdb"
+        delivery_fixture((2, 2), (1, 1)).write(path)
+        con = connect(path, read_only=True)
+        court = court_fixture.load(con)
+        data = court_fixture.load_jira(con, court)
+        window = rules.window_for(court, None, data)
         try:
             payload = trend.trend(court, data, window, metric="on_time",
-                                  bucket="sprint")
+                                  bucket="sprint", blocks=blocks_for(path))
         finally:
             con.close()
         summary = payload["summary"]

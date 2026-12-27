@@ -224,17 +224,6 @@ def survival_fixture(as_of: datetime) -> Fixture:
     return fx
 
 
-class SurvivalTests(StoreCase):
-
-    def test_cycle_time_carries_the_survival_estimate(self):
-        court = self.court(survival_fixture(T0 + timedelta(hours=100)))
-        window = rules.window_for(court)
-        cycle = rules.cycle_time(court, window)
-        fit = rules.time_to_merge(court, window)
-        self.assertEqual(cycle["median_hours"], 25.0)
-        self.assertEqual(cycle["survival_median_hours"], fit["median_hours"])
-        self.assertIn("censored", cycle["censored"]["note"])
-        self.assertIn("survival", cycle["censored"]["note"])
 
 
 

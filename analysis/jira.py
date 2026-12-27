@@ -181,14 +181,6 @@ SPRINT_MIN_STORIES = 3
 # --------------------------------------------------------------------------- #
 # small helpers
 # --------------------------------------------------------------------------- #
-def _median(values: list[float], digits: int = 2) -> float | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    middle = len(ordered) // 2
-    if len(ordered) % 2:
-        return round(ordered[middle], digits)
-    return round((ordered[middle - 1] + ordered[middle]) / 2.0, digits)
 
 
 def _share(part: float, whole: float) -> float:
@@ -213,20 +205,6 @@ def human_hours(hours: float | None) -> str:
         return f"{whole} h" + (f" {rest_minutes} min" if rest_minutes else "")
     days, rest = divmod(whole, int(BUSINESS_HOURS_PER_DAY))
     return f"{days} d {rest} h"
-
-
-def _note(data: "JiraData", empty: str, available: bool = False) -> str | None:
-    """Why a metric is unavailable: the store's own reason, else the local one.
-
-    A metric that *did* measure something carries no note: the "no … event in
-    this window" line is the explanation for an unavailable result, and printing
-    it next to a populated number reads as a contradiction (prd/25). The store's
-    own note still wins, because "no Jira data" is true even when a local
-    population is non-empty.
-    """
-    if data.note:
-        return data.note
-    return None if available else empty
 
 
 def _attrs(event: dict) -> dict:
@@ -1229,14 +1207,6 @@ YIELD_SIGNALS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _is_completed(story: Story) -> bool:
-    """A delivery: the story has a measured ``created → done`` cycle."""
-    cycle = _cycle(story)
-    begin = cycle.boundaries.get("created")
-    done = cycle.boundaries.get("done")
-    return begin is not None and done is not None and done > begin
-
-
 def _status_flips(story: Story) -> dict[tuple[str, str], int]:
     """How many times each ``(from_stage, to_stage)`` transition happened.
 
@@ -1262,6 +1232,10 @@ def _status_flips(story: Story) -> dict[tuple[str, str], int]:
 
 def _status_pairs(story: Story) -> set[tuple[str, str]]:
     return set(_status_flips(story))
+
+
+def _flip_count(story: Story, from_stage: str, to_stage: str) -> int:
+    return _status_flips(story).get((from_stage, to_stage), 0)
 
 
 def _merged_prs(story: Story) -> list:
@@ -1308,138 +1282,6 @@ STABILITY_FLIPS: tuple[tuple[str, str, str, str], ...] = (
     ("failed_verification", "failed verification", "in_verification", "in_progress"),
     ("review_bounce", "review bounced", "in_review", "in_progress"),
 )
-
-
-def _flip_count(story: Story, from_stage: str, to_stage: str) -> int:
-    return _status_flips(story).get((from_stage, to_stage), 0)
-
-
-def stability(
-    court: ballcourt.BallCourt,
-    data: JiraData | None,
-    window: tuple[datetime, datetime] | None = None,
-) -> dict:
-    """DORA's instability factor from tracker data, labelled (prd/62).
-
-    Three **direct** loop-back rates over the same deliveries the yield panel
-    uses (a flip count ÷ deliveries), plus a labelled **proxy** for rework and
-    an explicit "unavailable" for the bug share. None of these is DORA's
-    change-failure or rework rate: the store has no deploy or incident source,
-    and ``bug_share`` needs the Jira issue type, which the store does not carry
-    — ``summary_class`` classifies the summary text, never the issue type, so
-    it is never substituted.
-
-    ``zero_approval_merges`` is the measured baseline the policy lab's guardrail
-    quotes (the model's mandatory gate makes it 0 by construction).
-    """
-    data = data or EMPTY
-    start, end = window or (None, None)
-    cohort = [
-        story for story in data.stories
-        if _is_completed(story)
-        and (start is None or (story.start is not None and start <= story.start <= end))
-    ]
-    n = len(cohort)
-    hidden = n < MIN_DELIVERIES
-    out: dict = {"available": bool(cohort), "n": n, "min_deliveries": MIN_DELIVERIES}
-    counts: dict[str, int] = {}
-    for field, label, from_stage, to_stage in STABILITY_FLIPS:
-        count = sum(_flip_count(story, from_stage, to_stage) for story in cohort)
-        counts[field] = count
-        entry = {
-            "label": label,
-            "count": count,
-            "rate": round(count / n, 3) if n and not hidden else None,
-            "signals": [f"{from_stage} → {to_stage}"],
-        }
-        # each signal's stories, as a drill-down (prd/62's step drill-down)
-        entry["items"] = sorted(
-            story.key for story in cohort
-            if _flip_count(story, from_stage, to_stage)
-        )
-        if hidden:
-            entry["note"] = (
-                f"{n} deliveries — too few for a rate (minimum {MIN_DELIVERIES})"
-            )
-        out[field] = entry
-    typed = [story for story in cohort if story.issue_type]
-    if not typed:
-        out["bug_share"] = {
-            "available": False,
-            "count": None,
-            "rate": None,
-            "reason": "the store's issue objects carry no issue type",
-        }
-    elif len(typed) < n:
-        out["bug_share"] = {
-            "available": False,
-            "count": None,
-            "rate": None,
-            "reason": (
-                f"only {len(typed)} of {n} stories carry an issue type in this "
-                "store"
-            ),
-        }
-    else:
-        bugs = sum(
-            1 for story in cohort
-            if str(story.issue_type or "").strip().lower() in ("bug", "defect")
-        )
-        out["bug_share"] = {
-            "available": True,
-            "label": "bug share",
-            "count": bugs,
-            "n": n,
-            "rate": round(bugs / n, 3) if n and not hidden else None,
-            "basis": "bug-type stories ÷ deliveries",
-            "proxy": True,
-            "note": (
-                "a labelled proxy for a rework rate: a bug-type story is not "
-                "proof that the bug came from a failed change"
-            ),
-        }
-    proxy = counts["reopen"] + counts["failed_verification"]
-    out["rework_proxy"] = {
-        "label": "rework proxy",
-        "count": proxy,
-        "rate": round(proxy / n, 3) if n and not hidden else None,
-        "basis": "reopened or failed verification / deliveries",
-        "proxy": True,
-        "note": (
-            "not DORA's rework rate: this store has no deploy or incident data"
-        ),
-    }
-    merged_in_window = [
-        state for state in court.prs
-        if (start is None or start <= state.pr["created_ts"] <= end)
-        and state.pr["state"] == "merged"
-    ]
-    no_approval = [
-        state for state in merged_in_window
-        if not any(event["activity"] == "pr_approved" for event in state.events)
-    ]
-    out["zero_approval_merges"] = {
-        "label": "merged with no approval",
-        "count": len(no_approval),
-        "n": len(merged_in_window),
-        "rate": (
-            round(len(no_approval) / len(merged_in_window), 3)
-            if merged_in_window else None
-        ),
-        "items": sorted(state.pr["object_id"] for state in no_approval),
-    }
-    out["basis"] = (
-        "each direct rate is a loop-back count ÷ deliveries in the window; the "
-        "bug share and the rework proxy are labelled proxies, never DORA's "
-        "change-failure or rework rate (no deploy/incident source)"
-    )
-    out["note"] = _note(
-        data,
-        "no STORY objects in this store: there is no status history to derive "
-        "loop-back rates from",
-        bool(cohort),
-    )
-    return out
 
 
 def story_yield(court: ballcourt.BallCourt, story: Story | None) -> dict:
@@ -1502,6 +1344,9 @@ def _added_at_start(story: Story, sid: int, sprint_index: dict) -> bool:
     return False
 
 
+# --------------------------------------------------------------------------- #
+# 2b. the sprint lens (prd/26 P6)
+# --------------------------------------------------------------------------- #
 def sprint_delivery(
     court: ballcourt.BallCourt,
     data: JiraData,
@@ -1763,9 +1608,6 @@ def sprint_delivery(
     }
 
 
-# --------------------------------------------------------------------------- #
-# 2b. the sprint lens (prd/26 P6)
-# --------------------------------------------------------------------------- #
 def _sprint_datetime(value) -> datetime | None:
     """Parse a sprint timestamp (ISO string with ``Z`` or a date-only plan)."""
     if value is None:
@@ -2685,35 +2527,3 @@ def sprints(
 # --------------------------------------------------------------------------- #
 # refinement cost (the impact basis for churn / conformance)
 # --------------------------------------------------------------------------- #
-def refinement_cost(
-    court: ballcourt.BallCourt,
-    data: JiraData,
-    window: tuple[datetime, datetime],
-) -> dict:
-    """What one refinement costs, in hours: the median created → ready segment.
-
-    A re-point or an unrefined start means the estimate was not settled when it
-    should have been, so the price of the rule is one more refinement. Measured
-    from the cohort's own created → ready segments. A store with no measured
-    segment (no Jira layer, or no story with a refinement boundary) reports
-    ``hours: None`` and ``n: 0`` — there is no default to invent. A scenario
-    that needs this input is then unavailable, not modelled at a made-up cost.
-    """
-    spans: list[float] = []
-    for story in cohort(data, window):
-        cycle = _cycle(story)
-        begin = cycle.boundaries["created"]
-        ready = cycle.boundaries["ready"]
-        if begin is None or ready is None or ready < begin:
-            continue
-        spans.append(round(court.business_hours(cycle.person, begin, ready), 2))
-    measured = _median(spans)
-    return {
-        "hours": measured,
-        "n": len(spans),
-        "basis": (
-            "median created → ready segment of this cohort"
-            if measured is not None
-            else "no measured created → ready segment in this cohort"
-        ),
-    }

@@ -33,6 +33,7 @@ from ingest.store import (
 )
 from server import app as app_module
 from tests.support import court_fixture
+from tests.support.engine_blocks import blocks_for
 
 REPO = "NOJ/only"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday, no calendar attached
@@ -163,7 +164,8 @@ class RefinementUnmeasuredTests(PrOnlyCase):
         con, court, data, window = self.load()
         try:
             self.assertFalse(data.available)
-            cost = jira.refinement_cost(court, data, window)
+            cost = blocks_for(self.path)(
+                ["refinement_cost"], window)["refinement_cost"]
             self.assertIsNone(cost["hours"])
             self.assertEqual(cost["n"], 0)
             self.assertIn("no measured created → ready segment", cost["basis"])
@@ -175,9 +177,11 @@ class RefinementUnmeasuredTests(PrOnlyCase):
     def test_a_scenario_without_its_input_is_unavailable(self):
         con, court, data, window = self.load()
         try:
-            cost = jira.refinement_cost(court, data, window)
+            cost = blocks_for(self.path)(
+                ["refinement_cost"], window)["refinement_cost"]
             calibration = simulation.calibrate(
                 court, window, conn=con, refinement=cost,
+                blocks=blocks_for(self.path),
             )
             self.assertTrue(calibration["ok"])
             self.assertIsNone(calibration["refinement"]["hours"])
@@ -209,9 +213,11 @@ class RefinementUnmeasuredTests(PrOnlyCase):
     def test_advice_best_scenario_excludes_the_unavailable_refinement(self):
         con, court, data, window = self.load()
         try:
-            cost = jira.refinement_cost(court, data, window)
+            cost = blocks_for(self.path)(
+                ["refinement_cost"], window)["refinement_cost"]
             calibration = simulation.calibrate(
                 court, window, conn=con, refinement=cost,
+                blocks=blocks_for(self.path),
             )
             comparisons: dict[str, dict | None] = {}
             for policy in advice.POLICIES:
@@ -470,7 +476,8 @@ class SprintOutcomeTests(unittest.TestCase):
     def test_still_open_counts_as_affected_and_keeps_its_label(self):
         con, court, data = self.load()
         try:
-            metric = jira.sprint_delivery(court, data, (T0, court.snapshot))
+            metric = blocks_for(self.path)(
+                ["sprint_delivery"], (T0, court.snapshot))["sprint_delivery"]
             rows = {row["key"]: row for row in metric["rows"]}
             self.assertEqual(set(rows), {"ENG-2", "ENG-3"})
             # both misses are affected; the label says which kind of miss
@@ -490,7 +497,8 @@ class SprintOutcomeTests(unittest.TestCase):
         con, court, data = self.load()
         try:
             window = rules.window_for(court, None, data)
-            metric = jira.sprint_delivery(court, data, window)
+            metric = blocks_for(self.path)(
+                ["sprint_delivery"], window)["sprint_delivery"]
             affected = [row for row in metric["rows"] if row["affected"]]
             self.assertEqual(
                 sorted(row["status"] for row in affected), ["late", "never"],
@@ -547,11 +555,20 @@ class DelCombinedRefinementTests(unittest.TestCase):
         finally:
             con.close()
         cls.window = rules.window_for(cls.court, None, cls.data)
-        cls.cost = jira.refinement_cost(cls.court, cls.data, cls.window)
+        from server import rust_compute
+        from server import app as app_module
+        paths = rust_compute.Paths(
+            calendar=app_module.CALENDAR_CONFIG,
+            data_dir=cls.path.parent,
+            service_root=app_module.REPO_ROOT,
+        )
+        cls.cost = blocks_for(cls.path, paths=paths)(
+            ["refinement_cost"], cls.window)["refinement_cost"]
         con = connect(cls.path, read_only=True)
         try:
             cls.calibration = simulation.calibrate(
                 cls.court, cls.window, conn=con, refinement=cls.cost,
+                blocks=blocks_for(cls.path, paths=paths),
             )
         finally:
             con.close()

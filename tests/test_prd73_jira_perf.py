@@ -320,19 +320,7 @@ def sprint_data(sprints: int, stories: int = 6) -> jira.JiraData:
     return jira.JiraData(stories=out, sprints=sprint_objects)
 
 
-class MetricWalkTests(unittest.TestCase):
 
-    def test_sprint_delivery_walks_the_stories_once_however_many_sprints(self):
-        walks = {}
-        for sprints in (1, 4):
-            data = sprint_data(sprints)
-            data.stories = Walk(data.stories)
-            jira.sprint_delivery(Court(), data, (T0, AS_OF))
-            walks[sprints] = data.stories.iterations
-        self.assertEqual(
-            walks[1], walks[4],
-            f"one more sprint added a pass over the stories: {walks}",
-        )
 
 
 

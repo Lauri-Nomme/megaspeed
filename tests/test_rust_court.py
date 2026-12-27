@@ -19,11 +19,11 @@ from pathlib import Path
 from unittest import mock
 
 from analysis import ballcourt
-from analysis import rules as rules_module
 from analysis import simulation as policy_lab
 from server import app as app_module
 from server import rust_compute
 from tests.support import reference
+from tests.support.engine_blocks import blocks_for
 from server import rust_court
 
 EXTENSION = rust_compute.available()
@@ -88,18 +88,23 @@ class RustCourtAdapterTests(unittest.TestCase):
             )
 
     def test_the_ported_analysis_agrees_on_the_adapter(self):
-        for name, fn in (
-            ("cycle_time", rules_module.cycle_time),
-            ("flow_efficiency", rules_module.flow_efficiency),
-        ):
+        from tests.support import golden
+        gold = golden.load("small_parity.json")["batch"]["blocks"]
+        blocks = self.handle.metrics(
+            ["cycle_time", "flow_efficiency"],
+            (micros(self.window[0]), micros(self.window[1])), None, None, None,
+        )
+        for name in ("cycle_time", "flow_efficiency"):
             with self.subTest(name=name):
-                self.assertEqual(
-                    fn(self.adapter, self.window), fn(self.court, self.window))
+                self.assertEqual(golden.entry(blocks[name]), gold[name])
 
     def test_the_lab_calibrates_identically(self):
+        blocks = blocks_for(self.store, self.tenant, paths=self.paths)
         with app_module.store_conn(self.store) as con:
-            want = policy_lab.calibrate(self.court, self.window, conn=con)
-            got = policy_lab.calibrate(self.adapter, self.window, conn=con)
+            want = policy_lab.calibrate(
+                self.court, self.window, conn=con, blocks=blocks)
+            got = policy_lab.calibrate(
+                self.adapter, self.window, conn=con, blocks=blocks)
         self.assertEqual(got, want)
 
     def test_the_blocking_graph_matches_python(self):

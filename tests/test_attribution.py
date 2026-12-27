@@ -327,32 +327,6 @@ class DependentsTests(Case):
 # --------------------------------------------------------------------------- #
 # product review #5: cycle-time censoring
 # --------------------------------------------------------------------------- #
-class CycleTimeCensoringTests(Case):
-    def store(self) -> Store:
-        store = Store()
-        for number, hours in enumerate((30, 60, 100, 240), start=1):
-            store.pr(number, "AaAa", state="merged", closed=T0 + timedelta(hours=hours))
-            store.event(number, "pr_merged", "RrRr", hours)
-        store.pr(9, "AaAa")                                    # still open
-        store.pr(10, "AaAa", state="declined",
-                 closed=T0 + timedelta(hours=48))              # never merges
-        return store
-
-    def test_the_censored_population_is_reported_next_to_the_median(self):
-        court = self.load(self.store())
-        window = rules.window_for(court)
-        metric = rules.cycle_time(court, window)
-        self.assertEqual(metric["n"], 4)
-        self.assertEqual(metric["median_hours"], 80.0)
-        self.assertEqual(metric["cohort"], 6)
-        self.assertEqual(metric["censored"]["open"], 1)
-        self.assertEqual(metric["censored"]["declined"], 1)
-        self.assertIn("right-censored", metric["censored"]["note"])
-        # an open PR's age is a lower bound, and it is stated as one
-        expected_age = (court.snapshot - T0).total_seconds() / 3600.0
-        self.assertAlmostEqual(
-            metric["censored"]["open_median_age_hours"], expected_age, places=1
-        )
 
 
 

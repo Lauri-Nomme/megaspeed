@@ -85,12 +85,5 @@ class PassNumbersTests(PassCase):
         _review, author = rules._CourtPass(court, window).episodes()
         self.assertEqual([e for e in author if e["person"] == "BoTt"], [])
 
-    def test_survival_is_fitted_once_and_cycle_time_quotes_it(self):
-        court, _threads, _sizes, _bots, window = self.court_window(self.fixture())
-        pass_ = rules._CourtPass(court, window)
-        survival = pass_.survival()
-        self.assertIs(survival, pass_.survival())
-        cycle = rules.cycle_time(court, window, shared=pass_)
-        self.assertEqual(cycle["survival_median_hours"], survival["median_hours"])
 
 
