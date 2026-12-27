@@ -182,7 +182,7 @@ extension projects out of its Rust model.
 flowchart LR
   R["route with ?repo= / view"] --> SI["_store_inputs(tenant, path)<br/>server/app.py → rust_compute.store_inputs"]
   SI --> ST["StoreInputs (rust_tickets.py)<br/>lazy per part, cached per store version"]
-  ST -->|"cheap shell — any route"| SH["_LazyCourt cheap fields<br/>snapshot · calendar · bots · sentinels<br/>source_facts · events count"]
+  ST -->|"cheap shell — any route"| SH["_LazyCourt cheap fields<br/>snapshot · calendar · bots · sentinels<br/>repos · source_facts · events count"]
   ST -->|"first graph field read"| CT["rust_court.build<br/>pr_rows · interval_rows · event_rows · holder_rows"]
   ST -->|"first field read"| JR["rust_jira.build<br/>jira_adapter columns"]
   ST -->|"first read"| TH["threads · open_threads · sizes · gaps"]
@@ -199,10 +199,12 @@ flowchart LR
 Key details:
 
 - **Cheap shell.** `_LazyCourt._CHEAP_COURT` answers snapshot, calendar,
-  sentinels, bots, sources, `source_facts`, events count, `hours_mode`,
-  `business_hours`, … without materialising the object graph. Routes that only
-  need those (e.g. `/api/delivery`, `/api/blocking`, `/api/aging`) never build
-  the court object graph.
+  sentinels, bots, `repos`, sources, `source_facts`, events count, `hours_mode`,
+  `business_hours`, … without materialising the object graph. `repos` comes
+  from the handle's in-memory court (`StoreInputs.repos`), so `_repo_param`
+  validates `?repo=` without building the graph. Routes that only need those
+  (e.g. `/api/delivery`, `/api/blocking?days=…`, `/api/aging?days=…`) never
+  build the court object graph.
 - **Lazy parts.** `court`, `jira`, `threads`, `open_threads`, `sizes`, `gaps`,
   `benchmarks` build on first attribute access, once, under the store inputs'
   lock; a lock at that point raises `StoreLocked` (the retryable 503).
@@ -233,6 +235,9 @@ flowchart LR
 `store_conn(path)` is the read-only connection (retry + `StoreBusy` on an
 ingest lock); `store_write_conn(path)` is the single read-write connection,
 used only by the annotation endpoints (BEGIN/COMMIT/ROLLBACK around one row).
+After the `con-cleanup`, `/api/insights`, `/api/verdict`, `/api/digest/overview`
+and `/api/simulate` open no connection at all; Lane C's direct SQL and the
+annotation read/write paths are the callers left.
 
 ---
 
@@ -314,7 +319,7 @@ reference store, for a request that builds the **full all-time** graph:
 
 | Python input (`StoreInputs.*`) | Handle call | rows × cols | trigger |
 |---|---|---:|---|
-| `court` (graph) | `pr_rows(None, True)` | 2,758 × 22 | first graph field read (`prs`, `intervals`, `repos`, …) |
+| `court` (graph) | `pr_rows(None, True)` | 2,758 × 22 | first graph field read (`prs`, `intervals`, …) |
 | | `interval_rows(None, span)` | 34,721 × 19 | same |
 | | `event_rows(None, span)` | 45,104 × 19 | same (PR events in window) |
 | | `holder_rows(None, span)` | 53,506 × 7 | same |
@@ -323,7 +328,7 @@ reference store, for a request that builds the **full all-time** graph:
 | `threads` | `thread_rows()` | 14,204 × 12 | first `inputs.threads` |
 | `open_threads` | `open_thread_rows()` | 11,765 × 2 | first `inputs.open_threads` |
 | `sizes` | `pr_sizes()` | 2,758 entries | first `inputs.sizes` |
-| cheap shell | getters: `snapshot`, `events`, `bots`, `sentinels`, `source_facts`, `calendar_info` | tiny | any `_store_inputs` call |
+| cheap shell | getters: `snapshot`, `events`, `bots`, `sentinels`, `repos`, `source_facts`, `calendar_info` | tiny | any `_store_inputs` call |
 
 That is ~190k row-records on a full all-time load. The rest of the DuckDB rows
 (COMMIT/PRREV/TICKET objects, `event_objects` links) stay inside Rust.
@@ -431,7 +436,7 @@ flowchart TD
 |---|---|---|---|
 | `/api/insights` | A (+lab) | the whole 22-key body | lab artefact build on first miss; envelope |
 | `/api/verdict`, `/api/digest/overview` | A + B | insights body (ranked rules) | Python verdict ladder / digest view; reads the adapter court for rules |
-| `/api/delivery`, `/api/blocking`, `/api/aging`, `/api/queues` | A (cheap shell) | whole payload (`queues` legend included; aging thresholds for all modes) | envelope, repo validation, calendar id |
+| `/api/delivery`, `/api/blocking`, `/api/aging`, `/api/queues` | A (cheap shell) | whole payload (`queues` legend included; aging thresholds for all modes) | envelope, repo validation from the handle's `repos`, calendar id |
 | `/api/sprints`, `/api/sprint/{id}` | A + B | sprint lens, portfolio, outcomes | sprint detail view |
 | `/api/pr-size` | A | `pr_size_distribution` | envelope |
 | `/api/digest/{flow,reviews,worklog,hygiene}` | A + B | `metrics`/`stability`/`delivery`/`done_keys` blocks | digest page composition over the adapter objects |
@@ -471,7 +476,7 @@ sequenceDiagram
   W->>E: handle.insights(...)
   E-->>W: refusal: no policy-lab artefact
   W-->>R: EngineUnavailable(artifact=True, retryable=True)
-  R->>L: _ensure_policy_lab(tenant, path, days, repo)
+  R->>L: _ensure_policy_lab(inputs, tenant, path, days, repo)
   L->>F: exists?
   alt artefact present
     F-->>L: report
