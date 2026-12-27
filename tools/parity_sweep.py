@@ -163,6 +163,13 @@ def drop_clock(body: Any) -> Any:
                     caveat for caveat in caveats
                     if not (isinstance(caveat, str) and AGE_CAVEAT.match(caveat))
                 ]
+        # the hygiene digest's snapshot-age KPI is the same clock in days
+        kpis = body.get("kpis")
+        if isinstance(kpis, list):
+            body["kpis"] = [
+                kpi for kpi in kpis
+                if not (isinstance(kpi, dict) and kpi.get("label") == "snapshot age")
+            ]
     return body
 
 
