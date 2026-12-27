@@ -2599,7 +2599,7 @@ def _compute_advice(con, tenant: str, path: Path, court, jira, window,
     try:
         refinement = jira_analysis.refinement_cost(court, jira, window)
         # the lab takes the adapter court already built for this store; only
-        # the bundle path rebuilds it from the columns
+        # a caller whose court is not the adapted one rebuilds it from the columns
         calibration_court = court if adapted else (
             rust_compute.court_adapter(
                 window=window, repo=repo, tenant=tenant, path=path,
@@ -3853,8 +3853,8 @@ def simulate(request: Request):
             if window[1] <= window[0]:
                 window = insights_rules.window_for(court, _days(days), jira)
             refinement = jira_analysis.refinement_cost(court, jira, window)
-            # the lab reads its court surface from the extension's columns when
-            # the flag is on; the DuckDB-backed court remains the fallback
+            # the lab reads its court surface from the extension's adapters;
+            # the DuckDB-backed court is used only if no adapter court can be built
             calibration_court = court if inputs.adapted else (
                 rust_compute.court_adapter(
                     window=window, repo=repo, tenant=tenant, path=path,
@@ -4459,7 +4459,7 @@ def query_catalog(request: Request):
 
 #: Dimensions whose answer is built from the court/ticket layer rather than the
 #: samples themselves (epics, sprints, the absence flags and the membership
-#: cohorts). A document that names one keeps the bundle path.
+#: cohorts). A document that names one uses the ordinary query path.
 _SAMPLE_FORBIDDEN_DIMS = frozenset({"epic", "sprint"}) | frozenset(
     query_layer.registry.ABSENCE_DIMENSIONS
 ) | frozenset(query_layer.COHORT_DIMENSIONS)

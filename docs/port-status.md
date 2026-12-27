@@ -154,7 +154,7 @@ stories-only layer the gap views use.
 | `analysis/simulation.py` | 2,398 | the policy lab (a side effect the Rust reads) |
 | `analysis/query_facts.py` + `server/query_layer.py` | 1,917 + 3,913 | the generic query API, its facts/rows and its registry; no sample emitter is shipped (all ten are the extension's, with the retired reference in `tests/support/query_reference.py`) |
 | `analysis/trend.py` | 828 | trend statistics over the whole history |
-| `analysis/stability.py` | 367 | the strip is ported and served by Rust; the module is the internal fallback when the extension refuses a block |
+| `analysis/stability.py` | 367 | the strip is ported and served by Rust; the module remains the Python reference the views and tests read |
 | `analysis/aging.py` | 857 | the page payload is Rust; `rule_thresholds` (the rules' evidence), the stage vocabulary and the thresholds helpers stay; the Python payload itself moved to `tests/support/aging_reference.py` |
 | `analysis/verdict.py`, `forecast.py`, `before_after.py`, `advice.py`, `annotations.py` | 1,028 + 892 + 612 + 427 + 333 | their own views/statistics |
 | `server/digest.py`, `server/what_next.py` | 2,681 + 1,047 | the page views over all of the above |

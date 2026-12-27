@@ -758,10 +758,10 @@ def _is_locked(exc: BaseException) -> bool:
 
 
 def store_inputs(*, tenant: str, path: Path, paths: Paths | None = None):
-    """The read surface's court/Jira adapters, or ``None`` for the bundle path.
+    """The read surface's court/Jira adapters, or ``None`` when unavailable.
 
-    Cached per store version exactly like the handle: the object graphs are
-    the same ones ``_analysis_bundle`` keeps, so a new key reuses them.
+    Cached per store version exactly like the handle, so a new key reuses the
+    same adapter object graph.
     """
     if _extension is None:
         _fallback(f"the extension is not installed ({_IMPORT_ERROR})")
