@@ -1160,3 +1160,43 @@ def load_threads(con) -> list[dict]:
             "anchor_class": attributes.get("anchor_class"),
         })
     return out
+
+
+PR_SIZE_SQL = (
+    "SELECT object_id, CAST(attributes AS VARCHAR) AS attrs"
+    " FROM objects WHERE object_type = 'PR' ORDER BY object_id"
+)
+
+
+def _diff_size(attributes: dict) -> int | None:
+    added = attributes.get("lines_added")
+    removed = attributes.get("lines_removed")
+    if (
+        isinstance(added, int) and not isinstance(added, bool)
+        and isinstance(removed, int) and not isinstance(removed, bool)
+    ):
+        return max(0, added) + max(0, removed)
+    size = attributes.get("diff_size")
+    if isinstance(size, int) and not isinstance(size, bool):
+        return max(0, size)
+    return None
+
+
+def load_pr_sizes(con) -> dict[str, dict]:
+    """The reference loader for ``PR object_id -> diff/lines size`` (moved
+    here from analysis.rules so the shipped module no longer reads DuckDB for
+    the policy lab)."""
+    if not _has_column(con, "objects", "attributes"):
+        return {}
+    out: dict[str, dict] = {}
+    for object_id, attrs in con.execute(PR_SIZE_SQL).fetchall():
+        attributes = json.loads(attrs) if attrs else {}
+        diff_size = _diff_size(attributes)
+        if diff_size is None and attributes.get("lines_added") is None:
+            continue
+        out[object_id] = {
+            "diff_size": diff_size,
+            "lines_added": attributes.get("lines_added"),
+            "lines_removed": attributes.get("lines_removed"),
+        }
+    return out

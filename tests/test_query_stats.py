@@ -112,7 +112,7 @@ class StatsCase(ApiCase):
         con = connect(path, read_only=True)
         try:
             court = court_fixture.load(con)
-            sizes = rules.load_pr_sizes(con)
+            sizes = court_fixture.load_pr_sizes(con)
         finally:
             con.close()
         return court, sizes

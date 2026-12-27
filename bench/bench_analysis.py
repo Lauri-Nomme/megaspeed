@@ -51,8 +51,8 @@ jira = timed("jira.load", lambda: jira_analysis.load(con, court))
 print(f"  -> {len(jira.stories)} stories, {jira.events} story events")
 
 threads = timed("rules.load_threads", lambda: insights_rules.load_threads(con))
-bots = timed("rules.load_bots", lambda: insights_rules.load_bots(con))
-sizes = timed("rules.load_pr_sizes", lambda: insights_rules.load_pr_sizes(con))
+bots = timed("rules.load_bots", lambda: __import__("analysis.ballcourt", fromlist=["x"]).load_bots(con))
+sizes = timed("rules.load_pr_sizes", lambda: __import__("tests.support.court_fixture", fromlist=["x"]).load_pr_sizes(con))
 
 window = insights_rules.window_for(court, None, jira)
 print(f"window: {window[0]} .. {window[1]}")

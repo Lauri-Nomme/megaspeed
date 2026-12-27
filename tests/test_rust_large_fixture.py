@@ -130,7 +130,7 @@ class LargeStoreParityTests(unittest.TestCase):
             cls.court = court_fixture.load(con, calendar=cls.calendar)
             cls.jira = court_fixture.load_jira(con, cls.court)
             cls.threads = court_fixture.load_threads(con)
-            cls.sizes = rules.load_pr_sizes(con)
+            cls.sizes = court_fixture.load_pr_sizes(con)
             cls.reference_seconds = time.perf_counter() - started
             # the one input the oracle could not compute: the lab's report,
             # persisted where the extension reads it (prd/43 §1)

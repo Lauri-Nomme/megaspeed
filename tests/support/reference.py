@@ -88,5 +88,5 @@ def build(con, *, with_threads: bool = True, with_sizes: bool = True,
         con, calendar=calendar(tenant, paths) if with_calendar else None)
     jira = court_fixture.load_jira(con, court)
     threads = court_fixture.load_threads(con) if with_threads else None
-    sizes = insights_rules.load_pr_sizes(con) if with_sizes else None
+    sizes = court_fixture.load_pr_sizes(con) if with_sizes else None
     return ReferenceInputs(court, jira, threads, sizes)

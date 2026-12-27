@@ -53,7 +53,7 @@ class PassCase(StoreCase):
         try:
             court = court_fixture.load(con, calendar=None)
             court_fixture.load_jira(con, court)
-            return court, [], rules.load_pr_sizes(con), rules.load_bots(con)
+            return court, [], court_fixture.load_pr_sizes(con), court_fixture.load_bots(con)
         finally:
             con.close()
 

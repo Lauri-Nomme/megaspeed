@@ -742,7 +742,7 @@ def health(request: Request):
             summary = pstore.summary(con)
             # concepts.md §2: the UI must not offer a bot as a person scope.
             # One small PERSON read, not a full analysis build.
-            bots = insights_rules.load_bots(con)
+            bots = analyse.load_bots(con)
     except Exception as exc:  # noqa: BLE001
         return _store_error(exc)
     return {
@@ -2415,15 +2415,20 @@ def _write_advice_disk(path: Path, report: dict) -> bool:
 
 
 def _advice_payload(con, tenant: str, path: Path, court, jira, window,
-                    repo: str | None = None, adapted: bool = False) -> dict:
+                    repo: str | None = None, adapted: bool = False,
+                    sizes: dict | None = None,
+                    store_bots: set[str] | None = None) -> dict:
     """The lab report for this key (see `_advice_report`)."""
     return _advice_report(con, tenant, path, court, jira, window, repo,
-                          adapted=adapted)[0]
+                          adapted=adapted, sizes=sizes,
+                          store_bots=store_bots)[0]
 
 
 def _advice_report(con, tenant: str, path: Path, court, jira, window,
                    repo: str | None = None,
-                   adapted: bool = False) -> tuple[dict, bool]:
+                   adapted: bool = False,
+                   sizes: dict | None = None,
+                   store_bots: set[str] | None = None) -> tuple[dict, bool]:
     key = (
         tenant, str(path), _file_stamp(path), _calendar_key(tenant),
         window[0], window[1], repo or "",
@@ -2445,7 +2450,8 @@ def _advice_report(con, tenant: str, path: Path, court, jira, window,
             _advice_cache[key] = stored
         return stored, True
     report, cacheable = _compute_advice(
-        con, tenant, path, court, jira, window, repo, adapted=adapted)
+        con, tenant, path, court, jira, window, repo, adapted=adapted,
+        sizes=sizes, store_bots=store_bots)
     with _advice_lock:
         if cacheable:
             if len(_advice_cache) >= ADVICE_CACHE_SIZE:
@@ -2506,6 +2512,7 @@ def _ensure_policy_lab(con, inputs, tenant: str, path: Path, days,
         report, cacheable = _advice_report(
             con, tenant, path, court, jira, window, repo,
             adapted=inputs.adapted,
+            sizes=inputs.sizes, store_bots=inputs.bots,
         )
     finally:
         _advice_build_lock.release()
@@ -2557,7 +2564,9 @@ def _rust_insights_ready(con, inputs, tenant: str, path: Path, days, level: str,
 
 def _compute_advice(con, tenant: str, path: Path, court, jira, window,
                     repo: str | None = None,
-                    adapted: bool = False) -> tuple[dict, bool]:
+                    adapted: bool = False,
+                    sizes: dict | None = None,
+                    store_bots: set[str] | None = None) -> tuple[dict, bool]:
     """The lab report and whether it may be persisted (exceptions are transient)."""
     try:
         measured = rust_compute.metrics(
@@ -2580,8 +2589,8 @@ def _compute_advice(con, tenant: str, path: Path, court, jira, window,
             ) or court
         )
         calibration = policy_lab.calibrate(
-            calibration_court, window, conn=con, refinement=refinement,
-            blocks=historical_blocks,
+            calibration_court, window, refinement=refinement,
+            blocks=historical_blocks, sizes=sizes, store_bots=store_bots,
         )
         # prd/62: the measured stability baselines the model does not simulate.
         # Passing them here means the Rules note and the Policy lab row quote one
@@ -2799,7 +2808,8 @@ def _verdict_payload(inputs, con, tenant: str, path: Path, days,
     if hit is not None:
         return hit
     cross_check = _advice_payload(
-        con, tenant, path, court, jira, window, repo, adapted=inputs.adapted)
+        con, tenant, path, court, jira, window, repo, adapted=inputs.adapted,
+        sizes=inputs.sizes, store_bots=inputs.bots)
     # The ladder needs the *ranked* suggestions (titles, impact hours),
     # exactly the list Rules shows. No new metric is computed here.
     insights = _rust_insights_ready(
@@ -3724,8 +3734,9 @@ def simulate(request: Request):
                 ) or court
             )
             calibration = policy_lab.calibrate(
-                calibration_court, window, conn=con, refinement=refinement,
+                calibration_court, window, refinement=refinement,
                 blocks=historical_blocks,
+                sizes=inputs.sizes, store_bots=inputs.bots,
             )
             # prd/62: the measured stability panel travels with the comparison so
             # the guardrail's held-constant baselines are the panel's numbers —

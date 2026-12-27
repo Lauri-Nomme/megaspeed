@@ -650,22 +650,6 @@ def _samples_by_person(court, window) -> dict:
     }
 
 
-def _pr_sizes(conn) -> dict[str, int]:
-    """``object_id -> changed lines`` when the scrape captured a diff size."""
-    if conn is None:
-        return {}
-    try:
-        from analysis import rules as rules_module
-        sizes = rules_module.load_pr_sizes(conn)
-    except Exception:  # noqa: BLE001 - a size column is optional, never fatal
-        return {}
-    return {
-        object_id: info["diff_size"]
-        for object_id, info in sizes.items()
-        if info.get("diff_size") is not None
-    }
-
-
 def _size_elasticity(pairs: list[tuple[int, float]]) -> dict:
     """Elasticity of latency to PR size: ``d log(hours) / d log(commits)``.
 
@@ -722,20 +706,6 @@ def _stack_depth(court) -> dict:
     }
 
 
-def _store_bots(conn) -> set[str]:
-    """The store's bot pseudonyms (``actor_kind`` on the PERSON object).
-
-    A bot is not a person to staff: if the Bitbucket service account is in the
-    reviewer pool it becomes a capacity-1 server with the highest utilisation in
-    the model, so the bottleneck and every scenario number are nonsense (FR-7).
-    """
-    if conn is None:
-        return set()
-    from analysis import rules as rules_module
-
-    return rules_module.load_bots(conn)
-
-
 def _refinement_block(refinement: dict | None) -> dict:
     """The refinement knob's calibrated input, present on every calibration.
 
@@ -759,7 +729,8 @@ def _refinement_block(refinement: dict | None) -> dict:
 
 def calibrate(court, window=None, conn=None, bots=None,
               include_bots: bool = False, refinement: dict | None = None,
-              blocks=None) -> dict:
+              blocks=None, sizes: dict | None = None,
+              store_bots: set[str] | None = None) -> dict:
     """Derive the model from the store. Every number here is recomputable.
 
     ``window`` defaults to the whole store (``ballcourt.window_from_events``).
@@ -776,7 +747,10 @@ def calibrate(court, window=None, conn=None, bots=None,
     historical ``cycle_time`` and ``flow_efficiency`` blocks (the route backs it
     with ``rust_compute.metrics``); there is no shipped Python fallback.
     """
-    bots = set() if include_bots else (set(bots or ()) | _store_bots(conn))
+    # `store_bots`/`sizes` are the adapter's own projections (the extension's
+    # bots getter and pr_sizes()); `conn` stays accepted for older callers but
+    # the lab no longer opens the store for them.
+    bots = set() if include_bots else (set(bots or ()) | set(store_bots or ()))
     start, end = window or ballcourt.window_from_events(court, None)
     # The rates below divide by *observed* time. A store younger than the
     # requested window has no arrivals for the missing days, and charging them
@@ -926,10 +900,14 @@ def calibrate(court, window=None, conn=None, bots=None,
     ]
 
     # size: commits per PR, plus the optional changed-line size
-    sizes = _pr_sizes(conn)
+    line_sizes = {
+        object_id: info["diff_size"]
+        for object_id, info in (sizes or {}).items()
+        if info.get("diff_size") is not None
+    }
     lines = [
-        sizes[state.pr["object_id"]]
-        for state in cohort if state.pr["object_id"] in sizes
+        line_sizes[state.pr["object_id"]]
+        for state in cohort if state.pr["object_id"] in line_sizes
     ]
     review_by_pr = []
     for state in court.prs:

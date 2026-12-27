@@ -294,7 +294,7 @@ class StoreInputs:
 
     @property
     def sizes(self) -> dict[str, dict]:
-        """`rules.load_pr_sizes`: `object_id -> {diff_size, lines_added, …}`."""
+        """`pr_sizes()`: `object_id -> {diff_size, lines_added, …}`."""
         with self._lock:
             if self._sizes is None:
                 try:

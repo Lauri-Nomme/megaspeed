@@ -25,8 +25,8 @@ con = pstore.connect(DB, read_only=True)
 court = analyse.load(con, calendar=cal)
 jira = jira_analysis.load(con, court)
 threads = insights_rules.load_threads(con)
-bots = insights_rules.load_bots(con)
-sizes = insights_rules.load_pr_sizes(con)
+bots = __import__("analysis.ballcourt", fromlist=["x"]).load_bots(con)
+sizes = __import__("tests.support.court_fixture", fromlist=["x"]).load_pr_sizes(con)
 window = insights_rules.window_for(court, None, jira)
 
 out = {}

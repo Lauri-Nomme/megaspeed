@@ -189,7 +189,9 @@ class StoreCase(unittest.TestCase):
         try:
             court = court_fixture.load(con)
             return simulation.calibrate(
-                court, conn=con, blocks=blocks_for(self.path))
+                court, blocks=blocks_for(self.path),
+                sizes=court_fixture.load_pr_sizes(con),
+                store_bots=court_fixture.load_bots(con))
         finally:
             con.close()
 
@@ -794,8 +796,9 @@ class BotPoolTests(StoreCase):
         try:
             court = court_fixture.load(con)
             with_bots = simulation.calibrate(
-                court, conn=con, include_bots=True,
-                blocks=blocks_for(self.path),
+                court, include_bots=True, blocks=blocks_for(self.path),
+                sizes=court_fixture.load_pr_sizes(con),
+                store_bots=court_fixture.load_bots(con),
             )
         finally:
             con.close()
@@ -814,8 +817,9 @@ class BotPoolTests(StoreCase):
         try:
             court = court_fixture.load(con)
             with_bots = simulation.calibrate(
-                court, conn=con, include_bots=True,
-                blocks=blocks_for(self.path),
+                court, include_bots=True, blocks=blocks_for(self.path),
+                sizes=court_fixture.load_pr_sizes(con),
+                store_bots=court_fixture.load_bots(con),
             )
         finally:
             con.close()

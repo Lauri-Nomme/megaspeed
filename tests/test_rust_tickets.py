@@ -20,7 +20,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from analysis import rules as insights_rules
 from analysis import tickets as ticket_view
 from server import app as app_module
 from server import rust_compute
@@ -63,7 +62,7 @@ class RustTicketAdapterTests(unittest.TestCase):
                 con, calendar=reference.calendar(cls.tenant, cls.paths))
             cls.jira = court_fixture.load_jira(con, cls.court)
             cls.threads = court_fixture.load_threads(con)
-            cls.sizes = insights_rules.load_pr_sizes(con)
+            cls.sizes = court_fixture.load_pr_sizes(con)
             cls.benchmarks = ticket_view.benchmark_cohorts(cls.court, cls.jira)
             cls.key = cls.jira.stories[0].key
             cls.epic = cls.jira.stories[0].epic_key

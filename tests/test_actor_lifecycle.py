@@ -131,7 +131,7 @@ class BotExclusionTests(StoreCase):
         self.store().write(self.path)
         con = connect(self.path, read_only=True)
         try:
-            self.assertEqual(rules.load_bots(con), {BOT})
+            self.assertEqual(court_fixture.load_bots(con), {BOT})
         finally:
             con.close()
 
