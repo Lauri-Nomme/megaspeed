@@ -769,10 +769,12 @@ def calibrate(court, window=None, conn=None, bots=None,
     the obvious call ``calibrate(court, window, conn=con)`` cannot staff a
     service account as a reviewer. ``include_bots=True`` is for debugging only.
 
-    ``refinement`` is the measured created → ready cost (prd/42 M3,
-    ``jira.refinement_cost``); the policy lab's refinement knob needs it, and it
-    is passed in because the simulation's own input is the ball-court, not the
-    Jira layer.
+    ``refinement`` is the measured created → ready cost (prd/42 M3, the
+    extension's ``refinement_cost`` block); the policy lab's refinement knob
+    needs it, and it is passed in because the simulation's own input is the
+    ball-court, not the Jira layer. ``blocks`` is the caller's provider for the
+    historical ``cycle_time`` and ``flow_efficiency`` blocks (the route backs it
+    with ``rust_compute.metrics``); there is no shipped Python fallback.
     """
     bots = set() if include_bots else (set(bots or ()) | _store_bots(conn))
     start, end = window or ballcourt.window_from_events(court, None)

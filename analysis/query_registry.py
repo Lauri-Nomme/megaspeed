@@ -3,9 +3,10 @@
 This module is the *one* place a metric's semantics live: its unit, basis,
 sample kind, stable sample id fields, window kinds, cohorts, defaults, minimum
 sample size, dimensions, aggregates and the page function it must agree with.
-The extension's sample builders (and the retired reference emitters in
-``tests/support/query_reference.py``) read these records; the query
-server validates documents against them; the catalog endpoint projects them.
+The extension's sample builders read these records; the retired Python
+emitters are pinned by the goldens in ``tests/support/golden/query_samples.json``;
+the query server validates documents against them; the catalog endpoint
+projects them.
 
 Three source catalogues seeded this registry but none is identical to it:
 

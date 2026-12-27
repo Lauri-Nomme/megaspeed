@@ -81,12 +81,10 @@ from __future__ import annotations
 
 import json
 import math
-from collections import defaultdict
 from datetime import datetime
 
 from analysis import ballcourt
 from analysis import jira as jira_analysis
-from analysis.effort import ACTIVE_PHASES, TOUCH_ACTIVITIES, TOUCH_HOURS
 from analysis.survival import Observation, kaplan_meier
 
 # v1 targets. Stated in every response that uses them (never a hidden constant).

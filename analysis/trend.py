@@ -3,11 +3,12 @@
 Every figure the product reports is a single window aggregate, so a lead cannot
 answer "is flow efficiency improving week over week?". This module buckets the
 *existing* metrics by week (or by sprint) and returns one point per bucket. It
-defines **no new metric**: each point is the same function the window figure
-comes from — ``rules.flow_efficiency``, ``rules.cycle_time``,
-``jira.sprint_delivery`` — evaluated on the bucket's own window, with the same
-cohort rule ("items created in the window") and the same business-hours
-calendar. That is why a trend can never disagree with the headline.
+defines **no new metric**: each point is the same engine block the window
+figure comes from — ``flow_efficiency``, ``cycle_time``, ``sprint_delivery`` —
+read through the caller's block provider (the route backs it with
+``rust_compute.metrics``) on the bucket's own window, with the same cohort
+rule ("items created in the window") and the same business-hours calendar.
+That is why a trend can never disagree with the headline.
 
 The bucket boundaries are presentation, not analysis:
 
@@ -30,7 +31,6 @@ from analysis import aging as aging_view
 from analysis import annotations as annotation_view
 from analysis import ballcourt
 from analysis import jira as jira_analysis
-from analysis import rules
 from analysis import stability as stability_view
 from ingest.store import iso
 
