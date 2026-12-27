@@ -796,3 +796,177 @@ starting tree is the release's own edits.
   review's ordering is that typed rows replaced `FieldId`/`Scalar` in commit
   4 rather than commit 5; the review's LOC estimates for commits 6-8 were
   optimistic by ~50-140 lines each, as detailed above.
+
+## 10. Follow-up: Rust-side cleanup and panic hardening
+
+Done privately on branch `arch-cleanup` from `v0.66.0` (`96fcad4`), one commit
+per improvement, each built and gated before the next (`cargo test --release`,
+`cargo clippy --release --all-targets` in the engine crate, the large fixture,
+the full Python suite in the worktree, `scrape/tests`, the identifier guard, the
+reference-store `--court-dump` and the body oracle). The worktree had no
+`data/`, so the bare-worktree suite count is reported: **2,910 passed / 49
+skipped / 922 subtests** at every commit (the 49th skip is the clean-repo
+engine-identity check while the worktree is dirty); Rust tests went **58 → 68**
+(no test removed); `scrape/tests` **126** and the identifier guard **2**; the
+reference-store `--court-dump` (34,723 lines) was byte-identical to the
+recorded dump at every commit and the body oracle tests passed 0 diffs.
+
+| # | commit | subject | files / lines |
+|---|---|---|---:|
+| 1 | `0409383` | cleanup: delete nine dead pub helpers and unneeded allow/dependency | 9 files, +5/-82 |
+| 2 | `5aae77b` | harden: recover poisoned caches and remove panics on malformed data | 8 files, +167/-48 |
+| 3 | `f676c1f` | cleanup: bundle long argument lists into small context structs | 9 files, +291/-230 |
+| 4 | `a5d6d1a` | tests: pin the calendar YAML subset and CPython encoders | 2 files, +111/-0 |
+| 5 | `c51bcb4` | review: fix doc comment placement and the brittle calendar test path | 4 files, +21/-19 |
+
+### Deletions and dead scan
+
+Deleted the nine single-occurrence `pub` items the scan confirmed dead: in
+`model.rs` `attr_of`, `json_bool`, `Dataset` (unused struct) and `map_get`; in
+`calendar.rs` `weekday_name` and `hour_of`; in `metrics.rs` `from_hundredths`,
+`days_rounded` and `after_days`. Also deleted `Handle::tenant` (no Rust or
+Python caller), the direct `ryu` dependency (zero references; Cargo.lock drops
+the package in both crates), and the stale `#[allow(dead_code)]` on `Thread`
+(all fields are read by the PyO3 thread columns). `Out::int` was **not** dead:
+the review note said only its test called it, but `rowpipe::Counts::write`
+calls it in production, so the method and its test stayed and only the dead
+`#[allow(dead_code)]` was removed. Re-running the same scan over every
+`pub fn/const/static/type/struct/enum/trait` after the work reports **0**
+single-occurrence items (excluding `target/`).
+
+Size accounting, same method as §2 (45 files, engine `src/*.rs` + py lib):
+
+| | files | total | code | comments | blank | test |
+|---|---:|---:|---:|---:|---:|---:|
+| before (`96fcad4`) | 45 | 32,167 | 27,308 | 1,791 | 1,258 | 1,810 |
+| after | 45 | 32,398 | 27,317 | 1,821 | 1,256 | 2,004 |
+| change | 0 | **+231** | +9 | +30 | -2 | +194 |
+
+The growth is tests (+10 Rust tests, 194 lines) and the new context structs;
+the code content is net +9 lines with 82 dead-helper lines removed and the
+`RunInput`/`Query`/`DeliveryQuery`/`BodyInputs`/`IntervalCtx` bundles adding
+the balance. No output changed: the parity baseline was not re-recorded and
+stays byte-identical.
+
+### Panic hardening
+
+- **Poisoned mutexes.** All 14 `Mutex::lock().unwrap()` calls in the PyO3
+  `Handle` now go through `guard::lock` (`unwrap_or_else(|e| e.into_inner())`).
+  The caches hold only `Arc`s of immutable values built before the lock is
+  taken, or insert-only maps of them, so a panic while one is held cannot leave
+  a half-written entry; one failed request no longer turns every later call
+  into a 503. A Rust unit test poisons a lock and proves recovery.
+- **NaN sorts.** `delivery::Cohort::of`, `sprint::flag_sprint_lengths` and the
+  CLI timing median use `total_cmp` instead of `partial_cmp(...).unwrap()`.
+  Finite inputs order identically; NaN orders deterministically (unit test in
+  `delivery.rs`). The remaining `partial_cmp` calls use `unwrap_or(Equal)` and
+  were already non-panicking.
+- **Out-of-range timestamps.** `metrics::iso` and `metrics::naive` keep valid
+  values byte-identical and fall back to the Unix epoch when micros lie outside
+  chrono's representable range instead of unwrapping `None` (unit test with
+  `i64::MIN`/`i64::MAX`). `calendar::local` uses the same epoch fallback. Note
+  the deliberate divergence for malformed data: CPython's `datetime` raises
+  `ValueError` outside year 1..9999, while these infallible row builders map
+  an out-of-chrono value to `1970-01-01T00:00:00Z`; valid stores are identical,
+  and a corrupt store no longer becomes a generic 503 panic.
+- **DuckDB column mismatch.** The result's column count is now checked once in
+  `Duckdb::query` (using `duckdb_result.column_count`), returning a normal
+  `Err` refinement instead of panicking inside `Query::next` on the first
+  chunk; the unused chunk-count FFI declaration was removed. The helper is
+  unit-tested and every query path is exercised by the Python suite.
+- **Malformed calendar config.** A weekday outside 1..7 (or an empty list) and
+  an unrepresentable `easter` year now return `Calendar::load` errors (the
+  engine's wall-clock `calendar_error` path, like Python's `CalendarError`)
+  instead of panicking on `flags[day]` or `from_ymd_opt(...).unwrap()`.
+
+Remaining production `.unwrap()`/`.expect()` triage (18 unwrap, 8 expect; the
+19th unwrap match is a doc comment): left with reasons — `blocking.rs:147`
+(edge just inserted), `calendar.rs:755/816/913/915` (arithmetic-range loop or
+constant dates), `duck.rs:174/175` (static `CString`), `insights.rs:477`
+(key just set), `sprint.rs:499/500/514/515` (keys checked/populated in the
+same function), `sprint_lens.rs:338/347` (`contains_key`/`insert` immediately
+before), `sprint_lens.rs:775` (`max_by` on a non-empty slice),
+`stability.rs:160` (short-circuited `is_none()` guard), `stack.rs:196/357`
+(ids indexed from the same graph), `rows.rs:51`/`json.rs:138` (derived serde
+row/`Value` serialisation is infallible), `query_samples.rs:325` (closure only
+called by arms that build the substrate), `rowpipe.rs:413/622/624` (full heap
+`peek`, in-memory writer round-trip), and the two `Context::data`/`inputs`
+expects in the PyO3 crate (private constructors always set them for the
+requested `Load`). They are invariants of the surrounding function, not
+store-data panics.
+
+### `too_many_arguments`
+
+Count before **18**, after **8**. Removed 10: two were stale (the functions
+were already below the threshold after earlier refactors: `blocks::flow_efficiency`
+and `rowpipe::Row::new`) and eight were replaced by small named structs where
+the parameter list was a bundle: `load::{IntervalCtx, TimelineScene}` (three
+private functions with one caller), `insights::RunInput` (reusing the existing
+internal `MetricsInput` bundle), `aging::Query`, `delivery::DeliveryQuery`
+(shared by `delivery_list` and `page`) and `payload::BodyInputs` for the private
+`write_body`. Kept 8 with the attribute: `batch::Dispatch::new` and
+`batch::metrics` (8-parameter batch surface mirroring `Dispatch` fields),
+`insights::suggestion` (9-arg builder called from ~26 rule sites),
+`payload::build_parts` (8-arg public seam entry), `query_samples::row` (8-arg
+constructor called 14 times in one file) and `rowpipe::feed_pr`,
+`feed_pr_ordered`, `feed_fields` (8–10-arg row feed API whose fields are the row
+semantics; a struct would churn every block's call site for little gain).
+
+### Remaining risky items (§3.5/§4): recommendations
+
+- **Hand-rolled YAML subset parser (`calendar.rs`).** Leave the parser in place;
+  replacing it with a crate would add a dependency and change the build for a
+  config file whose supported subset is already pinned by the committed default
+  and the new table tests (supported flow/list forms, unsupported key refusal,
+  malformed weekday/easter refusals). The remaining risk is valid YAML outside
+  that subset being silently ignored; if tenant calendars ever grow
+  block-style lists or quoted `#`/commas, either add those forms with tests or
+  take a small YAML dependency deliberately and re-run the failure-parity
+  tests before removing the subset.
+- **Canonical `calendar_id` / CPython JSON encoder (`calendar.rs`) and advice
+  key encoder (`payload.rs`).** Keep the hand-written encoders (no dependency
+  justified for one string format), but pin them: this branch added golden
+  CPython `json.dumps` escaping cases for `json_string`, Python-matching
+  `calendar_id` hashes for the committed default and a custom calendar, and a
+  `py_datetime` golden test. The advice path still lacks a golden file-stamp
+  test because mtimes are environment-specific; if that risk matters, add a
+  fixture with fixed mtimes in a future change rather than a full-file test.
+- **72 string-keyed `attr_*` reads over closed `Attributes`.** Leave for now; the
+  closed-set test already catches an unknown key and the typed projection is
+  real. Migrating all 74 call sites to direct field access is mechanical but
+  touches 13 modules and the closed-set test, so it is a follow-up worth doing
+  as its own reviewable commit (start with the two `attr_bool`/`attr_i64`
+  coercions, then make `attr_str` private/remove it once no literals remain).
+- **Bare `i64` micros / `String` ids / `f64` hours (no newtypes).** Recommend
+  leaving as a later refactor: the naming convention is already consistent and
+  the boundary cost is in JSON/ISO strings, not the aliases; introducing
+  `Micros`/`PrObjectId` would touch every row and fold signature for type
+  documentation only. If done, start at the store/load boundary and conversions
+  in `model.rs`, not the row encoders.
+- **`pyr`'s `format!`+`parse`.** Do not touch: it is the parity-critical
+  reproduction of CPython's half-even decimal rounding and the review's own
+  "what not to touch" list. The per-call cost is already mitigated by caching
+  interval hours; any faster implementation would have to reproduce decimal
+  rounding exactly and be pinned against the existing golden vectors.
+
+### Self-review
+
+The branch diff was re-read adversarially after the code commits. Found and
+fixed in `c51bcb4`: the new `BodyInputs` struct had split `write_body` from its
+doc comment (moving the struct above the comment restored it); the `total_cmp`
+comment overstated NaN ordering for negative NaNs; the calendar golden test
+read the default config relative to the process cwd (now uses
+`CARGO_MANIFEST_DIR`); and the `IntervalCtx` local shadowed its own result
+(renamed). Disclosures left unfixed or external: the parity gate's two
+`/api/digest/hygiene` cases fail on this branch exactly as on pristine `main`
+today because the checked-in baseline was recorded one day earlier and the
+route's `snapshot age` KPI uses the wall clock — replacing the KPI's `354`
+with `353` reproduces the baseline's `ff6088…` digest byte-for-byte, and the
+baseline was deliberately not re-recorded; `test_engine_identity`'s clean-repo
+test skips while a worktree is dirty; the PyO3 crate, when clippy is run there
+separately from the engine gate, still reports 6 pre-existing warnings (type
+complexity, `contains`, needless `Ok(...?)` and two PyO3 method arities) not
+introduced by this branch; `/tmp/opencode/verify/body_diff.py` predates the
+current `_insights_payload` signature so the reference-store body diff could
+not be re-run with that harness, and the body oracle tests (large fixture and
+the `test_rust_compute` body cases) passed with 0 differences.
