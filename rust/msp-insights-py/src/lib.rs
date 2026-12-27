@@ -1154,7 +1154,7 @@ impl Handle {
     /// calls); `days` resolves it like `pr_rows`/`insights` when omitted. An
     /// unported name is a ValueError, so the caller can fall back for the whole
     /// call rather than receive a partial map.
-    #[pyo3(signature = (names, window=None, days=None, repo=None, caps=None))]
+    #[pyo3(signature = (names, window=None, days=None, repo=None, caps=None, mode=None))]
     fn metrics(
         &self,
         py: Python<'_>,
@@ -1163,6 +1163,7 @@ impl Handle {
         days: Option<f64>,
         repo: Option<String>,
         caps: Option<(i64, i64)>,
+        mode: Option<String>,
     ) -> PyResult<Py<PyAny>> {
         guard("metrics", || {
             for name in &names {
@@ -1175,11 +1176,15 @@ impl Handle {
             self.check_repo(repo.as_deref())?;
             let blocks = py
                 .detach(|| -> Result<BTreeMap<String, serde_json::Value>, String> {
+                    // Only the thread and PR-size blocks read those two
+                    // stores, so a batch of other metrics must not scan them
+                    // (a route asking for `aging` alone pays the Jira layer,
+                    // not the threads and sizes too).
                     let ctx = self.context(
                         window,
                         days,
                         repo.as_deref(),
-                        Load::Inputs,
+                        Load::Jira,
                         Floor::Story,
                     )?;
                     let caps = match caps {
@@ -1188,15 +1193,27 @@ impl Handle {
                         }
                         None => port::rules::size_caps(None, None),
                     };
-                    let inputs = ctx.inputs();
+                    let threads = if names.iter().any(|name| name == "comment_tax") {
+                        Some(self.threads()?)
+                    } else {
+                        None
+                    };
+                    let sizes = if names.iter().any(|name| name == "pr_size") {
+                        Some(self.size_map()?)
+                    } else {
+                        None
+                    };
+                    let no_threads: Vec<port::threads::Thread> = Vec::new();
+                    let no_sizes: HashMap<String, port::rules::SizeInfo> = HashMap::new();
                     port::batch::metrics(
                         ctx.court(),
                         self.calendar.as_ref(),
                         ctx.window,
                         ctx.data(),
-                        &inputs.threads,
-                        &inputs.sizes,
+                        threads.as_deref().map(|rows| rows.as_slice()).unwrap_or(&no_threads),
+                        sizes.as_deref().unwrap_or(&no_sizes),
                         caps,
+                        mode.as_deref(),
                         &names,
                     )
                 })

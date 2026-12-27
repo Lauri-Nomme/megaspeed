@@ -1011,7 +1011,7 @@ def stability(*, tenant: str, path: Path, window=None, days=None,
 
 def metrics(*, names, tenant: str, path: Path, window=None, days=None,
             repo: str | None = None, caps: dict | None = None,
-            paths: Paths | None = None) -> dict:
+            mode: str | None = None, paths: Paths | None = None) -> dict:
     """A batched set of ported metric blocks over one window; a refusal raises.
 
     One extension call builds one substrate for every requested metric (the
@@ -1029,7 +1029,9 @@ def metrics(*, names, tenant: str, path: Path, window=None, days=None,
             str(path), tenant, paths,
         )
         window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
-        return handle.metrics(list(names), window_us, days, repo, (commits, lines))
+        return handle.metrics(
+            list(names), window_us, days, repo, (commits, lines), mode,
+        )
     except Exception as exc:  # noqa: BLE001 - a refusal is a 503
         raise _refusal("the batched metrics", exc) from None
 

@@ -59,9 +59,7 @@ def phases(con, tenant: str, store: Path, days: int, level: str) -> dict:
     )
     aging = timed(
         "aging",
-        lambda: srv._aging_thresholds(
-            tenant, store, bundle.court, jira, window, None, "auto"
-        ),
+        lambda: srv._rule_thresholds(tenant, store, window, None, "auto"),
     )
     payload = timed(
         "rules.insights",

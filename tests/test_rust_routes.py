@@ -112,7 +112,6 @@ class RustRouteInputTests(unittest.TestCase):
     def forget() -> None:
         """Drop every per-store cache, so each case builds from scratch."""
         app_module._aging_cache.clear()
-        app_module._aging_threshold_cache.clear()
         app_module._ticket_cache.clear()
         app_module._epic_cache.clear()
         app_module._epics_cache.clear()

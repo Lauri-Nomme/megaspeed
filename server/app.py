@@ -2242,55 +2242,21 @@ def delivery(request: Request):
 # --------------------------------------------------------------------------- #
 _aging_lock = threading.Lock()
 _aging_cache: dict[tuple, dict] = {}
-_aging_threshold_cache: dict[tuple, dict] = {}
 AGING_CACHE_SIZE = 32
 
 
-def _aging_thresholds(tenant: str, path: Path, court, jira, window,
-                      repo: str | None, mode: str) -> dict:
-    """The two rule thresholds, cached per (store, calendar, window, repo).
-
-    Thresholds depend only on the cohort and the window, so ``/api/aging``,
-    ``/api/insights`` (the rule evidence) and prd/58's exploit pool share one
-    computation instead of three.
-    """
-    key = (
-        tenant, str(path), _file_stamp(path), _calendar_key(tenant),
-        window[0], window[1], repo or "", mode,
-    )
-    with _aging_lock:
-        hit = _aging_threshold_cache.get(key)
-    if hit is not None:
-        return hit
-    payload = aging_view.rule_thresholds(court, jira, window, mode=mode)
-    with _aging_lock:
-        if len(_aging_threshold_cache) >= AGING_CACHE_SIZE:
-            _aging_threshold_cache.clear()
-        _aging_threshold_cache[key] = payload
-    return payload
-
-
-def _rule_thresholds(tenant: str, path: Path, court, jira, window,
+def _rule_thresholds(tenant: str, path: Path, window,
                      repo: str | None, mode: str) -> dict:
-    """The aging rules' thresholds: the ported block where it applies.
+    """The aging rules' thresholds from the batched ``aging`` block.
 
-    ``aging_view.rule_thresholds(mode="self")`` is the batched ``aging`` block
-    (`batch::metrics`), computed from the same substrate the page already
-    builds — so the default mode does not need the Python ticket layer at all.
-    ``mode="fixed"`` applies the setting's constants on top, and a repo scope
-    reads the scoped objects, so both keep the Python computation (and with it
-    the layer it reads).
+    One extension call: ``mode`` (``self``/``fixed``) and the repo scope reach
+    the Rust block, which reads the same substrate the page already builds, so
+    no Python ticket layer is needed for either mode or scope.
     """
-    if mode == "self" and repo is None:
-        # the batched aging block; a refusal is a 503, not the Python twin
-        blocks = rust_compute.metrics(
-            names=["aging"], tenant=tenant, path=path, window=window,
-            paths=engine_paths())
-        return blocks["aging"]
-    # `mode=fixed` applies the setting's constants and a repo scope reads the
-    # scoped objects, so these two are the Python definition of that input,
-    # not a fallback from a refused answer.
-    return _aging_thresholds(tenant, path, court, jira, window, repo, mode)
+    blocks = rust_compute.metrics(
+        names=["aging"], tenant=tenant, path=path, window=window,
+        repo=repo, mode=mode, paths=engine_paths())
+    return blocks["aging"]
 
 
 @app.get("/api/aging")
@@ -2337,12 +2303,14 @@ def aging(request: Request):
                 repo = _repo_param(request, inputs.court)
             except ValueError as exc:
                 return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["aging"])))
-            jira = inputs.jira
-            court, jira = _repo_scope(inputs.court, jira, repo)
-            # the story floor only matters for the all-time window; passing the
-            # proxy otherwise would build the layer for a value it discards
-            window = aging_view.window_for(
-                court, jira if days is None else None, _days(days))
+            # the story floor only matters for the all-time window; an explicit
+            # `days` anchors at the snapshot and reads no Jira/court graph
+            if days is None:
+                court, jira = _repo_scope(inputs.court, inputs.jira, repo)
+                window = aging_view.window_for(court, jira, None)
+            else:
+                court = inputs.court
+                window = aging_view.window_for(court, None, _days(days))
             key = (
                 tenant, str(path), _file_stamp(path), _calendar_key(tenant),
                 window[0], window[1], repo or "", kind, stage or "", only,
@@ -2365,7 +2333,7 @@ def aging(request: Request):
             **court.calendar_warning(),
             "thresholds_mode": mode,
             "rule_thresholds": _rule_thresholds(
-                tenant, path, court, jira, window, repo, mode),
+                tenant, path, window, repo, mode),
         })
     except ValueError as exc:
         return _bad_request(str(exc), valid=list(_params(ANALYSIS_PARAMS["aging"])))

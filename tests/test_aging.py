@@ -195,6 +195,19 @@ class StoreCase(unittest.TestCase):
             con.close()
         return fixture, court, data
 
+    def rust_aging_block(self, mode=None, repo=None):
+        """The Rust `aging` block on this fixture, wall-clock (no calendar)."""
+        from server import app as app_module, rust_compute
+        paths = rust_compute.Paths(
+            calendar=Path(self.tmp.name) / "no-calendar.yaml",
+            data_dir=Path(self.tmp.name),
+            service_root=app_module.REPO_ROOT,
+        )
+        return rust_compute.metrics(
+            names=["aging"], tenant="store", path=self.path,
+            window=(0, AS_OF), repo=repo, mode=mode, paths=paths,
+        )["aging"]
+
 
 def review_store() -> Fixture:
     """20 merged PRs whose review times are 1..20 h, plus open PRs at known ages."""
@@ -303,7 +316,7 @@ class InsufficientTests(StoreCase):
 
     def test_rule_thresholds_fall_back_and_say_so(self):
         fixture, court, data = self.load(self.small_store())
-        thresholds = aging.rule_thresholds(court, data)
+        thresholds = self.rust_aging_block()
         self.assertFalse(thresholds["stale_prs"]["available"])
         self.assertEqual(thresholds["stale_prs"]["threshold_hours"], 40.0)
         self.assertIn("insufficient history", thresholds["stale_prs"]["source"])
@@ -316,7 +329,7 @@ class InsufficientTests(StoreCase):
 class RuleThresholdTests(StoreCase):
     def test_stale_prs_uses_the_p85_of_merged_prs_and_quotes_it(self):
         fixture, court, data = self.load(review_store())
-        thresholds = aging.rule_thresholds(court, data)
+        thresholds = self.rust_aging_block()
         stale = thresholds["stale_prs"]
         self.assertTrue(stale["available"])
         self.assertEqual(stale["threshold_hours"], 17.0)
@@ -344,7 +357,7 @@ class RuleThresholdTests(StoreCase):
         segments = jira.segment_cohort(court, data)
         self.assertTrue(segments.get("review_rounds"))
         expected = aging.percentile(segments["review_rounds"], 0.85)
-        thresholds = aging.rule_thresholds(court, data)
+        thresholds = self.rust_aging_block()
         self.assertEqual(thresholds["sentinel_tail"]["threshold_hours"], expected)
         self.assertIn("completed stories' review segment",
                       thresholds["sentinel_tail"]["source"])
@@ -354,8 +367,8 @@ class RuleThresholdTests(StoreCase):
 
     def test_fixed_mode_restores_the_old_constants(self):
         fixture, court, data = self.load(review_store())
-        with mock.patch.dict(os.environ, {aging.FIXED_MODE_ENV: "fixed"}):
-            thresholds = aging.rule_thresholds(court, data)
+        # the query-param mode reaches the Rust block
+        thresholds = self.rust_aging_block(mode="fixed")
         self.assertEqual(thresholds["mode"], "fixed")
         self.assertEqual(thresholds["stale_prs"]["threshold_hours"], 40.0)
         self.assertIn("fixed (5 business days)", thresholds["stale_prs"]["source"])
@@ -363,6 +376,10 @@ class RuleThresholdTests(StoreCase):
         self.assertIn("fixed (24 h)", thresholds["sentinel_tail"]["source"])
         # the self-calibrated value still travels, labelled
         self.assertEqual(thresholds["stale_prs"]["self_calibrated"], 17.0)
+        # and the env fallback is the same block when no mode is passed
+        with mock.patch.dict(os.environ, {aging.FIXED_MODE_ENV: "fixed"}):
+            from_env = self.rust_aging_block()
+        self.assertEqual(from_env, thresholds)
 
 
 

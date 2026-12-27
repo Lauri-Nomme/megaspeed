@@ -339,6 +339,7 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
             sizes,
             window,
             (None, None),
+            None,
             true,
         );
         block = match dispatch.metric(name) {
@@ -633,7 +634,7 @@ fn all_blocks(args: &Args) -> Result<(), String> {
     // clocks, the stack DAG and the aging thresholds. `aging` and `rework`
     // share the substrate's store-wide cycle map, so the second one is cheap.
     let started = Instant::now();
-    let thresholds = aging::rule_thresholds(&court, &sub, calendar.as_ref(), &data, window);
+    let thresholds = aging::rule_thresholds(&court, &sub, calendar.as_ref(), &data, window, None);
     run("aging", started, &mut block_seconds);
     let started = Instant::now();
     let stability_block = jira::stability(&court, &data, &sub, window);

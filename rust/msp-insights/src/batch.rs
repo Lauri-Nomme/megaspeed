@@ -57,6 +57,8 @@ pub struct Dispatch<'a> {
     pub window: (i64, i64),
     /// The requested PR-size caps, or `None` for the v1 defaults.
     pub caps: (Option<i64>, Option<i64>),
+    /// The `?thresholds=` mode for the aging block, or `None` for the env.
+    pub mode: Option<&'a str>,
     with_jira: bool,
     sub: OnceCell<Substrate<'a>>,
     sprint_facts: OnceCell<sprint::SprintFacts<'a>>,
@@ -74,6 +76,7 @@ impl<'a> Dispatch<'a> {
         sizes: &'a HashMap<String, SizeInfo>,
         window: (i64, i64),
         caps: (Option<i64>, Option<i64>),
+        mode: Option<&'a str>,
         with_jira: bool,
     ) -> Dispatch<'a> {
         Dispatch {
@@ -84,6 +87,7 @@ impl<'a> Dispatch<'a> {
             sizes,
             window,
             caps,
+            mode,
             with_jira,
             sub: OnceCell::new(),
             sprint_facts: OnceCell::new(),
@@ -156,9 +160,14 @@ impl<'a> Dispatch<'a> {
             }
             "rebase_waste" => rules::rebase_waste(self.court, self.window),
             "refinement_cost" => jira::refinement_cost(self.data, self.window, self.calendar),
-            "aging" => {
-                aging::rule_thresholds(self.court, self.sub(), self.calendar, self.data, self.window)
-            }
+            "aging" => aging::rule_thresholds(
+                self.court,
+                self.sub(),
+                self.calendar,
+                self.data,
+                self.window,
+                self.mode,
+            ),
             "sprint_delivery" => sprint::sprint_delivery(
                 self.court,
                 self.calendar,
@@ -180,6 +189,7 @@ pub fn metrics(
     threads: &[Thread],
     sizes: &HashMap<String, SizeInfo>,
     caps: (i64, i64),
+    mode: Option<&str>,
     names: &[String],
 ) -> Result<BTreeMap<String, Json>, String> {
     // The substrate's story cycles are only built when a requested metric
@@ -199,6 +209,7 @@ pub fn metrics(
         sizes,
         window,
         (Some(caps.0), Some(caps.1)),
+        mode,
         needs_jira,
     );
     let mut out: BTreeMap<String, Json> = BTreeMap::new();

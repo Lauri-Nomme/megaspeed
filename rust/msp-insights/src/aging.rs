@@ -259,14 +259,22 @@ fn pick(
 }
 
 /// analysis.aging.rule_thresholds: the two rules' thresholds and their source.
+///
+/// `mode` is the caller's `?thresholds=` choice (`self`/`fixed`); `None` falls
+/// back to `MEGASPEED_AGING_THRESHOLDS` like the Python's `mode or
+/// thresholds_mode()`.
 pub fn rule_thresholds(
     court: &Court,
     sub: &Substrate,
     calendar: Option<&Calendar>,
     data: &JiraData,
     window: (i64, i64),
+    mode: Option<&str>,
 ) -> Json {
-    let mode = thresholds_mode();
+    let mode = match mode.filter(|value| !value.is_empty()) {
+        Some(mode) => String::from(mode),
+        None => thresholds_mode(),
+    };
     let review = review_thresholds(court, window);
     let segment_values = review_segment_cohort(court, sub, calendar, data);
     let segment_entry = entry(
@@ -1650,4 +1658,62 @@ hours at risk = age − p85; dead rows are listed under replan"),
 ages are business hours on the holder's calendar; one clock per row"),
         );
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Court;
+
+    fn block_with(mode: Option<&str>) -> Json {
+        let court = Court {
+            snapshot: 1_000,
+            ..Court::default()
+        };
+        let data = JiraData {
+            stories: Vec::new(),
+            epic_rows: Vec::new(),
+            sprint_rows: Vec::new(),
+            sprints: 0,
+            epics: 0,
+            epic_states: BTreeMap::new(),
+            events: 0,
+            note: None,
+        };
+        let sub = Substrate::build(&court, (0, 1_000), Some(&data));
+        rule_thresholds(&court, &sub, None, &data, (0, 1_000), mode)
+    }
+
+    /// The query-param mode reaches the threshold block without the env var,
+    /// and the default mode still reads `MEGASPEED_AGING_THRESHOLDS`.
+    #[test]
+    fn mode_parameter_selects_fixed_or_self() {
+        let fixed = block_with(Some("fixed"));
+        assert_eq!(get_text(&fixed, "mode"), Some("fixed"));
+        let stale = at(&fixed, "stale_prs");
+        assert_eq!(stale.get("threshold_hours").and_then(Json::as_f64), Some(40.0));
+        assert_eq!(stale.get("available").and_then(Json::as_bool), Some(true));
+        assert_eq!(
+            get_text(stale, "source"),
+            Some("fixed (5 business days) by setting")
+        );
+        let tail = at(&fixed, "sentinel_tail");
+        assert_eq!(tail.get("threshold_hours").and_then(Json::as_f64), Some(24.0));
+
+        let self_mode = block_with(Some("self"));
+        assert_eq!(get_text(&self_mode, "mode"), Some("self"));
+        let stale = at(&self_mode, "stale_prs");
+        assert_eq!(stale.get("threshold_hours").and_then(Json::as_f64), Some(40.0));
+        assert_eq!(stale.get("available").and_then(Json::as_bool), Some(false));
+        assert!(get_text(stale, "source").unwrap().contains("insufficient history"));
+    }
+
+    #[test]
+    fn no_mode_falls_back_to_the_setting() {
+        let expected = thresholds_mode();
+        let block = block_with(None);
+        assert_eq!(get_text(&block, "mode"), Some(expected.as_str()));
+        let blank = block_with(Some(""));
+        assert_eq!(get_text(&blank, "mode"), Some(expected.as_str()));
+    }
 }

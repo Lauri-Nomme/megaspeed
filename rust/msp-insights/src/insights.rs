@@ -82,7 +82,7 @@ fn metrics(
     // rule, the delivery list and the aging tab quote one threshold.
     let debug = std::env::var_os("MSP_BUILD_TIMING").is_some();
     let build_started = std::time::Instant::now();
-    let thresholds = aging::rule_thresholds(court, sub, calendar, data, window);
+    let thresholds = aging::rule_thresholds(court, sub, calendar, data, window, None);
     if debug {
         eprintln!(
             "{:28} {:8.4}s",

@@ -119,7 +119,6 @@ class RefusalTests(unittest.TestCase):
 
     def setUp(self):
         app_module._aging_cache.clear()
-        app_module._aging_threshold_cache.clear()
         app_module._verdict_cache.clear()
         app_module._advice_cache.clear()
         app_module._advice_failures.clear()

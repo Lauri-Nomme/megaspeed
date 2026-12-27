@@ -89,9 +89,11 @@ def main() -> int:
         "insights": lambda: insights(),
         "sentinel_queue": lambda: rules.sentinel_queue(court, window),
         "sentinel_tail": lambda: rules.sentinel_tail(court, window),
-        "aging": lambda: __import__("analysis.aging", fromlist=["x"]).rule_thresholds(
-            court, data, window
-        ),
+        "aging": lambda: __import__(
+            "server.rust_compute", fromlist=["x"]
+        ).metrics(
+            names=["aging"], tenant=tenant, path=args.store, window=window,
+        )["aging"],
         "legend": lambda: __import__("analysis.ballcourt", fromlist=["x"]).person_legend(
             court, [story for story in data.stories] if data else None, window=window
         ),

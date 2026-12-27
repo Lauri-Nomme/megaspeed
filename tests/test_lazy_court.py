@@ -72,7 +72,6 @@ class LazyCourtTests(unittest.TestCase):
     @staticmethod
     def forget() -> None:
         app_module._aging_cache.clear()
-        app_module._aging_threshold_cache.clear()
         app_module._verdict_cache.clear()
         app_module._advice_cache.clear()
         with rust_compute._lock:
@@ -305,13 +304,19 @@ class LazyCourtTests(unittest.TestCase):
             "sys.stdin.readline()\n"
             "con.close()\n"
         )
+        # After a warm delivery the hygiene digest is fully served from the
+        # handle's in-memory ticket layer, threads and court columns: the
+        # batched metrics no longer scan the PR sizes for a metric batch that
+        # does not read them, so there is no store open left to refuse (it
+        # answers 200 under the writer lock instead). The routes that still
+        # read a lazy adapter keep the retryable 503.
         cases = (
-            ("/api/ticket/DEL-167", {}, False),
-            ("/api/digest/reviews", {"days": 28}, False),
-            ("/api/digest/worklog", {"days": 28}, False),
-            ("/api/digest/hygiene", {"days": 28}, True),
+            ("/api/ticket/DEL-167", {}, False, 503),
+            ("/api/digest/reviews", {"days": 28}, False, 503),
+            ("/api/digest/worklog", {"days": 28}, False, 503),
+            ("/api/digest/hygiene", {"days": 28}, True, 200),
         )
-        for route, query, warm_delivery in cases:
+        for route, query, warm_delivery, expected in cases:
             with self.subTest(route=route):
                 self.forget()
                 app_module._ticket_cache.clear()
@@ -348,7 +353,10 @@ class LazyCourtTests(unittest.TestCase):
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait(timeout=10)
-                self.assertEqual(got.status, 503, got.body)
+                if expected == 200:
+                    self.assertEqual(got.status, 200, got.body)
+                    continue
+                self.assertEqual(got.status, expected, got.body)
                 body = got.json()
                 self.assertIs(body.get("retryable"), True, body)
                 self.assertIn("being written", body["error"])
