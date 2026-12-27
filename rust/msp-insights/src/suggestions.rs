@@ -1588,7 +1588,7 @@ pub fn templates(
                 if let Some(ratio) = ratio {
                     title = if ratio < 1.0 {
                         format!(
-                            "Logged hours are {} % of active PR time ({}) — the team \
+                            "Logged hours are {} % of active PR time ({}×) — the team \
                              logs about {} % less than the PRs show",
                             round_int(ratio * 100.0),
                             py_g(ratio),
@@ -1983,5 +1983,45 @@ fn segment_advice(segment: &str) -> &'static str {
              refinement already wrote."
         }
         _ => "Shrink the biggest queue.",
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Python's template quotes the ratio with a times sign (`({ratio:g}×)`);
+    /// the engine omitted it, so a repo-scoped 28-day body differed on the
+    /// worklog title alone. `0.2` is kept as Python's `:g` renders it.
+    #[test]
+    fn the_worklog_title_quotes_the_ratio_with_a_times_sign() {
+        let mut wc = jobject();
+        wc.set("available", Json::from(true))
+            .set("mean_delay_days", Json::from(1.0))
+            .set("logged_to_active_ratio", Json::from(0.2))
+            .set("points_logged_correlation", Json::from(0.9))
+            .set("late_share", Json::from(0.0))
+            .set("worklogs", Json::from(10))
+            .set("stories_with_worklogs", Json::from(10))
+            .set("logged_hours", Json::from(20.0))
+            .set("active_hours", Json::from(100.0))
+            .set("points_logged_n", Json::from(10));
+        let mut m = jobject();
+        m.set("worklog_cross_check", wc);
+        let out = templates(
+            &m, "team", 24.0, &HashSet::new(), None, &BTreeMap::new(), None,
+        );
+        let suggestion = out
+            .iter()
+            .find(|s| text(at(s, "metric")) == Some("worklog_cross_check"))
+            .expect("the worklog suggestion fires at ratio 0.2");
+        assert_eq!(
+            text(at(suggestion, "title")),
+            Some(
+                "Logged hours are 20 % of active PR time (0.2×) — the team logs \
+                 about 80 % less than the PRs show"
+            )
+        );
     }
 }

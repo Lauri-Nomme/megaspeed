@@ -607,6 +607,16 @@ pub(crate) fn conformance_emit(
 // review_cost (analysis.rules:1088)
 // --------------------------------------------------------------------------- #
 
+/// Python's `max(1.0, _median(values) or DEFAULT_ROUND_HOURS)`: a 0.0
+/// median is falsy in Python and falls back to the 24 h default, not to the
+/// 1 h floor (`stats::median_rounded2(&values).unwrap_or(DEFAULT)` kept it).
+fn round_hours_or_default(median: Option<f64>) -> f64 {
+    median
+        .filter(|value| *value != 0.0)
+        .unwrap_or(DEFAULT_ROUND_HOURS)
+        .max(1.0)
+}
+
 pub fn review_cost(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, window: (i64, i64)) -> Json {
     let all_facts = sub.facts_for(court, calendar);
     let states = metrics::cohort(court, window);
@@ -659,9 +669,9 @@ pub fn review_cost(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, 
         }
     }
     if !per_round.is_empty() {
-        let median = stats::median_rounded2(&per_round).unwrap_or(DEFAULT_ROUND_HOURS);
+        let hours = round_hours_or_default(stats::median_rounded2(&per_round));
         let mut out = jobject();
-        out.set("hours_per_round", Json::from(median.max(1.0)))
+        out.set("hours_per_round", Json::from(hours))
             .set("basis", jstr(ROUND_COST_BASIS))
             .set("n", Json::from(per_round.len() as i64));
         return out;
@@ -673,9 +683,9 @@ pub fn review_cost(court: &Court, sub: &Substrate, calendar: Option<&Calendar>, 
         .filter(|interval| crate::substrate::overlaps(interval, (start, end)))
         .map(|interval| interval.hours())
         .collect();
-    let median = stats::median_rounded2(&waits).unwrap_or(DEFAULT_ROUND_HOURS);
+    let hours = round_hours_or_default(stats::median_rounded2(&waits));
     let mut out = jobject();
-    out.set("hours_per_round", Json::from(median.max(1.0)))
+    out.set("hours_per_round", Json::from(hours))
         .set(
             "basis",
             jstr("median review-queue wait (no closed PR with rounds yet)"),
@@ -1581,5 +1591,18 @@ mod tests {
         assert_eq!(size_caps(None, None), (SIZE_COMMIT_CAP, SIZE_LINE_CAP));
         assert_eq!(size_caps(Some(0), Some(99_999)), (SIZE_CAP_MIN, SIZE_CAP_MAX));
         assert_eq!(size_caps(Some(25), Some(800)), (25, 800));
+    }
+
+    /// Python's `_median(...) or DEFAULT_ROUND_HOURS` treats a 0.0 median as
+    /// absent. A repo-scoped 28-day window on the large fixture has review
+    /// intervals whose median is exactly 0.0: the reference says 24 h and the
+    /// engine used to say 1 h (the `.max(1.0)` floor), diverging the whole
+    /// suggestions tree.
+    #[test]
+    fn a_zero_review_cost_median_is_python_falsy() {
+        assert_eq!(round_hours_or_default(Some(0.0)), DEFAULT_ROUND_HOURS);
+        assert_eq!(round_hours_or_default(None), DEFAULT_ROUND_HOURS);
+        assert_eq!(round_hours_or_default(Some(3.25)), 3.25);
+        assert_eq!(round_hours_or_default(Some(0.4)), 1.0);
     }
 }

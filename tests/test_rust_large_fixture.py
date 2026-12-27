@@ -216,6 +216,12 @@ class LargeStoreParityTests(unittest.TestCase):
         for days in (28, 1882):
             for level in ("team", "person"):
                 cases.append((f"{days}:{level}", days, level, None, None))
+        for repo in REPOS:
+            for days in (28, 1882):
+                for level in ("team", "person"):
+                    cases.append((
+                        f"repo:{repo}:{days}:{level}", days, level, repo, None,
+                    ))
         for caps in (
             {"commits": 5, "lines": 200},
             {"commits": rules.SIZE_CAP_MIN, "lines": rules.SIZE_CAP_MIN},

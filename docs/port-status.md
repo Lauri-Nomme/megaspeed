@@ -444,11 +444,15 @@ engine.
   14.8→14.2 ms; days=1882 cycle_median 40→281 / 16.8→15.5 ms (269 bucket
   provider calls on cold); `/api/simulate?days=1882` 306→276 / 1.7→1.8 ms.
   The route's existing warm cache is unchanged; no new Rust API was added.
-* Self-review found one pre-existing divergence outside the old parity
+* Self-review exposed a pre-existing divergence outside the old parity
   surface: on the 720-PR store a repo-scoped insights **body** at days=28
-  differs from the retired reference (suggestions/metrics reorder). It is not
-  pinned in goldens (documented in `tests/support/golden/README.md`); the old
-  large-fixture test only pinned the default body and repo court dump. Also
-  the parity clock fix (`8583c00`) drops the hygiene snapshot-age KPI from
-  the baseline (same fix as main's `cd0829b`), because it moved at UTC
-  midnight.
+  differed from the retired reference. Re-checked against the pre-deletion
+  oracle it was two engine bugs, both fixed: `review_cost`'s terminal fallback
+  treated a 0.0 median as measured (`max(1.0, 0.0)` → 1 h) where Python's
+  `or DEFAULT_ROUND_HOURS` falls back to 24 h, cascading through the
+  suggestions; and the worklog suggestion title omitted the `×` in
+  `(0.2×)`. With both fixed the body equals the old reference on all 4 repos
+  × 28/1882 × team/person, and those 16 repo-scoped bodies are pinned in
+  `tests/support/golden/large_store.json`. The parity clock fix (`8583c00`)
+  drops the hygiene snapshot-age KPI from the baseline (same fix as main's
+  `cd0829b`).

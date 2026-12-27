@@ -1,187 +1,283 @@
 {
-  "blocks": {
-    "aging": {
-      "bytes": 333,
-      "sha256": "7ee28fd4217246e4b1fe887574c31f7cda1a0b8103971d9d26d5e57d5df7c5b2"
-    },
-    "comment_tax": {
-      "bytes": 82626,
-      "sha256": "749ea7cf8ce313db21dc1fd041e2d469bb3277266f28db9462d6dbbcefcf6251"
-    },
-    "conformance": {
-      "bytes": 42407,
-      "sha256": "0aa116f9cd7cb9963e880afd5fb8ebf96fa5e1112bada0d0bf955fa6437cd8e6"
-    },
-    "cycle_time": {
-      "bytes": 167445,
-      "sha256": "ef33df94b236ed009a5d43d899226a8a30655c8ce23e5a658c1481aeef1c537f"
-    },
-    "flow_efficiency": {
-      "bytes": 265964,
-      "sha256": "c029d97081b79d5604def8bf6488a4c9b9c780bcb019d936c4a8b1199cde0b60"
-    },
-    "point_churn": {
-      "bytes": 264,
-      "sha256": "5179c109ef839f728c98dd9f94e8260e15ad84ec5c1ca6edcdad445f14482c29"
-    },
-    "pr_size": {
-      "bytes": 165137,
-      "sha256": "adb71e3ae14e07a6787afe086cb0167b9c053ca8f702dec38501b6b696d3a007"
-    },
-    "rebase_waste": {
-      "bytes": 21232,
-      "sha256": "119351dd82f562253e26613adc5351aa841b61c0eefd8625d2612c7c717eeaa2"
-    },
-    "refinement_cost": {
-      "bytes": 77,
-      "sha256": "00b6c5872b1aa846bcad7d293af18ae88c055da8427f2e0cbb5b81bd19f5cd20"
-    },
-    "review_cost": {
-      "bytes": 170,
-      "sha256": "36ff2bf915d377f36b154e492eb7a696da4b71249b48a995171371eff9257643"
-    },
-    "rework_loops": {
-      "bytes": 171149,
-      "sha256": "454d5a82b6e6846c77d07553828567bd735d89fb50ceb921aa72726815d0035f"
-    },
-    "sprint_delivery": {
-      "bytes": 82837,
-      "sha256": "45425fb82aa9076b487a68f883290fee048e6d8f3ac291c5bc498631acad9e5b"
-    },
-    "stability": {
-      "bytes": 4233,
-      "sha256": "8b81faf8bfd4708c7b2108fd9e5cca54943b655f900c066d73dfcdbb211a600d"
-    },
-    "survival": {
-      "bytes": 170009,
-      "sha256": "56c7981d2c7fa2223c17761dc92a265599d9927eac3c5a7def167abdba446c92"
-    },
-    "time_to_first_review": {
-      "bytes": 172188,
-      "sha256": "b714b3300c1be22f74368249baa6e1b15649bdd87d5e427d530cb4c3b492efab"
-    },
-    "waiting_time_decomposition": {
-      "bytes": 137014,
-      "sha256": "8d33d5c1ff239933e6df0c6b5f0a218456534de45860735f03f0759b0304057c"
-    },
-    "worklog_cross_check": {
-      "bytes": 51221,
-      "sha256": "e425c88b7117d54880d3398b0d863e1a969f8bbdda3e7af8b67fb2ca95b39a2b"
-    }
+ "blocks": {
+  "aging": {
+   "bytes": 333,
+   "sha256": "7ee28fd4217246e4b1fe887574c31f7cda1a0b8103971d9d26d5e57d5df7c5b2"
   },
-  "bodies": {
-    "1882:person": {
-      "bytes": 877097,
-      "keys": 22,
-      "metrics": 27,
-      "sha256": "e1249bb037017a03bdb7e7545f1510a3a8e86d236eac7b3934945a6387fe7ef3"
-    },
-    "1882:team": {
-      "bytes": 877095,
-      "keys": 22,
-      "metrics": 27,
-      "sha256": "4b07dd16b1e073d787e761bca19ab8a9e8a60030099e2c1094d1518f2262cff2"
-    },
-    "28:person": {
-      "bytes": 304110,
-      "keys": 22,
-      "metrics": 27,
-      "sha256": "2b42ae5bc4a8640e3ae62cdf4f0ec52e33ee63c97d89a692f42930eac3489dba"
-    },
-    "28:team": {
-      "bytes": 304108,
-      "keys": 22,
-      "metrics": 27,
-      "sha256": "813423193b8542e0bf42e36a34cb92e34a131c6c9f14f6cacec47ab1117bfdad"
-    },
-    "caps:10000:10000": {
-      "bytes": 877677,
-      "keys": 22,
-      "metrics": 27,
-      "sha256": "6016e559a1b101373e5f8ae40ab809fe8b7f9a992c4ff1346ea609f1ffaef7cd"
-    },
-    "caps:1:1": {
-      "bytes": 877259,
-      "keys": 22,
-      "metrics": 27,
-      "sha256": "cb72c23828b95f25eefea517cf343b6e1bc270703741e94530cb61ae262ecf84"
-    },
-    "caps:5:200": {
-      "bytes": 877274,
-      "keys": 22,
-      "metrics": 27,
-      "sha256": "7f81a16edf09fdb700ee992add6c3007777e29ef7787a89ecfa8d6c65c37a43a"
-    }
+  "comment_tax": {
+   "bytes": 82626,
+   "sha256": "749ea7cf8ce313db21dc1fd041e2d469bb3277266f28db9462d6dbbcefcf6251"
   },
-  "counts": {
-    "merged_prs": 597,
-    "ticket_keys": [
-      "prs"
-    ],
-    "window_prs": 720
+  "conformance": {
+   "bytes": 42407,
+   "sha256": "0aa116f9cd7cb9963e880afd5fb8ebf96fa5e1112bada0d0bf955fa6437cd8e6"
   },
-  "court_dump": {
-    "bytes": 1401274,
-    "lines": 6258,
-    "sha256": "39fe098050450f58b61bed20ed6008f5ce97c1a4a83ceeffb17bfcd4262e143c"
+  "cycle_time": {
+   "bytes": 167445,
+   "sha256": "ef33df94b236ed009a5d43d899226a8a30655c8ce23e5a658c1481aeef1c537f"
   },
-  "fixture": {
-    "bots": [
-      "BbBb",
-      "CcCc"
-    ],
-    "events": 9397,
-    "intervals": 5536,
-    "prs": 720,
-    "repos": 4,
-    "sentinels": [
-      "SsSs"
-    ],
-    "stories": 400,
-    "ticket_key": "DEL-1000",
-    "vacations": [
-      "AaAa",
-      "RrRr",
-      "TtTt"
-    ]
+  "flow_efficiency": {
+   "bytes": 265964,
+   "sha256": "c029d97081b79d5604def8bf6488a4c9b9c780bcb019d936c4a8b1199cde0b60"
   },
-  "identities": {
-    "bots": [
-      "BbBb",
-      "CcCc"
-    ],
-    "calendar_id": "ca16fd1a8a10",
-    "events": 9397,
-    "hours_mode": "business",
-    "sentinels": [
-      "SsSs"
-    ],
-    "snapshot": "2026-01-07T12:00:00",
-    "source_facts": {
-      "fixture": {
-        "dismissal_setting_unknown": false,
-        "last_as_of": "2026-01-07T12:00:00Z",
-        "measured_runs": 0,
-        "pushes_without_dismissal": null,
-        "runs": 1
-      }
-    },
-    "sources": [
-      "fixture"
-    ]
+  "point_churn": {
+   "bytes": 264,
+   "sha256": "5179c109ef839f728c98dd9f94e8260e15ad84ec5c1ca6edcdad445f14482c29"
   },
-  "provenance": "recorded from tests/support/insights_reference.py + tests/support/court_fixture.py on the generated 720-PR store (large_store_fixture, fixed seed) at 96fcad4 before the oracles were deleted; no engine output was used",
-  "repo_scope": {
-    "DEL/infra": {
-      "bytes": 343379,
-      "lines": 1524,
-      "prs": 174,
-      "sha256": "12e0b320494c89a95a00cd187caec9848743717af2870f3c069defb2b71f7d3d"
-    }
+  "pr_size": {
+   "bytes": 165137,
+   "sha256": "adb71e3ae14e07a6787afe086cb0167b9c053ca8f702dec38501b6b696d3a007"
   },
-  "ticket_page": {
-    "bytes": 30375,
-    "prs": 4,
-    "sha256": "d2b3fe7109fe95005b45e0a64652f1ea60959ff3e781c99d69ce8540939b312e"
+  "rebase_waste": {
+   "bytes": 21232,
+   "sha256": "119351dd82f562253e26613adc5351aa841b61c0eefd8625d2612c7c717eeaa2"
+  },
+  "refinement_cost": {
+   "bytes": 77,
+   "sha256": "00b6c5872b1aa846bcad7d293af18ae88c055da8427f2e0cbb5b81bd19f5cd20"
+  },
+  "review_cost": {
+   "bytes": 170,
+   "sha256": "36ff2bf915d377f36b154e492eb7a696da4b71249b48a995171371eff9257643"
+  },
+  "rework_loops": {
+   "bytes": 171149,
+   "sha256": "454d5a82b6e6846c77d07553828567bd735d89fb50ceb921aa72726815d0035f"
+  },
+  "sprint_delivery": {
+   "bytes": 82837,
+   "sha256": "45425fb82aa9076b487a68f883290fee048e6d8f3ac291c5bc498631acad9e5b"
+  },
+  "stability": {
+   "bytes": 4233,
+   "sha256": "8b81faf8bfd4708c7b2108fd9e5cca54943b655f900c066d73dfcdbb211a600d"
+  },
+  "survival": {
+   "bytes": 170009,
+   "sha256": "56c7981d2c7fa2223c17761dc92a265599d9927eac3c5a7def167abdba446c92"
+  },
+  "time_to_first_review": {
+   "bytes": 172188,
+   "sha256": "b714b3300c1be22f74368249baa6e1b15649bdd87d5e427d530cb4c3b492efab"
+  },
+  "waiting_time_decomposition": {
+   "bytes": 137014,
+   "sha256": "8d33d5c1ff239933e6df0c6b5f0a218456534de45860735f03f0759b0304057c"
+  },
+  "worklog_cross_check": {
+   "bytes": 51221,
+   "sha256": "e425c88b7117d54880d3398b0d863e1a969f8bbdda3e7af8b67fb2ca95b39a2b"
   }
+ },
+ "bodies": {
+  "1882:person": {
+   "bytes": 877097,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "e1249bb037017a03bdb7e7545f1510a3a8e86d236eac7b3934945a6387fe7ef3"
+  },
+  "1882:team": {
+   "bytes": 877095,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "4b07dd16b1e073d787e761bca19ab8a9e8a60030099e2c1094d1518f2262cff2"
+  },
+  "28:person": {
+   "bytes": 304110,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "2b42ae5bc4a8640e3ae62cdf4f0ec52e33ee63c97d89a692f42930eac3489dba"
+  },
+  "28:team": {
+   "bytes": 304108,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "813423193b8542e0bf42e36a34cb92e34a131c6c9f14f6cacec47ab1117bfdad"
+  },
+  "caps:10000:10000": {
+   "bytes": 877677,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "6016e559a1b101373e5f8ae40ab809fe8b7f9a992c4ff1346ea609f1ffaef7cd"
+  },
+  "caps:1:1": {
+   "bytes": 877259,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "cb72c23828b95f25eefea517cf343b6e1bc270703741e94530cb61ae262ecf84"
+  },
+  "caps:5:200": {
+   "bytes": 877274,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "7f81a16edf09fdb700ee992add6c3007777e29ef7787a89ecfa8d6c65c37a43a"
+  },
+  "repo:DEL/api:1882:person": {
+   "bytes": 651836,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "b7cf98732c301f6bf7e6926b02823078c86edffdf99e22552693d1bd85a5aeb8"
+  },
+  "repo:DEL/api:1882:team": {
+   "bytes": 651834,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "57a1b89d69dbcb8f63fa65722ea1f41120f4e73361d1bdf2ad14763cee91eb1a"
+  },
+  "repo:DEL/api:28:person": {
+   "bytes": 140299,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "7e26b611b1826d72ea83ffb2f61bc09509ced8b29ffefc159f6a650fb5a8fdf2"
+  },
+  "repo:DEL/api:28:team": {
+   "bytes": 140297,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "172b56c80455a25cb28a8447284bf7f6f7adfadaf020e46af5dd070029053433"
+  },
+  "repo:DEL/infra:1882:person": {
+   "bytes": 645639,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "e4efe7a57bfdfc4f4e749cd1f8b4644f4b89f0e880e9d1728287f1d788191a12"
+  },
+  "repo:DEL/infra:1882:team": {
+   "bytes": 645637,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "77556b3b6301d7dacf20e14cc9f26c705dd31de326c56975b7a3a5d4f49a1683"
+  },
+  "repo:DEL/infra:28:person": {
+   "bytes": 136849,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "161e43dc722b8a062d0ac7d14ab0a9d39a52a5d3e2a9926ec42792dbb670a245"
+  },
+  "repo:DEL/infra:28:team": {
+   "bytes": 136847,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "0cf83ad7b2a14821e91840e18be50a0997e42d7bb4abe1ac98fa84d1061799bc"
+  },
+  "repo:DEL/mobile:1882:person": {
+   "bytes": 652639,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "937ca21efa3945bbd4dc4acf747a1264192048b56bdea21f2696f47e7b177fdb"
+  },
+  "repo:DEL/mobile:1882:team": {
+   "bytes": 652637,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "46f920d0341755c74947bc5711a04d905afd8260c9e045aa849b7cfb0981d680"
+  },
+  "repo:DEL/mobile:28:person": {
+   "bytes": 153607,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "4ff4f2273d45eb7047e84544ab200f822e7dd31cda7979d32dbc3e6034f57853"
+  },
+  "repo:DEL/mobile:28:team": {
+   "bytes": 153605,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "6210257c6ef4dac940a6d3e118fc07beddb29af03d56f56ce792440f0b9fb1b8"
+  },
+  "repo:DEL/web:1882:person": {
+   "bytes": 667366,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "0b0e83b62df56f369ddd4b6dc4f3b4e34d29ca8b47eca98c4e1178117fa8b91c"
+  },
+  "repo:DEL/web:1882:team": {
+   "bytes": 667364,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "ce189c276351f484fe48903316a72a6a32ea8204c205a9f03246ab86ebbd6cac"
+  },
+  "repo:DEL/web:28:person": {
+   "bytes": 151412,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "94f35879cf7b22fee9f527b2367a29f717a8852cccb8d443723b1588b64494e4"
+  },
+  "repo:DEL/web:28:team": {
+   "bytes": 151410,
+   "keys": 22,
+   "metrics": 27,
+   "sha256": "ec9206ad07b91b7df93297bbca10851b7e70ac7a0495cf1bd752e773a179e81d"
+  }
+ },
+ "counts": {
+  "merged_prs": 597,
+  "ticket_keys": [
+   "prs"
+  ],
+  "window_prs": 720
+ },
+ "court_dump": {
+  "bytes": 1401274,
+  "lines": 6258,
+  "sha256": "39fe098050450f58b61bed20ed6008f5ce97c1a4a83ceeffb17bfcd4262e143c"
+ },
+ "fixture": {
+  "bots": [
+   "BbBb",
+   "CcCc"
+  ],
+  "events": 9397,
+  "intervals": 5536,
+  "prs": 720,
+  "repos": 4,
+  "sentinels": [
+   "SsSs"
+  ],
+  "stories": 400,
+  "ticket_key": "DEL-1000",
+  "vacations": [
+   "AaAa",
+   "RrRr",
+   "TtTt"
+  ]
+ },
+ "identities": {
+  "bots": [
+   "BbBb",
+   "CcCc"
+  ],
+  "calendar_id": "ca16fd1a8a10",
+  "events": 9397,
+  "hours_mode": "business",
+  "sentinels": [
+   "SsSs"
+  ],
+  "snapshot": "2026-01-07T12:00:00",
+  "source_facts": {
+   "fixture": {
+    "dismissal_setting_unknown": false,
+    "last_as_of": "2026-01-07T12:00:00Z",
+    "measured_runs": 0,
+    "pushes_without_dismissal": null,
+    "runs": 1
+   }
+  },
+  "sources": [
+   "fixture"
+  ]
+ },
+ "provenance": "recorded from tests/support/insights_reference.py + tests/support/court_fixture.py on the generated 720-PR store (large_store_fixture, fixed seed) at 96fcad4 before the oracles were deleted; no engine output was used",
+ "repo_scope": {
+  "DEL/infra": {
+   "bytes": 343379,
+   "lines": 1524,
+   "prs": 174,
+   "sha256": "12e0b320494c89a95a00cd187caec9848743717af2870f3c069defb2b71f7d3d"
+  }
+ },
+ "ticket_page": {
+  "bytes": 30375,
+  "prs": 4,
+  "sha256": "d2b3fe7109fe95005b45e0a64652f1ea60959ff3e781c99d69ce8540939b312e"
+ }
 }

@@ -20,10 +20,11 @@ these goldens are the regression contract.
   line dump + line count), all 17 batched blocks (SHA-256 + bytes), the
   22-key insights body for 28/1882 days × team/person and the three size-cap
   cases (SHA-256 + bytes + key/metric counts), one ticket page (SHA-256 +
-  bytes), and a repo-scoped court dump. Bodies and dumps are digests because
-  the verbatim payloads are megabytes. (The repo-scoped *body* of the large
-  store was not part of the old parity surface and the engine disagrees with
-  the retired reference there; it is therefore not pinned.)
+  bytes), the repo-scoped bodies (every repo × 28/1882 × team/person) and a
+  repo-scoped court dump. Bodies and dumps are digests because the verbatim
+  payloads are megabytes. The repo-scoped bodies were recorded from the
+  retired Python reference after two engine divergences they exposed were
+  fixed (`review_cost`'s falsy-zero fallback and the worklog title's `×`).
 * `small_store.json` — the `test_rust_compute.py` fixture: the insights body
   for 28/1882 × team/person, repo scope, caps, a PR-only store and a slow
   store, plus the slow store's flow-efficiency rule impact.
