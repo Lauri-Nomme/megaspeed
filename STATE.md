@@ -75,6 +75,43 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.67.0 — the Python engine-equivalence oracles retired, trend and lab on Rust blocks
+
+- **The Python reference oracles are gone.** `insights_reference.py` (2,711),
+  `aging_reference.py` (310), `query_reference.py` (556) — 3,577 lines — are
+  deleted; the cross-engine comparisons now read recorded goldens under
+  `tests/support/golden/` (3,172 lines: large-store court dump, 17 blocks,
+  the 22-key body, ticket page, repo-scoped bodies, query samples, small-store
+  parity) recorded from the Python references before deletion. 313 test
+  methods retired (the tests that only exercised those reference copies);
+  suite 2,624 / 856 subtests; the checked-in surface baseline is unchanged
+  (122 answers twice).
+- **The digest reference mode and the orphaned Python metric blocks are
+  deleted**: `digest.py`'s `path=None` branches, `rules.review_cost`,
+  `comment_tax`, `rework_loops`, `time_to_first_review`, `pr_size`,
+  `jira.waiting_time_decomposition`, `worklog_cross_check`, `conformance`,
+  `point_churn`, `carry_over`, `jira.metrics`, `first_pass_yield` and their
+  helpers (~3,000 lines), after reachability; dead shipped helpers, unused
+  imports and stale bundle/flag wording also removed.
+- **Trend and the policy lab read the extension's blocks**: `trend.trend`
+  takes a `blocks(names, window)` provider the route backs with
+  `rust_compute.metrics` (repo-scoped); `simulation.calibrate` takes the same
+  provider for its historical `cycle_time`/`flow_efficiency`; the lab's
+  `refinement_cost`/`stability` calls become one `metrics([...])` call.
+  `rules.cycle_time`, `flow_efficiency`, `jira.refinement_cost`, `stability`
+  deleted. Cold `/api/trend` at 1882 weekly is 361 ms (flow_efficiency) /
+  281 ms (cycle_median, 269 bucket provider calls) vs 353 / 40 before; warm
+  unchanged.
+- **Two engine bugs the repo-scoped large-store body exposed, fixed**: a 0.0
+  `review_cost` median now falls back to `DEFAULT_ROUND_HOURS` (Python `or`
+  semantics; was `max(1.0, 0.0)` = 1 h), and the worklog suggestion quotes
+  `(0.2×)` with the multiplication sign. The engine now equals the old
+  reference on all 4 repos × 28/1882 × team/person; those 16 bodies are
+  pinned in the golden.
+- `analysis/` 24,649 → 22,137 lines; `server/` 15,335 → 15,162; tests/support
+  Python 5,388 → 2,037 (+ goldens); suite **2,624 / 856**, scrape 126,
+  cargo 70, clippy 0, gate 122 twice, court dump identical, body diff 0.
+
 ## v0.66.1 — Rust cleanup, panic hardening, and the gate's midnight bug
 
 - **The Rust cleanup (six commits, unmerged branch `arch-cleanup`):** nine dead
