@@ -120,13 +120,13 @@
   "status": 200
  },
  "/api/digest/hygiene {'days': 1882}": {
-  "bytes": 2723,
-  "sha256": "ff6088d4b01c384db463cb2a4035e5ede54f9c592fd45a540902ad6db072ce7d",
+  "bytes": 2669,
+  "sha256": "133c1d5b9262dbd59ebf3220af3634d51ccca1b076e9567fb80576d850248f43",
   "status": 200
  },
  "/api/digest/hygiene {'days': 28}": {
-  "bytes": 2723,
-  "sha256": "ff6088d4b01c384db463cb2a4035e5ede54f9c592fd45a540902ad6db072ce7d",
+  "bytes": 2669,
+  "sha256": "133c1d5b9262dbd59ebf3220af3634d51ccca1b076e9567fb80576d850248f43",
   "status": 200
  },
  "/api/digest/overview {'days': 1882}": {

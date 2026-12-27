@@ -150,6 +150,20 @@ class SnapshotTests(unittest.TestCase):
         self.assertNotIn("snapshot_age_h", one)
         self.assertNotIn("fresh", one)
 
+    def test_the_hygiene_snapshot_age_kpi_is_dropped(self):
+        # server/digest.py computes the snapshot age against datetime.now() in
+        # days; midnight must not expire the checked-in baseline for hygiene
+        one = sweep.normalise({"kpis": [
+            {"label": "merged but open", "value": 1, "unit": "stories", "n": 3},
+            {"label": "snapshot age", "value": 354, "unit": "d", "n": 1},
+        ]}, query=False)
+        two = sweep.normalise({"kpis": [
+            {"label": "merged but open", "value": 1, "unit": "stories", "n": 3},
+            {"label": "snapshot age", "value": 355, "unit": "d", "n": 1},
+        ]}, query=False)
+        self.assertEqual(one, two)
+        self.assertEqual([k["label"] for k in one["kpis"]], ["merged but open"])
+
     def test_a_query_digest_drops_the_run_fields(self):
         first = sweep.snapshot(200, {
             "ok": True, "query_id": "a", "server_ms": 9, "bytes": 10,

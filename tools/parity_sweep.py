@@ -64,6 +64,11 @@ QUERY_VOLATILE = ("query_id", "server_ms", "bytes")
 #: brief's own ranking is the store snapshot's and stays in the baseline.
 AGE_CAVEAT = re.compile(r"^store snapshot is \d+ h old$")
 
+#: The hygiene digest states the store snapshot's age in days against the wall
+#: clock (`server.digest.hygiene`), so the KPI moves at midnight. It is clock,
+#: not answer, and is dropped like the brief's age; the other KPIs stay.
+AGE_KPI = "snapshot age"
+
 #: The checked-in baseline is a digest per answer, not the bodies: the large
 #: fixture's `/api/insights` body alone is ~1 MB, so 121 answers are 12 MB
 #: verbatim and ~20 kB as canonical SHA-256. `--record-bodies` keeps the
@@ -163,6 +168,12 @@ def drop_clock(body: Any) -> Any:
                     caveat for caveat in caveats
                     if not (isinstance(caveat, str) and AGE_CAVEAT.match(caveat))
                 ]
+        kpis = body.get("kpis")
+        if isinstance(kpis, list):
+            body["kpis"] = [
+                kpi for kpi in kpis
+                if not (isinstance(kpi, dict) and kpi.get("label") == AGE_KPI)
+            ]
     return body
 
 
