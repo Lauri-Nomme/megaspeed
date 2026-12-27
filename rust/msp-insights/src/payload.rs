@@ -568,3 +568,16 @@ fn write_body<W: std::io::Write>(
     Ok(())
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn py_datetime_matches_str_of_a_naive_utc_datetime() {
+        // CPython: str(datetime.fromtimestamp(us/1e6, tz=utc).replace(tzinfo=None)).
+        assert_eq!(py_datetime(0), "1970-01-01 00:00:00");
+        assert_eq!(py_datetime(1_500_000), "1970-01-01 00:00:01.500000");
+        assert_eq!(py_datetime(-1), "1969-12-31 23:59:59.999999");
+    }
+}

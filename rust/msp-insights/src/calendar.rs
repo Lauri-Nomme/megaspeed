@@ -960,6 +960,104 @@ mod tests {
     }
 
     #[test]
+    fn json_string_matches_cpython_json_dumps() {
+        // Golden cases from CPython's json.dumps(value) with ensure_ascii=True.
+        let cases: &[(&str, &str)] = &[
+            ("plain", "\"plain\""),
+            ("a\"b\\c", "\"a\\\"b\\\\c\""),
+            ("line\nfeed\ttab\r", "\"line\\nfeed\\ttab\\r\""),
+            ("\u{1}\u{1f}", "\"\\u0001\\u001f\""),
+            ("ülesõus–x", "\"\\u00fcles\\u00f5us\\u2013x\""),
+            ("emoji 😀", "\"emoji \\ud83d\\ude00\""),
+            ("\u{2028}", "\"\\u2028\""),
+            ("\u{7f}", "\"\\u007f\""),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(json_string(text), *expected, "case {text:?}");
+        }
+    }
+
+    #[test]
+    fn calendar_id_matches_the_python_fingerprint() {
+        let default = base_calendar();
+        assert_eq!(default.calendar_id(), "40e04221083c");
+
+        let mut dated = BTreeMap::new();
+        dated.insert(
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            (HolidayKind::Full, Some(String::from("uusaasta"))),
+        );
+        let mut recurring = BTreeMap::new();
+        recurring.insert(
+            (12, 24),
+            (HolidayKind::Half, Some(String::from("jõululaupäev"))),
+        );
+        let mut overrides = BTreeMap::new();
+        overrides.insert(String::from("alice"), Some((480, 960)));
+        overrides.insert(String::from("bob"), None);
+        let mut vacations = BTreeMap::new();
+        vacations.insert(
+            String::from("alice"),
+            vec![(
+                NaiveDate::from_ymd_opt(2026, 7, 6).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 7, 10).unwrap(),
+            )],
+        );
+        let custom = Calendar {
+            timezone: String::from("Europe/Tallinn"),
+            tz: "Europe/Tallinn".parse().unwrap(),
+            weekdays: [false, true, true, true, true, true, true, false],
+            window: Some((540, 1050)),
+            dated,
+            recurring,
+            vacations,
+            overrides,
+            index: OnceLock::new(),
+        };
+        assert_eq!(custom.calendar_id(), "1ff054d36cae");
+    }
+
+    #[test]
+    fn the_supported_yaml_subset_parses_and_unknown_keys_are_refused() {
+        let mut calendar = base_calendar();
+        let text = r#"timezone: Europe/Tallinn
+weekdays: [1, 2, 3, 4, 5]
+working_hours: {default: "09:00-17:30"}
+overrides: {alice: 08:00-16:00, bob: off}
+holidays:
+  - {date: 2026-01-01, type: full, name: uusaasta}
+  - {month_day: 12-24, type: half, name: joululaupaev}
+vacations:
+  alice:
+    - {start: 2026-07-06, end: 2026-07-10}
+easter: [2026]
+"#;
+        parse_calendar(text, &mut calendar, "test").unwrap();
+        assert_eq!(calendar.timezone(), "Europe/Tallinn");
+        assert_eq!(calendar.default_window_range(), Some((540, 1050)));
+        assert_eq!(
+            calendar.overrides.get("alice"),
+            Some(&Some((480, 960)))
+        );
+        assert_eq!(calendar.overrides.get("bob"), Some(&None));
+        assert_eq!(
+            calendar.dated.get(&NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()),
+            Some(&(HolidayKind::Full, Some(String::from("uusaasta"))))
+        );
+        assert!(calendar.weekdays[1] && calendar.weekdays[5] && !calendar.weekdays[6]);
+        assert_eq!(calendar.recurring.get(&(12, 24)).map(|entry| entry.0), Some(HolidayKind::Half));
+        assert_eq!(calendar.vacations.get("alice").map(Vec::len), Some(1));
+        assert!(calendar
+            .dated
+            .contains_key(&NaiveDate::from_ymd_opt(2026, 4, 5).unwrap()));
+
+        let mut other = base_calendar();
+        let err = parse_calendar("nonsense: 1\n", &mut other, "test")
+            .expect_err("an unsupported key must be refused");
+        assert!(err.contains("unsupported key"), "{err}");
+    }
+
+    #[test]
     fn malformed_weekday_and_easter_values_are_refusals_not_panics() {
         let mut calendar = base_calendar();
         let err = parse_calendar("weekdays: [0]\n", &mut calendar, "test")
