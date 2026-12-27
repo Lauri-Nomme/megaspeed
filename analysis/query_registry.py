@@ -674,10 +674,6 @@ def point_fields(name: str) -> dict[str, dict]:
 VALUE_SETS = ("person", "sprint", "annotation")
 
 
-def entity_meta(name: str) -> dict | None:
-    return ENTITY_META.get(name)
-
-
 def entity_fields(name: str) -> dict[str, dict]:
     """The typed allowlist of one entity, field name -> ``{type, unit}``."""
     return {
@@ -842,14 +838,6 @@ REFERENCE_POPULATIONS = ("all", "previous", "window")
 
 def pair(name: str) -> dict | None:
     return CORR_PAIRS.get(name)
-
-
-def pairs_for(metric_name: str) -> list[str]:
-    return list(METRICS[metric_name]["pairs"])
-
-
-def histograms_for(metric_name: str) -> list[str]:
-    return list(METRICS[metric_name]["histograms"])
 
 
 def quantile_name(value) -> str | None:
@@ -1272,11 +1260,6 @@ EMITTERS = {name: f"emit_{name}" for name in METRICS}
 
 def metric(name: str) -> dict | None:
     return METRICS.get(name)
-
-
-def dimensions_for(name: str) -> list[str]:
-    record = METRICS[name]
-    return [d for d in record["dims"] if DIMENSIONS[d]["available"]]
 
 
 def metric_projection(record: dict, *, full: bool = False) -> dict:

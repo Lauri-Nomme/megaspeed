@@ -4219,14 +4219,12 @@ async def _json_body(request: Request):
 # --------------------------------------------------------------------------- #
 QUERY_BUDGET_SECONDS = max(0.1, float(os.environ.get("MEGASPEED_QUERY_BUDGET", "2.0")))
 QUERY_CACHE_SIZE = 64
-QUERY_BUNDLE_LRU = 2
 
 #: Two concurrent queries; excess is a retryable 429 (§9.6). A Python metric
 #: function cannot be cancelled, so the deadline is cooperative between stages.
 _query_semaphore = threading.BoundedSemaphore(2)
 _query_result_lock = threading.Lock()
 _query_result_cache: "OrderedDict[tuple, dict]" = collections.OrderedDict()
-_query_bundle_lock = threading.Lock()
 _query_bundle_cache: "OrderedDict[tuple, object]" = collections.OrderedDict()
 _query_bundle_flight: dict[tuple, threading.Lock] = {}
 

@@ -45,7 +45,6 @@ DEAD_WIP_RATIO = 2.0
 #: One working week = 5 days × 8 business hours (concepts §1).
 BUSINESS_HOURS_PER_WEEK = 40.0
 
-WEEK = timedelta(days=7)
 MICROSECOND = timedelta(microseconds=1)
 
 

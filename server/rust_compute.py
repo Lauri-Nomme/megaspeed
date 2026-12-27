@@ -76,11 +76,6 @@ def available() -> bool:
     return _extension is not None
 
 
-def import_error() -> str | None:
-    """Why the extension is unavailable, when it is."""
-    return _IMPORT_ERROR
-
-
 # --------------------------------------------------------------------------- #
 # the engine's build identity (docs/port-review.md §6.1)
 # --------------------------------------------------------------------------- #

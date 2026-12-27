@@ -377,11 +377,6 @@ class Calendar:
             return hit
         return self.recurring_holidays.get((day.month, day.day))
 
-    def on_vacation(self, person: str | None, day: date) -> bool:
-        if person is None:
-            return False
-        return any(start <= day <= end for start, end in self.vacations.get(person, ()))
-
     def working_days(self, person: str | None, start: date, end: date,
                      ignore_vacations: bool = False) -> int:
         """Working days in the inclusive date range (for the vacation signal)."""

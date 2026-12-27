@@ -633,13 +633,6 @@ def enrich_sprint(samples: list[Sample], sample_kind: str,
         dims["sprint"] = sprints[0] if sprints else None
 
 
-def enrich_joins(samples: list[Sample], sample_kind: str,
-                 ctx: FactContext) -> None:
-    """Both joined dimensions (kept for callers that name no dimension set)."""
-    enrich_epic(samples, sample_kind, ctx)
-    enrich_sprint(samples, sample_kind, ctx)
-
-
 def attach_absence(samples: list[Sample], sample_kind: str, ctx: FactContext) -> None:
     """Attach the boolean absence facts each sample kind can answer."""
     family = registry.sample_family(sample_kind)

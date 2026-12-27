@@ -227,10 +227,6 @@ STRUCTURAL_ACTION = "narrow the reviewer set"
 #: The pending-reviewer count from which the set is the problem, not the people.
 UNFOCUSED_REVIEWERS = 3
 
-#: prd/102 §5: `cause` refines `kind`; `action_kind` says whose move it is.
-ACTION_KINDS = {"structural", "personal"}
-
-
 def _action_kind(kind: str) -> str:
     """Whether the kind's action changes the process or one person's next step."""
     return "structural" if kind in (
