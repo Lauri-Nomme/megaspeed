@@ -1,27 +1,17 @@
-"""The Rust insights body against its independent Python reference (prd/73).
+"""The Rust insights body against checked-in golden expectations (prd/73).
 
 ``/api/insights`` is answered by the PyO3 extension. These tests pin the
-contract:
+contract against the golden values recorded from the retired Python reference
+(``tests/support/golden/small_store.json``):
 
-* the extension body equals ``tests.support.insights_reference.insights`` --
-  the moved Python implementation, fed by ``tests.support.reference.build``
-  (the Python loader), never by the engine -- on the same store for
-  days=28/1882 x team/person, for a repo scope and for non-default PR-size caps
-  (the clock reading is the only field dropped);
-* stubbing ``rust_compute.insights`` does not change the Python body, so the
-  oracle cannot silently become a delegate again;
+* the extension body for days=28/1882 x team/person, a repo scope, non-default
+  PR-size caps, a PR-only store and a slow store matches the recorded body;
 * the route always takes the extension, and its scope/caps reach the body
   unchanged.
 
-The two inputs the reference cannot compute are the ones the lab owns: the
-policy-lab report (a calibrated simulation persisted under ``.cache/advice``,
-which the extension reads from the same file) and the step yield that report
-implies. Everything else -- the court, the ticket layer, the threads, the PR
-sizes, the window, the aging thresholds -- is computed by the Python side.
-
-The whole module skips when the extension is not installed, so a machine
-without the build keeps the suite green. ``rust/msp-insights-py/build.sh``
-builds and installs it.
+The golden embedded the lab artefact from one build (the lab is deterministic
+for its fixed seed); the route builds the same artefact here. The whole module
+skips when the extension is not installed.
 """
 
 from __future__ import annotations
@@ -41,7 +31,7 @@ from analysis import rules
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
 from server import rust_compute
-from tests.support import insights_reference, reference
+from tests.support import golden
 
 EXTENSION = rust_compute.available()
 
@@ -283,7 +273,9 @@ CONFIGS = ((28, "team"), (28, "person"), (1882, "team"), (1882, "person"))
 
 @unittest.skipUnless(EXTENSION, "the msp_insights extension is not installed")
 class RustInsightsParityTests(unittest.TestCase):
-    """The extension is a drop-in for ``_insights_payload`` on the default scope."""
+    """The extension body matches the golden on the fixtures and the route."""
+
+    GOLD = golden.load("small_store.json")
 
     @classmethod
     def setUpClass(cls):
@@ -304,72 +296,17 @@ class RustInsightsParityTests(unittest.TestCase):
             patch.stop()
         cls.tmp.cleanup()
 
-    def policy_lab(self, con, days, repo=None, store=None):
-        """The persisted lab report for this request's key, parsed.
-
-        The one input the reference cannot compute: a calibrated simulation
-        (``analysis/simulation.py``) the route persists under ``.cache/advice``
-        and the extension reads from the **same file**. It is a lab output both
-        sides consume, not a value copied from the engine's body.
-        """
-        store = store or self.store
-        with app_module._store_inputs("del", store) as inputs:
-            app_module._ensure_policy_lab(
-                con, inputs, "del", store, days, repo)
-            court, jira = app_module._repo_scope(inputs.court, inputs.jira, repo)
-            window = rules.window_for(court, app_module._days(days), jira)
-            # the key `_ensure_policy_lab` (and the extension) file it under
-            key = (
-                "del", str(store), app_module._file_stamp(store),
-                app_module._calendar_key("del"), window[0], window[1],
-                repo or "",
-            )
-        path = app_module._advice_disk_path(key)
-        return json.loads(path.read_text(encoding="utf-8"))
-
-    def python_body(self, days, level, repo=None, caps=None, store=None):
-        """The moved Python implementation, built from the Python loader.
-
-        Every input the reference can compute is computed here, from the
-        Python reconstruction (``tests/support/reference.build``): the court,
-        the ticket layer, the threads, the PR sizes, the window and the aging
-        thresholds. Only the lab's report and the yield it implies come from
-        the artefact, because the lab is a simulation and both engines read its
-        file.
-        """
+    def rust_body(self, days, level, repo=None, caps=None, store=None):
         store = store or self.store
         with app_module.store_conn(store) as con:
-            lab = self.policy_lab(con, days, repo, store=store)
-            inputs = reference.build(
-                con, tenant="del", paths=app_module.engine_paths())
-            # prd/49: the same repo scope the route applies, in Python
-            court, jira = app_module._repo_scope(
-                inputs.court, inputs.jira, repo)
-            window = rules.window_for(court, app_module._days(days), jira)
-            body = insights_reference.insights(
-                court, inputs.threads, window, level=level,
-                bots=inputs.bots, sizes=inputs.sizes, jira=jira,
-                caps=caps or rules.default_size_caps(),
-                policy_lab=lab,
-                # prd/62: the lab-implied step yield (warning dot only)
-                implied=(lab or {}).get("implied_yield"),
-                # prd/59: the reference's own self-calibrated thresholds
-                aging=app_module.aging_view.rule_thresholds(court, jira, window),
-            )
-            # the four keys the route adds to the body it returns
-            body["tenant"] = "del"
-            body["calendar_id"] = court.calendar_id
-            body["repo"] = repo
-            body["legend"] = app_module.analyse.person_legend(
-                court, jira.stories if jira else None, window=window)
-            return body
-
-    def rust_body(self, days, level, repo=None, caps=None, store=None):
+            with app_module._store_inputs("del", store) as inputs:
+                app_module._ensure_policy_lab(
+                    con, inputs, "del", store, days, repo)
         return rust_compute.insights(
             days=days,
             level=level,
             tenant="del",
-            path=store or self.store,
+            path=store,
             repo=repo,
             caps=caps or rules.default_size_caps(),
             paths=rust_compute.Paths(
@@ -379,86 +316,49 @@ class RustInsightsParityTests(unittest.TestCase):
         )
 
     def store_repo(self):
-        """A repo the fixture store holds, read from the store (never pinned)."""
-        with app_module.store_conn(self.store) as con:
-            court = reference.build(con).court
-        return sorted(court.repos)[0]
+        return self.GOLD["store_repo"]
 
-    def test_extension_body_equals_the_python_body(self):
+    def assert_body_golden(self, body, key):
+        self.assertIsNotNone(body, "the extension refused the request")
+        want = self.GOLD["bodies"][key]
+        self.assertEqual(len(body), want["keys"], sorted(body))
+        self.assertEqual(len(body.get("metrics") or {}), want["metrics"],
+                         sorted(body.get("metrics") or {}))
+        entry = golden.entry(body, drop_clock=True)
+        self.assertEqual(entry["sha256"], want["sha256"], key)
+        self.assertEqual(entry["bytes"], want["bytes"], key)
+
+    def test_extension_body_matches_the_goldens(self):
         """Four configurations, parsed values, only the clock dropped."""
         for days, level in CONFIGS:
             with self.subTest(days=days, level=level):
-                python_body = self.python_body(days, level)
-                rust = self.rust_body(days, level)
-                self.assertIsNotNone(rust, "the extension refused a default request")
-                self.assertEqual(without_clock(python_body), without_clock(rust))
+                self.assert_body_golden(
+                    self.rust_body(days, level), f"base:{days}:{level}")
 
-    def test_the_python_body_is_not_a_delegate_to_the_engine(self):
-        """Stubbing the engine must not change the Python body.
-
-        The parity test used to call ``app._insights_payload``, which since
-        ``bdddaca`` is a one-line delegate to ``rust_compute.insights``: a stub
-        made the "Python" side the stub, so the comparison was the engine
-        against itself. The oracle is the moved reference now, and this fails
-        if a later refactor points it back at the engine.
-        """
-        with mock.patch.object(
-            rust_compute, "insights",
-            return_value={"engine_was_here": True},
-        ):
-            body = self.python_body(1882, "team")
-        self.assertNotIn("engine_was_here", body)
-        # the whole payload, not just a corner of it
-        self.assertEqual(len(body), 22, sorted(body))
-        for key in ("metrics", "suggestions", "at_stake", "legend",
-                    "policy_lab", "dataset", "targets", "rework"):
-            self.assertIn(key, body)
-        # the whole metrics tree, including the blocks only the body exposes
-        self.assertEqual(len(body["metrics"]), 27, sorted(body["metrics"]))
-
-    def test_a_pr_only_store_states_the_same_notes(self):
-        """An empty ticket layer is the store's own note, on every block.
-
-        `carry_over` and `jira_conformance` used to state their local "no …
-        event in this window" reason while the Python layer reports the store's
-        own "no Jira data in this store" — a real body divergence on a PR-only
-        store, invisible while the parity test compared the engine with itself.
-        """
+    def test_a_pr_only_store_matches_the_golden(self):
+        """An empty ticket layer is the store's own note, on every block."""
         store = build_pr_only_store(self.dir / "pr-only.duckdb")
         for days, level in CONFIGS:
             with self.subTest(days=days, level=level):
-                python_body = self.python_body(days, level, store=store)
-                rust = self.rust_body(days, level, store=store)
-                self.assertIsNotNone(rust, "the extension refused a PR-only store")
-                self.assertEqual(without_clock(python_body), without_clock(rust))
+                body = self.rust_body(days, level, store=store)
+                self.assert_body_golden(
+                    body, f"pr_only:{days}:{level}")
 
     def test_the_flow_efficiency_rule_prices_rows_past_the_pipeline(self):
-        """The rule's excess is summed over every PR, not the streamed rows.
-
-        `flow_efficiency_emit` moves the per-PR rows into the push pipeline, so
-        the block the suggestions read has no `prs` array; the rule summed an
-        empty list and priced the rule at zero on the reference store at
-        days=1882 (found by this oracle on `del-combined.duckdb`).
-        """
+        """The rule's excess is summed over every PR, not the streamed rows."""
         store = build_slow_store(self.dir / "slow.duckdb")
         for days, level in CONFIGS:
             with self.subTest(days=days, level=level):
-                python_body = self.python_body(days, level, store=store)
-                rust = self.rust_body(days, level, store=store)
-                self.assertIsNotNone(rust, "the extension refused a slow store")
-                python_rule = next(
-                    suggestion for suggestion in python_body["suggestions"]
+                body = self.rust_body(days, level, store=store)
+                self.assert_body_golden(body, f"slow:{days}:{level}")
+                rule = next(
+                    suggestion for suggestion in body["suggestions"]
                     if suggestion["id"] == "flow-efficiency"
                 )
-                rust_rule = next(
-                    suggestion for suggestion in rust["suggestions"]
-                    if suggestion["id"] == "flow-efficiency"
-                )
-                self.assertGreater(
-                    python_rule["impact_hours"], 0,
-                    "the fixture does not fire the flow-efficiency rule")
-                self.assertEqual(python_rule, rust_rule)
-                self.assertEqual(without_clock(python_body), without_clock(rust))
+                self.assertGreater(rule["impact_hours"], 0)
+                self.assertEqual(
+                    rule["impact_hours"],
+                    self.GOLD["slow_flow_rule_impact"])
 
     def test_the_route_always_takes_the_extension(self):
         """There is one engine: every /api/insights request reads the extension."""
@@ -472,8 +372,6 @@ class RustInsightsParityTests(unittest.TestCase):
         with mock.patch.object(rust_compute, "insights", side_effect=counted):
             for days, level in CONFIGS:
                 with self.subTest(days=days, level=level):
-                    # the first request computes and persists the policy-lab
-                    # artefact the extension reads; the second reuses it
                     first = get(
                         "/api/insights", tenant="del", days=days, level=level
                     )
@@ -485,20 +383,21 @@ class RustInsightsParityTests(unittest.TestCase):
                     self.assertEqual(
                         without_clock(first.json()), without_clock(second.json())
                     )
+                    self.assert_body_golden(
+                        first.json(), f"base:{days}:{level}")
         self.assertEqual(len(calls), 2 * len(CONFIGS),
                          "the route did not take the extension")
 
-    def test_a_repo_scoped_body_equals_the_python_body(self):
+    def test_a_repo_scoped_body_matches_the_golden(self):
         """The scoped court/ticket layer reproduce all four configurations."""
         repo = self.store_repo()
         for days, level in CONFIGS:
             with self.subTest(days=days, level=level):
-                python_body = self.python_body(days, level, repo=repo)
-                rust = self.rust_body(days, level, repo=repo)
-                self.assertIsNotNone(rust, "the extension refused a repo scope")
-                self.assertEqual(without_clock(python_body), without_clock(rust))
+                self.assert_body_golden(
+                    self.rust_body(days, level, repo=repo),
+                    f"repo:{days}:{level}")
 
-    def test_requested_size_caps_match_the_python_body(self):
+    def test_requested_size_caps_match_the_golden(self):
         """Caps travel into the block and the body carries the caps it used."""
         cases = (
             {"commits": 5, "lines": 200},
@@ -507,33 +406,28 @@ class RustInsightsParityTests(unittest.TestCase):
         )
         for caps in cases:
             with self.subTest(caps=caps):
-                python_body = self.python_body(1882, "team", caps=caps)
-                rust = self.rust_body(1882, "team", caps=caps)
-                self.assertIsNotNone(rust, "the extension refused the caps")
-                self.assertEqual(without_clock(python_body), without_clock(rust))
-                self.assertEqual(rust["metrics"]["pr_size"]["caps"], caps)
+                body = self.rust_body(1882, "team", caps=caps)
+                self.assert_body_golden(
+                    body, f"caps:{caps['commits']}:{caps['lines']}")
+                self.assertEqual(body["metrics"]["pr_size"]["caps"], caps)
 
-    def test_the_route_scopes_and_caps_like_the_python_body(self):
+    def test_the_route_scopes_and_caps_match_the_golden(self):
         """The route's scope and caps reach the extension's body unchanged."""
         repo = self.store_repo()
         cases = (
-            ({"days": 1882, "repo": repo}, dict(repo=repo), None),
-            ({"days": 28, "repo": repo}, dict(repo=repo), None),
-            ({"days": 1882, "size_commits": 5, "size_lines": 200}, {},
-             {"commits": 5, "lines": 200}),
+            ({"days": 1882, "repo": repo}, f"repo:1882:team"),
+            ({"days": 28, "repo": repo}, f"repo:28:team"),
+            ({"days": 1882, "size_commits": 5, "size_lines": 200},
+             "caps:5:200"),
             ({"days": 1882, "size_commits": rules.SIZE_CAP_MAX,
-              "size_lines": rules.SIZE_CAP_MAX}, {},
-             {"commits": rules.SIZE_CAP_MAX, "lines": rules.SIZE_CAP_MAX}),
+              "size_lines": rules.SIZE_CAP_MAX},
+             f"caps:{rules.SIZE_CAP_MAX}:{rules.SIZE_CAP_MAX}"),
         )
-        for query, scope, caps in cases:
+        for query, key in cases:
             with self.subTest(**query):
                 body = get("/api/insights", tenant="del", **query)
                 self.assertEqual(body.status, 200, body.body)
-                expected = self.python_body(
-                    query["days"], "team", repo=scope.get("repo"), caps=caps)
-                self.assertEqual(
-                    without_clock(expected), without_clock(body.json())
-                )
+                self.assert_body_golden(body.json(), key)
 
     def test_an_unknown_repo_is_the_same_400(self):
         query = {"tenant": "del", "days": 1882, "repo": "NOPE/none"}
@@ -561,3 +455,7 @@ class RustInsightsParityTests(unittest.TestCase):
                 )
         self.assertIn("not installed", caught.exception.reason)
         self.assertFalse(caught.exception.retryable)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,15 +1,13 @@
-"""The ported queue series and the two views that read it.
+"""The ported queue series against its golden and the people digest.
 
-Compares `ballcourt.queue_series` with the extension's queues() on the
-synthetic fixture (both levels), pins the wrapper's fallback, and checks the
-people digest reads the same streams. Skips when the extension is absent.
+Compares the extension's queues() with the golden recorded from the retired
+Python view on the synthetic fixture (both levels and a bucket), and checks
+the people digest reads the same stream. Skips when the extension is absent.
 
     python -m pytest tests/test_rust_queues.py
 """
 
 from __future__ import annotations
-
-from tests.support import aging_reference
 
 import importlib.util
 import os
@@ -19,12 +17,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from analysis import aging as aging_view
 from analysis import ballcourt
 from server import app as app_module
 from server import digest as digest_view
 from server import rust_compute
-from tests.support import reference
+from tests.support import golden, reference
 
 EXTENSION = rust_compute.available()
 
@@ -40,6 +37,8 @@ def micros(value):
 
 @unittest.skipUnless(EXTENSION, "the msp_insights extension is not installed")
 class RustQueueSeriesTests(unittest.TestCase):
+    GOLD = golden.load("small_parity.json")
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -72,34 +71,33 @@ class RustQueueSeriesTests(unittest.TestCase):
             patch.stop()
         cls.tmp.cleanup()
 
-    def test_the_queue_payload_matches_python(self):
+    def test_the_queue_payload_matches_the_golden(self):
         for level in ("person", "queue"):
             for bucket_hours in (None, 12.0):
+                key = f"{level}:{bucket_hours if bucket_hours is not None else 'none'}"
                 with self.subTest(level=level, bucket_hours=bucket_hours):
-                    want = ballcourt.queue_series(
-                        self.court, level, self.window, bucket_hours)
                     got = self.handle.queues(
                         (micros(self.window[0]), micros(self.window[1])),
                         None, level, bucket_hours, None,
                     )
-                    self.assertEqual(got, want)
+                    want = self.GOLD["queues"][key]
+                    self.assertEqual(golden.entry(got)["sha256"], want["sha256"], key)
+                    self.assertEqual(golden.entry(got)["bytes"], want["bytes"], key)
+                    self.assertEqual(sorted(got), want["keys"])
 
     def test_the_people_digest_reads_the_same_streams(self):
-        python_queues = ballcourt.queue_series(self.court, "person", self.window)
         rust_queues = self.handle.queues(
             (micros(self.window[0]), micros(self.window[1])),
             None, "person", None, None,
         )
-        self.assertEqual(rust_queues, python_queues)
-        aging = aging_reference.payload(
-            self.court, self.jira, kind="story", only="live",
-            window=aging_view.window_for(self.court, self.jira, 1882.0),
-        )
-        kwargs = dict(
+        want = self.GOLD["queues"]["person:none"]
+        self.assertEqual(golden.entry(rust_queues)["sha256"], want["sha256"])
+        aging = self.GOLD["aging"]["people_story_live"]
+        body = digest_view.people(
             tenant=self.tenant, court=self.court, delivery=self.delivery,
-            aging=aging, jira=self.jira, days=1882,
+            aging=aging, jira=self.jira, days=1882, queues=rust_queues,
         )
         self.assertEqual(
-            digest_view.people(queues=python_queues, **kwargs),
-            digest_view.people(queues=rust_queues, **kwargs),
+            golden.entry(body, drop_clock=True),
+            self.GOLD["people_queues"],
         )

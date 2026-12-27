@@ -1,0 +1,1133 @@
+{
+  "documents": {
+    "1882:first_review:none": {
+      "as_of": "2026-03-01T12:00:00Z",
+      "blocks": [
+        {
+          "basis": "business",
+          "censored": false,
+          "clip": false,
+          "cohort": "completed",
+          "columns": [
+            "n",
+            "mean",
+            "p50"
+          ],
+          "fanout": [],
+          "metric": "first_review",
+          "min_n": 5,
+          "n_basis": "samples",
+          "page_equal": false,
+          "page_equal_note": "first_review mean has no page equivalent: rules.time_to_first_review renders count, p50, p85, p90 only",
+          "rows": [
+            {
+              "mean": null,
+              "n": 2,
+              "p50": null,
+              "reason": "n=2 below min_n=5",
+              "suppressed": true
+            }
+          ],
+          "rows_returned": 1,
+          "rows_total": 1,
+          "sample": "pr",
+          "shape": "aggregate",
+          "suppressed_omitted": 0,
+          "truncated": false,
+          "unit": "h",
+          "window": {
+            "end": "2026-03-01T12:00:00Z",
+            "start": "2021-01-04T12:00:00Z"
+          },
+          "window_kind": "created"
+        }
+      ],
+      "catalog_version": "2026-12-11.1",
+      "caveats": [],
+      "document_version": 2,
+      "fanout": [],
+      "gaps": [],
+      "group_by": [],
+      "ok": true,
+      "shape": "aggregate",
+      "tenant": "rich",
+      "tenant_source": "request",
+      "truncated": false,
+      "window": {
+        "days": 1882,
+        "end": "2026-03-01T12:00:00Z",
+        "label": "1882 days",
+        "start": "2021-01-04T12:00:00Z"
+      }
+    },
+    "1882:first_review:person": {
+      "as_of": "2026-03-01T12:00:00Z",
+      "blocks": [
+        {
+          "basis": "business",
+          "censored": false,
+          "clip": false,
+          "cohort": "completed",
+          "columns": [
+            "person",
+            "n",
+            "mean",
+            "p50"
+          ],
+          "fanout": [
+            {
+              "dim": "person",
+              "multiplicity": "one",
+              "policy": "primary"
+            }
+          ],
+          "metric": "first_review",
+          "min_n": 5,
+          "n_basis": "samples",
+          "page_equal": false,
+          "page_equal_note": "grouped slice: the page's number is the whole population, not the person groups",
+          "rows": [
+            {
+              "mean": null,
+              "n": 2,
+              "p50": null,
+              "person": "RrRr",
+              "reason": "n=2 below min_n=5",
+              "suppressed": true
+            }
+          ],
+          "rows_returned": 1,
+          "rows_total": 1,
+          "sample": "pr",
+          "shape": "aggregate",
+          "suppressed_omitted": 0,
+          "truncated": false,
+          "unit": "h",
+          "window": {
+            "end": "2026-03-01T12:00:00Z",
+            "start": "2021-01-04T12:00:00Z"
+          },
+          "window_kind": "created"
+        }
+      ],
+      "catalog_version": "2026-12-11.1",
+      "caveats": [],
+      "document_version": 2,
+      "fanout": [
+        {
+          "dim": "person",
+          "multiplicity": "one",
+          "policy": "primary"
+        }
+      ],
+      "gaps": [],
+      "group_by": [
+        "person"
+      ],
+      "ok": true,
+      "shape": "aggregate",
+      "tenant": "rich",
+      "tenant_source": "request",
+      "truncated": false,
+      "window": {
+        "days": 1882,
+        "end": "2026-03-01T12:00:00Z",
+        "label": "1882 days",
+        "start": "2021-01-04T12:00:00Z"
+      }
+    },
+    "1882:rounds:none": {
+      "as_of": "2026-03-01T12:00:00Z",
+      "blocks": [
+        {
+          "basis": "count",
+          "censored": false,
+          "clip": false,
+          "cohort": "completed",
+          "columns": [
+            "n",
+            "mean",
+            "p50"
+          ],
+          "fanout": [],
+          "metric": "rounds",
+          "min_n": 5,
+          "n_basis": "samples",
+          "page_equal": true,
+          "rows": [
+            {
+              "mean": null,
+              "n": 3,
+              "p50": null,
+              "reason": "n=3 below min_n=5",
+              "suppressed": true
+            }
+          ],
+          "rows_returned": 1,
+          "rows_total": 1,
+          "sample": "pr",
+          "shape": "aggregate",
+          "suppressed_omitted": 0,
+          "truncated": false,
+          "unit": "rounds",
+          "window": {
+            "end": "2026-03-01T12:00:00Z",
+            "start": "2021-01-04T12:00:00Z"
+          },
+          "window_kind": "created"
+        }
+      ],
+      "catalog_version": "2026-12-11.1",
+      "caveats": [],
+      "document_version": 2,
+      "fanout": [],
+      "gaps": [],
+      "group_by": [],
+      "ok": true,
+      "shape": "aggregate",
+      "tenant": "rich",
+      "tenant_source": "request",
+      "truncated": false,
+      "window": {
+        "days": 1882,
+        "end": "2026-03-01T12:00:00Z",
+        "label": "1882 days",
+        "start": "2021-01-04T12:00:00Z"
+      }
+    },
+    "1882:rounds:person": {
+      "as_of": "2026-03-01T12:00:00Z",
+      "blocks": [
+        {
+          "basis": "count",
+          "censored": false,
+          "clip": false,
+          "cohort": "completed",
+          "columns": [
+            "person",
+            "n",
+            "mean",
+            "p50"
+          ],
+          "fanout": [
+            {
+              "dim": "person",
+              "multiplicity": "one",
+              "policy": "primary"
+            }
+          ],
+          "metric": "rounds",
+          "min_n": 5,
+          "n_basis": "samples",
+          "page_equal": false,
+          "page_equal_note": "grouped slice: the page's number is the whole population, not the person groups",
+          "rows": [
+            {
+              "mean": null,
+              "n": 1,
+              "p50": null,
+              "person": "AaAa",
+              "reason": "n=1 below min_n=5",
+              "suppressed": true
+            },
+            {
+              "mean": null,
+              "n": 1,
+              "p50": null,
+              "person": "BbBb",
+              "reason": "n=1 below min_n=5",
+              "suppressed": true
+            },
+            {
+              "mean": null,
+              "n": 1,
+              "p50": null,
+              "person": "CcCc",
+              "reason": "n=1 below min_n=5",
+              "suppressed": true
+            }
+          ],
+          "rows_returned": 3,
+          "rows_total": 3,
+          "sample": "pr",
+          "shape": "aggregate",
+          "suppressed_omitted": 0,
+          "truncated": false,
+          "unit": "rounds",
+          "window": {
+            "end": "2026-03-01T12:00:00Z",
+            "start": "2021-01-04T12:00:00Z"
+          },
+          "window_kind": "created"
+        }
+      ],
+      "catalog_version": "2026-12-11.1",
+      "caveats": [],
+      "document_version": 2,
+      "fanout": [
+        {
+          "dim": "person",
+          "multiplicity": "one",
+          "policy": "primary"
+        }
+      ],
+      "gaps": [],
+      "group_by": [
+        "person"
+      ],
+      "ok": true,
+      "shape": "aggregate",
+      "tenant": "rich",
+      "tenant_source": "request",
+      "truncated": false,
+      "window": {
+        "days": 1882,
+        "end": "2026-03-01T12:00:00Z",
+        "label": "1882 days",
+        "start": "2021-01-04T12:00:00Z"
+      }
+    },
+    "1882:story_count:none": {
+      "as_of": "2026-03-01T12:00:00Z",
+      "blocks": [
+        {
+          "basis": "count",
+          "censored": false,
+          "clip": false,
+          "cohort": "all",
+          "columns": [
+            "n"
+          ],
+          "fanout": [],
+          "metric": "story_count",
+          "min_n": 0,
+          "n_basis": "samples",
+          "page_equal": true,
+          "rows": [
+            {
+              "n": 4
+            }
+          ],
+          "rows_returned": 1,
+          "rows_total": 1,
+          "sample": "story",
+          "shape": "aggregate",
+          "suppressed_omitted": 0,
+          "truncated": false,
+          "unit": "stories",
+          "window": {
+            "end": "2026-03-01T12:00:00Z",
+            "start": "2021-01-04T12:00:00Z"
+          },
+          "window_kind": "created"
+        }
+      ],
+      "catalog_version": "2026-12-11.1",
+      "caveats": [],
+      "document_version": 2,
+      "fanout": [],
+      "gaps": [],
+      "group_by": [],
+      "ok": true,
+      "shape": "aggregate",
+      "tenant": "rich",
+      "tenant_source": "request",
+      "truncated": false,
+      "window": {
+        "days": 1882,
+        "end": "2026-03-01T12:00:00Z",
+        "label": "1882 days",
+        "start": "2021-01-04T12:00:00Z"
+      }
+    },
+    "1882:story_count:person": {
+      "as_of": "2026-03-01T12:00:00Z",
+      "blocks": [
+        {
+          "basis": "count",
+          "censored": false,
+          "clip": false,
+          "cohort": "all",
+          "columns": [
+            "person",
+            "n"
+          ],
+          "fanout": [
+            {
+              "dim": "person",
+              "multiplicity": "one",
+              "policy": "primary"
+            }
+          ],
+          "metric": "story_count",
+          "min_n": 0,
+          "n_basis": "samples",
+          "page_equal": false,
+          "page_equal_note": "grouped slice: the page's number is the whole population, not the person groups",
+          "rows": [
+            {
+              "n": 4,
+              "person": "AaAa"
+            }
+          ],
+          "rows_returned": 1,
+          "rows_total": 1,
+          "sample": "story",
+          "shape": "aggregate",
+          "suppressed_omitted": 0,
+          "truncated": false,
+          "unit": "stories",
+          "window": {
+            "end": "2026-03-01T12:00:00Z",
+            "start": "2021-01-04T12:00:00Z"
+          },
+          "window_kind": "created"
+        }
+      ],
+      "catalog_version": "2026-12-11.1",
+      "caveats": [],
+      "document_version": 2,
+      "fanout": [
+        {
+          "dim": "person",
+          "multiplicity": "one",
+          "policy": "primary"
+        }
+      ],
+      "gaps": [],
+      "group_by": [
+        "person"
+      ],
+      "ok": true,
+      "shape": "aggregate",
+      "tenant": "rich",
+      "tenant_source": "request",
+      "truncated": false,
+      "window": {
+        "days": 1882,
+        "end": "2026-03-01T12:00:00Z",
+        "label": "1882 days",
+        "start": "2021-01-04T12:00:00Z"
+      }
+    },
+    "28:first_review:none": {
+      "as_of": "2026-03-01T12:00:00Z",
+      "blocks": [
+        {
+          "basis": "business",
+          "censored": false,
+          "clip": false,
+          "cohort": "completed",
+          "columns": [
+            "n",
+            "mean",
+            "p50"
+          ],
+          "fanout": [],
+          "metric": "first_review",
+          "min_n": 5,
+          "n_basis": "samples",
+          "page_equal": false,
+          "page_equal_note": "first_review mean has no page equivalent: rules.time_to_first_review renders count, p50, p85, p90 only",
+          "rows": [
+            {
+              "mean": null,
+              "n": 0,
+              "p50": null,
+              "reason": "n=0 below min_n=5",
+              "suppressed": true
+            }
+          ],
+          "rows_returned": 1,
+          "rows_total": 1,
+          "sample": "pr",
+          "shape": "aggregate",
+          "suppressed_omitted": 0,
+          "truncated": false,
+          "unit": "h",
+          "window": {
+            "end": "2026-03-01T12:00:00Z",
+            "start": "2026-02-01T12:00:00Z"
+          },
+          "window_kind": "created"
+        }
+      ],
+      "catalog_version": "2026-12-11.1",
+      "caveats": [],
+      "document_version": 2,
+      "fanout": [],
+      "gaps": [],
+      "group_by": [],
+      "ok": true,
+      "shape": "aggregate",
+      "tenant": "rich",
+      "tenant_source": "request",
+      "truncated": false,
+      "window": {
+        "days": 28,
+        "end": "2026-03-01T12:00:00Z",
+        "label": "28 days",
+        "start": "2026-02-01T12:00:00Z"
+      }
+    },
+    "28:first_review:person": {
+      "as_of": "2026-03-01T12:00:00Z",
+      "blocks": [
+        {
+          "basis": "business",
+          "censored": false,
+          "clip": false,
+          "cohort": "completed",
+          "columns": [
+            "person",
+            "n",
+            "mean",
+            "p50"
+          ],
+          "fanout": [
+            {
+              "dim": "person",
+              "multiplicity": "one",
+              "policy": "primary"
+            }
+          ],
+          "metric": "first_review",
+          "min_n": 5,
+          "n_basis": "samples",
+          "page_equal": false,
+          "page_equal_note": "grouped slice: the page's number is the whole population, not the person groups",
+          "rows": [],
+          "rows_returned": 0,
+          "rows_total": 0,
+          "sample": "pr",
+          "shape": "aggregate",
+          "suppressed_omitted": 0,
+          "truncated": false,
+          "unit": "h",
+          "window": {
+            "end": "2026-03-01T12:00:00Z",
+            "start": "2026-02-01T12:00:00Z"
+          },
+          "window_kind": "created"
+        }
+      ],
+      "catalog_version": "2026-12-11.1",
+      "caveats": [],
+      "document_version": 2,
+      "fanout": [
+        {
+          "dim": "person",
+          "multiplicity": "one",
+          "policy": "primary"
+        }
+      ],
+      "gaps": [],
+      "group_by": [
+        "person"
+      ],
+      "ok": true,
+      "shape": "aggregate",
+      "tenant": "rich",
+      "tenant_source": "request",
+      "truncated": false,
+      "window": {
+        "days": 28,
+        "end": "2026-03-01T12:00:00Z",
+        "label": "28 days",
+        "start": "2026-02-01T12:00:00Z"
+      }
+    },
+    "28:rounds:none": {
+      "as_of": "2026-03-01T12:00:00Z",
+      "blocks": [
+        {
+          "basis": "count",
+          "censored": false,
+          "clip": false,
+          "cohort": "completed",
+          "columns": [
+            "n",
+            "mean",
+            "p50"
+          ],
+          "fanout": [],
+          "metric": "rounds",
+          "min_n": 5,
+          "n_basis": "samples",
+          "page_equal": true,
+          "rows": [
+            {
+              "mean": null,
+              "n": 0,
+              "p50": null,
+              "reason": "n=0 below min_n=5",
+              "suppressed": true
+            }
+          ],
+          "rows_returned": 1,
+          "rows_total": 1,
+          "sample": "pr",
+          "shape": "aggregate",
+          "suppressed_omitted": 0,
+          "truncated": false,
+          "unit": "rounds",
+          "window": {
+            "end": "2026-03-01T12:00:00Z",
+            "start": "2026-02-01T12:00:00Z"
+          },
+          "window_kind": "created"
+        }
+      ],
+      "catalog_version": "2026-12-11.1",
+      "caveats": [],
+      "document_version": 2,
+      "fanout": [],
+      "gaps": [],
+      "group_by": [],
+      "ok": true,
+      "shape": "aggregate",
+      "tenant": "rich",
+      "tenant_source": "request",
+      "truncated": false,
+      "window": {
+        "days": 28,
+        "end": "2026-03-01T12:00:00Z",
+        "label": "28 days",
+        "start": "2026-02-01T12:00:00Z"
+      }
+    },
+    "28:rounds:person": {
+      "as_of": "2026-03-01T12:00:00Z",
+      "blocks": [
+        {
+          "basis": "count",
+          "censored": false,
+          "clip": false,
+          "cohort": "completed",
+          "columns": [
+            "person",
+            "n",
+            "mean",
+            "p50"
+          ],
+          "fanout": [
+            {
+              "dim": "person",
+              "multiplicity": "one",
+              "policy": "primary"
+            }
+          ],
+          "metric": "rounds",
+          "min_n": 5,
+          "n_basis": "samples",
+          "page_equal": false,
+          "page_equal_note": "grouped slice: the page's number is the whole population, not the person groups",
+          "rows": [],
+          "rows_returned": 0,
+          "rows_total": 0,
+          "sample": "pr",
+          "shape": "aggregate",
+          "suppressed_omitted": 0,
+          "truncated": false,
+          "unit": "rounds",
+          "window": {
+            "end": "2026-03-01T12:00:00Z",
+            "start": "2026-02-01T12:00:00Z"
+          },
+          "window_kind": "created"
+        }
+      ],
+      "catalog_version": "2026-12-11.1",
+      "caveats": [],
+      "document_version": 2,
+      "fanout": [
+        {
+          "dim": "person",
+          "multiplicity": "one",
+          "policy": "primary"
+        }
+      ],
+      "gaps": [],
+      "group_by": [
+        "person"
+      ],
+      "ok": true,
+      "shape": "aggregate",
+      "tenant": "rich",
+      "tenant_source": "request",
+      "truncated": false,
+      "window": {
+        "days": 28,
+        "end": "2026-03-01T12:00:00Z",
+        "label": "28 days",
+        "start": "2026-02-01T12:00:00Z"
+      }
+    },
+    "28:story_count:none": {
+      "as_of": "2026-03-01T12:00:00Z",
+      "blocks": [
+        {
+          "basis": "count",
+          "censored": false,
+          "clip": false,
+          "cohort": "all",
+          "columns": [
+            "n"
+          ],
+          "fanout": [],
+          "metric": "story_count",
+          "min_n": 0,
+          "n_basis": "samples",
+          "page_equal": true,
+          "rows": [
+            {
+              "n": 0
+            }
+          ],
+          "rows_returned": 1,
+          "rows_total": 1,
+          "sample": "story",
+          "shape": "aggregate",
+          "suppressed_omitted": 0,
+          "truncated": false,
+          "unit": "stories",
+          "window": {
+            "end": "2026-03-01T12:00:00Z",
+            "start": "2026-02-01T12:00:00Z"
+          },
+          "window_kind": "created"
+        }
+      ],
+      "catalog_version": "2026-12-11.1",
+      "caveats": [],
+      "document_version": 2,
+      "fanout": [],
+      "gaps": [],
+      "group_by": [],
+      "ok": true,
+      "shape": "aggregate",
+      "tenant": "rich",
+      "tenant_source": "request",
+      "truncated": false,
+      "window": {
+        "days": 28,
+        "end": "2026-03-01T12:00:00Z",
+        "label": "28 days",
+        "start": "2026-02-01T12:00:00Z"
+      }
+    },
+    "28:story_count:person": {
+      "as_of": "2026-03-01T12:00:00Z",
+      "blocks": [
+        {
+          "basis": "count",
+          "censored": false,
+          "clip": false,
+          "cohort": "all",
+          "columns": [
+            "person",
+            "n"
+          ],
+          "fanout": [
+            {
+              "dim": "person",
+              "multiplicity": "one",
+              "policy": "primary"
+            }
+          ],
+          "metric": "story_count",
+          "min_n": 0,
+          "n_basis": "samples",
+          "page_equal": false,
+          "page_equal_note": "grouped slice: the page's number is the whole population, not the person groups",
+          "rows": [],
+          "rows_returned": 0,
+          "rows_total": 0,
+          "sample": "story",
+          "shape": "aggregate",
+          "suppressed_omitted": 0,
+          "truncated": false,
+          "unit": "stories",
+          "window": {
+            "end": "2026-03-01T12:00:00Z",
+            "start": "2026-02-01T12:00:00Z"
+          },
+          "window_kind": "created"
+        }
+      ],
+      "catalog_version": "2026-12-11.1",
+      "caveats": [],
+      "document_version": 2,
+      "fanout": [
+        {
+          "dim": "person",
+          "multiplicity": "one",
+          "policy": "primary"
+        }
+      ],
+      "gaps": [],
+      "group_by": [
+        "person"
+      ],
+      "ok": true,
+      "shape": "aggregate",
+      "tenant": "rich",
+      "tenant_source": "request",
+      "truncated": false,
+      "window": {
+        "days": 28,
+        "end": "2026-03-01T12:00:00Z",
+        "label": "28 days",
+        "start": "2026-02-01T12:00:00Z"
+      }
+    },
+    "empty:first_review": {
+      "as_of": "2026-03-01T12:00:00Z",
+      "blocks": [
+        {
+          "basis": "business",
+          "censored": false,
+          "clip": false,
+          "cohort": "completed",
+          "columns": [
+            "n",
+            "mean",
+            "p50"
+          ],
+          "fanout": [],
+          "metric": "first_review",
+          "min_n": 5,
+          "n_basis": "samples",
+          "page_equal": false,
+          "page_equal_note": "first_review mean has no page equivalent: rules.time_to_first_review renders count, p50, p85, p90 only",
+          "rows": [
+            {
+              "mean": null,
+              "n": 0,
+              "p50": null,
+              "reason": "n=0 below min_n=5",
+              "suppressed": true
+            }
+          ],
+          "rows_returned": 1,
+          "rows_total": 1,
+          "sample": "pr",
+          "shape": "aggregate",
+          "suppressed_omitted": 0,
+          "truncated": false,
+          "unit": "h",
+          "window": {
+            "end": "2026-03-01T12:00:00Z",
+            "start": "2026-02-28T12:00:00Z"
+          },
+          "window_kind": "created"
+        }
+      ],
+      "catalog_version": "2026-12-11.1",
+      "caveats": [],
+      "document_version": 2,
+      "fanout": [],
+      "gaps": [],
+      "group_by": [],
+      "ok": true,
+      "shape": "aggregate",
+      "tenant": "rich",
+      "tenant_source": "request",
+      "truncated": false,
+      "window": {
+        "days": 1,
+        "end": "2026-03-01T12:00:00Z",
+        "label": "1 days",
+        "start": "2026-02-28T12:00:00Z"
+      }
+    },
+    "empty:rounds": {
+      "as_of": "2026-03-01T12:00:00Z",
+      "blocks": [
+        {
+          "basis": "count",
+          "censored": false,
+          "clip": false,
+          "cohort": "completed",
+          "columns": [
+            "n",
+            "mean",
+            "p50"
+          ],
+          "fanout": [],
+          "metric": "rounds",
+          "min_n": 5,
+          "n_basis": "samples",
+          "page_equal": true,
+          "rows": [
+            {
+              "mean": null,
+              "n": 0,
+              "p50": null,
+              "reason": "n=0 below min_n=5",
+              "suppressed": true
+            }
+          ],
+          "rows_returned": 1,
+          "rows_total": 1,
+          "sample": "pr",
+          "shape": "aggregate",
+          "suppressed_omitted": 0,
+          "truncated": false,
+          "unit": "rounds",
+          "window": {
+            "end": "2026-03-01T12:00:00Z",
+            "start": "2026-02-28T12:00:00Z"
+          },
+          "window_kind": "created"
+        }
+      ],
+      "catalog_version": "2026-12-11.1",
+      "caveats": [],
+      "document_version": 2,
+      "fanout": [],
+      "gaps": [],
+      "group_by": [],
+      "ok": true,
+      "shape": "aggregate",
+      "tenant": "rich",
+      "tenant_source": "request",
+      "truncated": false,
+      "window": {
+        "days": 1,
+        "end": "2026-03-01T12:00:00Z",
+        "label": "1 days",
+        "start": "2026-02-28T12:00:00Z"
+      }
+    },
+    "empty:story_count": {
+      "as_of": "2026-03-01T12:00:00Z",
+      "blocks": [
+        {
+          "basis": "count",
+          "censored": false,
+          "clip": false,
+          "cohort": "all",
+          "columns": [
+            "n"
+          ],
+          "fanout": [],
+          "metric": "story_count",
+          "min_n": 0,
+          "n_basis": "samples",
+          "page_equal": true,
+          "rows": [
+            {
+              "n": 0
+            }
+          ],
+          "rows_returned": 1,
+          "rows_total": 1,
+          "sample": "story",
+          "shape": "aggregate",
+          "suppressed_omitted": 0,
+          "truncated": false,
+          "unit": "stories",
+          "window": {
+            "end": "2026-03-01T12:00:00Z",
+            "start": "2026-02-28T12:00:00Z"
+          },
+          "window_kind": "created"
+        }
+      ],
+      "catalog_version": "2026-12-11.1",
+      "caveats": [],
+      "document_version": 2,
+      "fanout": [],
+      "gaps": [],
+      "group_by": [],
+      "ok": true,
+      "shape": "aggregate",
+      "tenant": "rich",
+      "tenant_source": "request",
+      "truncated": false,
+      "window": {
+        "days": 1,
+        "end": "2026-03-01T12:00:00Z",
+        "label": "1 days",
+        "start": "2026-02-28T12:00:00Z"
+      }
+    },
+    "no_jira:story_count": {
+      "as_of": "2026-03-01T12:00:00Z",
+      "blocks": [
+        {
+          "available": false,
+          "metric": "story_count",
+          "reason": "no STORY objects in this store (Jira layer absent)",
+          "shape": "aggregate"
+        }
+      ],
+      "catalog_version": "2026-12-11.1",
+      "caveats": [],
+      "document_version": 2,
+      "fanout": [],
+      "gaps": [
+        {
+          "metric": "story_count",
+          "why": "no STORY objects in this store (Jira layer absent)"
+        }
+      ],
+      "group_by": [],
+      "ok": true,
+      "shape": "aggregate",
+      "tenant": "rich",
+      "tenant_source": "request",
+      "truncated": false,
+      "window": {
+        "days": 1882,
+        "end": "2026-03-01T12:00:00Z",
+        "label": "1882 days",
+        "start": "2021-01-04T12:00:00Z"
+      }
+    }
+  },
+  "provenance": "recorded from tests/support/query_reference.py",
+  "samples": {
+    "1882:author_wait:overlapped": {
+      "available": true,
+      "bytes": 179,
+      "reason": null,
+      "samples": 0,
+      "sha256": "1e104bd0cc8498852e60bf2ca32fdcd471836a431fe9f1ac0d73b1da68d91e45"
+    },
+    "1882:cycle:created": {
+      "available": true,
+      "bytes": 701,
+      "reason": null,
+      "samples": 2,
+      "sha256": "4e382d3b1faf3984dd96b4a6c13b8aaafd297f0cadc99c7617c4e0d72fa38be9"
+    },
+    "1882:first_review:created": {
+      "available": true,
+      "bytes": 711,
+      "reason": null,
+      "samples": 2,
+      "sha256": "399ebaa1d73653278d8289bbfc7a548a84d083399eee8e4551023634afbdd8d2"
+    },
+    "1882:in_flight_age:sampled": {
+      "available": true,
+      "bytes": 179,
+      "reason": null,
+      "samples": 0,
+      "sha256": "1e104bd0cc8498852e60bf2ca32fdcd471836a431fe9f1ac0d73b1da68d91e45"
+    },
+    "1882:review_wait:overlapped": {
+      "available": true,
+      "bytes": 1217,
+      "reason": null,
+      "samples": 4,
+      "sha256": "092d3b681d3735853aa4c67eac5ef4fd0cc2396d75c02050834e3e1f5e2db194"
+    },
+    "1882:rounds:created": {
+      "available": true,
+      "bytes": 699,
+      "reason": null,
+      "samples": 2,
+      "sha256": "6437ad02f9eeb0f753a9bf60b6d76162c97c81c478cbf7520125f0ef1ea80587"
+    },
+    "1882:segment_hours:created": {
+      "available": true,
+      "bytes": 4412,
+      "reason": null,
+      "samples": 27,
+      "sha256": "9ffb848216fc74c7df6815fd1a7661a620159f0b13dfaef57a4c4796be3ff537"
+    },
+    "1882:story_count:created": {
+      "available": true,
+      "bytes": 862,
+      "reason": null,
+      "samples": 5,
+      "sha256": "361e367bc54e0fb40dc20b89fe56d3aa9fc719b46beba90064f23a36cc5a78ef"
+    },
+    "1882:throughput:closed_in": {
+      "available": true,
+      "bytes": 1598,
+      "reason": null,
+      "samples": 7,
+      "sha256": "49895ef27d91337d9898c9a397d59610f0bf3f37ea9ce62f18374aea719fe264"
+    },
+    "1882:wip:sampled": {
+      "available": true,
+      "bytes": 207353,
+      "reason": null,
+      "samples": 1883,
+      "sha256": "91f667102224ebb5d591a9d97d0bfeeaa45008dce4ca378794e7174b60fc018a"
+    },
+    "28:author_wait:overlapped": {
+      "available": true,
+      "bytes": 179,
+      "reason": null,
+      "samples": 0,
+      "sha256": "1e104bd0cc8498852e60bf2ca32fdcd471836a431fe9f1ac0d73b1da68d91e45"
+    },
+    "28:cycle:created": {
+      "available": true,
+      "bytes": 701,
+      "reason": null,
+      "samples": 2,
+      "sha256": "4e382d3b1faf3984dd96b4a6c13b8aaafd297f0cadc99c7617c4e0d72fa38be9"
+    },
+    "28:first_review:created": {
+      "available": true,
+      "bytes": 711,
+      "reason": null,
+      "samples": 2,
+      "sha256": "399ebaa1d73653278d8289bbfc7a548a84d083399eee8e4551023634afbdd8d2"
+    },
+    "28:in_flight_age:sampled": {
+      "available": true,
+      "bytes": 179,
+      "reason": null,
+      "samples": 0,
+      "sha256": "1e104bd0cc8498852e60bf2ca32fdcd471836a431fe9f1ac0d73b1da68d91e45"
+    },
+    "28:review_wait:overlapped": {
+      "available": true,
+      "bytes": 1217,
+      "reason": null,
+      "samples": 4,
+      "sha256": "092d3b681d3735853aa4c67eac5ef4fd0cc2396d75c02050834e3e1f5e2db194"
+    },
+    "28:rounds:created": {
+      "available": true,
+      "bytes": 699,
+      "reason": null,
+      "samples": 2,
+      "sha256": "6437ad02f9eeb0f753a9bf60b6d76162c97c81c478cbf7520125f0ef1ea80587"
+    },
+    "28:segment_hours:created": {
+      "available": true,
+      "bytes": 4412,
+      "reason": null,
+      "samples": 27,
+      "sha256": "9ffb848216fc74c7df6815fd1a7661a620159f0b13dfaef57a4c4796be3ff537"
+    },
+    "28:story_count:created": {
+      "available": true,
+      "bytes": 862,
+      "reason": null,
+      "samples": 5,
+      "sha256": "361e367bc54e0fb40dc20b89fe56d3aa9fc719b46beba90064f23a36cc5a78ef"
+    },
+    "28:throughput:closed_in": {
+      "available": true,
+      "bytes": 1598,
+      "reason": null,
+      "samples": 7,
+      "sha256": "49895ef27d91337d9898c9a397d59610f0bf3f37ea9ce62f18374aea719fe264"
+    },
+    "28:wip:sampled": {
+      "available": true,
+      "bytes": 3413,
+      "reason": null,
+      "samples": 29,
+      "sha256": "e6e735265ac6089690cb5e036c2f09dbcd49a32588f2477b376001a4f0fe332e"
+    }
+  }
+}

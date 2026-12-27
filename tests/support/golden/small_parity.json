@@ -1,0 +1,1620 @@
+{
+  "aging": {
+    "cases": [
+      {
+        "kind": "story",
+        "limit": null,
+        "mode": null,
+        "only": "all",
+        "payload": {
+          "active_threshold": "story_cycle",
+          "as_of": "2026-02-01T12:00:00Z",
+          "band_labels": {
+            "aging": "aging",
+            "insufficient": "insufficient history",
+            "normal": "normal",
+            "very_old": "very old",
+            "watch": "watch"
+          },
+          "bands": [
+            "normal",
+            "watch",
+            "aging",
+            "very_old",
+            "insufficient"
+          ],
+          "basis": "percentiles are nearest-rank on the sorted cohort (index = round(q × (n − 1))); ages are business hours on the holder's calendar; one clock per row",
+          "calendar_id": "40e04221083c",
+          "counts": {
+            "chase": 0,
+            "dead": 0,
+            "insufficient": 0,
+            "live": 0,
+            "min_n": 20,
+            "no_live_pr": 0,
+            "open": 0,
+            "over_p50": 0,
+            "over_p85": 0,
+            "over_p95": 0,
+            "unmerged": 0
+          },
+          "feed": {
+            "basis": "chase = live items older than the p85 of finished work; hours at risk = age − p85; dead rows are listed under replan",
+            "chase": [],
+            "hours_at_risk": 0,
+            "items": [],
+            "replan": [],
+            "threshold_hours": null,
+            "threshold_source": "no p85 (cohort too small)"
+          },
+          "hidden": {
+            "no_live_pr": 0,
+            "note": null,
+            "outside_window": 0,
+            "total": 0
+          },
+          "hours_mode": "business",
+          "kind": "story",
+          "min_n": 20,
+          "note": "An age is a censored duration — the item has not finished yet; compare it with finished work, never add it to a cycle-time median. Ages are business hours on the holder's calendar; a person on vacation accrues none. Calendar days in brackets.",
+          "ok": true,
+          "only": "all",
+          "review_p75": {
+            "available": false,
+            "basis": "holder-priced time in review (the ball clock, role-level once)",
+            "min_n": 20,
+            "n": 2,
+            "note": "insufficient history: 2 finished items (needs 20) — no percentile shown",
+            "p50": null,
+            "p85": null,
+            "p95": null,
+            "value": null
+          },
+          "rows": [],
+          "stage": "story_cycle",
+          "stages": [
+            "cycle",
+            "in_progress"
+          ],
+          "story_stages": [
+            "cycle",
+            "in_progress"
+          ],
+          "thresholds": [
+            {
+              "available": false,
+              "basis": "completed stories' created → done, assignee's calendar",
+              "id": "story_cycle",
+              "label": "Story cycle",
+              "min_n": 20,
+              "n": 5,
+              "note": "insufficient history: 5 finished items (needs 20) — no percentile shown",
+              "p50": null,
+              "p85": null,
+              "p95": null,
+              "source": "self-calibrated",
+              "source_label": "no p85 (cohort too small)",
+              "unit": "hours"
+            },
+            {
+              "available": false,
+              "basis": "completed stories' hours in the same workflow stage (entered → left), assignee's calendar",
+              "id": "stage:in_progress",
+              "label": "Time in in progress",
+              "min_n": 20,
+              "n": 5,
+              "note": "insufficient history: 5 finished items (needs 20) — no percentile shown",
+              "p50": null,
+              "p85": null,
+              "p95": null,
+              "source": "self-calibrated",
+              "source_label": "no p85 (cohort too small)",
+              "stage": "in_progress",
+              "unit": "hours"
+            }
+          ],
+          "window": {
+            "end": "2026-02-01T12:00:00Z",
+            "start": "2020-12-07T12:00:00Z"
+          }
+        },
+        "stage": null
+      },
+      {
+        "kind": "story",
+        "limit": null,
+        "mode": null,
+        "only": "live",
+        "payload": {
+          "active_threshold": "story_cycle",
+          "as_of": "2026-02-01T12:00:00Z",
+          "band_labels": {
+            "aging": "aging",
+            "insufficient": "insufficient history",
+            "normal": "normal",
+            "very_old": "very old",
+            "watch": "watch"
+          },
+          "bands": [
+            "normal",
+            "watch",
+            "aging",
+            "very_old",
+            "insufficient"
+          ],
+          "basis": "percentiles are nearest-rank on the sorted cohort (index = round(q × (n − 1))); ages are business hours on the holder's calendar; one clock per row",
+          "calendar_id": "40e04221083c",
+          "counts": {
+            "chase": 0,
+            "dead": 0,
+            "insufficient": 0,
+            "live": 0,
+            "min_n": 20,
+            "no_live_pr": 0,
+            "open": 0,
+            "over_p50": 0,
+            "over_p85": 0,
+            "over_p95": 0,
+            "unmerged": 0
+          },
+          "feed": {
+            "basis": "chase = live items older than the p85 of finished work; hours at risk = age − p85; dead rows are listed under replan",
+            "chase": [],
+            "hours_at_risk": 0,
+            "items": [],
+            "replan": [],
+            "threshold_hours": null,
+            "threshold_source": "no p85 (cohort too small)"
+          },
+          "hidden": {
+            "no_live_pr": 0,
+            "note": null,
+            "outside_window": 0,
+            "total": 0
+          },
+          "hours_mode": "business",
+          "kind": "story",
+          "min_n": 20,
+          "note": "An age is a censored duration — the item has not finished yet; compare it with finished work, never add it to a cycle-time median. Ages are business hours on the holder's calendar; a person on vacation accrues none. Calendar days in brackets.",
+          "ok": true,
+          "only": "live",
+          "review_p75": {
+            "available": false,
+            "basis": "holder-priced time in review (the ball clock, role-level once)",
+            "min_n": 20,
+            "n": 2,
+            "note": "insufficient history: 2 finished items (needs 20) — no percentile shown",
+            "p50": null,
+            "p85": null,
+            "p95": null,
+            "value": null
+          },
+          "rows": [],
+          "stage": "story_cycle",
+          "stages": [
+            "cycle",
+            "in_progress"
+          ],
+          "story_stages": [
+            "cycle",
+            "in_progress"
+          ],
+          "thresholds": [
+            {
+              "available": false,
+              "basis": "completed stories' created → done, assignee's calendar",
+              "id": "story_cycle",
+              "label": "Story cycle",
+              "min_n": 20,
+              "n": 5,
+              "note": "insufficient history: 5 finished items (needs 20) — no percentile shown",
+              "p50": null,
+              "p85": null,
+              "p95": null,
+              "source": "self-calibrated",
+              "source_label": "no p85 (cohort too small)",
+              "unit": "hours"
+            },
+            {
+              "available": false,
+              "basis": "completed stories' hours in the same workflow stage (entered → left), assignee's calendar",
+              "id": "stage:in_progress",
+              "label": "Time in in progress",
+              "min_n": 20,
+              "n": 5,
+              "note": "insufficient history: 5 finished items (needs 20) — no percentile shown",
+              "p50": null,
+              "p85": null,
+              "p95": null,
+              "source": "self-calibrated",
+              "source_label": "no p85 (cohort too small)",
+              "stage": "in_progress",
+              "unit": "hours"
+            }
+          ],
+          "window": {
+            "end": "2026-02-01T12:00:00Z",
+            "start": "2020-12-07T12:00:00Z"
+          }
+        },
+        "stage": null
+      },
+      {
+        "kind": "story",
+        "limit": null,
+        "mode": null,
+        "only": "live",
+        "payload": {
+          "active_threshold": "stage:in_progress",
+          "as_of": "2026-02-01T12:00:00Z",
+          "band_labels": {
+            "aging": "aging",
+            "insufficient": "insufficient history",
+            "normal": "normal",
+            "very_old": "very old",
+            "watch": "watch"
+          },
+          "bands": [
+            "normal",
+            "watch",
+            "aging",
+            "very_old",
+            "insufficient"
+          ],
+          "basis": "percentiles are nearest-rank on the sorted cohort (index = round(q × (n − 1))); ages are business hours on the holder's calendar; one clock per row",
+          "calendar_id": "40e04221083c",
+          "counts": {
+            "chase": 0,
+            "dead": 0,
+            "insufficient": 0,
+            "live": 0,
+            "min_n": 20,
+            "no_live_pr": 0,
+            "open": 0,
+            "over_p50": 0,
+            "over_p85": 0,
+            "over_p95": 0,
+            "unmerged": 0
+          },
+          "feed": {
+            "basis": "chase = live items older than the p85 of finished work; hours at risk = age − p85; dead rows are listed under replan",
+            "chase": [],
+            "hours_at_risk": 0,
+            "items": [],
+            "replan": [],
+            "threshold_hours": null,
+            "threshold_source": "no p85 (cohort too small)"
+          },
+          "hidden": {
+            "no_live_pr": 0,
+            "note": null,
+            "outside_window": 0,
+            "total": 0
+          },
+          "hours_mode": "business",
+          "kind": "story",
+          "min_n": 20,
+          "note": "An age is a censored duration — the item has not finished yet; compare it with finished work, never add it to a cycle-time median. Ages are business hours on the holder's calendar; a person on vacation accrues none. Calendar days in brackets.",
+          "ok": true,
+          "only": "live",
+          "review_p75": {
+            "available": false,
+            "basis": "holder-priced time in review (the ball clock, role-level once)",
+            "min_n": 20,
+            "n": 2,
+            "note": "insufficient history: 2 finished items (needs 20) — no percentile shown",
+            "p50": null,
+            "p85": null,
+            "p95": null,
+            "value": null
+          },
+          "rows": [],
+          "stage": "in_progress",
+          "stages": [
+            "cycle",
+            "in_progress"
+          ],
+          "story_stages": [
+            "cycle",
+            "in_progress"
+          ],
+          "thresholds": [
+            {
+              "available": false,
+              "basis": "completed stories' created → done, assignee's calendar",
+              "id": "story_cycle",
+              "label": "Story cycle",
+              "min_n": 20,
+              "n": 5,
+              "note": "insufficient history: 5 finished items (needs 20) — no percentile shown",
+              "p50": null,
+              "p85": null,
+              "p95": null,
+              "source": "self-calibrated",
+              "source_label": "no p85 (cohort too small)",
+              "unit": "hours"
+            },
+            {
+              "available": false,
+              "basis": "completed stories' hours in the same workflow stage (entered → left), assignee's calendar",
+              "id": "stage:in_progress",
+              "label": "Time in in progress",
+              "min_n": 20,
+              "n": 5,
+              "note": "insufficient history: 5 finished items (needs 20) — no percentile shown",
+              "p50": null,
+              "p85": null,
+              "p95": null,
+              "source": "self-calibrated",
+              "source_label": "no p85 (cohort too small)",
+              "stage": "in_progress",
+              "unit": "hours"
+            }
+          ],
+          "window": {
+            "end": "2026-02-01T12:00:00Z",
+            "start": "2020-12-07T12:00:00Z"
+          }
+        },
+        "stage": "in_progress"
+      },
+      {
+        "kind": "pr",
+        "limit": null,
+        "mode": null,
+        "only": "all",
+        "payload": {
+          "active_threshold": "review_time",
+          "as_of": "2026-02-01T12:00:00Z",
+          "band_labels": {
+            "aging": "aging",
+            "insufficient": "insufficient history",
+            "normal": "normal",
+            "very_old": "very old",
+            "watch": "watch"
+          },
+          "bands": [
+            "normal",
+            "watch",
+            "aging",
+            "very_old",
+            "insufficient"
+          ],
+          "basis": "percentiles are nearest-rank on the sorted cohort (index = round(q × (n − 1))); ages are business hours on the holder's calendar; one clock per row",
+          "calendar_id": "40e04221083c",
+          "counts": {
+            "chase": 0,
+            "dead": 0,
+            "insufficient": 0,
+            "live": 0,
+            "min_n": 20,
+            "no_live_pr": 0,
+            "open": 0,
+            "over_p50": 0,
+            "over_p85": 0,
+            "over_p95": 0,
+            "unmerged": 0
+          },
+          "feed": {
+            "basis": "chase = live items older than the p85 of finished work; hours at risk = age − p85; dead rows are listed under replan",
+            "chase": [],
+            "hours_at_risk": 0,
+            "items": [],
+            "replan": [],
+            "threshold_hours": null,
+            "threshold_source": "p85 of 2 merged PRs (4 h)"
+          },
+          "hidden": {
+            "no_live_pr": 0,
+            "note": null,
+            "outside_window": 0,
+            "total": 0
+          },
+          "hours_mode": "business",
+          "kind": "pr",
+          "min_n": 20,
+          "note": "An age is a censored duration — the item has not finished yet; compare it with finished work, never add it to a cycle-time median. Ages are business hours on the holder's calendar; a person on vacation accrues none. Calendar days in brackets.",
+          "ok": true,
+          "only": "all",
+          "review_p75": {
+            "available": false,
+            "basis": "holder-priced time in review (the ball clock, role-level once)",
+            "min_n": 20,
+            "n": 2,
+            "note": "insufficient history: 2 finished items (needs 20) — no percentile shown",
+            "p50": null,
+            "p85": null,
+            "p95": null,
+            "value": null
+          },
+          "rows": [],
+          "stage": "review",
+          "stages": [
+            "review",
+            "cycle"
+          ],
+          "story_stages": [
+            "cycle",
+            "in_progress"
+          ],
+          "thresholds": [
+            {
+              "available": false,
+              "basis": "hours with the ball in review over merged PRs (phase review, role-level once, team calendar)",
+              "id": "review_time",
+              "label": "Time in review",
+              "min_n": 20,
+              "n": 2,
+              "note": "insufficient history: 2 finished items (needs 20) — no percentile shown",
+              "p50": null,
+              "p75": null,
+              "p85": null,
+              "p95": null,
+              "source": "self-calibrated",
+              "source_label": "p85 of 2 merged PRs (4 h)",
+              "unit": "hours"
+            },
+            {
+              "available": false,
+              "basis": "merged PRs' created → merged, author's calendar",
+              "id": "pr_cycle",
+              "label": "PR cycle",
+              "min_n": 20,
+              "n": 2,
+              "note": "insufficient history: 2 finished items (needs 20) — no percentile shown",
+              "p50": null,
+              "p85": null,
+              "p95": null,
+              "source": "self-calibrated",
+              "source_label": "no p85 (cohort too small)",
+              "unit": "hours"
+            }
+          ],
+          "window": {
+            "end": "2026-02-01T12:00:00Z",
+            "start": "2020-12-07T12:00:00Z"
+          }
+        },
+        "stage": null
+      },
+      {
+        "kind": "pr",
+        "limit": null,
+        "mode": null,
+        "only": "live",
+        "payload": {
+          "active_threshold": "pr_cycle",
+          "as_of": "2026-02-01T12:00:00Z",
+          "band_labels": {
+            "aging": "aging",
+            "insufficient": "insufficient history",
+            "normal": "normal",
+            "very_old": "very old",
+            "watch": "watch"
+          },
+          "bands": [
+            "normal",
+            "watch",
+            "aging",
+            "very_old",
+            "insufficient"
+          ],
+          "basis": "percentiles are nearest-rank on the sorted cohort (index = round(q × (n − 1))); ages are business hours on the holder's calendar; one clock per row",
+          "calendar_id": "40e04221083c",
+          "counts": {
+            "chase": 0,
+            "dead": 0,
+            "insufficient": 0,
+            "live": 0,
+            "min_n": 20,
+            "no_live_pr": 0,
+            "open": 0,
+            "over_p50": 0,
+            "over_p85": 0,
+            "over_p95": 0,
+            "unmerged": 0
+          },
+          "feed": {
+            "basis": "chase = live items older than the p85 of finished work; hours at risk = age − p85; dead rows are listed under replan",
+            "chase": [],
+            "hours_at_risk": 0,
+            "items": [],
+            "replan": [],
+            "threshold_hours": null,
+            "threshold_source": "no p85 (cohort too small)"
+          },
+          "hidden": {
+            "no_live_pr": 0,
+            "note": null,
+            "outside_window": 0,
+            "total": 0
+          },
+          "hours_mode": "business",
+          "kind": "pr",
+          "min_n": 20,
+          "note": "An age is a censored duration — the item has not finished yet; compare it with finished work, never add it to a cycle-time median. Ages are business hours on the holder's calendar; a person on vacation accrues none. Calendar days in brackets.",
+          "ok": true,
+          "only": "live",
+          "review_p75": {
+            "available": false,
+            "basis": "holder-priced time in review (the ball clock, role-level once)",
+            "min_n": 20,
+            "n": 2,
+            "note": "insufficient history: 2 finished items (needs 20) — no percentile shown",
+            "p50": null,
+            "p85": null,
+            "p95": null,
+            "value": null
+          },
+          "rows": [],
+          "stage": "cycle",
+          "stages": [
+            "review",
+            "cycle"
+          ],
+          "story_stages": [
+            "cycle",
+            "in_progress"
+          ],
+          "thresholds": [
+            {
+              "available": false,
+              "basis": "hours with the ball in review over merged PRs (phase review, role-level once, team calendar)",
+              "id": "review_time",
+              "label": "Time in review",
+              "min_n": 20,
+              "n": 2,
+              "note": "insufficient history: 2 finished items (needs 20) — no percentile shown",
+              "p50": null,
+              "p75": null,
+              "p85": null,
+              "p95": null,
+              "source": "self-calibrated",
+              "source_label": "p85 of 2 merged PRs (4 h)",
+              "unit": "hours"
+            },
+            {
+              "available": false,
+              "basis": "merged PRs' created → merged, author's calendar",
+              "id": "pr_cycle",
+              "label": "PR cycle",
+              "min_n": 20,
+              "n": 2,
+              "note": "insufficient history: 2 finished items (needs 20) — no percentile shown",
+              "p50": null,
+              "p85": null,
+              "p95": null,
+              "source": "self-calibrated",
+              "source_label": "no p85 (cohort too small)",
+              "unit": "hours"
+            }
+          ],
+          "window": {
+            "end": "2026-02-01T12:00:00Z",
+            "start": "2020-12-07T12:00:00Z"
+          }
+        },
+        "stage": "cycle"
+      },
+      {
+        "kind": "story",
+        "limit": 3,
+        "mode": null,
+        "only": "all",
+        "payload": {
+          "active_threshold": "story_cycle",
+          "as_of": "2026-02-01T12:00:00Z",
+          "band_labels": {
+            "aging": "aging",
+            "insufficient": "insufficient history",
+            "normal": "normal",
+            "very_old": "very old",
+            "watch": "watch"
+          },
+          "bands": [
+            "normal",
+            "watch",
+            "aging",
+            "very_old",
+            "insufficient"
+          ],
+          "basis": "percentiles are nearest-rank on the sorted cohort (index = round(q × (n − 1))); ages are business hours on the holder's calendar; one clock per row",
+          "calendar_id": "40e04221083c",
+          "counts": {
+            "chase": 0,
+            "dead": 0,
+            "insufficient": 0,
+            "live": 0,
+            "min_n": 20,
+            "no_live_pr": 0,
+            "open": 0,
+            "over_p50": 0,
+            "over_p85": 0,
+            "over_p95": 0,
+            "unmerged": 0
+          },
+          "feed": {
+            "basis": "chase = live items older than the p85 of finished work; hours at risk = age − p85; dead rows are listed under replan",
+            "chase": [],
+            "hours_at_risk": 0,
+            "items": [],
+            "replan": [],
+            "threshold_hours": null,
+            "threshold_source": "no p85 (cohort too small)"
+          },
+          "hidden": {
+            "no_live_pr": 0,
+            "note": null,
+            "outside_window": 0,
+            "total": 0
+          },
+          "hours_mode": "business",
+          "kind": "story",
+          "min_n": 20,
+          "note": "An age is a censored duration — the item has not finished yet; compare it with finished work, never add it to a cycle-time median. Ages are business hours on the holder's calendar; a person on vacation accrues none. Calendar days in brackets.",
+          "ok": true,
+          "only": "all",
+          "review_p75": {
+            "available": false,
+            "basis": "holder-priced time in review (the ball clock, role-level once)",
+            "min_n": 20,
+            "n": 2,
+            "note": "insufficient history: 2 finished items (needs 20) — no percentile shown",
+            "p50": null,
+            "p85": null,
+            "p95": null,
+            "value": null
+          },
+          "rows": [],
+          "stage": "story_cycle",
+          "stages": [
+            "cycle",
+            "in_progress"
+          ],
+          "story_stages": [
+            "cycle",
+            "in_progress"
+          ],
+          "thresholds": [
+            {
+              "available": false,
+              "basis": "completed stories' created → done, assignee's calendar",
+              "id": "story_cycle",
+              "label": "Story cycle",
+              "min_n": 20,
+              "n": 5,
+              "note": "insufficient history: 5 finished items (needs 20) — no percentile shown",
+              "p50": null,
+              "p85": null,
+              "p95": null,
+              "source": "self-calibrated",
+              "source_label": "no p85 (cohort too small)",
+              "unit": "hours"
+            },
+            {
+              "available": false,
+              "basis": "completed stories' hours in the same workflow stage (entered → left), assignee's calendar",
+              "id": "stage:in_progress",
+              "label": "Time in in progress",
+              "min_n": 20,
+              "n": 5,
+              "note": "insufficient history: 5 finished items (needs 20) — no percentile shown",
+              "p50": null,
+              "p85": null,
+              "p95": null,
+              "source": "self-calibrated",
+              "source_label": "no p85 (cohort too small)",
+              "stage": "in_progress",
+              "unit": "hours"
+            }
+          ],
+          "window": {
+            "end": "2026-02-01T12:00:00Z",
+            "start": "2020-12-07T12:00:00Z"
+          }
+        },
+        "stage": null
+      },
+      {
+        "kind": "pr",
+        "limit": null,
+        "mode": "fixed",
+        "only": "all",
+        "payload": {
+          "active_threshold": "review_time",
+          "as_of": "2026-02-01T12:00:00Z",
+          "band_labels": {
+            "aging": "aging",
+            "insufficient": "insufficient history",
+            "normal": "normal",
+            "very_old": "very old",
+            "watch": "watch"
+          },
+          "bands": [
+            "normal",
+            "watch",
+            "aging",
+            "very_old",
+            "insufficient"
+          ],
+          "basis": "percentiles are nearest-rank on the sorted cohort (index = round(q × (n − 1))); ages are business hours on the holder's calendar; one clock per row",
+          "calendar_id": "40e04221083c",
+          "counts": {
+            "chase": 0,
+            "dead": 0,
+            "insufficient": 0,
+            "live": 0,
+            "min_n": 20,
+            "no_live_pr": 0,
+            "open": 0,
+            "over_p50": 0,
+            "over_p85": 0,
+            "over_p95": 0,
+            "unmerged": 0
+          },
+          "feed": {
+            "basis": "chase = live items older than the p85 of finished work; hours at risk = age − p85; dead rows are listed under replan",
+            "chase": [],
+            "hours_at_risk": 0,
+            "items": [],
+            "replan": [],
+            "threshold_hours": 40,
+            "threshold_source": "fixed (40 h)"
+          },
+          "hidden": {
+            "no_live_pr": 0,
+            "note": null,
+            "outside_window": 0,
+            "total": 0
+          },
+          "hours_mode": "business",
+          "kind": "pr",
+          "min_n": 20,
+          "note": "An age is a censored duration — the item has not finished yet; compare it with finished work, never add it to a cycle-time median. Ages are business hours on the holder's calendar; a person on vacation accrues none. Calendar days in brackets.",
+          "ok": true,
+          "only": "all",
+          "review_p75": {
+            "available": false,
+            "basis": "holder-priced time in review (the ball clock, role-level once)",
+            "min_n": 20,
+            "n": 2,
+            "note": "insufficient history: 2 finished items (needs 20) — no percentile shown",
+            "p50": null,
+            "p85": null,
+            "p95": null,
+            "value": null
+          },
+          "rows": [],
+          "stage": "review",
+          "stages": [
+            "review",
+            "cycle"
+          ],
+          "story_stages": [
+            "cycle",
+            "in_progress"
+          ],
+          "thresholds": [
+            {
+              "available": false,
+              "basis": "hours with the ball in review over merged PRs (phase review, role-level once, team calendar)",
+              "id": "review_time",
+              "label": "Time in review",
+              "min_n": 20,
+              "n": 2,
+              "note": "insufficient history: 2 finished items (needs 20) — no percentile shown",
+              "p50": null,
+              "p75": null,
+              "p85": 40,
+              "p95": null,
+              "self_calibrated_p85": null,
+              "source": "fixed",
+              "source_label": "fixed (40 h)",
+              "unit": "hours"
+            },
+            {
+              "available": false,
+              "basis": "merged PRs' created → merged, author's calendar",
+              "id": "pr_cycle",
+              "label": "PR cycle",
+              "min_n": 20,
+              "n": 2,
+              "note": "insufficient history: 2 finished items (needs 20) — no percentile shown",
+              "p50": null,
+              "p85": null,
+              "p95": null,
+              "self_calibrated_p85": null,
+              "source": "fixed",
+              "source_label": "self-calibrated (no fixed constant for this cohort)",
+              "unit": "hours"
+            }
+          ],
+          "window": {
+            "end": "2026-02-01T12:00:00Z",
+            "start": "2020-12-07T12:00:00Z"
+          }
+        },
+        "stage": null
+      }
+    ],
+    "people_story_live": {
+      "active_threshold": "story_cycle",
+      "as_of": "2026-02-01T12:00:00Z",
+      "band_labels": {
+        "aging": "aging",
+        "insufficient": "insufficient history",
+        "normal": "normal",
+        "very_old": "very old",
+        "watch": "watch"
+      },
+      "bands": [
+        "normal",
+        "watch",
+        "aging",
+        "very_old",
+        "insufficient"
+      ],
+      "basis": "percentiles are nearest-rank on the sorted cohort (index = round(q × (n − 1))); ages are business hours on the holder's calendar; one clock per row",
+      "calendar_id": "40e04221083c",
+      "counts": {
+        "chase": 0,
+        "dead": 0,
+        "insufficient": 0,
+        "live": 0,
+        "min_n": 20,
+        "no_live_pr": 0,
+        "open": 0,
+        "over_p50": 0,
+        "over_p85": 0,
+        "over_p95": 0,
+        "unmerged": 0
+      },
+      "feed": {
+        "basis": "chase = live items older than the p85 of finished work; hours at risk = age − p85; dead rows are listed under replan",
+        "chase": [],
+        "hours_at_risk": 0,
+        "items": [],
+        "replan": [],
+        "threshold_hours": null,
+        "threshold_source": "no p85 (cohort too small)"
+      },
+      "hidden": {
+        "no_live_pr": 0,
+        "note": null,
+        "outside_window": 0,
+        "total": 0
+      },
+      "hours_mode": "business",
+      "kind": "story",
+      "min_n": 20,
+      "note": "An age is a censored duration — the item has not finished yet; compare it with finished work, never add it to a cycle-time median. Ages are business hours on the holder's calendar; a person on vacation accrues none. Calendar days in brackets.",
+      "ok": true,
+      "only": "live",
+      "review_p75": {
+        "available": false,
+        "basis": "holder-priced time in review (the ball clock, role-level once)",
+        "min_n": 20,
+        "n": 2,
+        "note": "insufficient history: 2 finished items (needs 20) — no percentile shown",
+        "p50": null,
+        "p85": null,
+        "p95": null,
+        "value": null
+      },
+      "rows": [],
+      "stage": "story_cycle",
+      "stages": [
+        "cycle",
+        "in_progress"
+      ],
+      "story_stages": [
+        "cycle",
+        "in_progress"
+      ],
+      "thresholds": [
+        {
+          "available": false,
+          "basis": "completed stories' created → done, assignee's calendar",
+          "id": "story_cycle",
+          "label": "Story cycle",
+          "min_n": 20,
+          "n": 5,
+          "note": "insufficient history: 5 finished items (needs 20) — no percentile shown",
+          "p50": null,
+          "p85": null,
+          "p95": null,
+          "source": "self-calibrated",
+          "source_label": "no p85 (cohort too small)",
+          "unit": "hours"
+        },
+        {
+          "available": false,
+          "basis": "completed stories' hours in the same workflow stage (entered → left), assignee's calendar",
+          "id": "stage:in_progress",
+          "label": "Time in in progress",
+          "min_n": 20,
+          "n": 5,
+          "note": "insufficient history: 5 finished items (needs 20) — no percentile shown",
+          "p50": null,
+          "p85": null,
+          "p95": null,
+          "source": "self-calibrated",
+          "source_label": "no p85 (cohort too small)",
+          "stage": "in_progress",
+          "unit": "hours"
+        }
+      ],
+      "window": {
+        "end": "2026-02-01T12:00:00Z",
+        "start": "2020-12-07T12:00:00Z"
+      }
+    },
+    "stage": "in_progress"
+  },
+  "batch": {
+    "blocks": {
+      "comment_tax": {
+        "bytes": 570,
+        "sha256": "3ca9247e6d96c50ea6a2f32f8d94947522921a42daed10cb90686e71b3f4b34d"
+      },
+      "conformance": {
+        "bytes": 127,
+        "sha256": "70b141d916106be8d7efc88a906adb74577aa4aa46754b2bb911c5fdbfec1362"
+      },
+      "cycle_time": {
+        "bytes": 900,
+        "sha256": "f31e23bc266f1caf15b8b2a799f89990c0752cc2cbb8de6d8daad023b62bebb7"
+      },
+      "flow_efficiency": {
+        "bytes": 2121,
+        "sha256": "a84ba2c1b904f79249e746b279dac72411ef28f373f2cf5ba136991763a3daef"
+      },
+      "pr_size": {
+        "bytes": 906,
+        "sha256": "0273004a07747e74ab3162c70a5e6fc7713861ea07aa364cce7e2054163c0812"
+      },
+      "rebase_waste": {
+        "bytes": 170,
+        "sha256": "c04a7d71197ef6226766eac0664b484c0d622ca75be07c88694558e73beaa48a"
+      },
+      "review_cost": {
+        "bytes": 93,
+        "sha256": "8b0ae35321996f18730ec49a1267e8d582e1f824963347cf605899e645469791"
+      },
+      "rework_loops": {
+        "bytes": 1396,
+        "sha256": "0e290ffbba788485e6457a224b23dd9dd6b073a2273107c1637e4f4d6c487fa5"
+      },
+      "time_to_first_review": {
+        "bytes": 723,
+        "sha256": "a19a674669964cbde989b1df745cdcdd2372d66719a8dc4b33c1c706d69ea01f"
+      },
+      "waiting_time_decomposition": {
+        "bytes": 5595,
+        "sha256": "2085afa162e079696a2d8dcea5e8ed48a29a52b08448e82f623e70a4ae006765"
+      },
+      "worklog_cross_check": {
+        "bytes": 1623,
+        "sha256": "258d131c3b99b7cd5b2c01771d032474150f229ffb43a56d90f333da9d24c2da"
+      }
+    },
+    "digests": {
+      "flow": {
+        "bytes": 1990,
+        "sha256": "634a3d7c0a6f337fec8a719386bc80c1641a2c4557e077544a70334ec22e4ef0"
+      },
+      "hygiene": {
+        "bytes": 2078,
+        "sha256": "7408fe0fbd1498f7796d43a8c887e50d3e819d61bb61c301ffeac2652933fa45"
+      },
+      "reviews": {
+        "bytes": 1327,
+        "sha256": "f6e4fd733ecbcc7160161a433fbfdf6606e56593722b905cb6498b23fdc6873a"
+      },
+      "worklog": {
+        "bytes": 964,
+        "sha256": "d483e9205c4e4bbadecfe74e4d196ed3f25f8bc9269b24018246dc4da7f8692a"
+      }
+    }
+  },
+  "delivery": {
+    "cases": [
+      {
+        "direction": "owes",
+        "payload": {
+          "assumption": "business hours (Mon–Fri 09:00-17:00 Europe/Tallinn; holidays and vacations excluded)",
+          "bots_excluded": [],
+          "clock_note": "charges is one entry per person who owes: turn_h is that person's own open charge (business hours since the current enlistment, or the sentinel gate opening) and asked_since is that instant; a gated sentinel is charged:false with no clock. open_h is since created, phase_h is the business hours in the item's current derived phase, and waiting_hours stays the PR's last handover.",
+          "counts": {
+            "all": 0,
+            "blocked": 0,
+            "doubly_blocked": 0,
+            "oldest_waiting": 0,
+            "open": 0,
+            "ready": 0,
+            "stale": 0,
+            "stalled": 0,
+            "unobserved": 0,
+            "waiting_over_week": 0,
+            "waiting_week_days": 5,
+            "waiting_week_hours": 40
+          },
+          "hours_kind": "wait-hours",
+          "hours_mode": "business",
+          "impact_note": "impact = other OPEN PRs on the same story ticket × current wait (≈); shared parent/epic keys are excluded and a PR counts once",
+          "ok": true,
+          "parent_key_note": "v1 heuristic: a ticket key on >= 25% of PRs (min 3) is treated as a parent/epic link",
+          "parent_keys": [],
+          "person_filter": null,
+          "phase_benchmarks": {
+            "active": {
+              "available": false,
+              "basis": "median hours in the same PR phase over merged PRs",
+              "median": 4,
+              "min_n": 10,
+              "n": 2,
+              "note": "cohort too small (N=2 < 10) — no benchmark shown"
+            },
+            "review": {
+              "available": false,
+              "basis": "median hours in the same PR phase over merged PRs",
+              "median": 12,
+              "min_n": 10,
+              "n": 2,
+              "note": "cohort too small (N=2 < 10) — no benchmark shown"
+            }
+          },
+          "rows": [],
+          "scope_note": "the person scope means 'waiting on X' here and in the queue view: a row matches when X is one of its holders (pending reviewer or the author whose debt stands), not when X authored it",
+          "snapshot": "2026-02-01T12:00:00Z",
+          "stale_note": "stale = open longer than 5 d 0 h or a ticket that is Done in Jira while its PR is still open",
+          "stalled_note": "stalled = no event since unobserved_since for at least the greater of 5 d 0 h (one business week) and 3× the median of this PR's own phase; stalled_threshold_h states the one that applied",
+          "unobserved_note": "unobserved = no events since the snapshot: the blocking graph excludes that tail, so the row stays here rather than disappearing",
+          "wait_benchmark": {
+            "available": false,
+            "basis": "median current wait over the window cohort (open PRs)",
+            "median": null,
+            "min_n": 10,
+            "n": 0,
+            "note": "no measured value in the cohort, so there is no median"
+          },
+          "window": {
+            "end": "2026-02-01T12:00:00Z",
+            "start": "2020-12-07T12:00:00Z"
+          }
+        },
+        "person": null
+      }
+    ],
+    "page": {
+      "1882": {
+        "assumption": "business hours (Mon–Fri 09:00-17:00 Europe/Tallinn; holidays and vacations excluded)",
+        "bots_excluded": [],
+        "calendar_id": "40e04221083c",
+        "clock_note": "charges is one entry per person who owes: turn_h is that person's own open charge (business hours since the current enlistment, or the sentinel gate opening) and asked_since is that instant; a gated sentinel is charged:false with no clock. open_h is since created, phase_h is the business hours in the item's current derived phase, and waiting_hours stays the PR's last handover.",
+        "counts": {
+          "all": 0,
+          "blocked": 0,
+          "doubly_blocked": 0,
+          "oldest_waiting": 0,
+          "open": 0,
+          "ready": 0,
+          "stale": 0,
+          "stalled": 0,
+          "unobserved": 0,
+          "waiting_over_week": 0,
+          "waiting_week_days": 5,
+          "waiting_week_hours": 40
+        },
+        "done_open": {
+          "available": true,
+          "count": 0,
+          "note": "a ticket is Done when its final done boundary exists; the PR is still open at the snapshot. 'PR opened after the ticket closed' is a stronger finding: the work cannot have been part of the delivered story",
+          "opened_after_close": 0,
+          "rows": [],
+          "unavailable_reason": null
+        },
+        "hours_kind": "wait-hours",
+        "hours_mode": "business",
+        "impact_note": "impact = other OPEN PRs on the same story ticket × current wait (≈); shared parent/epic keys are excluded and a PR counts once",
+        "ok": true,
+        "parent_key_note": "v1 heuristic: a ticket key on >= 25% of PRs (min 3) is treated as a parent/epic link",
+        "parent_keys": [],
+        "person_filter": null,
+        "phase_benchmarks": {
+          "active": {
+            "available": false,
+            "basis": "median hours in the same PR phase over merged PRs",
+            "median": 4,
+            "min_n": 10,
+            "n": 2,
+            "note": "cohort too small (N=2 < 10) — no benchmark shown"
+          },
+          "review": {
+            "available": false,
+            "basis": "median hours in the same PR phase over merged PRs",
+            "median": 12,
+            "min_n": 10,
+            "n": 2,
+            "note": "cohort too small (N=2 < 10) — no benchmark shown"
+          }
+        },
+        "repo": null,
+        "rows": [],
+        "scope_note": "the person scope means 'waiting on X' here and in the queue view: a row matches when X is one of its holders (pending reviewer or the author whose debt stands), not when X authored it",
+        "snapshot": "2026-02-01T12:00:00Z",
+        "stale_note": "stale = open longer than 5 d 0 h or a ticket that is Done in Jira while its PR is still open",
+        "stalled_note": "stalled = no event since unobserved_since for at least the greater of 5 d 0 h (one business week) and 3× the median of this PR's own phase; stalled_threshold_h states the one that applied",
+        "unobserved_note": "unobserved = no events since the snapshot: the blocking graph excludes that tail, so the row stays here rather than disappearing",
+        "wait_benchmark": {
+          "available": false,
+          "basis": "median current wait over the window cohort (open PRs)",
+          "median": null,
+          "min_n": 10,
+          "n": 0,
+          "note": "no measured value in the cohort, so there is no median"
+        },
+        "window": {
+          "end": "2026-02-01T12:00:00Z",
+          "start": "2020-12-07T12:00:00Z"
+        }
+      },
+      "28": {
+        "assumption": "business hours (Mon–Fri 09:00-17:00 Europe/Tallinn; holidays and vacations excluded)",
+        "bots_excluded": [],
+        "calendar_id": "40e04221083c",
+        "clock_note": "charges is one entry per person who owes: turn_h is that person's own open charge (business hours since the current enlistment, or the sentinel gate opening) and asked_since is that instant; a gated sentinel is charged:false with no clock. open_h is since created, phase_h is the business hours in the item's current derived phase, and waiting_hours stays the PR's last handover.",
+        "counts": {
+          "all": 0,
+          "blocked": 0,
+          "doubly_blocked": 0,
+          "oldest_waiting": 0,
+          "open": 0,
+          "ready": 0,
+          "stale": 0,
+          "stalled": 0,
+          "unobserved": 0,
+          "waiting_over_week": 0,
+          "waiting_week_days": 5,
+          "waiting_week_hours": 40
+        },
+        "done_open": {
+          "available": true,
+          "count": 0,
+          "note": "a ticket is Done when its final done boundary exists; the PR is still open at the snapshot. 'PR opened after the ticket closed' is a stronger finding: the work cannot have been part of the delivered story",
+          "opened_after_close": 0,
+          "rows": [],
+          "unavailable_reason": null
+        },
+        "hours_kind": "wait-hours",
+        "hours_mode": "business",
+        "impact_note": "impact = other OPEN PRs on the same story ticket × current wait (≈); shared parent/epic keys are excluded and a PR counts once",
+        "ok": true,
+        "parent_key_note": "v1 heuristic: a ticket key on >= 25% of PRs (min 3) is treated as a parent/epic link",
+        "parent_keys": [],
+        "person_filter": null,
+        "phase_benchmarks": {
+          "active": {
+            "available": false,
+            "basis": "median hours in the same PR phase over merged PRs",
+            "median": 4,
+            "min_n": 10,
+            "n": 2,
+            "note": "cohort too small (N=2 < 10) — no benchmark shown"
+          },
+          "review": {
+            "available": false,
+            "basis": "median hours in the same PR phase over merged PRs",
+            "median": 12,
+            "min_n": 10,
+            "n": 2,
+            "note": "cohort too small (N=2 < 10) — no benchmark shown"
+          }
+        },
+        "repo": null,
+        "rows": [],
+        "scope_note": "the person scope means 'waiting on X' here and in the queue view: a row matches when X is one of its holders (pending reviewer or the author whose debt stands), not when X authored it",
+        "snapshot": "2026-02-01T12:00:00Z",
+        "stale_note": "stale = open longer than 5 d 0 h or a ticket that is Done in Jira while its PR is still open",
+        "stalled_note": "stalled = no event since unobserved_since for at least the greater of 5 d 0 h (one business week) and 3× the median of this PR's own phase; stalled_threshold_h states the one that applied",
+        "unobserved_note": "unobserved = no events since the snapshot: the blocking graph excludes that tail, so the row stays here rather than disappearing",
+        "wait_benchmark": {
+          "available": false,
+          "basis": "median current wait over the window cohort (open PRs)",
+          "median": null,
+          "min_n": 10,
+          "n": 0,
+          "note": "no measured value in the cohort, so there is no median"
+        },
+        "window": {
+          "end": "2026-02-01T12:00:00Z",
+          "start": "2026-01-04T12:00:00Z"
+        }
+      }
+    },
+    "page_custom": {
+      "assumption": "business hours (Mon–Fri 09:00-17:00 Europe/Tallinn; holidays and vacations excluded)",
+      "bots_excluded": [],
+      "calendar_id": "40e04221083c",
+      "clock_note": "charges is one entry per person who owes: turn_h is that person's own open charge (business hours since the current enlistment, or the sentinel gate opening) and asked_since is that instant; a gated sentinel is charged:false with no clock. open_h is since created, phase_h is the business hours in the item's current derived phase, and waiting_hours stays the PR's last handover.",
+      "counts": {
+        "all": 1,
+        "blocked": 0,
+        "doubly_blocked": 0,
+        "oldest_waiting": 0,
+        "open": 1,
+        "ready": 0,
+        "stale": 1,
+        "stalled": 0,
+        "unobserved": 1,
+        "waiting_over_week": 0,
+        "waiting_week_days": 5,
+        "waiting_week_hours": 40
+      },
+      "done_open": {
+        "available": true,
+        "count": 1,
+        "note": "a ticket is Done when its final done boundary exists; the PR is still open at the snapshot. 'PR opened after the ticket closed' is a stronger finding: the work cannot have been part of the delivered story",
+        "opened_after_close": 1,
+        "rows": [
+          {
+            "age_hours": 0,
+            "author": "CcCc",
+            "ball": "review",
+            "ball_label": "review",
+            "holder_label": "review queue",
+            "holder_role": "review",
+            "id": "widget#90",
+            "key": "DEMO-90",
+            "number": 90,
+            "object_id": "PR:DEMO/widget#90",
+            "opened_after_close": true,
+            "opened_after_close_hours": 3,
+            "pr_opened": "2026-02-28T12:00:00Z",
+            "repo": "DEMO/widget",
+            "repo_short": "widget",
+            "reviewers_approved": 0,
+            "reviewers_total": 0,
+            "stale_reasons": [
+              "ticket DEMO-90 is Done in Jira but this PR is open"
+            ],
+            "state": "open",
+            "ticket_closed": "2026-02-27T12:00:00Z",
+            "waiting_hours": 0,
+            "waiting_on": [],
+            "waiting_roles": {}
+          }
+        ],
+        "unavailable_reason": null
+      },
+      "hours_kind": "wait-hours",
+      "hours_mode": "business",
+      "impact_note": "impact = other OPEN PRs on the same story ticket × current wait (≈); shared parent/epic keys are excluded and a PR counts once",
+      "ok": true,
+      "parent_key_note": "v1 heuristic: a ticket key on >= 25% of PRs (min 3) is treated as a parent/epic link",
+      "parent_keys": [],
+      "person_filter": null,
+      "phase_benchmarks": {
+        "closed": {
+          "available": false,
+          "basis": "median hours in the same PR phase over merged PRs",
+          "median": 8,
+          "min_n": 10,
+          "n": 1,
+          "note": "cohort too small (N=1 < 10) — no benchmark shown"
+        },
+        "review": {
+          "available": false,
+          "basis": "median hours in the same PR phase over merged PRs",
+          "median": 3,
+          "min_n": 10,
+          "n": 1,
+          "note": "cohort too small (N=1 < 10) — no benchmark shown"
+        }
+      },
+      "repo": null,
+      "rows": [
+        {
+          "age_business_days": 0,
+          "age_hours": 0,
+          "approved": [],
+          "author": "CcCc",
+          "author_open": false,
+          "ball": "review",
+          "ball_label": "review",
+          "blocked": false,
+          "charges": [],
+          "ci": false,
+          "commits": 0,
+          "dependents": 0,
+          "doubly_blocked": false,
+          "holder_label": "review queue",
+          "holder_role": "review",
+          "id": "widget#90",
+          "impact_hours": 0,
+          "in_window": true,
+          "kind": "comment",
+          "last_event": "2026-02-28T14:00:00Z",
+          "last_event_activity": "comment_added",
+          "last_event_actor": "RrRr",
+          "last_phase": "review",
+          "measured_hours": 0,
+          "number": 90,
+          "object_id": "PR:DEMO/widget#90",
+          "open_h": 0,
+          "open_threads": 1,
+          "phase": "review",
+          "phase_benchmarks": {},
+          "phase_h": 0,
+          "phase_hours": {},
+          "ready_since": null,
+          "rebasing": false,
+          "repo": "DEMO/widget",
+          "repo_short": "widget",
+          "reviewers_approved": 0,
+          "reviewers_pending": 0,
+          "reviewers_total": 0,
+          "stale": true,
+          "stale_business_days": 5,
+          "stale_reasons": [
+            "ticket DEMO-90 is Done in Jira but this PR is open"
+          ],
+          "stalled": false,
+          "stalled_h": 0,
+          "stalled_threshold_h": 40,
+          "state": "open",
+          "story_tickets": [
+            "DEMO-90"
+          ],
+          "tickets": [
+            "DEMO-90"
+          ],
+          "unobserved": true,
+          "unobserved_since": "2026-02-28T14:00:00Z",
+          "wait_benchmark": {
+            "available": false,
+            "basis": "median current wait over the window cohort (open PRs)",
+            "median": 0,
+            "min_n": 10,
+            "multiple": null,
+            "n": 1,
+            "note": "cohort too small (N=1 < 10) — no benchmark shown",
+            "value": 0
+          },
+          "waiting_for": "review",
+          "waiting_hours": 0,
+          "waiting_on": [],
+          "waiting_roles": {},
+          "waiting_since": "2026-02-28T14:00:00Z"
+        }
+      ],
+      "scope_note": "the person scope means 'waiting on X' here and in the queue view: a row matches when X is one of its holders (pending reviewer or the author whose debt stands), not when X authored it",
+      "snapshot": "2026-03-01T12:00:00Z",
+      "stale_note": "stale = open longer than 5 d 0 h or a ticket that is Done in Jira while its PR is still open",
+      "stalled_note": "stalled = no event since unobserved_since for at least the greater of 5 d 0 h (one business week) and 3× the median of this PR's own phase; stalled_threshold_h states the one that applied",
+      "unobserved_note": "unobserved = no events since the snapshot: the blocking graph excludes that tail, so the row stays here rather than disappearing",
+      "wait_benchmark": {
+        "available": false,
+        "basis": "median current wait over the window cohort (open PRs)",
+        "median": 0,
+        "min_n": 10,
+        "n": 1,
+        "note": "cohort too small (N=1 < 10) — no benchmark shown"
+      },
+      "window": {
+        "end": "2026-03-01T12:00:00Z",
+        "start": "2021-01-04T12:00:00Z"
+      }
+    },
+    "people": {
+      "bytes": 1078,
+      "sha256": "374c2d4459c31013ec179cfe00b67550e6d819597a464d12ede26112e701aa73"
+    }
+  },
+  "people_queues": {
+    "bytes": 1078,
+    "sha256": "374c2d4459c31013ec179cfe00b67550e6d819597a464d12ede26112e701aa73"
+  },
+  "portfolio": {
+    "digest_page": {
+      "bytes": 2018,
+      "sha256": "55258dd578404b7070d887dc5c3792d878ef269f3b68990e10e2d9702bb4bedc"
+    },
+    "windows": {
+      "1882": {
+        "bands": 1,
+        "filtered": {
+          "bytes": 1596,
+          "sha256": "16bf011a61764cb5b638bfac1b31575745d0484c0ae36c9d71d90e3ec35b34b3"
+        },
+        "lens": {
+          "bytes": 6351,
+          "sha256": "85cd8cf35c35bd5edcd8fe02ea7e25f56968595c3b3ff0426640761193678a96"
+        },
+        "portfolio": {
+          "bytes": 1596,
+          "sha256": "16bf011a61764cb5b638bfac1b31575745d0484c0ae36c9d71d90e3ec35b34b3"
+        }
+      },
+      "28": {
+        "bands": 1,
+        "filtered": {
+          "bytes": 1594,
+          "sha256": "e47a1fc822a57d23373a64f09c38153b19c7e9522e508b67921d05ae8d020020"
+        },
+        "lens": {
+          "bytes": 6349,
+          "sha256": "26c9fe8abfb1c9310a20eceb07b2d4bdcc6c80f8191cf9720473ba02e4d925c7"
+        },
+        "portfolio": {
+          "bytes": 1594,
+          "sha256": "e47a1fc822a57d23373a64f09c38153b19c7e9522e508b67921d05ae8d020020"
+        }
+      },
+      "all": {
+        "bands": 1,
+        "lens": {
+          "bytes": 6351,
+          "sha256": "85cd8cf35c35bd5edcd8fe02ea7e25f56968595c3b3ff0426640761193678a96"
+        },
+        "portfolio": {
+          "bytes": 1596,
+          "sha256": "16bf011a61764cb5b638bfac1b31575745d0484c0ae36c9d71d90e3ec35b34b3"
+        }
+      }
+    }
+  },
+  "provenance": "recorded from the Python views/references on the synthetic store_fixture / query_support fixtures at 96fcad4",
+  "queues": {
+    "person:12.0": {
+      "bytes": 48644,
+      "keys": [
+        "assumption",
+        "baseline_kind",
+        "baseline_mean_wait_hours",
+        "bots_excluded",
+        "bucket_hours",
+        "buckets",
+        "diagnosis_kind",
+        "diagnosis_note",
+        "hours_kind",
+        "hours_mode",
+        "hours_note",
+        "level",
+        "ok",
+        "outlier_threshold_hours",
+        "response",
+        "streams",
+        "totals",
+        "window"
+      ],
+      "sha256": "6c20d3f55c9915bbcecbbeb20235d481f41e0c4dae32a89ed267d5089fe9baf2"
+    },
+    "person:none": {
+      "bytes": 26060,
+      "keys": [
+        "assumption",
+        "baseline_kind",
+        "baseline_mean_wait_hours",
+        "bots_excluded",
+        "bucket_hours",
+        "buckets",
+        "diagnosis_kind",
+        "diagnosis_note",
+        "hours_kind",
+        "hours_mode",
+        "hours_note",
+        "level",
+        "ok",
+        "outlier_threshold_hours",
+        "response",
+        "streams",
+        "totals",
+        "window"
+      ],
+      "sha256": "ddab3c5f6c6cef6562937eae7dd1f76226541499801400d356a4fa50bca735f1"
+    },
+    "queue:12.0": {
+      "bytes": 48620,
+      "keys": [
+        "assumption",
+        "baseline_kind",
+        "baseline_mean_wait_hours",
+        "bots_excluded",
+        "bucket_hours",
+        "buckets",
+        "diagnosis_kind",
+        "diagnosis_note",
+        "hours_kind",
+        "hours_mode",
+        "hours_note",
+        "level",
+        "ok",
+        "outlier_threshold_hours",
+        "response",
+        "streams",
+        "totals",
+        "window"
+      ],
+      "sha256": "5dc3bc732b38fc4b963ff916b283386233b2c042692e0afd272abcde22defde7"
+    },
+    "queue:none": {
+      "bytes": 26036,
+      "keys": [
+        "assumption",
+        "baseline_kind",
+        "baseline_mean_wait_hours",
+        "bots_excluded",
+        "bucket_hours",
+        "buckets",
+        "diagnosis_kind",
+        "diagnosis_note",
+        "hours_kind",
+        "hours_mode",
+        "hours_note",
+        "level",
+        "ok",
+        "outlier_threshold_hours",
+        "response",
+        "streams",
+        "totals",
+        "window"
+      ],
+      "sha256": "003b10376279a4e3c260cee4d3404eb303c4863c9e8d9b27f3d29357b7c85ba8"
+    }
+  },
+  "stability": {
+    "flow_digest": {
+      "bytes": 1990,
+      "sha256": "634a3d7c0a6f337fec8a719386bc80c1641a2c4557e077544a70334ec22e4ef0"
+    },
+    "sprint": {
+      "bytes": 375,
+      "keys": [
+        "available",
+        "bucket",
+        "buckets",
+        "flag",
+        "leading_empty",
+        "min_buckets",
+        "note",
+        "points",
+        "refuses_forecast"
+      ],
+      "sha256": "6c3bad079004f788b5bced2c0ee66404cd3518201f88b86257c6e85ad800e77f"
+    },
+    "week": {
+      "bytes": 43750,
+      "keys": [
+        "available",
+        "bucket",
+        "buckets",
+        "flag",
+        "leading_empty",
+        "min_buckets",
+        "note",
+        "points",
+        "refuses_forecast"
+      ],
+      "sha256": "11f176fb9b2638e6dc5fc6be2ea838c92ff853daf8cbfb420179dcba0f2c3ee7"
+    }
+  },
+  "tickets": {
+    "digests": {
+      "epic": {
+        "bytes": 9461,
+        "sha256": "76de553a1a03631d2da18cc0c88ffb46d1ef56926f6d7448e4e6cc971d4e83e5"
+      },
+      "epics": {
+        "bytes": 285,
+        "sha256": "2e38e210c74742b52b87648ca8cad5c3c100e6d0c79962dd413e8bb481b64a38"
+      },
+      "ticket": {
+        "bytes": 14898,
+        "sha256": "f1088d5982ffcecb24742cbcc440edaa5e3b65467840fa1aee8bfb34371e99e7"
+      }
+    },
+    "epic": "DEL-1",
+    "key": "DEL-167"
+  }
+}

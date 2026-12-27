@@ -1,0 +1,121 @@
+{
+  "bodies": {
+    "base:1882:person": {
+      "bytes": 44734,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "e607ee2a5a3be19392a3f0f50c34a5903e1af66f8a6f139ecea6257525d0c79e"
+    },
+    "base:1882:team": {
+      "bytes": 44732,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "80f224094c62b2f0f5aa5cfcf79313cc75ed5bf2e9c5a528a61a9c8818ce3ce0"
+    },
+    "base:28:person": {
+      "bytes": 44726,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "c0a0801d2305f84482d138f7204eede32bdf856f13c887a64464419d03f06698"
+    },
+    "base:28:team": {
+      "bytes": 44724,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "eda35e609aa22520491125f8ca0795c9ae6dc3b38c66373dc27096d48b59cb96"
+    },
+    "caps:10000:10000": {
+      "bytes": 44747,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "191f7a8b25d67aa27a2c659cd9f705950d89d84b0d58faacf87061591e1765a8"
+    },
+    "caps:1:1": {
+      "bytes": 44723,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "48d97265b1ba91dbb9a926cb4567a43eef341f043f0604807a10d0d0a64cb5f0"
+    },
+    "caps:5:200": {
+      "bytes": 44729,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "80a7a1af56cc40050ad25ec5bbf377abc162d561b5a0fd11ebd09a56b10fb804"
+    },
+    "pr_only:1882:person": {
+      "bytes": 38600,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "98c991042cb05c1e6315458c0e9ab932730910ce395952647e9206923ab9c2a7"
+    },
+    "pr_only:1882:team": {
+      "bytes": 38598,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "8a46d5f81f0197b2927a24fdbe43b64396c60a11f462e3bed4971a5dae956a33"
+    },
+    "pr_only:28:person": {
+      "bytes": 38592,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "842759bb176222990ce7a852e8688e705a7dca8b19afd2a5afdd598d42cec3e9"
+    },
+    "pr_only:28:team": {
+      "bytes": 38590,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "293ae2b5c01e2bdfa6953ffe8364e3a2c91f4e95fc89baa4cac541d0fcdb777b"
+    },
+    "repo:1882:person": {
+      "bytes": 43148,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "e033d1d68c4e06bbab1a134b85b744ec28138fc055bc67e2d3d1ffbf8cb43d45"
+    },
+    "repo:1882:team": {
+      "bytes": 43146,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "76e389b0926602f13671d05cc9123e9e557d2cc873d10a0291e50cd216e57edc"
+    },
+    "repo:28:person": {
+      "bytes": 43140,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "a80b59234560dac0aba94b58b5f8a47249ab703795a34b8a2add73de6fd55b57"
+    },
+    "repo:28:team": {
+      "bytes": 43138,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "e031eeea9b01437ed30e5a11550ff68074ee26c08bd1ebd75d2180a7a40f8f10"
+    },
+    "slow:1882:person": {
+      "bytes": 40428,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "164403efd6b0a512d2a67de6040badd46c1d52b9ecd3981ba115ec7f891524e0"
+    },
+    "slow:1882:team": {
+      "bytes": 40426,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "db9638d159e4506e477e57e299a28fa999ca684fa6f790857a02b7d17ef5d3a9"
+    },
+    "slow:28:person": {
+      "bytes": 40420,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "1dd42deeb387a48dfc58fdb3be408b8c2a3259c3be3f6f0b6f9bac48607b642a"
+    },
+    "slow:28:team": {
+      "bytes": 40418,
+      "keys": 22,
+      "metrics": 27,
+      "sha256": "b9eedbab5024381a063c15375fd497379f75c760872a20bd10f8559b38b8284a"
+    }
+  },
+  "provenance": "recorded from tests/support/insights_reference.py",
+  "slow_flow_rule_impact": 12.0,
+  "store_repo": "DEL/web"
+}

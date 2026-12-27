@@ -1,16 +1,15 @@
-"""The batched metrics call and the digests' switched metric reads.
+"""The batched metrics call and the digests' metric reads.
 
 The extension's `metrics(names, window=...)` builds one substrate for every
-requested block; the digest functions call it once per window and fall back to
-the Python metrics when it is unavailable. These tests compare both against the
-Python calls on the synthetic fixture and skip when the extension is absent.
+requested block; the digest functions call it once per window. These tests
+compare the batched blocks and the four digest bodies with the checked-in
+goldens recorded from the retired Python implementation, and skip when the
+extension is absent.
 
     python -m pytest tests/test_rust_batch.py
 """
 
 from __future__ import annotations
-
-from tests.support import insights_reference
 
 import importlib.util
 import os
@@ -25,7 +24,7 @@ from analysis import rules
 from server import app as app_module
 from server import digest as digest_view
 from server import rust_compute
-from tests.support import reference
+from tests.support import golden, reference
 
 EXTENSION = rust_compute.available()
 
@@ -44,6 +43,8 @@ def micros(value):
 
 @unittest.skipUnless(EXTENSION, "the msp_insights extension is not installed")
 class RustBatchMetricsTests(unittest.TestCase):
+    GOLD = golden.load("small_parity.json")["batch"]
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -78,37 +79,17 @@ class RustBatchMetricsTests(unittest.TestCase):
             patch.stop()
         cls.tmp.cleanup()
 
-    def test_the_batched_blocks_equal_the_python_blocks(self):
-        names = [
-            "cycle_time", "flow_efficiency", "rework_loops",
-            "waiting_time_decomposition", "time_to_first_review",
-            "pr_size", "review_cost", "comment_tax", "worklog_cross_check",
-            "conformance", "rebase_waste",
-        ]
+    def test_the_batched_blocks_match_the_goldens(self):
+        names = list(self.GOLD["blocks"])
         blocks = self.handle.metrics(
             names, (micros(self.window[0]), micros(self.window[1])),
             None, None, None,
         )
-        python = {
-            "cycle_time": rules.cycle_time(self.court, self.window),
-            "flow_efficiency": rules.flow_efficiency(self.court, self.window),
-            "rework_loops": rules.rework_loops(self.court, self.window),
-            "waiting_time_decomposition":
-                jira_analysis.waiting_time_decomposition(
-                    self.court, self.jira, self.window),
-            "time_to_first_review":
-                rules.time_to_first_review(self.court, self.window),
-            "pr_size": rules.pr_size(self.court, self.window, self.sizes),
-            "review_cost": rules.review_cost(self.court, self.window),
-            "comment_tax": rules.comment_tax(
-                self.court, self.threads, self.window),
-            "worklog_cross_check": jira_analysis.worklog_cross_check(
-                self.court, self.jira, self.window),
-            "conformance": insights_reference.conformance(self.court, self.window),
-            "rebase_waste": insights_reference.rebase_waste(self.court, self.window),
-        }
-        for name, want in python.items():
-            self.assertEqual(blocks[name], want, name)
+        for name in names:
+            with self.subTest(block=name):
+                self.assertEqual(
+                    golden.entry(blocks[name]),
+                    self.GOLD["blocks"][name], name)
 
     def test_an_unported_name_is_a_refusal_not_a_python_metric(self):
         with self.assertRaises(ValueError):
@@ -125,7 +106,7 @@ class RustBatchMetricsTests(unittest.TestCase):
         self.assertIn("not ported", caught.exception.reason)
         self.assertFalse(caught.exception.retryable)
 
-    def test_the_digest_metric_reads_match_the_python_path(self):
+    def test_the_digest_metric_reads_match_the_goldens(self):
         span = self.window[1] - self.window[0]
         previous = (self.window[0] - span, self.window[0])
         cases = [
@@ -154,6 +135,8 @@ class RustBatchMetricsTests(unittest.TestCase):
         ]
         for function, kwargs in cases:
             with self.subTest(function.__name__):
-                python_body = function(**kwargs)
-                rust_body = function(path=self.store, **kwargs)
-                self.assertEqual(python_body, rust_body)
+                body = function(path=self.store, **kwargs)
+                self.assertEqual(
+                    golden.entry(body, drop_clock=True),
+                    self.GOLD["digests"][function.__name__],
+                )
