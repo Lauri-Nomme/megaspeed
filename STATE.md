@@ -75,6 +75,41 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.68.0 — the remaining Python duplicates rewired to the extension
+
+- **`/api/queues` legend** is computed in Rust inside the `queues()` payload
+  (new `legend` flag); the route no longer builds the Python adapter Jira layer
+  for it. Cold `/api/queues?days=28` 422 → 369 ms, days=1882 483 → 426 ms.
+- **`/api/aging` thresholds** come from the `aging` block for every mode and
+  scope: `metrics(..., mode=)` passes `?thresholds=fixed` to Rust; Python
+  `_aging_thresholds`/`aging_view.rule_thresholds` deleted. The batched call
+  now loads only the stores the requested names read (`comment_tax` → threads,
+  `pr_size` → sizes). `/api/aging?thresholds=fixed` 442 → 366 ms cold.
+- **The sprint lens and outcomes** are Rust: `sprint_outcomes(repo)` exposes
+  the compact `SprintFacts` map; `/api/sprint/{id}` passes the already-fetched
+  `sprints()` lens + facts into the view instead of recomputing the lens in
+  Python; `digest`, `forecast`, `before_after`, `trend`, `query_facts` use the
+  same facts. Deleted `analysis.jira.sprints`/`sprint_delivery`/
+  `sprint_outcomes` and helpers (−944 lines in `jira.py`).
+- **Lab**: `simulation.calibrate` takes PR sizes and bots from the adapter
+  (`StoreInputs`) instead of re-reading DuckDB; `rules.load_pr_sizes`/
+  `load_bots` deleted.
+- **`pr_size_distribution` ported** to Rust (`Handle::pr_size_distribution`,
+  rules.rs) for `/api/pr-size` and the query histogram.
+- **The sweep's own corrections**: `ballcourt.queue_series` is **not** dead
+  (33 refs in 12 tests/tools/bench files) — only its unused `__init__`
+  re-export was removed. Calendar metadata rewired via `calendar_info` was
+  trialled and **reverted** (opening a handle loads the court: `/api/calendar`
+  248 → 320 ms, `/api/health` 287 → 351 ms); the Python calendar loader stays.
+  The ticket/verdict/aging view helpers (`ticket_maps`, `primary_ticket`,
+  `review_round_events`, `phase_of`, ...) stay Python: microsecond in-memory
+  helpers where a PyO3 round-trip would cost more; `_stack_depth` stays on the
+  adapter court.
+- Shipped Python: `analysis/` 22,137 → **20,895**, `server/` 15,162 →
+  **15,250** (total 37,299 → **36,145**, −1,154); Rust 32,167 → 33,358
+  (+1,191, with tests). Suite **2,627 / 858**, cargo 77, clippy 0, gate 122
+  twice, large fixture goldens unchanged, court dump identical, body 0.
+
 ## v0.67.0 — the Python engine-equivalence oracles retired, trend and lab on Rust blocks
 
 - **The Python reference oracles are gone.** `insights_reference.py` (2,711),
