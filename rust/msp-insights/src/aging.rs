@@ -922,11 +922,13 @@ pub(crate) fn pr_rows(
         court,
         sub,
         calendar,
-        delivery_window,
-        crate::delivery::STALE_BUSINESS_DAYS,
         &done,
-        None,
-        "owes",
+        &crate::delivery::DeliveryQuery {
+            window: delivery_window,
+            stale_business_days: crate::delivery::STALE_BUSINESS_DAYS,
+            person: None,
+            direction: "owes",
+        },
     );
     let mut by_id: HashMap<&str, &Json> = HashMap::new();
     if let Some(Json::Array(items)) = delivery.get("rows") {
@@ -1172,20 +1174,32 @@ impl From<String> for Refused {
     }
 }
 
+/// The aging route's query parameters (`GET /api/aging`).
+#[derive(Clone, Copy)]
+pub struct Query<'a> {
+    pub kind: &'a str,
+    pub stage: Option<&'a str>,
+    pub only: &'a str,
+    pub limit: Option<i64>,
+    pub mode: Option<&'a str>,
+}
+
 /// analysis.aging.payload: `GET /api/aging`.
-#[allow(clippy::too_many_arguments)]
 pub fn payload(
     court: &Court,
     sub: &Substrate,
     calendar: Option<&Calendar>,
     data: &JiraData,
-    kind: &str,
-    stage: Option<&str>,
-    only: &str,
-    limit: Option<i64>,
     window: (i64, i64),
-    mode: Option<&str>,
+    query: &Query<'_>,
 ) -> Result<Json, Refused> {
+    let Query {
+        kind,
+        stage,
+        only,
+        limit,
+        mode,
+    } = *query;
     if kind != "story" && kind != "pr" {
         return Err(Refused::invalid(format!(
             "unknown kind '{kind}': kind must be one of story, pr"

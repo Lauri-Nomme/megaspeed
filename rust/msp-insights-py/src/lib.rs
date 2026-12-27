@@ -630,11 +630,13 @@ impl Handle {
                             self.calendar.as_ref(),
                             data,
                             threads.as_deref().map(|rows| rows.as_slice()).unwrap_or(&[]),
-                            window,
-                            port::delivery::STALE_BUSINESS_DAYS,
-                            person.as_deref(),
-                            &direction,
                             repo.as_deref(),
+                            &port::delivery::DeliveryQuery {
+                                window,
+                                stale_business_days: port::delivery::STALE_BUSINESS_DAYS,
+                                person: person.as_deref(),
+                                direction: &direction,
+                            },
                         )?);
                     }
                     let sub = port::substrate::Substrate::build(court, window, Some(data));
@@ -643,11 +645,13 @@ impl Handle {
                         court,
                         &sub,
                         self.calendar.as_ref(),
-                        window,
-                        port::delivery::STALE_BUSINESS_DAYS,
                         &done,
-                        person.as_deref(),
-                        &direction,
+                        &port::delivery::DeliveryQuery {
+                            window,
+                            stale_business_days: port::delivery::STALE_BUSINESS_DAYS,
+                            person: person.as_deref(),
+                            direction: &direction,
+                        },
                     ))
                 })
                 .map_err(|refused| {
@@ -1009,12 +1013,14 @@ impl Handle {
                         &sub,
                         self.calendar.as_ref(),
                         data,
-                        &kind,
-                        stage.as_deref(),
-                        &only,
-                        limit,
                         ctx.window,
-                        mode.as_deref(),
+                        &port::aging::Query {
+                            kind: &kind,
+                            stage: stage.as_deref(),
+                            only: &only,
+                            limit,
+                            mode: mode.as_deref(),
+                        },
                     )
                 })
                 .map_err(|refused| {

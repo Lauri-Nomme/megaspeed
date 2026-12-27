@@ -346,17 +346,15 @@ pub fn load(
             interval_start: start as u32,
             interval_len: 0,
         };
-        timeline(
-            &mut state,
-            &mut intervals,
-            &mut interner,
-            object_id_static,
+        let scene = TimelineScene {
+            object_id: object_id_static,
             snapshot,
-            pr.closed_ts.is_none(),
-            &sentinels,
+            open_pr: pr.closed_ts.is_none(),
+            sentinels: &sentinels,
             sentinel_after_peers,
-            &bots,
-        );
+            bots: &bots,
+        };
+        timeline(&mut state, &mut intervals, &mut interner, &scene);
         state.interval_len = (intervals.len() - start) as u32;
         price(&mut intervals[start..], calendar, &mut interner);
         prs.push(state);
@@ -827,124 +825,139 @@ impl Interner {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn interval_bound(
-    pr: &Pr,
+/// The per-PR facts both interval builders share, so their signatures stay
+/// about the one stretch of time they build.
+struct IntervalCtx<'a> {
+    pr: &'a Pr,
     object_id: &'static str,
-    author: &str,
-    interner: &mut Interner,
-    state: &Status,
-    next: &Event,
-    commits: &[i64],
+    author: &'a str,
     open_pr: bool,
-    bots: &HashSet<String>,
+    bots: &'a HashSet<String>,
     declined_ts: Option<i64>,
-) -> Interval {
-    let start = state.since;
-    let end = next.ts;
-    let commits_in = commits
-        .iter()
-        .filter(|stamp| **stamp > start && **stamp <= end)
-        .count() as i64;
-    let (phase, evidence) = phase_for(state, author, next, commits_in);
-    let ball_person = person_for(pr, state, next, bots);
-    let ball_people = holders_of(pr, state, Some(next), bots, interner);
-    let facts = facts(state, bots, interner);
-    Interval {
-        object_id,
-        author: interner.intern(author),
-        start,
-        end,
-        phase: interner.intern(&phase),
-        ball: interner.intern(&state.ball),
-        ball_person: ball_person.as_deref().map(|person| interner.intern(person)),
-        by: interner.intern(&state.by),
-        kind: interner.intern(&state.kind),
-        evidence: Some(interner.intern(&evidence)),
-        commits: commits_in,
-        open: open_pr,
-        ball_people,
-        roster: facts.roster,
-        pending_all: facts.pending_all,
-        approved: facts.approved,
-        author_open: facts.author_open,
-        ready: facts.ready,
-        ci: facts.ci,
-        business_seconds: None,
-        hours: crate::metrics::hours_of(((end - start) as f64 / 1e6).max(0.0)),
-        holder_hours: Vec::new(),
-        abandoned: declined_ts.map(|declined| end >= declined).unwrap_or(false),
-        activity: interner.intern(&state.activity),
+}
+
+impl IntervalCtx<'_> {
+    fn bound(
+        &self,
+        state: &Status,
+        interner: &mut Interner,
+        next: &Event,
+        commits: &[i64],
+    ) -> Interval {
+        let pr = self.pr;
+        let object_id = self.object_id;
+        let author = self.author;
+        let open_pr = self.open_pr;
+        let bots = self.bots;
+        let start = state.since;
+        let end = next.ts;
+        let commits_in = commits
+            .iter()
+            .filter(|stamp| **stamp > start && **stamp <= end)
+            .count() as i64;
+        let (phase, evidence) = phase_for(state, author, next, commits_in);
+        let ball_person = person_for(pr, state, next, bots);
+        let ball_people = holders_of(pr, state, Some(next), bots, interner);
+        let facts = facts(state, bots, interner);
+        Interval {
+            object_id,
+            author: interner.intern(author),
+            start,
+            end,
+            phase: interner.intern(&phase),
+            ball: interner.intern(&state.ball),
+            ball_person: ball_person.as_deref().map(|person| interner.intern(person)),
+            by: interner.intern(&state.by),
+            kind: interner.intern(&state.kind),
+            evidence: Some(interner.intern(&evidence)),
+            commits: commits_in,
+            open: open_pr,
+            ball_people,
+            roster: facts.roster,
+            pending_all: facts.pending_all,
+            approved: facts.approved,
+            author_open: facts.author_open,
+            ready: facts.ready,
+            ci: facts.ci,
+            business_seconds: None,
+            hours: crate::metrics::hours_of(((end - start) as f64 / 1e6).max(0.0)),
+            holder_hours: Vec::new(),
+            abandoned: self.declined_ts.map(|declined| end >= declined).unwrap_or(false),
+            activity: interner.intern(&state.activity),
+        }
+    }
+
+    fn tail(
+        &self,
+        state: &Status,
+        interner: &mut Interner,
+        start: i64,
+        end: i64,
+    ) -> Interval {
+        let pr = self.pr;
+        let object_id = self.object_id;
+        let author = self.author;
+        let open_pr = self.open_pr;
+        let bots = self.bots;
+        let (phase, evidence) = if !open_pr {
+            (
+                String::from("closed"),
+                String::from("closed after the last event"),
+            )
+        } else {
+            (
+                String::from(SNAPSHOT_PHASE),
+                String::from("no events since"),
+            )
+        };
+        let ball_people = holders_of(pr, state, None, bots, interner);
+        let facts = facts(state, bots, interner);
+        let phase = interner.intern(&phase);
+        let evidence = interner.intern(&evidence);
+        Interval {
+            object_id,
+            author: interner.intern(author),
+            start,
+            end,
+            phase,
+            ball: interner.intern(&state.ball),
+            ball_person: None,
+            by: interner.intern(&state.by),
+            kind: interner.intern(&state.kind),
+            evidence: Some(evidence),
+            commits: 0,
+            open: open_pr,
+            ball_people,
+            roster: facts.roster,
+            pending_all: facts.pending_all,
+            approved: facts.approved,
+            author_open: facts.author_open,
+            ready: facts.ready,
+            ci: facts.ci,
+            business_seconds: None,
+            hours: crate::metrics::hours_of(((end - start) as f64 / 1e6).max(0.0)),
+            holder_hours: Vec::new(),
+            abandoned: self.declined_ts.is_some(),
+            activity: interner.intern(&state.activity),
+        }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn tail_interval(
-    pr: &Pr,
+/// The store-level facts one PR's timeline walk carries through every event.
+struct TimelineScene<'a> {
     object_id: &'static str,
-    author: &str,
-    interner: &mut Interner,
-    state: &Status,
-    start: i64,
-    end: i64,
+    snapshot: i64,
     open_pr: bool,
-    bots: &HashSet<String>,
-    declined_ts: Option<i64>,
-) -> Interval {
-    let (phase, evidence) = if !open_pr {
-        (
-            String::from("closed"),
-            String::from("closed after the last event"),
-        )
-    } else {
-        (
-            String::from(SNAPSHOT_PHASE),
-            String::from("no events since"),
-        )
-    };
-    let ball_people = holders_of(pr, state, None, bots, interner);
-    let facts = facts(state, bots, interner);
-    let phase = interner.intern(&phase);
-    let evidence = interner.intern(&evidence);
-    Interval {
-        object_id,
-        author: interner.intern(author),
-        start,
-        end,
-        phase,
-        ball: interner.intern(&state.ball),
-        ball_person: None,
-        by: interner.intern(&state.by),
-        kind: interner.intern(&state.kind),
-        evidence: Some(evidence),
-        commits: 0,
-        open: open_pr,
-        ball_people,
-        roster: facts.roster,
-        pending_all: facts.pending_all,
-        approved: facts.approved,
-        author_open: facts.author_open,
-        ready: facts.ready,
-        ci: facts.ci,
-        business_seconds: None,
-        hours: crate::metrics::hours_of(((end - start) as f64 / 1e6).max(0.0)),
-        holder_hours: Vec::new(),
-        abandoned: declined_ts.is_some(),
-        activity: interner.intern(&state.activity),
-    }
+    sentinels: &'a BTreeSet<String>,
+    sentinel_after_peers: bool,
+    bots: &'a HashSet<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn timeline(
     state: &mut PrState,
     intervals: &mut Vec<Interval>,
     interner: &mut Interner,
-    object_id: &'static str,
-    snapshot: i64,
-    open_pr: bool,
-    sentinels: &BTreeSet<String>,
-    sentinel_after_peers: bool,
-    bots: &HashSet<String>,
+    scene: &TimelineScene<'_>,
 ) {
     let pr = state.pr.clone();
     let author = pr.actor.to_string();
@@ -959,35 +972,32 @@ fn timeline(
     }
     let declined_ts = person_events
         .iter()
-        .filter(|event| event.activity == "pr_declined" && bots.contains(event.actor))
+        .filter(|event| event.activity == "pr_declined" && scene.bots.contains(event.actor))
         .map(|event| event.ts)
         .min();
+    let interval = IntervalCtx {
+        pr: &pr,
+        object_id: scene.object_id,
+        author: &author,
+        open_pr: scene.open_pr,
+        bots: scene.bots,
+        declined_ts,
+    };
 
     let mut current: Option<Status> = None;
     for event in &person_events {
         if let Some(previous) = current.as_ref() {
             if event.ts > previous.since {
-                let interval = interval_bound(
-                    &pr,
-                    object_id,
-                    &author,
-                    interner,
-                    previous,
-                    event,
-                    &state.commits,
-                    open_pr,
-                    bots,
-                    declined_ts,
-                );
-                intervals.push(interval);
+                let bound = interval.bound(previous, interner, event, &state.commits);
+                intervals.push(bound);
             }
         }
         current = state_after(
             &pr,
             current.as_ref(),
             event,
-            sentinels,
-            sentinel_after_peers,
+            scene.sentinels,
+            scene.sentinel_after_peers,
         );
     }
 
@@ -996,12 +1006,9 @@ fn timeline(
         None => return,
     };
     let tail_start = current.since;
-    let end = pr.closed_ts.unwrap_or(snapshot);
+    let end = pr.closed_ts.unwrap_or(scene.snapshot);
     if end > tail_start {
-        let interval = tail_interval(
-            &pr, object_id, &author, interner, &current, tail_start, end, open_pr, bots,
-            declined_ts,
-        );
+        let interval = interval.tail(&current, interner, tail_start, end);
         intervals.push(interval);
     }
 }

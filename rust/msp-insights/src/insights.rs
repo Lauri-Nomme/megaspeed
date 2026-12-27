@@ -1040,21 +1040,37 @@ impl Pipeline {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn run(
-    court: &Court,
-    sub: &Substrate,
-    calendar: Option<&Calendar>,
-    data: &JiraData,
-    threads: &[Thread],
-    sizes: &HashMap<String, rules::SizeInfo>,
-    caps: (i64, i64),
-    window: (i64, i64),
-    sprint_facts: &SprintFacts,
-    level: &str,
-    bots: &HashSet<String>,
-    policy_lab: &Json,
-) -> Pipeline {
+/// The inputs to one full insights body build.
+pub struct RunInput<'a> {
+    pub court: &'a Court,
+    pub sub: &'a Substrate<'a>,
+    pub calendar: Option<&'a Calendar>,
+    pub data: &'a JiraData,
+    pub threads: &'a [Thread],
+    pub sizes: &'a HashMap<String, rules::SizeInfo>,
+    pub caps: (i64, i64),
+    pub window: (i64, i64),
+    pub sprint_facts: &'a SprintFacts<'a>,
+    pub level: &'a str,
+    pub bots: &'a HashSet<String>,
+    pub policy_lab: &'a Json,
+}
+
+pub fn run(input: RunInput<'_>) -> Pipeline {
+    let RunInput {
+        court,
+        sub,
+        calendar,
+        data,
+        threads,
+        sizes,
+        caps,
+        window,
+        sprint_facts,
+        level,
+        bots,
+        policy_lab,
+    } = input;
     let input = MetricsInput {
         court,
         sub,

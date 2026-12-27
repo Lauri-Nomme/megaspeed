@@ -368,11 +368,16 @@ pub fn build_parts<W: std::io::Write>(
             ));
         }
     };
-    write_body(
-        out, court, calendar, data, threads, sizes, options, window, days, first_story,
-        policy_lab,
-    )
-    .map_err(|error| error.to_string())?;
+    let body = BodyInputs {
+        court,
+        calendar,
+        data,
+        threads,
+        sizes,
+        options,
+    };
+    write_body(out, &body, window, days, first_story, policy_lab)
+        .map_err(|error| error.to_string())?;
     Ok(Built {
         missing: Vec::new(),
     })
@@ -387,20 +392,34 @@ pub fn build_parts<W: std::io::Write>(
 /// stamps every suggestion — so those two stay materialised until the pipeline
 /// returns; they are still written entry by entry and dropped before `rework`
 /// and `legend` are computed.
-#[allow(clippy::too_many_arguments)]
+/// The store-scoped inputs every body section reads, bundled so `write_body`
+/// does not repeat the eight-argument prefix at its one call site.
+#[derive(Clone, Copy)]
+struct BodyInputs<'a> {
+    court: &'a Court,
+    calendar: Option<&'a Calendar>,
+    data: &'a jira::JiraData,
+    threads: &'a [threads::Thread],
+    sizes: &'a HashMap<String, rules::SizeInfo>,
+    options: &'a Options,
+}
+
 fn write_body<W: std::io::Write>(
     out: &mut Out<W>,
-    court: &Court,
-    calendar: Option<&Calendar>,
-    data: &jira::JiraData,
-    threads: &[threads::Thread],
-    sizes: &HashMap<String, rules::SizeInfo>,
-    options: &Options,
+    inputs: &BodyInputs<'_>,
     window: (i64, i64),
     days: f64,
     first_story: Option<i64>,
     policy_lab: Json,
 ) -> std::io::Result<()> {
+    let BodyInputs {
+        court,
+        calendar,
+        data,
+        threads,
+        sizes,
+        options,
+    } = *inputs;
     out.begin_object()?;
     out.key("ok")?.bool(true)?;
     out.key("generated_at")?.string(&options.now)?;
@@ -424,20 +443,20 @@ fn write_body<W: std::io::Write>(
     let sub = Substrate::build(court, window, Some(data));
     let facts = sprint::SprintFacts::build(data, court);
     let caps = rules::size_caps(options.caps.0, options.caps.1);
-    let pipeline = insights::run(
+    let pipeline = insights::run(insights::RunInput {
         court,
-        &sub,
+        sub: &sub,
         calendar,
         data,
         threads,
         sizes,
         caps,
         window,
-        &facts,
-        &options.level,
-        &court.bots,
-        &policy_lab,
-    );
+        sprint_facts: &facts,
+        level: &options.level,
+        bots: &court.bots,
+        policy_lab: &policy_lab,
+    });
     drop(policy_lab);
     let insights::Pipeline {
         metrics: computed,

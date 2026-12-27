@@ -180,7 +180,6 @@ pub struct Row {
 }
 
 impl Row {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         render: RenderKey,
         drill: DrillKey<'_>,

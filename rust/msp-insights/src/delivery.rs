@@ -891,17 +891,28 @@ fn walk_delivery(
     parents.iter().cloned().collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The delivery list/page filters shared by both entry points.
+#[derive(Clone, Copy)]
+pub struct DeliveryQuery<'a> {
+    pub window: (i64, i64),
+    pub stale_business_days: f64,
+    pub person: Option<&'a str>,
+    pub direction: &'a str,
+}
+
 pub fn delivery_list(
     court: &Court,
     sub: &Substrate,
     calendar: Option<&Calendar>,
-    window: (i64, i64),
-    stale_business_days: f64,
     done_tickets: &BTreeSet<String>,
-    person: Option<&str>,
-    direction: &str,
+    query: &DeliveryQuery<'_>,
 ) -> Json {
+    let DeliveryQuery {
+        window,
+        stale_business_days,
+        person,
+        direction,
+    } = *query;
     let mut collector = CollectRows::default();
     let parents = walk_delivery(
         court,
@@ -1691,37 +1702,24 @@ impl From<String> for PageRefused {
 
 /// The delivery page body: the list, `done_open`, the per-row open-thread
 /// counts and the identity fields the route used to add from the bundle.
-#[allow(clippy::too_many_arguments)]
 pub fn page(
     court: &Court,
     sub: &Substrate,
     calendar: Option<&Calendar>,
     data: &JiraData,
     threads: &[crate::threads::Thread],
-    window: (i64, i64),
-    stale_business_days: f64,
-    person: Option<&str>,
-    direction: &str,
     repo: Option<&str>,
+    query: &DeliveryQuery<'_>,
 ) -> Result<Json, PageRefused> {
     // prd/102 §3: an unaddressable pseudonym is a 404, not an empty list. The
     // route cannot know without the bundle, so the page decides.
-    if let Some(person) = person {
+    if let Some(person) = query.person {
         if !store_actors(court, data).contains(person) {
             return Err(PageRefused::person(person));
         }
     }
     let done = crate::jira::done_keys(data);
-    let mut out = delivery_list(
-        court,
-        sub,
-        calendar,
-        window,
-        stale_business_days,
-        &done,
-        person,
-        direction,
-    );
+    let mut out = delivery_list(court, sub, calendar, &done, query);
     let rows: Vec<Json> = match out.get("rows") {
         Some(Json::Array(rows)) => rows.clone(),
         _ => Vec::new(),

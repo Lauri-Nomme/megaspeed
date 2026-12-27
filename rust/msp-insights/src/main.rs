@@ -360,11 +360,13 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
                         &court,
                         &sub,
                         calendar.as_ref(),
-                        window,
-                        delivery::STALE_BUSINESS_DAYS,
                         &done,
-                        None,
-                        "owes",
+                        &delivery::DeliveryQuery {
+                            window,
+                            stale_business_days: delivery::STALE_BUSINESS_DAYS,
+                            person: None,
+                            direction: "owes",
+                        },
                     )
                 }
                 "carry_over" => {
@@ -443,20 +445,21 @@ fn one_block(args: &Args, name: &str) -> Result<(), String> {
                     let sub = substrate::Substrate::build(&court, window, Some(&data));
                     let facts = sprint::SprintFacts::build(&data, &court);
                     let caps = rules::size_caps(None, None);
-                    let mut pipeline = insights::run(
-                        &court,
-                        &sub,
-                        calendar.as_ref(),
-                        &data,
-                        &threads,
-                        &sizes,
+                    let no_lab = Json::Null;
+                    let mut pipeline = insights::run(insights::RunInput {
+                        court: &court,
+                        sub: &sub,
+                        calendar: calendar.as_ref(),
+                        data: &data,
+                        threads: &threads,
+                        sizes: &sizes,
                         caps,
                         window,
-                        &facts,
-                        &args.level,
-                        &court.bots,
-                        &Json::Null,
-                    );
+                        sprint_facts: &facts,
+                        level: &args.level,
+                        bots: &court.bots,
+                        policy_lab: &no_lab,
+                    });
                     pipeline.materialise_rows();
                     let mut out = jobject();
                     out.set("metrics", pipeline.metrics)

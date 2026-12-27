@@ -1068,7 +1068,6 @@ pub(crate) fn flow_excess(fold: &Flow<'_>) -> f64 {
     }))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn flow_efficiency(
     court: &Court,
     sub: &Substrate,
