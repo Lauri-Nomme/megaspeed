@@ -383,15 +383,6 @@ pub fn build_parts<W: std::io::Write>(
     })
 }
 
-/// Emit the body key by key.
-///
-/// Every value is written the moment it is finished and dropped before the next
-/// one is built. The `metrics` map and the `suggestions` list cannot be produced
-/// piecemeal — the suggestion templates read the whole metrics tree, `cap_drill_
-/// down` rewrites its row lists from the suggestions' scopes, and `at_stake`
-/// stamps every suggestion — so those two stay materialised until the pipeline
-/// returns; they are still written entry by entry and dropped before `rework`
-/// and `legend` are computed.
 /// The store-scoped inputs every body section reads, bundled so `write_body`
 /// does not repeat the eight-argument prefix at its one call site.
 #[derive(Clone, Copy)]
@@ -404,6 +395,15 @@ struct BodyInputs<'a> {
     options: &'a Options,
 }
 
+/// Emit the body key by key.
+///
+/// Every value is written the moment it is finished and dropped before the next
+/// one is built. The `metrics` map and the `suggestions` list cannot be produced
+/// piecemeal — the suggestion templates read the whole metrics tree, `cap_drill_
+/// down` rewrites its row lists from the suggestions' scopes, and `at_stake`
+/// stamps every suggestion — so those two stay materialised until the pipeline
+/// returns; they are still written entry by entry and dropped before `rework`
+/// and `legend` are computed.
 fn write_body<W: std::io::Write>(
     out: &mut Out<W>,
     inputs: &BodyInputs<'_>,
@@ -567,7 +567,6 @@ fn write_body<W: std::io::Write>(
     out.end_object()?;
     Ok(())
 }
-
 
 #[cfg(test)]
 mod tests {

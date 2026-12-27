@@ -975,7 +975,7 @@ fn timeline(
         .filter(|event| event.activity == "pr_declined" && scene.bots.contains(event.actor))
         .map(|event| event.ts)
         .min();
-    let interval = IntervalCtx {
+    let interval_ctx = IntervalCtx {
         pr: &pr,
         object_id: scene.object_id,
         author: &author,
@@ -988,7 +988,7 @@ fn timeline(
     for event in &person_events {
         if let Some(previous) = current.as_ref() {
             if event.ts > previous.since {
-                let bound = interval.bound(previous, interner, event, &state.commits);
+                let bound = interval_ctx.bound(previous, interner, event, &state.commits);
                 intervals.push(bound);
             }
         }
@@ -1008,8 +1008,8 @@ fn timeline(
     let tail_start = current.since;
     let end = pr.closed_ts.unwrap_or(scene.snapshot);
     if end > tail_start {
-        let interval = interval.tail(&current, interner, tail_start, end);
-        intervals.push(interval);
+        let tail = interval_ctx.tail(&current, interner, tail_start, end);
+        intervals.push(tail);
     }
 }
 

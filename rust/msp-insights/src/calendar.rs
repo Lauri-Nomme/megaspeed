@@ -940,13 +940,16 @@ impl Calendar {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn base_calendar() -> Calendar {
-        Calendar::load("../../config/calendar.default.yaml", None).unwrap()
+        Calendar::load(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/calendar.default.yaml"),
+            None,
+        )
+        .unwrap()
     }
 
     #[test]
