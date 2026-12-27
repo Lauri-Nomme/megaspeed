@@ -949,9 +949,9 @@ class InsightsApiTests(unittest.TestCase):
                 self.assertIn("valid", reply.json())
 
     def test_pr_size_is_cached_per_store_and_caps(self):
-        real = app_module.insights_rules.pr_size_distribution
+        real = app_module.rust_compute.pr_size_distribution
         with mock.patch.object(
-            app_module.insights_rules, "pr_size_distribution", side_effect=real
+            app_module.rust_compute, "pr_size_distribution", side_effect=real
         ) as distribution:
             first = get("/api/pr-size", tenant="del")
             second = get("/api/pr-size", tenant="del")

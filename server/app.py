@@ -231,6 +231,7 @@ def engine_paths() -> rust_compute.Paths:
 # available; a document asks for its metrics and one substrate builds them.
 query_facts.SAMPLE_SOURCE = rust_compute.query_samples
 query_facts.SPRINT_LENS_SOURCE = rust_compute.query_sprint_lens
+query_facts.PR_SIZE_DISTRIBUTION_SOURCE = rust_compute.query_pr_size_distribution
 from server import tenants as tenantreg  # noqa: E402  (tenant = data/<name>.duckdb)
 from server import version as build  # noqa: E402  (prd/32: tag + short SHA)
 from server import what_next as what_next_view  # noqa: E402  (prd/98 the brief)
@@ -2937,8 +2938,9 @@ def _pr_size_payload(inputs, tenant: str, path: Path, caps: dict) -> dict:
     court = inputs.court
     jira = inputs.jira
     window = insights_rules.window_for(court, None, jira)
-    payload = insights_rules.pr_size_distribution(
-        court, window, inputs.sizes, caps=caps,
+    payload = rust_compute.pr_size_distribution(
+        tenant=tenant, path=path, window=window, caps=caps,
+        paths=engine_paths(),
     )
     start, end = window
     payload.update({

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde_json::Value;
 
 use crate::calendar::Calendar;
+use crate::cycle::raw_hours;
 use crate::duck::{Col, Duckdb};
 use crate::facts::{self, PrFacts};
 use crate::json::*;
@@ -1581,6 +1582,309 @@ pub fn comment_tax_streamed(
     (out, rows)
 }
 
+
+// --------------------------------------------------------------------------- #
+// pr_size_distribution (analysis.rules.pr_size_distribution)
+// --------------------------------------------------------------------------- #
+
+const SIZE_HISTOGRAM_BUCKETS: usize = 18;
+const SIZE_HISTOGRAM_NICE: [i64; 16] = [
+    1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1_000, 2_000, 2_500,
+    5_000, 10_000,
+];
+
+fn histogram_edges(values: &[i64], cap: i64, buckets: usize) -> Vec<i64> {
+    let mut top = cap.max(1);
+    for value in values {
+        if *value > top {
+            top = *value;
+        }
+    }
+    let step = if top <= buckets as i64 {
+        1
+    } else {
+        let raw = top as f64 / buckets as f64;
+        SIZE_HISTOGRAM_NICE
+            .iter()
+            .copied()
+            .find(|size| *size as f64 >= raw)
+            .unwrap_or(*SIZE_HISTOGRAM_NICE.last().unwrap())
+    };
+    let mut edges: Vec<i64> = (0..=top + step).step_by(step as usize).collect();
+    if cap >= 0 && cap <= *edges.last().unwrap() && !edges.contains(&cap) {
+        edges.push(cap);
+        edges.sort_unstable();
+        edges.dedup();
+    }
+    if edges.len() < 2 {
+        edges = vec![0, 1];
+    }
+    edges
+}
+
+fn histogram(values: &[i64], edges: &[i64]) -> Vec<i64> {
+    let mut counts: Vec<i64> = vec![0; edges.len().saturating_sub(1)];
+    if counts.is_empty() {
+        return counts;
+    }
+    for value in values {
+        let mut placed = false;
+        for index in 0..edges.len() - 1 {
+            if edges[index] <= *value && *value < edges[index + 1] {
+                counts[index] += 1;
+                placed = true;
+                break;
+            }
+        }
+        if !placed && *value >= *edges.last().unwrap() {
+            let last = counts.len() - 1;
+            counts[last] += 1;
+        }
+    }
+    counts
+}
+
+/// analysis.rules.pr_size_distribution: the two size distributions behind the
+/// caps (prd/39), one row per PR and the size/cycle correlations over merged
+/// PRs.
+pub fn pr_size_distribution(
+    court: &Court,
+    calendar: Option<&Calendar>,
+    window: (i64, i64),
+    sizes: &HashMap<String, SizeInfo>,
+    caps: (Option<i64>, Option<i64>),
+) -> Json {
+    let chosen = size_caps(caps.0, caps.1);
+    let mut rows: Vec<Json> = Vec::new();
+    let mut commit_values: Vec<i64> = Vec::new();
+    let mut line_values: Vec<i64> = Vec::new();
+    let states = metrics::cohort(court, window);
+    for state in &states {
+        let pr = &state.pr;
+        let info = sizes.get(&pr.object_id);
+        let diff_size = info.and_then(|info| info.diff_size);
+        let commits = state.commits.len() as i64;
+        let (pushes, unapprovals) = crate::load::review_round_events(state, &court.bots);
+        let rounds = (pushes.len() + unapprovals.len()) as i64;
+        let closed = pr.closed_ts.is_some();
+        let end = pr.closed_ts.unwrap_or(court.snapshot);
+        let cycle = if end > pr.created_ts {
+            Some(pyr(raw_hours(calendar, Some(pr.actor.as_str()), pr.created_ts, end), 2))
+        } else {
+            None
+        };
+        let short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
+        let mut row = jobject();
+        row.set("kind", jstr("pr"))
+            .set("object_id", jstr(&pr.object_id))
+            .set("id", jstr(format!("{short}#{}", pr.pr_id)))
+            .set("repo", jstr(&pr.repo))
+            .set("number", Json::from(pr.pr_id))
+            .set(
+                "tickets",
+                Json::Array(pr.ticket_keys.iter().cloned().map(Json::from).collect()),
+            )
+            .set(
+                "state",
+                jstr(if closed { &pr.state } else { "open" }),
+            )
+            .set("commits", Json::from(commits))
+            .set("diff_size", jopt_int(diff_size))
+            .set("rounds", Json::from(rounds))
+            .set("cycle_hours", jopt_float(cycle))
+            .set("censored", Json::from(!closed));
+        commit_values.push(commits);
+        if let Some(lines) = diff_size {
+            line_values.push(lines);
+        }
+        rows.push(row);
+    }
+    rows.sort_by(|left, right| {
+        let key = |row: &Json| match row.get("object_id") {
+            Some(Json::String(value)) => value.clone(),
+            _ => String::new(),
+        };
+        key(left).cmp(&key(right))
+    });
+    let commit_edges = histogram_edges(&commit_values, chosen.0, SIZE_HISTOGRAM_BUCKETS);
+    let line_edges = histogram_edges(&line_values, chosen.1, SIZE_HISTOGRAM_BUCKETS);
+    let commit_counts = histogram(&commit_values, &commit_edges);
+    let line_counts = histogram(&line_values, &line_edges);
+    let mut commit_sorted = commit_values.clone();
+    commit_sorted.sort_unstable();
+    let mut line_sorted = line_values.clone();
+    line_sorted.sort_unstable();
+
+    let closed_rows: Vec<(i64, Option<i64>, i64, Option<f64>)> = rows
+        .iter()
+        .filter(|row| {
+            row.get("state").and_then(Json::as_str) == Some("merged")
+                && !matches!(row.get("cycle_hours"), Some(Json::Null) | None)
+        })
+        .map(|row| {
+            (
+                row.get("commits").and_then(Json::as_i64).unwrap_or(0),
+                row.get("diff_size").and_then(Json::as_i64),
+                row.get("rounds").and_then(Json::as_i64).unwrap_or(0),
+                row.get("cycle_hours").and_then(Json::as_f64),
+            )
+        })
+        .collect();
+    let correlations = {
+        let commit_pairs: Vec<f64> = closed_rows
+            .iter()
+            .filter(|(_c, _l, _r, cycle)| cycle.is_some())
+            .map(|(commits, _l, _r, _cycle)| *commits as f64)
+            .collect();
+        let line_pairs: Vec<(f64, f64)> = closed_rows
+            .iter()
+            .filter_map(|(_c, lines, _r, cycle)| match (lines, cycle) {
+                (Some(lines), Some(cycle)) => Some((*lines as f64, *cycle)),
+                _ => None,
+            })
+            .collect();
+        let round_pairs: Vec<f64> = closed_rows
+            .iter()
+            .filter(|(_c, _l, _r, cycle)| cycle.is_some())
+            .map(|(_c, _l, rounds, _cycle)| *rounds as f64)
+            .collect();
+        // The cycles list is in the same filtered row order for all three.
+        let all_cycles: Vec<f64> = closed_rows
+            .iter()
+            .filter_map(|(_c, _l, _r, cycle)| *cycle)
+            .collect();
+        let mut out = jobject();
+        out.set("n", Json::from(closed_rows.len() as i64))
+            .set(
+                "commits",
+                jopt_float(facts::pearson(&commit_pairs, &all_cycles)),
+            )
+            .set(
+                "lines",
+                jopt_float(facts::pearson(
+                    &line_pairs.iter().map(|(x, _)| *x).collect::<Vec<_>>(),
+                    &line_pairs.iter().map(|(_, y)| *y).collect::<Vec<_>>(),
+                )),
+            )
+            .set("rounds", jopt_float(facts::pearson(&round_pairs, &all_cycles)))
+            .set(
+                "basis",
+                jstr("Pearson r over MERGED PRs with a measured created → merged cycle \
+(open PRs are censored and declined PRs are not delivered work); \
+rounds = the review rounds a push or a withdrawn approval starts. \
+A weak r means size is \
+not the lever, even when the size rule fires."),
+            );
+        out
+    };
+
+    let large_ids: BTreeSet<String> = rows
+        .iter()
+        .filter(|row| {
+            let commits = row.get("commits").and_then(Json::as_i64).unwrap_or(0);
+            let lines = row.get("diff_size").and_then(Json::as_i64);
+            commits > chosen.0
+                || lines.map(|value| value > chosen.1).unwrap_or(false)
+        })
+        .filter_map(|row| match row.get("object_id") {
+            Some(Json::String(value)) => Some(value.clone()),
+            _ => None,
+        })
+        .collect();
+    for row in rows.iter_mut() {
+        let id = match row.get("object_id") {
+            Some(Json::String(value)) => value.clone(),
+            _ => String::new(),
+        };
+        row.set("large", Json::from(large_ids.contains(&id)));
+    }
+    let over_commits = rows
+        .iter()
+        .filter(|row| {
+            row.get("commits").and_then(Json::as_i64).unwrap_or(0) > chosen.0
+        })
+        .count() as i64;
+    let over_lines = rows
+        .iter()
+        .filter(|row| {
+            row.get("diff_size")
+                .and_then(Json::as_i64)
+                .map(|value| value > chosen.1)
+                .unwrap_or(false)
+        })
+        .count() as i64;
+    let n = rows.len() as i64;
+    let large = large_ids.len() as i64;
+
+    let mut commit_block = jobject();
+    commit_block
+        .set(
+            "edges",
+            Json::Array(commit_edges.iter().map(|v| Json::from(*v)).collect()),
+        )
+        .set(
+            "counts",
+            Json::Array(commit_counts.iter().map(|v| Json::from(*v)).collect()),
+        )
+        .set("max", Json::from(commit_sorted.last().copied().unwrap_or(0)))
+        .set(
+            "values",
+            Json::Array(commit_sorted.iter().map(|v| Json::from(*v)).collect()),
+        );
+    let mut lines_block = jobject();
+    lines_block
+        .set(
+            "edges",
+            Json::Array(line_edges.iter().map(|v| Json::from(*v)).collect()),
+        )
+        .set(
+            "counts",
+            Json::Array(line_counts.iter().map(|v| Json::from(*v)).collect()),
+        )
+        .set("max", Json::from(line_sorted.last().copied().unwrap_or(0)))
+        .set(
+            "values",
+            Json::Array(line_sorted.iter().map(|v| Json::from(*v)).collect()),
+        )
+        .set("available", Json::from(!line_values.is_empty()))
+        .set("n", Json::from(line_values.len() as i64));
+
+    let mut caps = jobject();
+    caps.set("commits", Json::from(chosen.0))
+        .set("lines", Json::from(chosen.1));
+    let mut defaults = jobject();
+    defaults
+        .set("commits", Json::from(SIZE_COMMIT_CAP))
+        .set("lines", Json::from(SIZE_LINE_CAP));
+    let mut out = jobject();
+    out.set("n", Json::from(n))
+        .set("caps", caps)
+        .set("defaults", defaults)
+        .set("commits", commit_block)
+        .set("lines", lines_block)
+        .set("large_prs", Json::from(large))
+        .set("small_prs", Json::from(n - large))
+        .set(
+            "large_share",
+            Json::from(if n > 0 { pyr(large as f64 / n as f64, 2) } else { 0.0 }),
+        )
+        .set("over_commits_cap", Json::from(over_commits))
+        .set("over_lines_cap", Json::from(over_lines))
+        .set("correlations", correlations)
+        .set("rows", Json::Array(rows))
+        .set(
+            "definition",
+            jstr("large = commits > commit cap OR changed lines > line cap"),
+        )
+        .set(
+            "note",
+            jstr("changed lines come from the PR object's lines_added + lines_removed \
+(or diff_size); a store ingested before the diff-size capture reports \
+lines.available: false and calibrates on commits alone"),
+        );
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1598,6 +1902,85 @@ mod tests {
     /// intervals whose median is exactly 0.0: the reference says 24 h and the
     /// engine used to say 1 h (the `.max(1.0)` floor), diverging the whole
     /// suggestions tree.
+    #[test]
+    fn pr_size_distribution_counts_large_prs_and_buckets() {
+        use crate::model::{Court, Pr, PrState};
+        let mut court = Court {
+            snapshot: 1_000_000_000,
+            ..Court::default()
+        };
+        let make = |id: &str, number: i64, state: &str, closed: Option<i64>, commits: usize| {
+            PrState {
+                pr: Pr {
+                    object_id: format!("PR:demo/widget#{id}"),
+                    repo: String::from("demo/widget"),
+                    pr_id: number,
+                    ticket_keys: vec![String::from("DEMO-1")],
+                    actor: String::from("AaAa"),
+                    state: state.to_string(),
+                    created_ts: 1,
+                    closed_ts: closed,
+                    source_ref: None,
+                    target_ref: None,
+                    lines_added: None,
+                    lines_removed: None,
+                },
+                events: Vec::new(),
+                commits: vec![1; commits],
+                interval_start: 0,
+                interval_len: 0,
+            }
+        };
+        court.prs = vec![
+            make("2", 2, "open", None, 2),
+            make("1", 1, "merged", Some(500_000_000), 12),
+        ];
+        let mut sizes = HashMap::new();
+        sizes.insert(
+            String::from("PR:demo/widget#1"),
+            SizeInfo {
+                diff_size: Some(15),
+                lines_added: Some(15),
+                lines_removed: Some(0),
+            },
+        );
+        let out = pr_size_distribution(
+            &court, None, (0, 1_000_000_000), &sizes, (None, None),
+        );
+        assert_eq!(get_int(&out, "n"), Some(2));
+        assert_eq!(get_int(&out, "large_prs"), Some(1));
+        assert_eq!(get_int(&out, "over_commits_cap"), Some(1));
+        assert_eq!(get_int(&out, "over_lines_cap"), Some(0));
+        let commits = at(&out, "commits");
+        assert_eq!(
+            at(commits, "values").as_array().map(|v| v.len()),
+            Some(2)
+        );
+        assert_eq!(get_int(commits, "max"), Some(12));
+        let lines = at(&out, "lines");
+        assert_eq!(lines.get("available").and_then(Json::as_bool), Some(true));
+        assert_eq!(get_int(lines, "n"), Some(1));
+        let rows = at(&out, "rows").as_array().unwrap();
+        assert_eq!(get_text(&rows[0], "id"), Some("widget#1"));
+        assert_eq!(rows[0].get("large").and_then(Json::as_bool), Some(true));
+        assert_eq!(rows[1].get("large").and_then(Json::as_bool), Some(false));
+        assert_eq!(get_int(at(&out, "correlations"), "n"), Some(1));
+    }
+
+    #[test]
+    fn histogram_edges_include_the_cap_and_count_the_last_bucket() {
+        let edges = histogram_edges(&[1, 20, 30], 10, 18);
+        assert_eq!(edges.first(), Some(&0));
+        assert_eq!(edges.last(), Some(&32));
+        assert!(edges.contains(&10));
+        let edges = histogram_edges(&[1, 2], 10, 18);
+        assert_eq!(edges, (0..=11).collect::<Vec<i64>>());
+        let counts = histogram(&[0, 1, 10, 11], &edges);
+        assert_eq!(counts.iter().sum::<i64>(), 4);
+        assert_eq!(counts[0], 1);
+        assert_eq!(counts[10], 2);
+    }
+
     #[test]
     fn a_zero_review_cost_median_is_python_falsy() {
         assert_eq!(round_hours_or_default(Some(0.0)), DEFAULT_ROUND_HOURS);

@@ -91,6 +91,16 @@ class RustBatchMetricsTests(unittest.TestCase):
                     golden.entry(blocks[name]),
                     self.GOLD["blocks"][name], name)
 
+    def test_the_pr_size_distribution_matches_the_golden(self):
+        want = golden.load("small_parity.json")["pr_size_distribution"]
+        got = rust_compute.pr_size_distribution(
+            tenant=self.tenant, path=self.store,
+            window=app_module.insights_rules.window_for(
+                self.court, None, self.jira),
+            paths=self.paths,
+        )
+        self.assertEqual(golden.normalise(got), want)
+
     def test_an_unported_name_is_a_refusal_not_a_python_metric(self):
         with self.assertRaises(ValueError):
             self.handle.metrics(

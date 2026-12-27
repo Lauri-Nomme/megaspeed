@@ -22,7 +22,7 @@ import unittest
 from datetime import datetime, timedelta
 
 from analysis import ballcourt, rules
-from server import query_layer
+from server import app as app_module, query_layer, rust_compute
 from ingest.store import connect
 from tests.query_support import AS_OF, REPO, T0, Fixture
 from tests.test_query_api import ApiCase
@@ -195,10 +195,19 @@ class CorrelationTests(StatsCase):
 
 
 class HistogramTests(StatsCase):
+    def _distribution(self, window):
+        paths = rust_compute.Paths(
+            calendar=app_module.CALENDAR_CONFIG, data_dir=self.root,
+            service_root=app_module.REPO_ROOT,
+        )
+        return rust_compute.pr_size_distribution(
+            tenant="demo", path=self.root / "demo.duckdb", window=window,
+            paths=paths,
+        )
+
     def test_pr_size_histogram_is_the_page_distribution(self):
-        court, sizes = self.load()
         window = (AS_OF - timedelta(days=3650), AS_OF)
-        distribution = rules.pr_size_distribution(court, window, sizes)
+        distribution = self._distribution(window)
         page = distribution["lines"]
         reply = self.post({
             "shape": "aggregate",
@@ -223,9 +232,8 @@ class HistogramTests(StatsCase):
         )
 
     def test_commits_histogram_and_the_named_bin_set(self):
-        court, sizes = self.load()
         window = (AS_OF - timedelta(days=3650), AS_OF)
-        page = rules.pr_size_distribution(court, window, sizes)["commits"]
+        page = self._distribution(window)["commits"]
         reply = self.post({
             "shape": "aggregate",
             "metrics": [{"name": "first_review",

@@ -664,6 +664,47 @@ impl Handle {
             Ok(pythonize::pythonize(py, &block)?.unbind())
         })}
 
+    /// analysis.rules.pr_size_distribution: the two size distributions behind
+    /// the caps, one row per PR and the size/cycle correlations.
+    #[pyo3(signature = (window=None, days=None, repo=None, caps=None))]
+    fn pr_size_distribution(
+        &self,
+        py: Python<'_>,
+        window: Option<(i64, i64)>,
+        days: Option<f64>,
+        repo: Option<String>,
+        caps: Option<(i64, i64)>,
+    ) -> PyResult<Py<PyAny>> {
+        guard("pr_size_distribution", || {
+            self.check_repo(repo.as_deref())?;
+            let block = py
+                .detach(|| -> Result<serde_json::Value, String> {
+                    let ctx = self.context(
+                        window,
+                        days,
+                        repo.as_deref(),
+                        Load::Jira,
+                        Floor::Story,
+                    )?;
+                    let sizes = self.size_map()?;
+                    let chosen = match caps {
+                        Some((commits, lines)) => {
+                            port::rules::size_caps(Some(commits), Some(lines))
+                        }
+                        None => port::rules::size_caps(None, None),
+                    };
+                    Ok(port::rules::pr_size_distribution(
+                        ctx.court(),
+                        self.calendar.as_ref(),
+                        ctx.window,
+                        &sizes,
+                        (Some(chosen.0), Some(chosen.1)),
+                    ))
+                })
+                .map_err(runtime)?;
+            Ok(pythonize::pythonize(py, &block)?.unbind())
+        })}
+
     /// The ticket layer as columns: STORY/EPIC objects with their raw
     /// attributes, the SPRINT objects and the STORY/EPIC events (raw attributes
     /// and SPRINT links), so the Python side can rebuild the loader's objects.

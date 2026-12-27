@@ -1464,6 +1464,146 @@
       }
     }
   },
+  "pr_size_distribution": {
+    "caps": {
+      "commits": 10,
+      "lines": 400
+    },
+    "commits": {
+      "counts": [
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "edges": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "max": 0,
+      "values": [
+        0,
+        0
+      ]
+    },
+    "correlations": {
+      "basis": "Pearson r over MERGED PRs with a measured created → merged cycle (open PRs are censored and declined PRs are not delivered work); rounds = the review rounds a push or a withdrawn approval starts. A weak r means size is not the lever, even when the size rule fires.",
+      "commits": null,
+      "lines": null,
+      "n": 2,
+      "rounds": null
+    },
+    "defaults": {
+      "commits": 10,
+      "lines": 400
+    },
+    "definition": "large = commits > commit cap OR changed lines > line cap",
+    "large_prs": 0,
+    "large_share": 0.0,
+    "lines": {
+      "available": false,
+      "counts": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "edges": [
+        0,
+        25,
+        50,
+        75,
+        100,
+        125,
+        150,
+        175,
+        200,
+        225,
+        250,
+        275,
+        300,
+        325,
+        350,
+        375,
+        400,
+        425
+      ],
+      "max": 0,
+      "n": 0,
+      "values": []
+    },
+    "n": 2,
+    "note": "changed lines come from the PR object's lines_added + lines_removed (or diff_size); a store ingested before the diff-size capture reports lines.available: false and calibrates on commits alone",
+    "over_commits_cap": 0,
+    "over_lines_cap": 0,
+    "rows": [
+      {
+        "censored": false,
+        "commits": 0,
+        "cycle_hours": 16.0,
+        "diff_size": null,
+        "id": "web#52",
+        "kind": "pr",
+        "large": false,
+        "number": 52,
+        "object_id": "PR:DEL/web#52",
+        "repo": "DEL/web",
+        "rounds": 0,
+        "state": "merged",
+        "tickets": [
+          "DEL-167"
+        ]
+      },
+      {
+        "censored": false,
+        "commits": 0,
+        "cycle_hours": 16.0,
+        "diff_size": null,
+        "id": "web#53",
+        "kind": "pr",
+        "large": false,
+        "number": 53,
+        "object_id": "PR:DEL/web#53",
+        "repo": "DEL/web",
+        "rounds": 0,
+        "state": "merged",
+        "tickets": [
+          "DEL-176"
+        ]
+      }
+    ],
+    "small_prs": 2
+  },
   "provenance": "recorded from the Python views/references on the synthetic store_fixture / query_support fixtures at 96fcad4",
   "queues": {
     "person:12.0": {

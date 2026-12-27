@@ -371,7 +371,13 @@ def pr_size_histogram(court, window, sizes: dict[str, dict] | None,
         return {"available": False, "reason": "no PR objects in this store",
                 "edges": [0, 1], "counts": [0], "n": 0, "eligible": 0,
                 "coverage": 0.0, "max": 0}
-    distribution = rules.pr_size_distribution(court, window, sizes or {})
+    source = PR_SIZE_DISTRIBUTION_SOURCE
+    distribution = source(window) if source is not None else None
+    if distribution is None:
+        raise SampleRefused(
+            "pr_size",
+            "the PR-size histogram needs the analysis engine's distribution",
+        )
     key = "lines" if bins == "pr_size_lines" else "commits"
     series = distribution[key]
     eligible = int(distribution["n"])
@@ -1771,6 +1777,10 @@ SAMPLE_SOURCE = None
 #: returns ``None`` and the rows refuse rather than recompute the lens in
 #: Python.
 SPRINT_LENS_SOURCE = None
+
+#: The server installs a callable ``window -> pr_size_distribution payload``
+#: (the extension's ``pr_size_distribution()``) for the query histogram.
+PR_SIZE_DISTRIBUTION_SOURCE = None
 
 #: Set by ``server.rust_compute.query_session``: inside it the extension is the
 #: **only** sample source. Every metric is the engine's; there is no shipped

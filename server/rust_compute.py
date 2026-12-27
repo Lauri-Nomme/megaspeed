@@ -693,6 +693,52 @@ def sprints(*, tenant: str, path: Path, window=None, days=None,
         raise _refusal("the sprint lens", exc) from None
 
 
+def pr_size_distribution(*, tenant: str, path: Path, window=None, days=None,
+                         repo: str | None = None, caps: dict | None = None,
+                         paths: Paths | None = None) -> dict:
+    """analysis.rules.pr_size_distribution, from the extension's cached court
+    and PR sizes (no Python court/PR-size read)."""
+    if _extension is None:
+        raise _unavailable("the PR-size distribution")
+    paths = paths or DEFAULT_PATHS
+    caps = caps or {}
+    commits = caps.get("commits")
+    lines = caps.get("lines")
+    caps_arg = None if commits is None and lines is None else (
+        rules.SIZE_COMMIT_CAP if commits is None else int(commits),
+        rules.SIZE_LINE_CAP if lines is None else int(lines),
+    )
+    try:
+        handle = _handle(str(path), tenant, paths)
+        window_us = None if window is None else (_micros(window[0]), _micros(window[1]))
+        return handle.pr_size_distribution(window_us, days, repo, caps_arg)
+    except ValueError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a refusal is a 503
+        raise _refusal("the PR-size distribution", exc) from None
+
+
+def query_pr_size_distribution(window):
+    """The query histogram's page distribution for this window, from the
+    current query session (cached per window); outside a session returns None."""
+    session = _QUERY_SESSION.get()
+    if session is None:
+        return None
+    key = (_micros(window[0]), _micros(window[1]))
+    hit = session["pr_size"].get(key)
+    if hit is not None:
+        return hit
+    if _extension is None:
+        raise _unavailable("the PR-size distribution")
+    try:
+        handle = _handle(session["path"], session["tenant"], session["paths"])
+        dist = handle.pr_size_distribution(key, None, None, None)
+    except Exception as exc:  # noqa: BLE001 - a refusal is a 503
+        raise _refusal("the PR-size distribution", exc) from None
+    session["pr_size"][key] = dist
+    return dist
+
+
 def sprint_outcomes(*, tenant: str, path: Path, repo: str | None = None,
                     paths: Paths | None = None) -> dict:
     """The minimal sprint facts from `SprintFacts`: memberships, outcomes,
@@ -742,6 +788,7 @@ def query_session(tenant: str, path, metrics=(), paths: Paths | None = None):
         "paths": paths or DEFAULT_PATHS,
         "batches": {},
         "lenses": {},
+        "pr_size": {},
     })
     engine = query_facts.IN_SESSION.set(True)
     try:
