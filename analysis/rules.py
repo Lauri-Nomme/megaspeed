@@ -79,32 +79,17 @@ analysis views never depend on ingest refactors.
 
 from __future__ import annotations
 
-import heapq
 import json
 import math
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import datetime
 
-from analysis import advice
-from analysis import aging as aging_analysis
 from analysis import ballcourt
 from analysis import jira as jira_analysis
-from analysis import stack as stack_analysis
 from analysis.effort import ACTIVE_PHASES, TOUCH_ACTIVITIES, TOUCH_HOURS
-from analysis.jira import (
-    CARRY_OVER_SHARE_TARGET, POINT_CHURN_SHARE_TARGET, SEGMENT_SHARE_CRITICAL,
-    SEGMENT_SHARE_TARGET, WORKLOG_DELAY_TARGET_DAYS, WORKLOG_LATE_SHARE_TARGET,
-    WORKLOG_RATIO_HIGH, WORKLOG_RATIO_LOW,
-)
 from analysis.survival import Observation, kaplan_meier
-from analysis.vocabulary import (
-    BUSINESS_HOURS_PER_DAY,
-    CALENDAR,
-    CI,
-    REVIEW,
-    SENTINEL_WAIT_DEFINITION,
-)
-from ingest.store import iso, to_naive_utc, utcnow
+from analysis.vocabulary import REVIEW
+from ingest.store import iso
 
 # v1 targets. Stated in every response that uses them (never a hidden constant).
 TARGET_FIRST_REVIEW_HOURS = 24.0

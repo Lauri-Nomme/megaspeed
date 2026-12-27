@@ -17,6 +17,7 @@ from tests.support import insights_reference
 
 from datetime import timedelta
 
+from analysis import aging as aging_analysis
 from analysis import rules
 from tests.test_rules import T0, Fixture, StoreCase
 
@@ -138,7 +139,7 @@ class PassNumbersTests(PassCase):
     def test_every_block_reads_the_same_through_the_shared_pass(self):
         fx = self.fixture()
         court, threads, sizes, _bots, window = self.court_window(fx)
-        thresholds = rules.aging_analysis.rule_thresholds(court, None, window)
+        thresholds = aging_analysis.rule_thresholds(court, None, window)
         shared = insights_reference.metrics(court, threads, window, sizes, aging=thresholds)
         for name, call in self.blocks().items():
             with self.subTest(block=name):
