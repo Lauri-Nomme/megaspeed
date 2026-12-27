@@ -42,9 +42,9 @@ ticket page on the same generated store.
 |---|---:|
 | routes in `server/app.py` | **45** |
 | routes served by Rust | **3** (`/api/insights`, `/api/digest/overview`, `/api/verdict`) |
-| routes with Rust analysis reads | **30** — every analysis route takes its court/Jira/threads/sizes from the extension's columns, and the analysis itself too: there is no Python block path. The inputs are **lazy per part**: `court` builds its object graph on the first `prs`/`intervals`/… read and answers the cheap fields from `rust_court.shell`, `jira` builds on its first field read, so in the gate's matrix `/api/delivery` and `/api/blocking` never build the court, `/api/insights` does not while its lab artefact exists (it reads the court only to build a missing one), and `/api/aging` builds it only for `thresholds=fixed` or a repo scope. A refusal raises `EngineUnavailable` and the route answers 503 with the extension's reason (`retryable` only when a retry can help); a lock raises `StoreLocked` (retryable 503), including from the lazy builds |
+| routes with Rust analysis reads | **30** — every analysis route takes its court/Jira/threads/sizes from the extension's columns, and the analysis itself too: there is no Python block path. The inputs are **lazy per part**: `court` builds its object graph on the first `prs`/`intervals`/… read and answers the cheap fields from `rust_court.shell`, `jira` builds on its first field read, so in the gate's matrix `/api/delivery` and `/api/blocking` never build the court, `/api/insights` does not while its lab artefact exists (it reads the court only to build a missing one), and `/api/aging` takes its thresholds from the extension for every mode/repo scope, and `/api/queues` no longer builds the Jira adapter for its legend. A refusal raises `EngineUnavailable` and the route answers 503 with the extension's reason (`retryable` only when a retry can help); a lock raises `StoreLocked` (retryable 503), including from the lazy builds |
 | ported metric blocks + top-level keys | **31** |
-| extension queries | **23** (adds the batched `metrics`, `stability`, `queues`, `delivery`, `aging`, `sprint_portfolio`, `sprints`, `blocking_graph`, `query_samples`, `jira_adapter`/`thread_rows`/`open_thread_rows` and `pr_sizes`) |
+| extension queries | **25** (adds the batched `metrics` with `mode`, `stability`, `queues` with the folded `legend`, `delivery`, `aging`, `sprint_portfolio`, `sprints`, `sprint_outcomes`, `pr_size_distribution`, `blocking_graph`, `query_samples`, `jira_adapter`/`thread_rows`/`open_thread_rows` and `pr_sizes`) |
 | Python deleted | **1,259 lines**: `ballcourt.load`/`_timeline`/state machine (836), `jira.load` (175), `rules.load_jira` (5), the bundle and its fallbacks (233), the flag (38). The loaders live in `tests/support/court_fixture.py` (1,016 lines) as the reference. The 29 constants the two modules owned (124 lines) moved out to `analysis/vocabulary.py` (144 lines, comments included), and 4 symbols nothing referenced were deleted (`PHASE_ORDER`, `STALLED_BASIS`, `REVIEW_ACTIONS`, `sprint_id`) |
 | engine build identity | **baked and checked, sources included**: crate version + git SHA (+`dirty`) + build time + DuckDB, compared with `.git/HEAD` **and with the newest mtime under `rust/`** at import (`.git` file reads and an `os.scandir`/`stat` walk of `*.rs`/`Cargo.toml`, `target/` skipped, cached once per process, 2 s tolerance — no subprocess), reported as `/api/meta.engine` (`source_newest`, `source_newest_at`), warning by default and a refusal under `MEGASPEED_STRICT_ENGINE=1` (port-review §6.1, port-review-2 §1); the unit sets the strict flag |
 | per-call Python fallbacks | **0** — the nine `rust_compute` analysis wrappers raise instead of returning `None`, `done_keys` raises instead of returning `None` (the hygiene digest refuses rather than recomputing it), and inside a query session the sample hook raises instead of answering `None` (the route answers 503, never a Python emitter). `rules.insights`/`jira.sprints`/`aging.payload`/`queue_series`/`blocking_graph`/`delivery_list`/`stability.payload` have no production caller left (`_sprint_portfolio` and the digest reference mode stay for the tests' oracle) |
@@ -71,15 +71,15 @@ from the extension for the whole request.
 | `/api/digest/epics` | `server/digest.py` | the adapter court, its window and its `JiraData`; the payloads stay Python | partial |
 | `/api/sprints` | `server/digest.py` (view) | Rust `sprints()` for the lens (bands, scope, carry-over, at-risk) and `sprint_portfolio(bands_in_window=True)` for the comparison rows under the route's own band filter; the forecast URLs and the route's envelope stay Python; the adapter court/`JiraData` feed both | partial |
 | `/api/trend`, `/api/forecast` | `analysis/trend.py`, `analysis/forecast.py` | Rust `stability()` for the strip in trend; the adapter court/`JiraData` + Python views (trend series with the calendar's holiday/vacation spans, forecast bootstrap); annotations are still a store read | partial |
-| `/api/sprint/{id}` | `analysis/tickets.py` (detail) | `_sprint_payload` on the adapter court/`JiraData` (the benchmarks included) + Rust `sprints()` for the lens; the detail view stays Python | partial |
+| `/api/sprint/{id}` | `analysis/tickets.py` (detail) | `_sprint_payload` passes the Rust `sprints()` lens it already fetched plus the extension `sprint_outcomes()` facts (memberships/outcomes/boundaries) into the Python detail view; benchmarks still from the adapter | partial |
 | `/api/ticket/{key}`, `/api/epic/{key}`, `/api/epics` | `analysis/tickets.py` | the court and the `JiraData` are rebuilt from the extension's columns (`rust_court.build` + `server/rust_jira.py`, wrapped by `rust_compute.store_inputs`) when `MEGASPEED_RUST_INSIGHTS` is on; `analysis.tickets` runs unchanged on those objects. The **bundle is not built** and, once the adapters are cached, the route opens no DuckDB connection at all; the fallback is the whole bundle, taken on flag-off or on any adapter refusal | partial |
-| `/api/query` | `server/query_layer.py` (documents, dims, filters, aggregations) | Rust `query_samples()` for **every** registry metric, one substrate per document; when no dimension needs the court, the route runs on a stub court (`rust_court.sample_court`) and **never builds the DuckDB bundle**. The remaining dimensions take the adapter court/`JiraData` too (`_query_inputs`). **The extension is the only sample source**: inside a query session a refusal, a `None` batch or a batch missing the metric raises `query_facts.SampleRefused` → the route's 503 `EngineUnavailable`, never a Python emitter; `query_facts.EMITTERS` and all ten shipped Python emitters are deleted, so an outside-session `emit` raises `SampleRefused` for every metric too (the retired reference is `tests/support/query_reference.py`). `rounds`/`first_review`/`story_count` keep the Rust builder name in the catalog's `computes`; the other seven keep their page function name, and `query_registry.PAGE_COMPUTES` keeps each page name for the `page_equal` note. The pinned pairs (`rounds_cycle`, `size_wait`) and the PR-size histogram stay a Python query-layer surface over the same samples. The session also carries a reference document's own metric | **yes** |
+| `/api/query` | `server/query_layer.py` (documents, dims, filters, aggregations) | Rust `query_samples()` for **every** registry metric, one substrate per document; when no dimension needs the court, the route runs on a stub court (`rust_court.sample_court`) and **never builds the DuckDB bundle**. The remaining dimensions take the adapter court/`JiraData` too (`_query_inputs`). **The extension is the only sample source**: inside a query session a refusal, a `None` batch or a batch missing the metric raises `query_facts.SampleRefused` → the route's 503 `EngineUnavailable`, never a Python emitter; `query_facts.EMITTERS` and all ten shipped Python emitters are deleted, so an outside-session `emit` raises `SampleRefused` for every metric too (the retired reference is `tests/support/query_reference.py`). `rounds`/`first_review`/`story_count` keep the Rust builder name in the catalog's `computes`; the other seven keep their page function name, and `query_registry.PAGE_COMPUTES` keeps each page name for the `page_equal` note. The pinned pairs (`rounds_cycle`, `size_wait`) and the PR-size histogram stay a Python query-layer surface over the same samples, with the histogram's distribution from the extension (`query_pr_size_distribution`); the sprint entity rows take the extension's lens (`query_sprint_lens`). The session also carries a reference document's own metric | **yes** |
 | `/api/query/catalog` | `analysis/query_registry.py` | the registry projection (no court read) | n/a |
-| `/api/aging` | `analysis/aging.py` (view) | Rust `aging()` for the rows/feed and the `rule_thresholds` block (default `thresholds=self`); adapter court; the Python `JiraData` is built only for `thresholds=fixed`, a repo scope or the fallback | partial |
+| `/api/aging` | `analysis/aging.py` (view) | Rust `aging()` for the rows/feed and `metrics(['aging'], mode=...)` for the `rule_thresholds` block at every mode and repo scope; the adapter court/Jira layer only supplies the window floor (all-time) and calendar identity | partial |
 | `/api/delivery` | `ballcourt.delivery_list` (view) | Rust `delivery(..., page=True)` for the whole body — the list, `done_open`, the open-thread counts and the calendar/repo identity; the adapter inputs are only for the fallback, the bundle is the flag-off one | partial |
-| `/api/queues` | `analysis/ballcourt.py` (`queue_series`) | Rust `queues()` for the series and response table; adapter court/`JiraData` for the legend + calendar/repo fields | partial |
+| `/api/queues` | `analysis/ballcourt.py` (`queue_series`) | Rust `queues(legend=True)` for the series, response table and the person legend (from its cached ticket layer); adapter court only for the window and calendar/repo fields | partial |
 | `/api/blocking` | `analysis/ballcourt.py` (`blocking_graph`) | Rust `blocking_graph()` for the whole graph; the adapter court for the repo validation and the calendar identity | partial |
-| `/api/pr-size` | `analysis/stack.py` + `rules` | the adapter court/`JiraData` (the window's story floor) and `pr_sizes`; the distribution stays Python | partial |
+| `/api/pr-size` | `analysis/stack.py` + `rules` | Rust `pr_size_distribution()` from the handle's cached court/Jira/calendar and `pr_sizes` (the window's story floor included); the Python distribution is deleted | **yes** |
 | `/api/trend/compare` | `analysis/trend.py` | the adapter court/`JiraData` + `rules` metrics; annotations are still a store read | partial |
 | `/api/simulate` | `analysis/simulation.py` (Monte Carlo) | the lab calibrates on the **adapter court** (`StoreInputs.court`, the columns behind `server/rust_court.py`) and the store's connection; the Monte Carlo stays Python | partial |
 | `/api/calendar`, `/api/meta`, `/api/health`, `/api/tenants`, `/api/annotations`, `/api/events`, `/api/events/counts`, `/api/objects`, `/api/screenshot`, `/api/eval` | `server/app.py` + `analysis/annotations.py` | store or config (the eval/screenshot bridge is a harness, not an analysis) | n/a |
@@ -145,19 +145,19 @@ stories-only layer the gap views use.
 
 | module | lines | why it is still Python |
 |---|---:|---|
-| `analysis/ballcourt.py` | 2,331 | the classes (`BallCourt`/`Interval`/`PRState`/`Charge`) and the view helpers the Python views still call; the vocabulary is `analysis/vocabulary.py`, the **loader** (`load`, `_timeline`, the state machine, pricing, the SQL) lives in `tests/support/court_fixture.py` as the reference |
-| `analysis/jira.py` | 4,091 | `Story`/`JiraData`/`Cycle` and the Jira metric functions; the vocabulary is `analysis/vocabulary.py`, the loader (`load` + its SQL) lives in `tests/support/court_fixture.py` |
+| `analysis/ballcourt.py` | 2,338 | the classes (`BallCourt`/`Interval`/`PRState`/`Charge`) and the view helpers the Python views still call; the vocabulary is `analysis/vocabulary.py`, the **loader** (`load`, `_timeline`, the state machine, pricing, the SQL) lives in `tests/support/court_fixture.py` as the reference |
+| `analysis/jira.py` | 1,585 | `Story`/`JiraData`/`Cycle` and the remaining Jira metric/segment helpers (the sprint lens/outcomes/delivery moved to Rust); the vocabulary is `analysis/vocabulary.py`, the loader (`load` + its SQL) lives in `tests/support/court_fixture.py` |
 | `analysis/vocabulary.py` | 144 | values only, no logic: the phases/balls/roles (`SYNTHETIC`, `REVIEW_QUEUE`, `READY_TO_MERGE`), the ticket kinds, `BUSINESS_HOURS_PER_DAY` (one definition, both layers), the segment vocabulary, the risk classes and the basis strings every payload quotes. `tests/support/vocabulary.py` (38 lines) holds the participant statuses/activity sets only the Python reference reads |
-| `analysis/rules.py` | 2,014 | `window_for`, `size_caps`, the metric functions the trend page, the digest and the lab read, and the loaders the lab opens (`load_threads`, `load_pr_sizes`, `load_bots`). The insights payload and the suggestion/ranking tree moved to `tests/support/insights_reference.py` |
+| `analysis/rules.py` | 878 | `window_for`, `size_caps`, the remaining metric helpers the trend page/digest read; the lab's DuckDB loaders are deleted (the PR-size loader is the tests' `court_fixture` reference), and the PR-size distribution is Rust. The insights payload and suggestion tree are in `tests/support/insights_reference.py` |
 | `analysis/calendar.py` | 1,024 | arbitrary spans; only `business_hours` is exposed |
-| `analysis/tickets.py` | 2,724 | the ticket/sprint/epic pages' own logic; its inputs now come from the adapters (court, `JiraData`, threads, benchmarks), but the segments/PR rows/worklogs/answers are computed here |
-| `analysis/simulation.py` | 2,398 | the policy lab (a side effect the Rust reads) |
-| `analysis/query_facts.py` + `server/query_layer.py` | 1,917 + 3,913 | the generic query API, its facts/rows and its registry; no sample emitter is shipped (all ten are the extension's, with the retired reference in `tests/support/query_reference.py`) |
+| `analysis/tickets.py` | 2,721 | the ticket/sprint/epic pages' own logic; its inputs now come from the adapters (court, `JiraData`, threads, benchmarks), but the segments/PR rows/worklogs/answers are computed here |
+| `analysis/simulation.py` | 2,383 | the policy lab (a side effect the Rust reads) |
+| `analysis/query_facts.py` + `server/query_layer.py` | 1,931 + 3,913 | the generic query API, its facts/rows and its registry; no sample emitter is shipped (all ten are the extension's, with the retired reference in `tests/support/query_reference.py`) |
 | `analysis/trend.py` | 828 | trend statistics over the whole history |
 | `analysis/stability.py` | 367 | the strip is ported and served by Rust; the module remains the Python reference the views and tests read |
-| `analysis/aging.py` | 857 | the page payload is Rust; `rule_thresholds` (the rules' evidence), the stage vocabulary and the thresholds helpers stay; the Python payload itself moved to `tests/support/aging_reference.py` |
+| `analysis/aging.py` | 791 | the page payload is Rust and the rule thresholds are Rust (`metrics(['aging'], mode=...)`); the stage vocabulary, in-flight/row helpers and threshold chip builders the remaining views/tests read stay; the Python payload itself is in `tests/support/aging_reference.py` |
 | `analysis/verdict.py`, `forecast.py`, `before_after.py`, `advice.py`, `annotations.py` | 1,028 + 892 + 612 + 427 + 333 | their own views/statistics |
-| `server/digest.py`, `server/what_next.py` | 2,681 + 1,047 | the page views over all of the above |
+| `server/digest.py`, `server/what_next.py` | 2,732 + 1,043 | the page views over all of the above |
 
 Data still only in the object graph: interval `by`/`kind`/`evidence`/
 `activity`/`author_open`/`ready`/`ci`/`abandoned`; event `people` links; epic
@@ -456,3 +456,40 @@ engine.
   `tests/support/golden/large_store.json`. The parity clock fix (`8583c00`)
   drops the hygiene snapshot-age KPI from the baseline (same fix as main's
   `cd0829b`).
+
+## 9. Follow-up: Python→Rust rewiring sweep 2 (branch `py-rewire2`)
+
+Seven commits from `v0.67.0` (`c1654c9`), gates on every commit: worktree
+suite, parity gate **122 matched twice** (baseline byte-identical), large
+fixture (9/40, goldens unchanged), `cargo test --release`, clippy 0, scrape
+126, identifier guard 2, reference/large court dumps byte-identical, body
+oracle 0 diffs.
+
+| commit | change | measured |
+|---|---|---|
+| `55f48e6` | `/api/queues` legend folded into `queues(legend=True)` from the cached ticket layer; route drops the Python Jira adapter | 720-PR store cold/warm: queues days=28 **422.0→368.8** / 13.66→13.80 ms; days=1882 **483.0→425.6** / 65.98→62.62; repo **420.6→412.4** / 10.36→8.62; level=queue **436.0→380.2** / 23.77→27.48; ref store 340.7→326.8 / 7.68→2.54 (days=1882 349.7→346.8 / 18.15→21.85) |
+| `a17cb4e` | aging thresholds from the batched `aging` block with `mode` passed through; Python `rule_thresholds`/route cache deleted; metrics loads only the stores its names read | `/api/aging` fixed days=28 **441.9→366.2** / 1.28→2.78 ms; repo days=28 **424.6→406.3** / 4.16→1.30; repo+fixed 1882 **424.9→407.4** / 6.05→1.68; default days=28 410.7→401.8 / 2.39→2.62 |
+| `1bd82da` | `Handle::sprint_outcomes` (memberships/outcomes/boundaries/first delivery, compact); sprint detail reuses the fetched lens and facts; forecast/digest/query/trend/before_after rewired; Python `jira.sprints`/`sprint_delivery`/`sprint_outcomes` deleted (`jira.py` −944 lines) | `/api/sprint/26` cold 515.7→522.0, warm 1.80→3.24 ms (route cache; within spread); `/api/digest/sprint/26` 519.3→524.7 / 4.94→2.16; `/api/digest/sprints` 1882 422.7→429.5 / 13.55→14.05, 28 419.9→430.0 / 4.97→6.46 |
+| `5ccc9eb` | `simulation.calibrate` takes the adapter's sizes/bots (routes pass them); `rules.load_pr_sizes`/`load_bots` deleted, size loader moved to `tests/support/court_fixture.py`, health reads `ballcourt.load_bots`; `_stack_depth` kept on the in-memory stack DAG | no DuckDB reads for sizes/bots in the lab |
+| `ce3dc6f` | `Handle::pr_size_distribution` ported (`rules.rs`) for `/api/pr-size` and the query histogram; Python function/helpers deleted; recorded golden + Rust tests | `/api/pr-size` 449.5→448.9 cold, 2.45→5.24 ms warm (cache-hit spread); tighter caps **583.7→446.1** cold, 2.26→4.68 warm |
+| `310a4b9` | removed unused `analysis.__init__` `queue_series` re-export; `ballcourt.queue_series` kept (11 test + bench callers; the sweep's "no caller" was wrong); fresh single-occurrence `pub` scan 0 | — |
+| `266ff21` | corrected `simulation.calibrate` and query-histogram docstrings after the move | — |
+
+**Kept**: calendar metadata stays on `analysis.calendar` — a trial through the
+extension's `calendar_info()`/`calendar_summary()` matched the answers but the
+handle open made cold `/api/calendar` 248.2→319.7 ms and `/api/health`
+287.1→350.9 ms (warm 1.12→1.05 / 33.09→43.13), so the Python loader remains
+(it is also the calendar reference the shim/tests use). The view helpers
+(`ballcourt.ticket_maps`/`primary_ticket`/`review_round_events`/
+`holder_attribution`/`phase_of`/`phase_cohort`/`pr_cycle_cohort`,
+`jira.story_yield`) are pure in-memory helpers over the Python adapters; kept
+rather than adding per-request PyO3 round-trips for microsecond work.
+
+**New handle interfaces**: `queues(..., legend=false)`;
+`metrics(..., mode=null)`; `sprint_outcomes(repo=null)`;
+`pr_size_distribution(window=null, days=null, repo=null, caps=null)` — all
+reuse the handle's cached court/Jira/calendar and the once-loaded PR-size map,
+and the query session caches the sprint lens and size distribution per window.
+`analysis/` **22,137 → 20,895** and `server/` **15,162 → 15,250** (total
+**37,299 → 36,145**, −1,154); Rust **32,167 → 33,358** (+1,191), tests
+70 → 77; worktree suite **2,613 passed / 36 skipped / 858 subtests**.

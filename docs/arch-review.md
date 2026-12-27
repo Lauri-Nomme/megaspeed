@@ -970,3 +970,139 @@ introduced by this branch; `/tmp/opencode/verify/body_diff.py` predates the
 current `_insights_payload` signature so the reference-store body diff could
 not be re-run with that harness, and the body oracle tests (large fixture and
 the `test_rust_compute` body cases) passed with 0 differences.
+
+## 11. Follow-up: Python→Rust rewiring sweep 2 (branch `py-rewire2`)
+
+Seven code/doc commits on `py-rewire2` from `v0.67.0` (`c1654c9`). Each Rust
+change was built privately (`MSP_INSIGHTS_INSTALL=/tmp/opencode/py-rewire2/msp_insights.so`),
+and every commit passed the worktree suite, the 122-answer parity gate twice
+across a restart with the baseline byte-identical, the large fixture (9 tests /
+40 subtests, goldens unchanged), `cargo test --release`, clippy 0, scrape 126,
+the identifier guard 2, the reference/large court dumps byte-identical and the
+body oracle tests (0 diffs).
+
+| # | commit | subject | files / lines |
+|---|---|---|---:|
+| 1 | `55f48e6` | queues: fold the person legend into the extension payload | 6 files, +204/-28 |
+| 2 | `a17cb4e` | aging: compute the rule thresholds from the extension for every mode and scope | 15 files, +173/-155 |
+| 3 | `1bd82da` | sprints: compute the sprint facts in the extension and reuse the lens | 23 files, +547/-1016 |
+| 4 | `5ccc9eb` | lab: take PR sizes and bots from the adapter instead of DuckDB | 17 files, +99/-132 |
+| 5 | `ce3dc6f` | pr-size: port the size distribution to the extension | 10 files, +655/-180 |
+| 6 | `310a4b9` | cleanup: drop the unused queue_series package re-export | 1 file, +0/-2 |
+| 7 | `266ff21` | docs: correct the policy-lab calibrate docstring after the adapter move | 3 files, +8/-7 |
+
+### New extensions and what they reuse
+
+- **`queues(..., legend=true)`** (`rust/msp-insights-py/src/lib.rs`,
+  `rust/msp-insights/src/legend.rs`): folds `person_legend` into the existing
+  queues payload from the handle's cached ticket layer (`Handle::jira()`), and
+  computes the rules-window collapse for a Jira-only store inside the same
+  call. The route drops the Python `inputs.jira` adapter build for its legend.
+  Rust unit tests pin the window/role/hidden rules; a Python parity test in
+  `tests/test_rust_queues.py` compares the folded legend with
+  `ballcourt.person_legend`. Timings on the 720-PR generated store
+  (cold median of 5 fresh processes / warm median of 9, `time.perf_counter`):
+  `/api/queues?days=28` **422.0→368.8 ms** cold, 13.66→13.80 ms warm;
+  `days=1882` **483.0→425.6** / 65.98→62.62; `days=28&repo=DEL/infra`
+  **420.6→412.4** / 10.36→8.62; `days=1882&level=queue` **436.0→380.2** /
+  23.77→27.48. Reference store `del.duckdb`: days=28 **340.7→326.8** /
+  7.68→2.54; days=1882 349.7→346.8 / 18.15→21.85 (small-store warm noise).
+- **`metrics(..., mode=...)`** and `aging::rule_thresholds(..., mode)`:
+  the `?thresholds=` mode (`self`/`fixed`) now reaches the batched `aging`
+  block, so repo scopes and fixed mode no longer need the Python ticket layer;
+  `aging_view.rule_thresholds` and the route's threshold cache are deleted. The
+  batched call also loads only the stores its requested names read
+  (`comment_tax` → threads, `pr_size` → sizes; everything else gets the cached
+  Jira layer alone), so an aging-only batch no longer scans unrelated tables.
+  Rust unit tests cover mode selection and env fallback; the existing aging
+  tests now compare the Rust block against the hand-computed values. Timings
+  on the 720-PR store: `/api/aging?days=28&thresholds=fixed`
+  **441.9→366.2 ms** cold, 1.28→2.78 ms warm (route cache);
+  `days=28&repo=DEL/infra` **424.6→406.3** / 4.16→1.30;
+  `days=1882&repo=DEL/infra&thresholds=fixed` **424.9→407.4** / 6.05→1.68;
+  default `days=28` 410.7→401.8 / 2.39→2.62.
+- **`sprint_outcomes(repo=None)`** (`sprint::outcomes_json`): a compact
+  `SprintFacts` map (memberships, per-sprint outcomes, boundaries,
+  `first_delivery`, times as ISO strings) from the handle's cached/scoped
+  ticket model. `_sprint_payload` passes the lens it already fetched plus these
+  facts into `tickets.sprint_detail` (no second Python lens/outcome
+  derivation); `forecast.sprint_scope`, `digest._carry_out`, the digest/query
+  hooks, and the ticket views read the extension facts or the small story
+  helpers; `analysis.jira.sprints`/`sprint_delivery`/`sprint_outcomes` and
+  their exclusive helpers are deleted (**−944 lines in `analysis/jira.py`**),
+  and the Python view tests compare the extension lens/facts against their
+  hand-computed expectations (a recorded `small_parity.json` golden pins the
+  outcomes map). Timings on the 720-PR store: `/api/sprint/26`
+  **515.7→522.0 ms** cold (within the ±8 ms run spread), 1.80→3.24 ms warm
+  (route cache; payload serialisation unchanged); `/api/digest/sprint/26`
+  519.3→524.7 / **4.94→2.16**; `/api/digest/sprints?days=1882`
+  422.7→429.5 / 13.55→14.05; `days=28` 419.9→430.0 / 4.97→6.46. The new
+  method opens no DuckDB scan (the handle's Jira/scoped courts are cached);
+  it does rebuild the in-memory `SprintFacts` once alongside the lens's own
+  build in a sprint page (a few ms, disclosed in the self-review).
+- **`pr_size_distribution(window=None, days=None, repo=None, caps=None)`**:
+  ports `analysis.rules.pr_size_distribution` (edges, histogram counts, sorted
+  values, caps/defaults, large counts, merged-PR size/cycle correlations and
+  rows) to `rules.rs`, reusing the handle's cached court/Jira/calendar and its
+  once-loaded `size_map()`. `/api/pr-size` and the query-layer histogram read
+  it; the Python function and its histogram helpers are deleted (a recorded
+  golden + Rust tests pin it). Timings on the 720-PR store: `/api/pr-size`
+  449.5→448.9 ms cold, 2.45→5.24 ms warm (cache-hit spread);
+  `?size_commits=1&size_lines=20` **583.7→446.1** cold, 2.26→4.68 ms warm.
+- **Lab**: `simulation.calibrate` takes `sizes`/`store_bots` from the adapter
+  (`/api/simulate`, `/api/insights`, `/api/verdict`), no longer reading DuckDB
+  for them. `rules.load_pr_sizes`/`rules.load_bots` are deleted; the size
+  loader moved to the `tests/support/court_fixture.py` reference and
+  `/api/health` calls `ballcourt.load_bots`. `_stack_depth` stays on
+  `analysis.stack.build(court)` (the Python court adapter is already in memory
+  and the stack DAG is a cheap ref walk; no small Rust handle exists without
+  moving the whole lab fact into the extension).
+
+### Kept, with reasons
+
+- **Calendar metadata** (`_calendar_for`/`_calendar_brief`): tried against the
+  handle's `calendar_info()`/`calendar_summary()` — the answers matched
+  (`sources` is the only field the extension does not retain, restored from the
+  configured paths) and `/api/calendar` + `/api/health` passed, but opening a
+  handle just for metadata loads the whole court: cold `/api/calendar`
+  **248.2→319.7 ms** and `/api/health` **287.1→350.9 ms** (warm 1.12→1.05 and
+  33.09→43.13). Per the optimization rule the trial was reverted; the Python
+  loader stays (it is also the court shim/tests' reference for calendar YAML).
+- **View helpers** (`ballcourt.ticket_maps`/`primary_ticket`/
+  `review_round_events`/`holder_attribution`/`phase_of`/`phase_cohort`/
+  `pr_cycle_cohort`, `jira.story_yield`): these are small pure projections over
+  the already-loaded Python adapter objects (no DuckDB scan; called several
+  times per request inside views). Exposing each through the seam would
+  pythonize maps/event lists or force new per-request signatures for a
+  microsecond helper; the Rust equivalents already drive the engine's own
+  calculations. `yield_block.rs` has the per-story clean logic private inside
+  the court-level block and no per-story handle method; kept.
+- **`ballcourt.queue_series`**: contrary to the sweep's "no caller" note, it is
+  still called by 11 tests across six files (and bench utilities); the
+  function was kept and only the unused `analysis/__init__.py` re-export was
+  removed. The fresh single-occurrence scan finds **0** `pub` items with a
+  single occurrence (the remaining minimal-reference names are used once
+  elsewhere).
+
+### Self-review and end state
+
+- The batched-metrics optimization (load only threads/sizes a name reads)
+  changed the warm-hygiene lock test: after a warm `/api/delivery` the hygiene
+  digest no longer opens the store at all and answers 200 under a writer lock
+  (previously it tripped on an unused PR-size scan). The lock test was updated
+  to assert that positive result and keeps the 503 cases for the routes that
+  still read lazily.
+- Shipped Python: `analysis/` **22,137 → 20,895** and `server/` **15,162 →
+  15,250**, total **37,299 → 36,145 (−1,154 lines)**; net shipped diff
+  +267/−1,421. The largest deletions are `analysis/jira.py` −944,
+  `analysis/aging.py` −70 (rewired tests), and `analysis/rules.py` −237
+  (pr_size distribution + lab loaders).
+- Rust: **32,167 → 33,358 lines** (+1,191), `cargo test --release` **70 → 77**
+  (2 legend, 2 aging mode, 1 sprint facts, 2 pr-size histogram/distribution
+  tests), clippy 0.
+- Worktree suite: **2,613 passed / 36 skipped / 858 subtests** (baseline bare
+  main 2,610 / 36 / 840; the 36 skips are the missing Jira lab evidence store
+  and dirty-tree identity check); parity gate **122 matched twice**, baseline
+  byte-identical; large fixture 9 tests / 40 subtests; scrape 126; identifier
+  guard 2; court dumps byte-identical (`del.duckdb` 887 lines, large store
+  5,538 lines); body oracle 0 diffs.
