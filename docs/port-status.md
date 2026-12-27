@@ -390,3 +390,65 @@ deleted updates: the counts in §1, the consumer row in §2, the proof row in §
 the blocker in §4/§5, and adds a row to §6 with its commit and its measured
 effect. Numbers come from a command run against the store; identifiers are
 never written (the suite's guard enforces it).
+
+## 8. Follow-up: Python cleanup, golden oracles, trend/lab rewiring (branch `python-cleanup`)
+
+Ten commits on `python-cleanup` from `96fcad4` (v0.66.0); Rust sources were
+not touched (branch head `62cffbf` plus this docs commit). Each commit was
+built privately and passed the worktree suite and the 122-answer parity gate
+(twice across a restart, baseline byte-identical), except where noted.
+
+### What left the shipped Python
+
+| unit | commits | effect |
+|---|---|---|
+| dead helpers and unused imports | `9e00bb1`, `6194316` | deleted 15 confirmed dead names (`entity_meta`, `pairs_for`, `histograms_for`, `dimensions_for`, `enrich_joins`, `_settled`, `OUTCOMES`, `Calendar.on_vacation`, `REFUSAL_CODES`, `WEEK`, `BOUNDARY_CLOCK_ORDER`, `import_error`, `ACTION_KINDS`, `QUERY_BUNDLE_LRU`, `_query_bundle_lock`) and 20 unused imports in `rules.py` / `app.py`; stale bundle/fallback wording corrected |
+| test-only references moved out | `6be8122`, `d81e116` | `first_pass_yield`, `_sprint_portfolio`, `jira.metrics()`, and `query_registry.EMITTERS` left shipped Python; the first three moved to test support, `EMITTERS` was derived in the test. `between_pr_gaps`, `default_size_caps`, `thread_label_disclosure` stayed (their production callers still existed then) |
+| oracle tests retired | `8974c09` | deleted `tests/support/insights_reference.py` (2,711 lines), `aging_reference.py` (310), `query_reference.py` (556) — 3,577 oracle lines; pruned 313 test methods across 24 files (2956 → 2643); deleted `test_prd64g5.py`, `test_query_facts.py`, `test_story_rework.py`, `test_worklog_trend.py`; kept the shipped-view, calendar, query-layer, lab and rules/jira tests |
+| digest reference mode and orphaned blocks | `e6d589a` | removed the `path=None` reference branches from `digest._stability`/`_batched` and the Python fallbacks in `flow`/`reviews`/`worklog`/`hygiene`; deleted `rules.review_cost`, `comment_tax`, `rework_loops`, `time_to_first_review`, `pr_size`, `thread_label_disclosure`, `jira.waiting_time_decomposition`, `worklog_cross_check`, `conformance`, `point_churn`, `carry_over`, `rework`, plus exclusive helpers (1,727 lines net) |
+| trend and lab read engine blocks | `71fe297`, `62cffbf` | `trend.trend` takes a `blocks(names, window)` provider (route backs it with `rust_compute.metrics`, repo-scoped); `simulation.calibrate` takes the same provider for its historical `cycle_time`/`flow_efficiency`; `/api/insights` + `/api/simulate` replace the Python `refinement_cost`/`stability` calls with one `rust_compute.metrics(["refinement_cost","stability"])`; deleted `rules.cycle_time`, `flow_efficiency`, `_within`, `jira.refinement_cost`, `stability`, `_note`, `_is_completed`, `_median` |
+
+`jira.sprint_delivery` stayed: `jira.sprints` (used by tickets and query facts)
+still calls it; `jira.sprint_outcomes` stayed (used by tickets, trend,
+forecast, before_after, digest); `analysis.stability.payload` stayed as the
+kept view; `rules._CourtPass`/`_episodes`/time_to_merge stayed (kept tests and
+the stability view call them). `tests/test_no_python_blocks.py` pins the deleted
+block names; `tests/test_rust_stability.py` now checks `trend()` against
+recorded goldens and the engine-backed provider.
+
+### Goldens (recorded from the Python oracles before deletion)
+
+`tests/support/golden/` (3,172 lines): `README.md` documents provenance,
+normalisation (interning int/float equality, clock fields, snapshot-age KPI)
+and the digest format; `large_store.json` (court dump, identities, 17 blocks,
+insights bodies for 28/1882 × team/person and caps, ticket page, repo scope);
+`small_store.json` (insights bodies, repo scope, caps, PR-only and slow
+stores); `query_samples.json` (all ten sample blocks at 28/1882 and the three
+ported document envelopes); `small_parity.json` (queues, delivery, aging,
+stability, portfolio, batch/digest bodies, tickets, trend series). Every parity
+test compares the extension against these; no golden was recorded from the
+engine.
+
+### End state
+
+* `analysis/` 24,649 → 22,137 lines; `server/` 15,335 → 15,162; total
+  **39,984 → 37,299 (−2,685)**. `tests/support/` Python 5,388 → 2,037 lines
+  (+3,172 golden lines, net −179 lines).
+* Worktree suite (bare, no `data/`): **2,610 passed / 36 skipped / 840
+  subtests** (entry baseline 2,911 / 48 / 922; main-with-data reference
+  2,933 / 26 / 964). `cargo test --release` 58 unchanged (Rust untouched),
+  scrape 126, identifier guard 2, parity gate **122 matched twice**, baseline
+  byte-identical.
+* Trend/lab timings on the 720-PR generated store, cold/warm:
+  `/api/trend?days=1882&bucket=week` 353→361 / 15.4→15.1 ms; days=28 21→22 /
+  14.8→14.2 ms; days=1882 cycle_median 40→281 / 16.8→15.5 ms (269 bucket
+  provider calls on cold); `/api/simulate?days=1882` 306→276 / 1.7→1.8 ms.
+  The route's existing warm cache is unchanged; no new Rust API was added.
+* Self-review found one pre-existing divergence outside the old parity
+  surface: on the 720-PR store a repo-scoped insights **body** at days=28
+  differs from the retired reference (suggestions/metrics reorder). It is not
+  pinned in goldens (documented in `tests/support/golden/README.md`); the old
+  large-fixture test only pinned the default body and repo court dump. Also
+  the parity clock fix (`8583c00`) drops the hygiene snapshot-age KPI from
+  the baseline (same fix as main's `cd0829b`), because it moved at UTC
+  midnight.
