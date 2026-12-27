@@ -26,7 +26,6 @@ from .ballcourt import (
     Interval,
     blocking_graph,
     delivery_list,
-    queue_series,
 )
 from .calendar import Calendar, CalendarError, business_hours
 
@@ -39,5 +38,4 @@ __all__ = [
     "blocking_graph",
     "business_hours",
     "delivery_list",
-    "queue_series",
 ]
