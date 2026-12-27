@@ -224,7 +224,6 @@ impl<W: Write> Out<W> {
 
     /// An integer. Part of the writer's surface; the body's integers all reach
     /// it inside `value`, but a block writer uses it directly.
-    #[allow(dead_code)]
     pub fn int(&mut self, value: i64) -> io::Result<&mut Self> {
         self.separator()?;
         serde_json::to_writer(&mut self.writer, &value).map_err(io::Error::other)?;

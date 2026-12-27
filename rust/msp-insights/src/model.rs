@@ -1,7 +1,7 @@
 //! The reconstructed timeline: intervals with a phase and a holder, and the
 //! PR states they came from (analysis/ballcourt.py).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde_json::Value;
 
@@ -490,15 +490,6 @@ pub struct Status {
     pub activity: String,
 }
 
-pub fn attr_of(value: &Value, key: &str) -> Option<String> {
-    match value.get(key) {
-        Some(Value::String(text)) => Some(text.clone()),
-        Some(Value::Bool(flag)) => Some(flag.to_string()),
-        Some(Value::Number(number)) => Some(number.to_string()),
-        _ => None,
-    }
-}
-
 pub fn json_str(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(|item| item.as_str()).map(|text| text.to_string())
 }
@@ -507,26 +498,9 @@ pub fn json_i64(value: &Value, key: &str) -> Option<i64> {
     value.get(key).and_then(|item| item.as_i64())
 }
 
-pub fn json_bool(value: &Value, key: &str) -> bool {
-    match value.get(key) {
-        Some(Value::Bool(flag)) => *flag,
-        _ => false,
-    }
-}
-
-/// Court plus the store-level facts the payload quotes (sources, event count).
-#[derive(Clone, Debug, Default)]
-pub struct Dataset {
-    pub events: usize,
-}
-
 /// Helper used by the timeline: the map key of a PR.
 pub fn pr_key(repo: &str, pr_id: i64) -> String {
     format!("PR:{repo}#{pr_id}")
-}
-
-pub fn map_get<'a, V>(map: &'a HashMap<String, V>, key: &str) -> Option<&'a V> {
-    map.get(key)
 }
 
 #[cfg(test)]

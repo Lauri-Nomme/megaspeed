@@ -418,11 +418,6 @@ impl Handle {
     }
 
     #[getter]
-    fn tenant(&self) -> &str {
-        &self.tenant
-    }
-
-    #[getter]
     fn prs(&self) -> usize {
         self.court.prs.len()
     }

@@ -1,7 +1,7 @@
 //! Rule metrics (analysis/rules.py). Built block by block in the order the
 //! Python assembles them, because the payload's bytes are the dict's order.
 
-use chrono::{DateTime, Duration, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 
 use crate::model::Court;
 
@@ -94,10 +94,6 @@ pub fn hundredths(hours: f64) -> i64 {
     (hours * 100.0).round() as i64
 }
 
-pub fn from_hundredths(value: i64) -> f64 {
-    value as f64 / 100.0
-}
-
 pub fn iso(micros: i64) -> String {
     let utc: DateTime<Utc> = Utc.timestamp_micros(micros).single().unwrap();
     utc.format("%Y-%m-%dT%H:%M:%SZ").to_string()
@@ -136,16 +132,6 @@ pub fn cohort(court: &Court, window: (i64, i64)) -> Vec<&crate::model::PrState> 
 
 pub fn naive(micros: i64) -> NaiveDateTime {
     Utc.timestamp_micros(micros).single().unwrap().naive_utc()
-}
-
-pub fn days_rounded(start: i64, end: i64) -> f64 {
-    pyr(days_between(start, end), 1)
-}
-
-pub fn after_days(stamp: i64, days: f64) -> i64 {
-    stamp + Duration::seconds((days * 86400.0) as i64)
-        .num_microseconds()
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

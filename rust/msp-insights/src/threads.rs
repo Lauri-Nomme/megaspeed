@@ -9,9 +9,8 @@ use crate::duck::{Col, Duckdb};
 use crate::json::*;
 use crate::metrics;
 
-/// The shape analysis.rules.load_threads returns, field for field. Not every
-/// field is read by comment_tax yet; the reader stays faithful to the store.
-#[allow(dead_code)]
+/// The shape analysis.rules.load_threads returns, field for field; the reader
+/// stays faithful to the store and the PyO3 thread columns read every field.
 #[derive(Clone, Debug, Default)]
 pub struct Thread {
     pub object_id: String,

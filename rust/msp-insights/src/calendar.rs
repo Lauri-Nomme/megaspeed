@@ -6,7 +6,7 @@
 //! the displayed clock, not the elapsed SI seconds, so a DST day inside a
 //! working window still counts eight hours. Matching that is the point.
 
-use chrono::{Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc, Weekday};
+use chrono::{Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use std::sync::OnceLock;
 use std::collections::BTreeMap;
@@ -928,18 +928,3 @@ impl Calendar {
     }
 }
 
-pub fn weekday_name(day: Weekday) -> &'static str {
-    match day {
-        Weekday::Mon => "Mon",
-        Weekday::Tue => "Tue",
-        Weekday::Wed => "Wed",
-        Weekday::Thu => "Thu",
-        Weekday::Fri => "Fri",
-        Weekday::Sat => "Sat",
-        Weekday::Sun => "Sun",
-    }
-}
-
-pub fn hour_of(day: &NaiveDateTime) -> u32 {
-    day.hour()
-}
