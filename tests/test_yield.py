@@ -36,7 +36,7 @@ from urllib.parse import urlencode
 from analysis import ballcourt, jira, rules
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
-from tests.support import court_fixture
+from tests.support import court_fixture, jira_reference
 
 REPO = "DEL/web"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday
@@ -265,7 +265,7 @@ class StoreCase(unittest.TestCase):
     def payload(self, fx: Fixture | None = None) -> dict:
         con, court, data = self.load(fx)
         window = rules.window_for(court, None, data)
-        return jira.first_pass_yield(court, data, window)
+        return jira_reference.first_pass_yield(court, data, window)
 
 
 class YieldTests(StoreCase):
@@ -365,7 +365,7 @@ class YieldTests(StoreCase):
         fx.status("P11", 28, "done", "in_review")
         con, court, data = self.load(fx)
         window = rules.window_for(court, None, data)
-        payload = jira.first_pass_yield(court, data, window)
+        payload = jira_reference.first_pass_yield(court, data, window)
         self.assertEqual(payload["n"], 11)
         self.assertEqual(payload["no_pr"], 1)
         review = next(step for step in payload["steps"] if step["id"] == "review")
@@ -454,7 +454,7 @@ class NoJiraTests(StoreCase):
             court = court_fixture.load(con)
             data = court_fixture.load_jira(con, court)
             window = rules.window_for(court, None, data)
-            yield_payload = jira.first_pass_yield(court, data, window)
+            yield_payload = jira_reference.first_pass_yield(court, data, window)
             stability = jira.stability(court, data, window)
         finally:
             con.close()
@@ -512,7 +512,7 @@ class DelCombinedEvidenceTests(unittest.TestCase):
         cls.window = rules.window_for(cls.court, None, cls.data)
 
     def test_the_yield_matches_the_research(self):
-        payload = jira.first_pass_yield(self.court, self.data, self.window)
+        payload = jira_reference.first_pass_yield(self.court, self.data, self.window)
         steps = {step["id"]: step for step in payload["steps"]}
         self.assertEqual(payload["n"], 87)
         self.assertEqual((steps["refine"]["clean_n"], steps["refine"]["n"]), (87, 87))

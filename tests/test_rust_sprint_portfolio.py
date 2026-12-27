@@ -1,9 +1,9 @@
 """The ported sprint portfolio and the digest view that presents it.
 
-Compares `server.app._sprint_portfolio` (the sprint lens plus the two cycle
-trends) with the extension's `sprint_portfolio()` on the synthetic fixture,
-pins the wrapper's fallback, and checks `/api/digest/sprints`' view reads the
-same payload. Skips when the extension is absent.
+Compares the moved `tests.support.sprint_portfolio_reference.sprint_portfolio`
+(the sprint lens plus the two cycle trends) with the extension's
+`sprint_portfolio()` on the synthetic fixture, and checks `/api/digest/sprints`'
+view reads the same payload. Skips when the extension is absent.
 
     python -m pytest tests/test_rust_sprint_portfolio.py
 """
@@ -24,6 +24,7 @@ from server import app as app_module
 from server import digest as digest_view
 from server import rust_compute
 from tests.support import reference
+from tests.support import sprint_portfolio_reference
 
 EXTENSION = rust_compute.available()
 
@@ -72,7 +73,7 @@ class RustSprintPortfolioTests(unittest.TestCase):
     def _python(self, window=None):
         window = window or self.window
         lens = jira_analysis.sprints(self.court, self.jira, window)
-        return app_module._sprint_portfolio(
+        return sprint_portfolio_reference.sprint_portfolio(
             self.court, self.jira, window, lens.get("sprints") or [])
 
     def test_the_portfolio_matches_python(self):
@@ -115,7 +116,7 @@ class RustSprintPortfolioTests(unittest.TestCase):
             if days is not None:
                 bands = app_module._sprint_bands_in_window(bands, window)
             with self.subTest(days=days):
-                want = app_module._sprint_portfolio(
+                want = sprint_portfolio_reference.sprint_portfolio(
                     self.court, self.jira, window, bands)
                 got = self.handle.sprint_portfolio(
                     (micros(window[0]), micros(window[1])), None, None,

@@ -18,6 +18,7 @@ from analysis import advice
 from analysis import aging as aging_analysis
 from analysis import ballcourt
 from analysis import jira as jira_analysis
+from tests.support import jira_reference
 from analysis import stack as stack_analysis
 from analysis.effort import ACTIVE_PHASES, TOUCH_ACTIVITIES, TOUCH_HOURS
 from analysis.jira import (
@@ -1074,7 +1075,7 @@ def metrics(court: ballcourt.BallCourt, threads: list[dict], window,
         "review_cost": review_cost(court, window, shared=pass_),
         # prd/62: the cost side of every lever — per-step %C&A and its product
         # (the delivered cohort) plus the labelled stability rates next to it.
-        "yield": jira_analysis.first_pass_yield(
+        "yield": jira_reference.first_pass_yield(
             court, jira, window, implied=implied
         ),
         "stability": jira_analysis.stability(court, jira, window),

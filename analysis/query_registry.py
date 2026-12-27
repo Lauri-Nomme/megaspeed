@@ -1249,15 +1249,6 @@ PAGE_COMPUTES = {
     "story_count": "jira.cohort",
 }
 
-#: Metric name -> the function that emits it: the extension's
-#: ``query_samples::emit_<name>`` builder for every metric. No shipped Python
-#: emitter exists in ``analysis.query_facts``; the parity test's moved
-#: reference (``tests/support/query_reference.py``) carries same-named
-#: functions only for the tests. Tests assert every record has an emitter and
-#: no emitter lacks a record.
-EMITTERS = {name: f"emit_{name}" for name in METRICS}
-
-
 def metric(name: str) -> dict | None:
     return METRICS.get(name)
 

@@ -22,7 +22,7 @@ from pathlib import Path
 from analysis import ballcourt, jira, rules, trend
 from ingest.store import connect
 from tests.test_jira_analysis import AS_OF, T0, Fixture
-from tests.support import court_fixture
+from tests.support import court_fixture, jira_reference
 
 
 class StoreCase(unittest.TestCase):
@@ -255,7 +255,7 @@ class JointCleanTests(StoreCase):
         fx = jira_only_cohort(10)
         con, court, data, window = self.load(fx)
         try:
-            payload = jira.first_pass_yield(court, data, window)
+            payload = jira_reference.first_pass_yield(court, data, window)
         finally:
             con.close()
         self.assertEqual(payload["n"], 10)
