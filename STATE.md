@@ -75,6 +75,25 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.66.1 — Rust cleanup, panic hardening, and the gate's midnight bug
+
+- **The Rust cleanup (six commits, unmerged branch `arch-cleanup`):** nine dead
+  `pub` items deleted plus `Handle::tenant` and the unused `ryu` dependency;
+  14 `Mutex::lock().unwrap()` on the PyO3 handle replaced with a poison-
+  recovering helper; NaN-safe sorts (`total_cmp`) and out-of-range
+  `timestamp_micros` no longer panic; the DuckDB column-count panic is an
+  `Err`; a malformed calendar config takes the wall-clock error path instead
+  of panicking; 18 `#[allow(clippy::too_many_arguments)]` folded into context
+  structs where worthwhile; calendar YAML subset and CPython encoders pinned
+  by tests. Rust tests 58 → 68, clippy 0, code lines flat.
+- **The gate's midnight bug**: `/api/digest/hygiene` reports a `snapshot age`
+  KPI in days against `datetime.now()`; once the date rolled over, the parity
+  gate was 120/2 on pristine `main`. `drop_clock` drops that KPI (like
+  what-next's age caveat), with a test; the re-recorded baseline diff is only
+  the two hygiene entries.
+- Suite **2,934 / 964**, scrape 126, cargo 68, clippy 0, gate 122 twice, court
+  dump identical.
+
 ## v0.66.0 — the architecture roadmap: one row definition, derive schemas, one ticket loader
 
 - **One row definition per metric.** The value-path row builders/wrappers
