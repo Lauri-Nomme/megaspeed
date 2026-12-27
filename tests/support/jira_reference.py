@@ -23,6 +23,7 @@ from analysis.jira import (
     _story_step_clean,
 )
 from analysis.vocabulary import ZERO_LOOPBACK_NOTE
+from analysis import jira as _jira
 
 def _step_available(step: str, cohort: list[Story]) -> bool:
     """Does the store carry the transitions that could falsify this step?
@@ -228,3 +229,30 @@ def _product(values) -> float:
             return 0.0
         out *= value
     return out
+
+
+def metrics(
+    court: ballcourt.BallCourt,
+    data: JiraData | None,
+    window: tuple[datetime, datetime],
+) -> dict:
+    """Test-only reference: every prd/21 metric, in one deterministic pass."""
+    data = data or EMPTY
+    facts = _jira.sprint_outcomes(court, data)
+    delivery = _jira.sprint_delivery(court, data, window, sprint_facts=facts)
+    carry = _jira.carry_over(
+        court, data, window, delivery=delivery, sprint_facts=facts
+    )
+    churn = _jira.point_churn(court, data, window)
+    return {
+        "jira": data.summary(),
+        "waiting_time_decomposition": _jira.waiting_time_decomposition(court, data, window),
+        "carry_over": carry,
+        "sprint_delivery": delivery,
+        "point_churn": churn,
+        "worklog_cross_check": _jira.worklog_cross_check(court, data, window),
+        "jira_conformance": _jira.conformance(
+            court, data, window, carry_metric=carry, churn_metric=churn
+        ),
+        "refinement_cost": _jira.refinement_cost(court, data, window),
+    }

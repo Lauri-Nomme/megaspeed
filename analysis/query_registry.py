@@ -10,7 +10,7 @@ server validates documents against them; the catalog endpoint projects them.
 Three source catalogues seeded this registry but none is identical to it:
 
 * ``analysis.trend`` has series ids with the quantile baked in and no samples;
-* ``rules.metrics()`` and ``jira.metrics()`` are hand-written blocks with their
+* the analysis modules' metric functions are hand-written blocks with their
   cohorts inside each function and no samples either;
 * the interval timeline has the facts but no metric vocabulary.
 

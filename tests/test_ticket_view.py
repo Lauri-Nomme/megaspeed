@@ -32,7 +32,7 @@ from analysis import ballcourt, jira, tickets
 from analysis.vocabulary import SEGMENT_KEYS
 from ingest.store import connect, ensure_schema, write_events, write_objects, write_run
 from server import app as app_module
-from tests.support import court_fixture
+from tests.support import court_fixture, jira_reference
 
 REPO = "DEL/web"
 T0 = datetime(2026, 1, 5, 9, 0)          # a Monday
@@ -855,7 +855,7 @@ class NoteTests(StoreCase):
     def test_an_available_metric_carries_no_no_event_note(self):
         con, court, data = self.load()
         try:
-            metrics = jira.metrics(court, data, (T0, AS_OF))
+            metrics = jira_reference.metrics(court, data, (T0, AS_OF))
         finally:
             con.close()
         self.assertIsNone(metrics["waiting_time_decomposition"]["note"])
@@ -880,7 +880,7 @@ class NoteTests(StoreCase):
         fx.status("DEL-200", T0 + timedelta(hours=5), "in_progress")
         con, court, data = self.load(fx)
         try:
-            metrics = jira.metrics(court, data, (T0, AS_OF))
+            metrics = jira_reference.metrics(court, data, (T0, AS_OF))
         finally:
             con.close()
         self.assertFalse(metrics["worklog_cross_check"]["available"])

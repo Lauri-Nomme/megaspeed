@@ -1082,7 +1082,7 @@ def metrics(court: ballcourt.BallCourt, threads: list[dict], window,
         # prd/21: the ticket layer. Keys are distinct from the PR-level ones so
         # a reader can never confuse "merged with no approval" (conformance)
         # with "started before refinement" (jira_conformance).
-        **jira_analysis.metrics(court, jira, window),
+        **jira_reference.metrics(court, jira, window),
     }
 
 

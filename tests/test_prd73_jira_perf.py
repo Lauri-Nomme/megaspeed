@@ -30,6 +30,7 @@ from datetime import datetime, timedelta
 from unittest import mock
 
 from analysis import jira
+from tests.support import jira_reference
 from analysis.effort import TOUCH_HOURS
 
 AS_OF = datetime(2026, 3, 1, 12, 0)
@@ -357,7 +358,7 @@ class MetricWalkTests(unittest.TestCase):
         with mock.patch.object(
             jira, "sprint_outcomes", wraps=jira.sprint_outcomes
         ) as outcomes:
-            jira.metrics(Court(), data, (T0, AS_OF))
+            jira_reference.metrics(Court(), data, (T0, AS_OF))
         self.assertEqual(outcomes.call_count, 1)
 
 

@@ -3847,38 +3847,3 @@ def refinement_cost(
             else "no measured created → ready segment in this cohort"
         ),
     }
-
-
-# --------------------------------------------------------------------------- #
-# the bundle
-# --------------------------------------------------------------------------- #
-def metrics(
-    court: ballcourt.BallCourt,
-    data: JiraData | None,
-    window: tuple[datetime, datetime],
-) -> dict:
-    """Every prd/21 metric, in one deterministic pass."""
-    data = data or EMPTY
-    # prd/67 W-05: the carry-over metric states the store's whole scope beside
-    # its window cohort, and it reads that scope from these same delivery rows —
-    # one pass, no second walk of the store.
-    facts = sprint_outcomes(court, data)
-    delivery = sprint_delivery(court, data, window, sprint_facts=facts)
-    carry = carry_over(
-        court, data, window, delivery=delivery, sprint_facts=facts
-    )
-    churn = point_churn(court, data, window)
-    return {
-        "jira": data.summary(),
-        "waiting_time_decomposition": waiting_time_decomposition(court, data, window),
-        "carry_over": carry,
-        # prd/37: done-by-end / late / never per closed sprint, and the on-time
-        # share the sprint lens and the on-time rule both quote.
-        "sprint_delivery": delivery,
-        "point_churn": churn,
-        "worklog_cross_check": worklog_cross_check(court, data, window),
-        "jira_conformance": conformance(
-            court, data, window, carry_metric=carry, churn_metric=churn
-        ),
-        "refinement_cost": refinement_cost(court, data, window),
-    }
