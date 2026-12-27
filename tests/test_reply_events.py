@@ -15,7 +15,6 @@ before the feature can gain the missing rows, and a second run inserts nothing.
 
 from __future__ import annotations
 
-from tests.support import insights_reference
 
 import json
 import shutil
@@ -343,32 +342,7 @@ class MetricsUnchangedTests(unittest.TestCase):
             [s.pr["object_id"] for s in stripped.prs],
         )
 
-    def test_review_rounds_are_identical(self):
-        full = court_fixture.load(self.with_replies)
-        stripped = court_fixture.load(self.without)
-        self.assertEqual(
-            [(s.pr["object_id"], len(ballcourt.review_round_events(s)[0]))
-             for s in full.prs],
-            [(s.pr["object_id"], len(ballcourt.review_round_events(s)[0]))
-             for s in stripped.prs],
-        )
-        # and the two derived counts the store writes on the merge event
-        self.assertEqual(
-            insights_reference.metrics(full, insights_reference.load_threads(self.with_replies),
-                          rules.window_for(full))["rework_loops"]["total_rounds"],
-            insights_reference.metrics(stripped, insights_reference.load_threads(self.without),
-                          rules.window_for(stripped))["rework_loops"]["total_rounds"],
-        )
 
-    def test_comment_tax_is_identical(self):
-        full = court_fixture.load(self.with_replies)
-        stripped = court_fixture.load(self.without)
-        self.assertEqual(
-            rules.comment_tax(full, insights_reference.load_threads(self.with_replies),
-                              rules.window_for(full)),
-            rules.comment_tax(stripped, insights_reference.load_threads(self.without),
-                              rules.window_for(stripped)),
-        )
 
     def test_queues_and_delivery_are_identical(self):
         full = court_fixture.load(self.with_replies)

@@ -191,7 +191,6 @@ from analysis import jira as jira_analysis  # noqa: E402  (prd/21 sprints)
 from analysis import query_facts as query_facts  # noqa: E402  (prd/96 entity rows/values)
 from analysis import rules as insights_rules  # noqa: E402  (prd/17 suggestions)
 from analysis import simulation as policy_lab  # noqa: E402  (prd/23 policy lab)
-from analysis import stability as stability_view  # noqa: E402  (prd/61)
 from analysis import tickets as ticket_view  # noqa: E402  (prd/25 ticket detail)
 from analysis import trend as trend_view  # noqa: E402  (prd/50 time series)
 from analysis import verdict as verdict_view  # noqa: E402  (prd/58 the verdict)
@@ -2598,9 +2597,19 @@ def _compute_advice(con, tenant: str, path: Path, court, jira, window,
                     adapted: bool = False) -> tuple[dict, bool]:
     """The lab report and whether it may be persisted (exceptions are transient)."""
     try:
-        refinement = jira_analysis.refinement_cost(court, jira, window)
+        measured = rust_compute.metrics(
+            names=["refinement_cost", "stability"],
+            tenant=tenant, path=path, window=window, repo=repo,
+            paths=engine_paths(),
+        )
+        refinement = measured["refinement_cost"]
+        def historical_blocks(names, win):
+            return rust_compute.metrics(
+                names=names, tenant=tenant, path=path, window=win,
+                repo=repo, paths=engine_paths(),
+            )
         # the lab takes the adapter court already built for this store; only
-        # the bundle path rebuilds it from the columns
+        # a caller whose court is not the adapted one rebuilds it from the columns
         calibration_court = court if adapted else (
             rust_compute.court_adapter(
                 window=window, repo=repo, tenant=tenant, path=path,
@@ -2609,12 +2618,13 @@ def _compute_advice(con, tenant: str, path: Path, court, jira, window,
         )
         calibration = policy_lab.calibrate(
             calibration_court, window, conn=con, refinement=refinement,
+            blocks=historical_blocks,
         )
         # prd/62: the measured stability baselines the model does not simulate.
         # Passing them here means the Rules note and the Policy lab row quote one
         # source, and a guardrail cannot be held at a number the panel does not
         # show.
-        stability = jira_analysis.stability(court, jira, window)
+        stability = measured["stability"]
         comparisons: dict[str, dict | None] = {}
         if calibration.get("ok", True):
             for policy in advice_crosscheck.POLICIES:
@@ -3069,149 +3079,6 @@ def sprints(request: Request):
     return JSONResponse(payload, headers={"X-Tenant": tenant})
 
 
-
-
-# --------------------------------------------------------------------------- #
-# the sprint portfolio (prd/100 §4): one row per sprint, one call
-# --------------------------------------------------------------------------- #
-def _sprint_portfolio(court, jira, window, bands: list[dict]) -> dict:
-    """The comparison rows: how did the last N sprints go, in one payload.
-
-    prd/100 §4 — one row per sprint in the window, sorted by start, the sprint
-    in flight marked; each row carries the same cohort and clock labels the
-    single-sprint digest uses, at row granularity. The cycle columns are
-    ``analysis.trend``'s own ``cycle_median``/``cycle_p85`` sprint buckets (the
-    PR created → merged cohort), and the throughput is the sprints lens' own
-    delivered population, split by issue type. No new definition is introduced:
-    this is the sprint analogue of ``epics``.
-    """
-    start, end = window
-    active = next(
-        (band["sprint_id"] for band in bands if band.get("state") == "active"),
-        None,
-    )
-    if active is None:
-        active = next(
-            (
-                band["sprint_id"] for band in bands
-                if band.get("open") and not band.get("state")
-                and (digest_view.sprint_stamp(band.get("start")) or end) <= end
-            ),
-            None,
-        )
-    cycle_p50: dict = {}
-    cycle_p85: dict = {}
-    for metric, target in (("cycle_median", cycle_p50), ("cycle_p85", cycle_p85)):
-        try:
-            series = trend_view.trend(court, jira, window, metric=metric,
-                                      bucket="sprint")
-        except ValueError:  # no bucket catalogue on this store: say so, not zero
-            continue
-        for point in series.get("points") or ():
-            if point.get("sprint_id") is not None:
-                target[point["sprint_id"]] = point
-    # prd/60's delivered population, split by the store's own issue type.
-    _memberships, outcomes, _boundaries = jira_analysis.sprint_outcomes(court, jira)
-    spans = [
-        band["sprint_id"] for band in bands
-        if band.get("sprint_id") is not None
-    ]
-    windows = {
-        band["sprint_id"]: (
-            digest_view.sprint_stamp(band.get("band_start")),
-            digest_view.sprint_stamp(band.get("band_end")),
-        )
-        for band in bands if band.get("sprint_id") is not None
-    }
-    delivered: dict[int, collections.Counter] = {}
-    for story in getattr(jira, "stories", ()) or ():
-        done_at = (outcomes.get(story.key) or {}).get("done_at")
-        if done_at is None or not (outcomes.get(story.key) or {}).get("delivered"):
-            continue
-        kind = (getattr(story, "issue_type", None) or "unknown").lower()
-        for sid in spans:
-            low, high = windows[sid]
-            if low is None or high is None or not (low < done_at <= high):
-                continue
-            delivered.setdefault(sid, collections.Counter())[kind] += 1
-    rows: list[dict] = []
-    for band in bands:
-        if band.get("sprint_id") is None:
-            continue
-        score = digest_view.sprint_stamp(band.get("start"))
-        band_end = digest_view.sprint_stamp(band.get("band_end"))
-        if score is None:
-            continue
-        if score > end or (band_end is not None and band_end < start):
-            continue  # outside the requested window
-        state = digest_view.sprint_state(band, court)
-        length = digest_view.sprint_window(court, band, state)
-        closed = state == "closed"
-        sprint_object = (getattr(jira, "sprints", {}) or {}).get(
-            band.get("object_id") or ""
-        ) or {}
-        cycle = cycle_p50.get(band["sprint_id"]) or {}
-        tail = cycle_p85.get(band["sprint_id"]) or {}
-        throughput = dict(sorted((delivered.get(band["sprint_id"]) or {}).items()))
-        rows.append({
-            "sprint_id": band["sprint_id"],
-            "label": jira_analysis.sprint_label(
-                sprint_object or {"id": band["sprint_id"],
-                                  "sprint_no": band.get("sprint_no")}
-            ),
-            "sprint_no": band.get("sprint_no"),
-            "state": state,
-            "current": band["sprint_id"] == active,
-            "start": length.get("start"),
-            "end": length.get("end"),
-            "closed_on": length.get("closed_on"),
-            "calendar_days": length.get("calendar_days"),
-            "business_days": length.get("business_days"),
-            # prd/100 §1: the two sprint populations, both named.
-            "in_sprint": band.get("story_count") or 0,
-            "in_sprint_now": band.get("current_count") or 0,
-            "committed": band.get("committed") or 0,
-            "adopted": band.get("adopted") or 0,
-            "done": band.get("done_by_end") or 0,
-            "done_points": band.get("done_points") or 0,
-            "carry_in": len(band.get("carried_in") or ()),
-            "carry_out": len(band.get("carried_out") or ()) if closed else None,
-            "cycle_p50": cycle.get("value"),
-            "cycle_p50_n": cycle.get("n"),
-            "cycle_p85": tail.get("value"),
-            "cycle_p85_n": tail.get("n"),
-            "throughput": throughput,
-            "throughput_total": sum(throughput.values()),
-            "clock": digest_view.sprint_clock_block(court, state, length),
-            "cohorts": digest_view.sprint_cohorts(state),
-        })
-    rows.sort(key=lambda row: (row["start"] or "", row["sprint_id"]))
-    return {
-        "basis": "as of snapshot",
-        "sorted": "start",
-        "current": active,
-        "window": {
-            "start": pstore.iso(start),
-            "end": pstore.iso(end),
-            "days": round(max(0.0, (end - start).total_seconds()) / 86400.0, 1),
-        },
-        "cohorts": {
-            "in_sprint": "sprint_member (any story attached during the sprint)",
-            "in_sprint_now": "sprint_current (the sprint the story is in today)",
-            "done": "sprint_member, state at close (closed) / at snapshot (active)",
-            "at_risk_now": "state_now, as of now",
-        },
-        "cycle_definition": trend_view.METRICS["cycle_median"]["definition"],
-        "throughput_definition": (
-            "stories delivered inside the sprint's own band (Jira done with no "
-            "open PR), split by the store's issue type"
-        ),
-        "kinds": sorted({kind for row in rows for kind in row["throughput"]}),
-        "rows": rows,
-        "rows_total": len(rows),
-    }
-
-
 def _sprint_bands_in_window(bands: list[dict], window) -> list[dict]:
     """The bands that belong to ``window``, with the portfolio's own rule.
 
@@ -3504,6 +3371,10 @@ def trend(request: Request):
             )
             payload = trend_view.trend(
                 court, jira, window, metric=metric, bucket=bucket,
+                blocks=lambda names, win: rust_compute.metrics(
+                    names=names, tenant=tenant, path=path, window=win,
+                    repo=repo, paths=engine_paths(),
+                ),
                 # prd/61: the team's dated changes and the calendar's own spans.
                 # Annotations live in the store, so the store stamp above already
                 # invalidates this cached answer after a write.
@@ -3853,9 +3724,30 @@ def simulate(request: Request):
             # the Rules page already uses when the court window is degenerate.
             if window[1] <= window[0]:
                 window = insights_rules.window_for(court, _days(days), jira)
-            refinement = jira_analysis.refinement_cost(court, jira, window)
-            # the lab reads its court surface from the extension's columns when
-            # the flag is on; the DuckDB-backed court remains the fallback
+            stability_window = insights_rules.window_for(court, _days(days), jira)
+            measured = rust_compute.metrics(
+                names=["refinement_cost", "stability"],
+                tenant=tenant, path=path,
+                window=(window if window == stability_window else stability_window),
+                repo=repo, paths=engine_paths(),
+            )
+            if window == stability_window:
+                refinement = measured["refinement_cost"]
+                stability = measured["stability"]
+            else:
+                refined = rust_compute.metrics(
+                    names=["refinement_cost"], tenant=tenant, path=path,
+                    window=window, repo=repo, paths=engine_paths(),
+                )
+                refinement = refined["refinement_cost"]
+                stability = measured["stability"]
+            def historical_blocks(names, win):
+                return rust_compute.metrics(
+                    names=names, tenant=tenant, path=path, window=win,
+                    repo=repo, paths=engine_paths(),
+                )
+            # the lab reads its court surface from the extension's adapters;
+            # the DuckDB-backed court is used only if no adapter court can be built
             calibration_court = court if inputs.adapted else (
                 rust_compute.court_adapter(
                     window=window, repo=repo, tenant=tenant, path=path,
@@ -3864,13 +3756,11 @@ def simulate(request: Request):
             )
             calibration = policy_lab.calibrate(
                 calibration_court, window, conn=con, refinement=refinement,
+                blocks=historical_blocks,
             )
             # prd/62: the measured stability panel travels with the comparison so
             # the guardrail's held-constant baselines are the panel's numbers —
             # measured on the Rules page's own window, so the two surfaces agree.
-            stability = jira_analysis.stability(
-                court, jira, insights_rules.window_for(court, _days(days), jira)
-            )
             payload = policy_lab.simulate(
                 calibration, scenario, seed=seed, tolerance=tolerance,
                 replications=replications, held_constant=stability,
@@ -4219,14 +4109,12 @@ async def _json_body(request: Request):
 # --------------------------------------------------------------------------- #
 QUERY_BUDGET_SECONDS = max(0.1, float(os.environ.get("MEGASPEED_QUERY_BUDGET", "2.0")))
 QUERY_CACHE_SIZE = 64
-QUERY_BUNDLE_LRU = 2
 
 #: Two concurrent queries; excess is a retryable 429 (§9.6). A Python metric
 #: function cannot be cancelled, so the deadline is cooperative between stages.
 _query_semaphore = threading.BoundedSemaphore(2)
 _query_result_lock = threading.Lock()
 _query_result_cache: "OrderedDict[tuple, dict]" = collections.OrderedDict()
-_query_bundle_lock = threading.Lock()
 _query_bundle_cache: "OrderedDict[tuple, object]" = collections.OrderedDict()
 _query_bundle_flight: dict[tuple, threading.Lock] = {}
 
@@ -4462,7 +4350,7 @@ def query_catalog(request: Request):
 
 #: Dimensions whose answer is built from the court/ticket layer rather than the
 #: samples themselves (epics, sprints, the absence flags and the membership
-#: cohorts). A document that names one keeps the bundle path.
+#: cohorts). A document that names one uses the ordinary query path.
 _SAMPLE_FORBIDDEN_DIMS = frozenset({"epic", "sprint"}) | frozenset(
     query_layer.registry.ABSENCE_DIMENSIONS
 ) | frozenset(query_layer.COHORT_DIMENSIONS)

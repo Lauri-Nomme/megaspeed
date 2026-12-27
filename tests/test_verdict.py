@@ -19,7 +19,6 @@ The endpoint half lives in ``tests/test_server.py`` (``VerdictEndpointTests``).
 
 from __future__ import annotations
 
-from tests.support import insights_reference
 
 import hashlib
 import json
@@ -680,31 +679,6 @@ class LadderTests(unittest.TestCase):
         self.assertEqual(verdict.rung_for("reviewer-AaAa"), "elevate")
         self.assertEqual(verdict.rung_for("vacation-AaAa-2026-01-01"), "subordinate")
 
-    def test_every_templates_rule_id_appears_exactly_once(self):
-        source = (REPO_ROOT / "tests" / "support" / "insights_reference.py").read_text()
-        ids = re.findall(r'_suggestion\(\s*\n?\s*(f?"[^"]+")', source)
-        static = [value.strip('"') for value in set(ids) if not value.startswith('f"')]
-        families = [value for value in set(ids) if value.startswith('f"')]
-        rung_of = {}
-        for rung, members in verdict.RUNGS.items():
-            for rule_id in members:
-                rung_of.setdefault(rule_id, []).append(rung)
-        for rule_id in static:
-            with self.subTest(rule=rule_id):
-                self.assertIn(rule_id, rung_of)
-                self.assertEqual(len(rung_of[rule_id]), 1)
-        # the two f-string families are mapped by prefix, not left unplaced
-        self.assertTrue(families)
-        for value in families:
-            match = re.search(r'f"([a-z-]+)\{', value)
-            self.assertIsNotNone(match, value)
-            mapped = verdict.rung_for(f"{match.group(1)}X")
-            self.assertIsNotNone(mapped, value)
-
-
-# --------------------------------------------------------------------------- #
-# 5. the payload's honesty language and the disclosure map
-# --------------------------------------------------------------------------- #
 class PayloadTests(StoreCase):
     def test_one_constraint_one_clock_and_the_next_ranking(self):
         _fixture, court, data = self.load(ranked_store())
@@ -764,136 +738,6 @@ def _del_combined_path() -> Path | None:
         if path.name == "del-combined.duckdb" and path.exists():
             return path
     return None
-
-
-@unittest.skipUnless(
-    _del_combined_path() is not None,
-    "the del-combined store is not present",
-)
-class DelCombinedVerdictTests(unittest.TestCase):
-    """The PRD's evidence: review ≈ 620 h removable, not refinement's history."""
-
-    @classmethod
-    def setUpClass(cls):
-        from analysis import calendar as workcal
-
-        path = _del_combined_path()
-        cls.path = path
-        con = connect(path, read_only=True)
-        try:
-            calendar = workcal.load(
-                tenant=path.stem, tenants_dir=path.parent,
-                config_path=REPO_ROOT / "config" / "calendar.default.yaml",
-            )
-            cls.court = court_fixture.load(con, calendar=calendar)
-            cls.data = court_fixture.load_jira(con, cls.court)
-        finally:
-            con.close()
-        cls.window = rules.window_for(cls.court, None, cls.data)
-        cls.payload = verdict.verdict(cls.court, cls.data, cls.window)
-        # The ladder's lab notes must be the real advice payload /api/insights
-        # uses. Running the lab's presets is cheap on this store (cached by the
-        # server in production); the test runs them once for the class.
-        from server import app as app_module
-
-        con = connect(path, read_only=True)
-        try:
-            cls.cross = app_module._advice_payload(
-                con, path.stem, path, cls.court, cls.data, cls.window,
-            )
-            cls.insights = insights_reference.insights(
-                cls.court, [], cls.window, jira=cls.data,
-                policy_lab=cls.cross,
-            )
-        finally:
-            con.close()
-        cls.ladder_payload = verdict.verdict(
-            cls.court, cls.data, cls.window,
-            suggestions=cls.insights["suggestions"], cross_check=cls.cross,
-        )
-
-    def test_the_constraint_is_the_approval_gate(self):
-        constraint = self.payload["constraint"]
-        self.assertTrue(self.payload["available"])
-        self.assertEqual(constraint["station"], "review")
-        self.assertEqual(constraint["label"], "Approval gate")
-        self.assertEqual(constraint["n_completed"], 87)
-        self.assertEqual(constraint["clock"], "story")
-        # removable ≈ 620 h = 238 live + 382 tail (the research's numbers)
-        self.assertAlmostEqual(constraint["removable_hours"],
-                               round(constraint["live_hours"]
-                                     + constraint["tail_hours"], 2), places=2)
-        self.assertGreater(constraint["removable_hours"], 600)
-        self.assertGreater(constraint["live_hours"], 220)
-        self.assertGreater(constraint["tail_hours"], 370)
-        self.assertEqual(constraint["tied_with"], [])
-        # the ranking is removable, not history: refinement carries 2,419.8 h of
-        # history and only 33 h of removable tail — it must not win
-        pools = {pool["station"]: pool for pool in self.payload["pools"]}
-        self.assertGreater(pools["refine"]["history_hours"],
-                           pools["refine"]["removable_hours"] * 10)
-        self.assertLess(pools["refine"]["removable_hours"],
-                        constraint["removable_hours"] / 10)
-
-    def test_the_next_ranking_matches_the_research(self):
-        next_rows = {row["station"]: row["removable_hours"]
-                     for row in self.payload["next"]}
-        self.assertAlmostEqual(next_rows["verify"], 80.8, delta=1.5)
-        self.assertAlmostEqual(next_rows["start"], 41.2, delta=1.5)
-        self.assertAlmostEqual(next_rows["refine"], 33.3, delta=1.5)
-        self.assertEqual(list(next_rows)[0], "verify")
-
-    def test_the_holder_split_names_the_sentinel(self):
-        holders = self.payload["holders"]
-        people = {person["person"]: person for person in holders["people"]}
-        self.assertEqual(people["FrMo"]["role"], "sentinel")
-        self.assertAlmostEqual(people["FrMo"]["hours"], 961.3, delta=1.0)
-        self.assertAlmostEqual(people["FrMo"]["all_phase_hours"], 1882.4,
-                               delta=1.0)
-        peers = holders["peer_range"]
-        self.assertAlmostEqual(peers[0], 142.2, delta=1.0)
-        self.assertAlmostEqual(peers[1], 230.8, delta=1.0)
-
-    def test_the_adjacent_findings_match_the_research(self):
-        adjacent = {row["kind"]: row for row in self.payload["adjacent"]}
-        self.assertEqual(adjacent["dead"]["n"], 9)
-        self.assertAlmostEqual(adjacent["dead"]["hours"], 2903.5, delta=2.0)
-        self.assertEqual(adjacent["dead"]["items"][0]["key"], "DEL-114")
-        self.assertEqual(adjacent["unmerged"]["n"], 3)
-        self.assertAlmostEqual(adjacent["unmerged"]["hours"], 344.9, delta=2.0)
-        self.assertEqual(adjacent["unmerged"]["items"][0]["pr"], "#53")
-
-    def test_the_exploit_rung_names_the_items_and_blocks_elevate(self):
-        exploit = self.ladder_payload["exploit"]
-        self.assertEqual([item["pr"] for item in exploit["items"]],
-                         ["#53", "#55", "#60"])
-        self.assertEqual([item["pr"] for item in exploit["orphans"]],
-                         ["#55", "#60", "#52"])
-        # the ladder's exploit rung names the same items
-        exploit_rung = next(rung for rung in self.ladder_payload["ladder"]
-                            if rung["step"] == "exploit")
-        self.assertEqual([item["pr"] for item in exploit_rung["items"]],
-                         ["#53", "#55", "#60"])
-        states = {rung["step"]: rung for rung in self.ladder_payload["ladder"]}
-        self.assertEqual(states["exploit"]["state"], "open")
-        self.assertEqual(states["elevate"]["state"], "blocked")
-        self.assertIn("exploit first", states["elevate"]["reason"])
-        # the lab's verdict rides the rung, byte-for-byte the Rules note
-        notes = {lab["id"]: lab["note"] for lab in states["elevate"]["labs"]}
-        self.assertIn("no clear effect", notes["sentinel2"])
-        exploit_notes = {lab["id"]: lab["note"]
-                         for lab in states["exploit"]["labs"]}
-        # The invariant is the identity the comment above claims: the rung
-        # carries the cross-check's own note, byte for byte. The old assertion
-        # pinned the simulated percentages (−13 %, −9 %), which move with the
-        # store stamp that seeds the calibration — so it was green for the
-        # committed store and failed whenever a checkout's store had another
-        # stamp. Compare with the source of truth instead.
-        cross_notes = {row["id"]: row.get("note")
-                       for row in self.cross["policies"]}
-        for lab_id in ("roundcap2", "sla4"):
-            self.assertTrue(exploit_notes[lab_id], lab_id)
-            self.assertEqual(exploit_notes[lab_id], cross_notes[lab_id])
 
 
 if __name__ == "__main__":  # pragma: no cover

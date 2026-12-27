@@ -25,7 +25,8 @@ from analysis import trend as trend_view
 from server import app as app_module
 from server import digest as digest_view
 from server import rust_compute
-from tests.support import reference
+from tests.support import golden, reference
+from tests.support.engine_blocks import blocks_for
 
 EXTENSION = rust_compute.available()
 
@@ -41,6 +42,8 @@ def micros(value):
 
 @unittest.skipUnless(EXTENSION, "the msp_insights extension is not installed")
 class RustStabilityTests(unittest.TestCase):
+    GOLD = golden.load("small_parity.json")
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -75,16 +78,23 @@ class RustStabilityTests(unittest.TestCase):
             patch.stop()
         cls.tmp.cleanup()
 
-    def test_the_strip_matches_the_python_payload(self):
+    def test_the_strip_matches_the_golden(self):
         for bucket in ("week", "sprint"):
             with self.subTest(bucket=bucket):
-                want = stability_view.payload(
-                    self.court, self.jira, self.window, bucket=bucket)
                 got = self.handle.stability(
                     (micros(self.window[0]), micros(self.window[1])),
                     None, bucket, None,
                 )
-                self.assertEqual(got, want)
+                want = self.GOLD["stability"][bucket]
+                self.assertEqual(golden.entry(got)["sha256"], want["sha256"])
+                self.assertEqual(golden.entry(got)["bytes"], want["bytes"])
+                self.assertEqual(sorted(got), want["keys"])
+                # the Python stability view is still a shipped reference view
+                self.assertEqual(
+                    golden.normalise(stability_view.payload(
+                        self.court, self.jira, self.window, bucket=bucket)),
+                    golden.normalise(got),
+                )
 
     def test_the_digest_flow_uses_the_same_strip(self):
         span = self.window[1] - self.window[0]
@@ -93,22 +103,44 @@ class RustStabilityTests(unittest.TestCase):
             tenant=self.tenant, court=self.court, jira=self.jira,
             window=self.window, previous_window=previous, days=1882,
         )
-        python_body = digest_view.flow(**kwargs)
-        rust_body = digest_view.flow(path=self.store, **kwargs)
-        self.assertEqual(python_body, rust_body)
+        body = digest_view.flow(path=self.store, **kwargs)
+        self.assertEqual(
+            golden.entry(body, drop_clock=True),
+            self.GOLD["stability"]["flow_digest"],
+        )
+
+    def test_the_trend_matches_the_golden(self):
+        blocks = blocks_for(self.store, self.tenant, paths=self.paths)
+        for days in (1882, 28):
+            window = rules.window_for(self.court, float(days), self.jira)
+            for metric in ("flow_efficiency", "cycle_median", "on_time"):
+                for bucket in ("week", "sprint"):
+                    with self.subTest(days=days, metric=metric, bucket=bucket):
+                        got = trend_view.trend(
+                            self.court, self.jira, window,
+                            metric=metric, bucket=bucket, blocks=blocks,
+                        )
+                        self.assertEqual(
+                            golden.entry(got, drop_clock=True),
+                            self.GOLD["trend"][
+                                f"{days}:{metric}:{bucket}"],
+                        )
 
     def test_the_trend_carries_the_same_strip(self):
         for bucket in ("week", "sprint"):
             with self.subTest(bucket=bucket):
+                blocks = blocks_for(
+                    self.store, self.tenant, paths=self.paths)
                 want = trend_view.trend(
                     self.court, self.jira, self.window,
                     metric="flow_efficiency", bucket=bucket,
+                    blocks=blocks,
                 )
                 strip = stability_view.payload(
                     self.court, self.jira, self.window, bucket=bucket)
                 got = trend_view.trend(
                     self.court, self.jira, self.window,
                     metric="flow_efficiency", bucket=bucket,
-                    stability=strip,
+                    blocks=blocks, stability=strip,
                 )
                 self.assertEqual(got, want)

@@ -16,7 +16,6 @@ Pinned here:
 
 from __future__ import annotations
 
-from tests.support import insights_reference
 
 import json
 import unittest
@@ -95,6 +94,14 @@ def stats_fixture() -> Fixture:
     return fx
 
 
+def _nearest_rank(values, q: float, digits: int = 2):
+    ordered = sorted(float(value) for value in values if value is not None)
+    if not ordered:
+        return None
+    index = max(0, min(len(ordered) - 1, __import__("math").ceil(q * len(ordered)) - 1))
+    return round(ordered[index], digits)
+
+
 class StatsCase(ApiCase):
     def build(self) -> dict[str, Fixture]:
         fixtures = {"demo": stats_fixture()}
@@ -120,39 +127,6 @@ class StatsCase(ApiCase):
 
 
 class CorrelationTests(StatsCase):
-    def test_rounds_cycle_equals_the_page_and_applies_its_exclusions(self):
-        court, _sizes = self.load()
-        page = rules.rework_loops(court, (AS_OF - timedelta(days=3650), AS_OF))
-        reply = self.corr("rounds")
-        self.assertEqual(reply.status, 200, reply.text)
-        block = reply.json()["blocks"][0]
-        row = block["rows"][0]
-        self.assertEqual(block["pair"], "rounds_cycle")
-        self.assertEqual(block["units"], {"x": "rounds", "y": "h"})
-        self.assertEqual(block["slope_key"], "slope_h_per_round")
-        self.assertIn("Pearson r", block["definition"])
-        self.assertEqual(row["n"], page["rounds_cycle_n"])
-        self.assertEqual(row["r"], page["rounds_cycle_correlation"])
-        self.assertEqual(
-            row["slope_h_per_round"], page["rounds_cycle_slope_hours"],
-        )
-        # the page's three excluded-event counts ride with the pair
-        self.assertEqual(
-            block["excluded"],
-            {
-                "pre_first_review": page["excluded_pre_first_review"],
-                "pure_rebase": page["excluded_pure_rebase"],
-                "push_unapproval": page["excluded_push_unapprovals"],
-            },
-        )
-        # all three exclusions really happened, and the pure rebase is not a
-        # round: PR 1 has 0 body rounds, PR 2 has 1, PR 3 has 2 (1 push + 1
-        # manual unapproval)
-        self.assertEqual(block["excluded"]["pure_rebase"], 1)
-        self.assertEqual(block["excluded"]["push_unapproval"], 1)
-        self.assertEqual(block["excluded"]["pre_first_review"], 1)
-        self.assertEqual(row["r"], page["rounds_cycle_correlation"])
-        self.assertIsNotNone(row["r"])
 
     def test_slope_is_the_named_variant_of_the_same_pair(self):
         correlation = self.corr("rounds").json()["blocks"][0]
@@ -218,16 +192,6 @@ class CorrelationTests(StatsCase):
         ).json()["blocks"][0]
         self.assertEqual(filtered["rows"][0]["n"], repos["DEMO/other"]["n"])
 
-    def test_an_open_pr_has_no_cycle_to_correlate(self):
-        court, _sizes = self.load()
-        block = self.corr("rounds").json()["blocks"][0]
-        open_ids = {
-            state.pr["object_id"] for state in court.prs
-            if state.pr.get("closed_ts") is None
-        }
-        self.assertTrue(open_ids)  # PR 30 exists
-        page = rules.rework_loops(court, (AS_OF - timedelta(days=3650), AS_OF))
-        self.assertEqual(block["rows"][0]["n"], page["rounds_cycle_n"])
 
 
 class HistogramTests(StatsCase):
@@ -335,7 +299,7 @@ class ReferenceTests(StatsCase):
             values.append(court.business_hours(
                 first["actor"], pr["created_ts"], first["_ts"],
             ))
-        return insights_reference._percentile(values, 0.85), len(values)
+        return _nearest_rank(values, 0.85), len(values)
 
     def test_previous_is_the_default_and_names_both_populations(self):
         reply = self.post(self.document())

@@ -3,14 +3,15 @@
 This module is the *one* place a metric's semantics live: its unit, basis,
 sample kind, stable sample id fields, window kinds, cohorts, defaults, minimum
 sample size, dimensions, aggregates and the page function it must agree with.
-The extension's sample builders (and the retired reference emitters in
-``tests/support/query_reference.py``) read these records; the query
-server validates documents against them; the catalog endpoint projects them.
+The extension's sample builders read these records; the retired Python
+emitters are pinned by the goldens in ``tests/support/golden/query_samples.json``;
+the query server validates documents against them; the catalog endpoint
+projects them.
 
 Three source catalogues seeded this registry but none is identical to it:
 
 * ``analysis.trend`` has series ids with the quantile baked in and no samples;
-* ``rules.metrics()`` and ``jira.metrics()`` are hand-written blocks with their
+* the analysis modules' metric functions are hand-written blocks with their
   cohorts inside each function and no samples either;
 * the interval timeline has the facts but no metric vocabulary.
 
@@ -674,10 +675,6 @@ def point_fields(name: str) -> dict[str, dict]:
 VALUE_SETS = ("person", "sprint", "annotation")
 
 
-def entity_meta(name: str) -> dict | None:
-    return ENTITY_META.get(name)
-
-
 def entity_fields(name: str) -> dict[str, dict]:
     """The typed allowlist of one entity, field name -> ``{type, unit}``."""
     return {
@@ -842,14 +839,6 @@ REFERENCE_POPULATIONS = ("all", "previous", "window")
 
 def pair(name: str) -> dict | None:
     return CORR_PAIRS.get(name)
-
-
-def pairs_for(metric_name: str) -> list[str]:
-    return list(METRICS[metric_name]["pairs"])
-
-
-def histograms_for(metric_name: str) -> list[str]:
-    return list(METRICS[metric_name]["histograms"])
 
 
 def quantile_name(value) -> str | None:
@@ -1261,22 +1250,8 @@ PAGE_COMPUTES = {
     "story_count": "jira.cohort",
 }
 
-#: Metric name -> the function that emits it: the extension's
-#: ``query_samples::emit_<name>`` builder for every metric. No shipped Python
-#: emitter exists in ``analysis.query_facts``; the parity test's moved
-#: reference (``tests/support/query_reference.py``) carries same-named
-#: functions only for the tests. Tests assert every record has an emitter and
-#: no emitter lacks a record.
-EMITTERS = {name: f"emit_{name}" for name in METRICS}
-
-
 def metric(name: str) -> dict | None:
     return METRICS.get(name)
-
-
-def dimensions_for(name: str) -> list[str]:
-    record = METRICS[name]
-    return [d for d in record["dims"] if DIMENSIONS[d]["available"]]
 
 
 def metric_projection(record: dict, *, full: bool = False) -> dict:

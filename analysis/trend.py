@@ -3,11 +3,12 @@
 Every figure the product reports is a single window aggregate, so a lead cannot
 answer "is flow efficiency improving week over week?". This module buckets the
 *existing* metrics by week (or by sprint) and returns one point per bucket. It
-defines **no new metric**: each point is the same function the window figure
-comes from — ``rules.flow_efficiency``, ``rules.cycle_time``,
-``jira.sprint_delivery`` — evaluated on the bucket's own window, with the same
-cohort rule ("items created in the window") and the same business-hours
-calendar. That is why a trend can never disagree with the headline.
+defines **no new metric**: each point is the same engine block the window
+figure comes from — ``flow_efficiency``, ``cycle_time``, ``sprint_delivery`` —
+read through the caller's block provider (the route backs it with
+``rust_compute.metrics``) on the bucket's own window, with the same cohort
+rule ("items created in the window") and the same business-hours calendar.
+That is why a trend can never disagree with the headline.
 
 The bucket boundaries are presentation, not analysis:
 
@@ -24,12 +25,12 @@ it. The active sprint is named in the payload when one exists.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from typing import Callable
 
 from analysis import aging as aging_view
 from analysis import annotations as annotation_view
 from analysis import ballcourt
 from analysis import jira as jira_analysis
-from analysis import rules
 from analysis import stability as stability_view
 from ingest.store import iso
 
@@ -373,6 +374,7 @@ def _point(
     start: datetime,
     end_inclusive: datetime,
     *,
+    blocks: Callable[[list[str], tuple[datetime, datetime]], dict] | None = None,
     sprints: list[dict] | None = None,
     outcomes: dict[str, dict] | None = None,
     stories: list | None = None,
@@ -382,7 +384,9 @@ def _point(
     """``(value, n, extra)`` for one bucket — the same function as the headline."""
     window = (start, end_inclusive)
     if metric in ("flow_efficiency", "wait_hours"):
-        block = rules.flow_efficiency(court, window)
+        if blocks is None:
+            raise ValueError("the trend needs a block provider for flow_efficiency")
+        block = blocks(["flow_efficiency"], window)["flow_efficiency"]
         value = (
             block["aggregate_efficiency"] if metric == "flow_efficiency"
             else block["waiting_hours"]
@@ -395,7 +399,9 @@ def _point(
             "censored": _open_in_bucket(court, start, end_inclusive),
         }
     if metric in ("cycle_median", "cycle_p85"):
-        block = rules.cycle_time(court, window)
+        if blocks is None:
+            raise ValueError("the trend needs a block provider for cycle_time")
+        block = blocks(["cycle_time"], window)["cycle_time"]
         value = (
             block["median_hours"] if metric == "cycle_median"
             else block["p85_hours"]
@@ -559,6 +565,7 @@ def trend(
     metric: str = DEFAULT_METRIC,
     bucket: str = DEFAULT_BUCKET,
     *,
+    blocks: Callable[[list[str], tuple[datetime, datetime]], dict] | None = None,
     annotations: list[dict] | None = None,
     spans: list[dict] | None = None,
     stability: dict | None = None,
@@ -580,10 +587,15 @@ def trend(
     start, end = window
     bounds = bucket_bounds(court, data, window, bucket)
 
-    sprints = (
-        jira_analysis.sprint_delivery(court, data, window).get("sprints") or []
-        if metric == "on_time" else None
-    )
+    if metric == "on_time":
+        if blocks is None:
+            raise ValueError("the trend needs a block provider for sprint_delivery")
+        sprints = (
+            blocks(["sprint_delivery"], window)["sprint_delivery"]
+            .get("sprints") or []
+        )
+    else:
+        sprints = None
     outcomes = (
         jira_analysis.sprint_outcomes(court, data)[1]
         if metric in ("throughput_stories", "cumulative_flow") else None
@@ -612,8 +624,9 @@ def trend(
             continue
         end_inclusive = high - MICROSECOND if row["exclusive_end"] else high
         value, n, extra = _point(
-            metric, court, low, end_inclusive, sprints=sprints,
-            outcomes=outcomes, stories=stories, flow=flow.get(row["start"]),
+            metric, court, low, end_inclusive, blocks=blocks,
+            sprints=sprints, outcomes=outcomes, stories=stories,
+            flow=flow.get(row["start"]),
             point=min(end_inclusive, court.snapshot),
         )
         points.append({

@@ -1117,16 +1117,18 @@ class DigestApiTests(unittest.TestCase):
         }
 
         def call(rounds, days):
-            with mock.patch.multiple(
-                digest_view.insights_rules,
-                time_to_first_review=mock.Mock(return_value=first),
-                rework_loops=mock.Mock(return_value=rounds),
-                pr_size=mock.Mock(return_value=size),
-                review_cost=mock.Mock(return_value=cost),
-            ):
+            blocks = {
+                "time_to_first_review": first,
+                "rework_loops": rounds,
+                "pr_size": size,
+                "review_cost": cost,
+            }
+            with mock.patch.object(
+                    digest_view, "_batched", return_value=blocks):
                 return digest_view.reviews(
                     tenant="demo", court=_Court(), jira=_Jira(), sizes={},
                     window=(AS_OF - DAY, AS_OF), days=days,
+                    path=Path("/nonexistent/store"),
                 )
 
         kpis = {kpi["label"]: kpi for kpi in call(merged, 7)["kpis"]}

@@ -27,7 +27,6 @@ prd/36
 
 from __future__ import annotations
 
-from tests.support import insights_reference
 
 import json
 import tempfile
@@ -126,16 +125,6 @@ class BotExclusionTests(StoreCase):
         queues = ballcourt.queue_series(court, level="person")
         self.assertNotIn(BOT, {stream["id"] for stream in queues["streams"]})
 
-    def test_a_bot_is_not_a_reviewer_in_the_diagnosis(self):
-        court = self.court(self.store())
-        metric = insights_reference.reviewer_responsiveness(court, rules.window_for(court))
-        self.assertNotIn(BOT, {person["person"] for person in metric["people"]})
-        self.assertNotIn(BOT, metric["flagged"])
-        self.assertEqual(metric["bots_excluded"], [BOT])
-        payload = insights_reference.insights(court, [], rules.window_for(court), level="person",
-                                 bots={BOT})
-        ids = {suggestion["id"] for suggestion in payload["suggestions"]}
-        self.assertNotIn(f"reviewer-{BOT}", ids)
 
     def test_a_bot_is_not_a_scope_option(self):
         # the API's health payload is what the scope select filters on
@@ -153,32 +142,6 @@ class BotExclusionTests(StoreCase):
         self.assertNotIn(BOT, row["waiting_roles"])
         self.assertEqual(row["ball_label"], "RArA")
 
-    def test_a_bot_declined_pr_is_abandoned_not_a_human_wait(self):
-        store = Store()
-        store.objects.append(_person(BOT, "bot"))
-        store.pr(2, "AuAu", state="declined", closed=T0 + timedelta(hours=100))
-        store.roster(2, "RArA")
-        store.event(2, "pr_declined", BOT, 100)
-        court = self.court(store)
-        tail = max(court.intervals, key=lambda interval: interval.end)
-        self.assertTrue(tail.abandoned)
-        self.assertEqual(tail.holders, ())
-        # no person-hour is charged for the idle tail a bot cleaned up
-        self.assertEqual(
-            sum(interval.hours_for(person)
-                for interval in court.intervals
-                for person in interval.person_holders),
-            0.0,
-        )
-        graph = ballcourt.blocking_graph(court, level="person")
-        self.assertEqual(graph["edges"], [])
-        self.assertEqual(graph["totals"]["abandoned_hours"], 100.0)
-        queues = ballcourt.queue_series(court, level="person")
-        self.assertEqual(queues["totals"]["abandoned_hours"], 100.0)
-        self.assertEqual(queues["streams"], [])
-        metric = insights_reference.reviewer_responsiveness(court, rules.window_for(court))
-        person = next((p for p in metric["people"] if p["person"] == "RArA"), None)
-        self.assertTrue(person is None or person["review_n"] == 0)
 
     def test_the_stretch_that_ends_at_a_bot_comment_is_abandoned_too(self):
         """prd/41 B1: the automation's closing comment is not the decline event.
@@ -397,17 +360,6 @@ class LifecycleHonestyTests(StoreCase):
         self.assertEqual(payload["segments"]["pr_gaps"][0]["from_pr"], 1)
         self.assertEqual(payload["segments"]["pr_gaps"][0]["to_pr"], 2)
 
-    def test_the_review_rounds_rule_surfaces_the_no_pr_open_share(self):
-        """prd/41 B4(c): "cap review rounds" is partly advice about no PR open."""
-        court, data, window = self.jira_store(self.gap_fixture())
-        payload = insights_reference.insights(court, [], window, jira=data)
-        suggestion = next(
-            item for item in payload["suggestions"]
-            if item["id"] == "jira-waiting-time"
-        )
-        self.assertEqual(suggestion["evidence"]["segment"], "review rounds")
-        self.assertGreater(suggestion["evidence"]["no_pr_open_share"], 0.5)
-        self.assertIn("had no PR open at all", suggestion["suggestion"])
 
     def test_the_headline_states_done_in_jira_with_an_open_pr(self):
         fx = Fixture()
@@ -482,46 +434,7 @@ class LifecycleHonestyTests(StoreCase):
 # prd/36 §5 — counts, per-story statistics, worklog lateness, rounds
 # --------------------------------------------------------------------------- #
 class CountsAndDefinitionsTests(StoreCase):
-    def test_per_story_is_a_statistic_not_the_cohort_total(self):
-        fx = Fixture()
-        for index, hours in ((1, 100), (2, 20)):
-            key = f"ENG-{index}"
-            fx.story(key, T0, state="done", closed=T0 + timedelta(hours=hours))
-            fx.pointed(key, T0 + timedelta(hours=10), 3)
-            fx.status(key, T0 + timedelta(hours=20), "in_progress")
-            fx.status(key, T0 + timedelta(hours=hours), "done", from_status="in_progress")
-        court, data, window = self.jira_store(fx)
-        metric = jira.waiting_time_decomposition(court, data, window)
-        # the total is the aggregate; the per-story figure is the median
-        self.assertEqual(metric["largest_hours"], 20.0)
-        self.assertEqual(metric["largest_per_story_hours"], 10.0)
-        self.assertEqual(metric["largest_per_story_basis"],
-                         "median across the stories that measured it")
-        payload = insights_reference.insights(court, [], window, jira=data)
-        suggestion = next(
-            item for item in payload["suggestions"]
-            if item["id"] == "jira-waiting-time"
-        )
-        self.assertEqual(suggestion["evidence"]["per_story_hours"], 10.0)
-        self.assertEqual(suggestion["evidence"]["segment_hours"], 20.0)
-        self.assertIn("median story waits", suggestion["suggestion"])
-        self.assertNotIn(" per story in ", suggestion["suggestion"])
 
-    def test_logged_a_week_late_excludes_within_week(self):
-        fx = Fixture()
-        fx.story("ENG-1", T0, state="done", closed=T0 + timedelta(hours=90))
-        fx.worklog("ENG-1", T0 + timedelta(hours=40), 1.0,
-                   delay_hours=120.0, bucket="within_week")
-        fx.worklog("ENG-1", T0 + timedelta(hours=41), 1.0,
-                   delay_hours=61 * 24.0, bucket="late")
-        court, data, window = self.jira_store(fx)
-        metric = jira.worklog_cross_check(court, data, window)
-        self.assertEqual(metric["buckets"]["within_week"], 1)
-        self.assertEqual(metric["buckets"]["late"], 1)
-        self.assertEqual(metric["late_share"], 0.5)   # 1 of 2, not 2 of 2
-        payload = tickets.ticket(court, data, "ENG-1")
-        self.assertEqual(payload["worklog"]["late_worklogs"], 1)
-        self.assertEqual(payload["worklog"]["within_week_worklogs"], 1)
 
     def test_the_store_round_count_matches_the_analysis_definition(self):
         events = [

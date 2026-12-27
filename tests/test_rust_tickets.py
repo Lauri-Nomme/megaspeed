@@ -1,11 +1,10 @@
-"""The ticket/epic pages on the column adapters, against the Python loader.
+"""The ticket/epic pages on the column adapters, against golden payloads.
 
 `/api/ticket`, `/api/epic`, `/api/epics` and the two digests now read a court
-and a `JiraData` rebuilt from the extension's columns; there is no bundle to
-compare against any more (the loaders live in `tests/support/court_fixture.py`
-as the independent reference). These tests pin:
+and a `JiraData` rebuilt from the extension's columns; the loaders live in
+`tests/support/court_fixture.py` as the reference. These tests pin:
 
-* the three payloads equal the ones the Python loader objects produce;
+* the three payloads match the golden recorded from the Python loader objects;
 * the adapter's inputs carry the loader's objects (stories, PRs, events);
 * the route opens no DuckDB connection once the adapters are cached.
 
@@ -16,8 +15,6 @@ Skips when the extension is absent.
 
 from __future__ import annotations
 
-from tests.support import insights_reference
-
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,7 +24,7 @@ from analysis import rules as insights_rules
 from analysis import tickets as ticket_view
 from server import app as app_module
 from server import rust_compute
-from tests.support import court_fixture
+from tests.support import court_fixture, golden
 from tests.support import reference
 from tests.support.store_fixture import build_store
 
@@ -40,34 +37,10 @@ def _drop_caches() -> None:
     app_module._epics_cache.clear()
 
 
-class _ReferenceInputs:
-    """The Python loader's objects, shaped like `StoreInputs` for the views."""
-
-    adapted = False
-
-    def __init__(self, court, jira, threads, sizes, benchmarks, epic_actors):
-        self.court = court
-        self.jira = jira
-        self.threads = threads
-        self.open_threads = threads
-        self.sizes = sizes
-        self.epic_actors = epic_actors
-        self._benchmarks = benchmarks
-
-    @property
-    def bots(self):
-        return self.court.bots
-
-    @property
-    def gaps(self):
-        return self.jira
-
-    def benchmarks(self):
-        return self._benchmarks
-
-
 @unittest.skipUnless(EXTENSION, "the msp_insights extension is not installed")
 class RustTicketAdapterTests(unittest.TestCase):
+    GOLD = golden.load("small_parity.json")["tickets"]["digests"]
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -89,7 +62,7 @@ class RustTicketAdapterTests(unittest.TestCase):
             cls.court = court_fixture.load(
                 con, calendar=reference.calendar(cls.tenant, cls.paths))
             cls.jira = court_fixture.load_jira(con, cls.court)
-            cls.threads = insights_reference.load_threads(con)
+            cls.threads = court_fixture.load_threads(con)
             cls.sizes = insights_rules.load_pr_sizes(con)
             cls.benchmarks = ticket_view.benchmark_cohorts(cls.court, cls.jira)
             cls.key = cls.jira.stories[0].key
@@ -108,24 +81,6 @@ class RustTicketAdapterTests(unittest.TestCase):
             patch.stop()
         cls.tmp.cleanup()
 
-    def reference_inputs(self):
-        return _ReferenceInputs(
-            self.court, self.jira, self.threads, self.sizes,
-            self.benchmarks, self.epic_actors,
-        )
-
-    def reference_payloads(self) -> dict:
-        inputs = self.reference_inputs()
-        _drop_caches()
-        return {
-            "ticket": app_module._ticket_payload(
-                inputs, self.tenant, self.store, self.key),
-            "epic": app_module._epic_payload(
-                inputs, self.tenant, self.store, self.epic),
-            "epics": app_module._epics_payload(
-                inputs, self.tenant, self.store),
-        }
-
     def adapter_payloads(self) -> dict:
         _drop_caches()
         with app_module._store_inputs(self.tenant, self.store) as inputs:
@@ -138,12 +93,12 @@ class RustTicketAdapterTests(unittest.TestCase):
                     inputs, self.tenant, self.store),
             }
 
-    def test_the_payloads_match_the_loader_objects(self):
-        expected = self.reference_payloads()
+    def test_the_payloads_match_the_goldens(self):
         got = self.adapter_payloads()
-        for name in expected:
+        for name, want in self.GOLD.items():
             with self.subTest(payload=name):
-                self.assertEqual(got[name], expected[name])
+                self.assertEqual(
+                    golden.entry(got[name], drop_clock=True), want)
 
     def test_the_adapter_inputs_carry_the_loader_objects(self):
         adapted = rust_compute.store_inputs(

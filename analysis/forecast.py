@@ -74,10 +74,6 @@ _DAY = timedelta(days=1)
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
-#: The refusal vocabulary (prd/60 §Data model). ``overload`` is prd/61's flag.
-REFUSAL_CODES = ("sparse", "erratic", "overload")
-
-
 # --------------------------------------------------------------------------- #
 # small shared helpers
 # --------------------------------------------------------------------------- #

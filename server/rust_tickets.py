@@ -2,9 +2,8 @@
 Jira layer, the threads, the PR sizes and the epic owners.
 
 `analysis` is unchanged: it receives the same `BallCourt`/`JiraData`/thread
-dicts `_analysis_bundle` builds, only from columns instead of the DuckDB
-loader. The inputs are cached per store version by the wrapper, like the
-bundle they replace.
+dicts the extension's adapters build from columns. The inputs are cached per
+store version by the wrapper.
 
 Every part is lazy, because the routes ask for different halves and the
 loader's slots are lazy too: `/api/delivery` reads no field of the court at
@@ -30,7 +29,7 @@ events / 2,363 stories), first request in a fresh process:
 * the open threads, on first use: ~35 ms against `load_threads`' ~48; the
   whole thread list (what the hygiene digest reads) ~60 ms against 48;
 * the PR sizes (the reviews digest): one read of the PR objects, ~15 ms;
-* benchmarks: the same cohort walk `_analysis_bundle` caches.
+* benchmarks: the same cohort walk the Python views use.
 
 So the first request is the loader's own work split across the same objects —
 measured at parity within the run-to-run spread (see docs/port-status.md) — and
@@ -203,9 +202,8 @@ class StoreInputs:
         """The loader's `JiraData`, built on the first read.
 
         A proxy, because some views take the layer and never touch it (the
-        worklog digest passes it only to its Python fallback, which the Rust
-        block makes unreachable), and building 37k event dicts for that would
-        be the duplicate this unit removes.
+        worklog digest passes it only to the Rust block), and building 37k
+        event dicts for that would be the duplicate this unit removes.
         """
         return _LazyJira(self)
 

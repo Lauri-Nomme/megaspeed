@@ -83,17 +83,6 @@ BOUNDARY_ORDER = (
     "merged", "done",
 )
 
-#: The order the *clock* should show (prd/63 F17). It differs from
-#: ``BOUNDARY_ORDER``: the workflow's verification stage follows the merge
-#: (concepts.md §5), so "in_verification before PR open" is a correct sequence,
-#: not an inversion. A boundary is flagged only when it precedes its
-#: predecessor on this list.
-BOUNDARY_CLOCK_ORDER = (
-    "created", "refined", "ready", "sprint", "started", "pr_open",
-    "reviewer_added", "in_review", "first_review", "approval", "merged",
-    "in_verification", "done",
-)
-
 #: Only these boundaries have a strict, one-way dependency. `ready`/`refined`
 #: and the PR events vs the workflow's `in_review` status can legitimately land
 #: in either order, so flagging them would invent a quirk (prd/63 F17).

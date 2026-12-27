@@ -3,8 +3,8 @@
 The extension's ``query_samples`` builds every metric's **samples**, not
 pre-aggregated numbers: a stable ``sample_id``, the timestamps the window kind
 needs, a value and the direct dimensions it can support. This module carries
-the document facts, rows and values; the retired Python sample emitters live
-only in ``tests/support/query_reference.py``.
+the document facts, rows and values; the retired Python sample emitters are
+pinned only by the goldens in ``tests/support/golden/query_samples.json``.
 
 Honesty rules:
 
@@ -631,13 +631,6 @@ def enrich_sprint(samples: list[Sample], sample_kind: str,
         sprints = _story_sprints(ctx, dims.get("ticket"))
         dims["sprints"] = sprints
         dims["sprint"] = sprints[0] if sprints else None
-
-
-def enrich_joins(samples: list[Sample], sample_kind: str,
-                 ctx: FactContext) -> None:
-    """Both joined dimensions (kept for callers that name no dimension set)."""
-    enrich_epic(samples, sample_kind, ctx)
-    enrich_sprint(samples, sample_kind, ctx)
 
 
 def attach_absence(samples: list[Sample], sample_kind: str, ctx: FactContext) -> None:
@@ -1771,7 +1764,7 @@ SAMPLE_SOURCE = None
 #: Set by ``server.rust_compute.query_session``: inside it the extension is the
 #: **only** sample source. Every metric is the engine's; there is no shipped
 #: Python emitter to fall back on outside a session either — the retired
-#: reference implementations live in ``tests/support/query_reference.py``.
+#: implementations are recorded in ``tests/support/golden/query_samples.json``.
 IN_SESSION: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "query_facts_engine_session", default=False,
 )
@@ -1887,7 +1880,7 @@ def emit(metric: str, court, data, window, window_kind: str | None = None,
     :class:`SampleRefused` and nothing below runs. Every metric is the engine's
     — there is no shipped Python emitter left, so an outside-session call raises
     :class:`SampleRefused` for all ten metrics too. The retired reference
-    implementations live in ``tests/support/query_reference.py``.
+    values are recorded in ``tests/support/golden/query_samples.json``.
     """
     if metric not in registry.METRICS:
         raise KeyError(metric)

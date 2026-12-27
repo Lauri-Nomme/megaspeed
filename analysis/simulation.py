@@ -758,7 +758,8 @@ def _refinement_block(refinement: dict | None) -> dict:
 
 
 def calibrate(court, window=None, conn=None, bots=None,
-              include_bots: bool = False, refinement: dict | None = None) -> dict:
+              include_bots: bool = False, refinement: dict | None = None,
+              blocks=None) -> dict:
     """Derive the model from the store. Every number here is recomputable.
 
     ``window`` defaults to the whole store (``ballcourt.window_from_events``).
@@ -768,10 +769,12 @@ def calibrate(court, window=None, conn=None, bots=None,
     the obvious call ``calibrate(court, window, conn=con)`` cannot staff a
     service account as a reviewer. ``include_bots=True`` is for debugging only.
 
-    ``refinement`` is the measured created → ready cost (prd/42 M3,
-    ``jira.refinement_cost``); the policy lab's refinement knob needs it, and it
-    is passed in because the simulation's own input is the ball-court, not the
-    Jira layer.
+    ``refinement`` is the measured created → ready cost (prd/42 M3, the
+    extension's ``refinement_cost`` block); the policy lab's refinement knob
+    needs it, and it is passed in because the simulation's own input is the
+    ball-court, not the Jira layer. ``blocks`` is the caller's provider for the
+    historical ``cycle_time`` and ``flow_efficiency`` blocks (the route backs it
+    with ``rust_compute.metrics``); there is no shipped Python fallback.
     """
     bots = set() if include_bots else (set(bots or ()) | _store_bots(conn))
     start, end = window or ballcourt.window_from_events(court, None)
@@ -963,11 +966,14 @@ def calibrate(court, window=None, conn=None, bots=None,
     cycle_mean = _mean(cycle_means)
 
     # -- history (the validation gate's other side) ------------------------- #
-    from analysis import rules as rules_module
-
     historical_window = (start, end)
-    cycle = rules_module.cycle_time(court, historical_window)
-    efficiency = rules_module.flow_efficiency(court, historical_window)
+    if blocks is None:
+        raise ValueError(
+            "calibrate needs a block provider for the historical cycle and "
+            "flow blocks")
+    historical = blocks(["cycle_time", "flow_efficiency"], historical_window)
+    cycle = historical["cycle_time"]
+    efficiency = historical["flow_efficiency"]
 
     merged = [state for state in cohort if state.pr["state"] == "merged"]
     calibration = {

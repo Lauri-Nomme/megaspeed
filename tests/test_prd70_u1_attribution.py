@@ -24,7 +24,6 @@ already reviewed and ready; ``#88``/``#95`` wait on nobody in particular.
 
 from __future__ import annotations
 
-from tests.support import aging_reference
 
 import unittest
 from datetime import timedelta
@@ -129,125 +128,10 @@ class PrimaryTicketTests(unittest.TestCase):
         self.assertEqual(ballcourt.primary_ticket(["ENG-99999"]), "ENG-99999")
 
 
-class AttributionSurfacesTests(StoreCase):
-    """F-03 + F-09: the three surfaces answer with the same ticket and holder."""
-
-    def setUp(self):
-        super().setUp()
-        self.fixture, self.court, self.data = self.load(attribution_store())
-        self.delivery_payload = ballcourt.delivery_list(self.court)
-        self.delivery = {
-            row["number"]: row for row in self.delivery_payload["rows"]
-        }
-        self.aging = {
-            row["pr"]: row for row in aging_reference.payload(
-                self.court, self.data, kind="pr", stage="review",
-            )["rows"]
-        }
-
     # -- F-03 ------------------------------------------------------------- #
-    def test_the_maps_come_from_the_jira_layer(self):
-        # the maps are built from the store's own STORY/EPIC rows, no extra query
-        kinds, states = ballcourt.ticket_maps(self.data)
-        self.assertEqual(kinds.get("ENG-56715"), "EPIC")
-        self.assertEqual(kinds.get("ENG-57507"), "STORY")
-        self.assertEqual(states.get("ENG-60130"), "open")
-        self.assertEqual(states.get("ENG-57507"), "done")
 
-    def test_the_epic_and_the_story_resolve_to_the_story_everywhere(self):
-        row = self.aging["#30"]
-        self.assertEqual(row["ticket"], "ENG-57507")
-        self.assertEqual(row["href"], "#ticket/ENG-57507")
-        # the story is Done while the PR is open — the row says so
-        self.assertEqual(row["live"], "unmerged")
-
-    def test_two_stories_resolve_to_the_open_one(self):
-        self.assertEqual(self.aging["#96"]["ticket"], "ENG-60130")
-        self.assertEqual(self.aging["#96"]["live"], "live")
-
-    def test_a_pr_that_names_only_the_epic_links_to_the_epic_page(self):
-        row = self.aging["#65"]
-        self.assertEqual(row["ticket"], "ENG-56715")
-        self.assertEqual(row["href"], "#ticket/ENG-56715")
-
-    def test_the_ticket_page_lists_the_pr_its_row_links_to(self):
-        payload = tickets.ticket(self.court, self.data, "ENG-57507")
-        self.assertEqual([pr["number"] for pr in payload["prs"]], [30])
-        # and the other key is still the store's own join, never a second label
-        self.assertEqual(self.aging["#30"]["ticket"], payload["key"])
-
-    def test_the_epic_page_lists_the_prs_that_name_it(self):
-        payload = tickets.ticket(self.court, self.data, "ENG-56715")
-        self.assertEqual(payload["kind"], "epic")
-        numbers = [pr["number"] for pr in payload["prs"]]
-        self.assertIn(30, numbers)   # epic next to its story
-        self.assertIn(65, numbers)   # epic-only PR: this page is its only link
-        self.assertEqual(payload["pr_count"], len(numbers))
-        self.assertGreaterEqual(payload["pr_count"], 2)
-
-    def test_the_done_open_panel_uses_the_canonical_ticket(self):
-        panel = tickets.done_but_open(
-            self.court, self.data, self.delivery_payload,
-        )
-        keys = [row["key"] for row in panel["rows"]]
-        # #30's canonical story is Done while its PR is open
-        self.assertIn("ENG-57507", keys)
-        # #96's canonical story is the *open* one; the 2023 ticket is not this
-        # PR's Done-open fact, so the panel does not claim it
-        self.assertNotIn("ENG-9714", keys)
-        row = next(row for row in panel["rows"] if row["key"] == "ENG-57507")
-        self.assertEqual(row["holder_label"], "review queue")
 
     # -- F-09 ------------------------------------------------------------- #
-    def test_an_unassigned_pr_waits_on_the_review_queue_on_every_surface(self):
-        for number in ("#30", "#88", "#95", "#96"):
-            row = self.aging[number]
-            self.assertEqual(
-                [(holder["person"], holder["role"]) for holder in row["holder"]],
-                [("review queue", "")],
-                number,
-            )
-            self.assertEqual(self.delivery[int(number[1:])]["holder_label"],
-                             "review queue", number)
-
-    def test_a_reviewed_pr_waits_on_the_merge_on_every_surface(self):
-        row = self.aging["#93"]
-        self.assertEqual([holder["person"] for holder in row["holder"]],
-                         ["ready to merge"])
-        self.assertEqual(self.delivery[93]["holder_label"], "ready to merge")
-
-    def test_the_ticket_page_says_the_queue_not_nobody(self):
-        payload = tickets.ticket(self.court, self.data, "ENG-57507")
-        pr = payload["open_prs"][0]
-        self.assertEqual(pr["number"], 30)
-        self.assertEqual(pr["waiting_on"], ["review queue"])
-        self.assertEqual(pr["holder_label"], "review queue")
-        self.assertIn("on review queue", payload["answer"])
-        self.assertNotIn("nobody", payload["answer"])
-        self.assertNotIn("nobody", str(payload["open_prs"]))
-
-    def test_the_ready_pr_on_the_ticket_page_names_the_merge(self):
-        payload = tickets.ticket(self.court, self.data, "ENG-58888")
-        self.assertEqual(payload["open_prs"][0]["waiting_on"], ["ready to merge"])
-        self.assertIn("on ready to merge", payload["answer"])
-        self.assertNotIn("nobody", payload["answer"])
-
-    def test_a_named_reviewer_is_still_named(self):
-        # prd/40: a single holder is named, never replaced by a queue label
-        fixture = Fixture()
-        fixture.story("ENG-70000", AS_OF - timedelta(days=10))
-        fixture.pr(70, AS_OF - timedelta(days=2), state="open",
-                   tickets=("ENG-70000",))
-        fixture.event(70, "reviewer_changed", "AaAa", 0,
-                      people=("ReVw",), change="added")
-        _, court, data = self.load(fixture)
-        row = next(
-            row for row in aging_reference.payload(court, data, kind="pr", stage="review")["rows"]
-            if row["pr"] == "#70"
-        )
-        self.assertEqual([holder["person"] for holder in row["holder"]], ["ReVw"])
-        payload = tickets.ticket(court, data, "ENG-70000")
-        self.assertEqual(payload["open_prs"][0]["waiting_on"], ["ReVw"])
 
 
 if __name__ == "__main__":

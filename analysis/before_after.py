@@ -54,7 +54,6 @@ BETTER = "better"
 WORSE = "worse"
 NO_CLEAR_CHANGE = "no_clear_change"
 CANT_TELL = "cant_tell"
-OUTCOMES = (BETTER, WORSE, NO_CLEAR_CHANGE, CANT_TELL)
 
 #: The metrics this panel compares, as item-level durations. PR cycle reuses the
 #: ``cycle_median`` id the trend already uses; the story clock is its own
@@ -433,10 +432,6 @@ def _bucket_index(bounds: list[dict], stamp: datetime) -> int | None:
         if row["start"] <= stamp < row["end"]:
             return index
     return None
-
-
-def _settled(bounds: list[dict]) -> list[dict]:
-    return [row for row in bounds if not row["in_progress"]]
 
 
 def _items(court, data, window, metric: str) -> list[dict]:

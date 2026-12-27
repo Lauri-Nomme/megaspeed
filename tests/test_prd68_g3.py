@@ -36,6 +36,7 @@ from analysis import ballcourt, jira, rules, simulation, tickets
 from ingest.store import connect
 from server import app as app_module
 from tests.test_ticket_view import Fixture, StoreCase, T0, fixture as pr_fixture
+from tests.support.engine_blocks import blocks_for
 
 
 def jira_only() -> Fixture:
@@ -71,9 +72,11 @@ class CalibrationRefinementTests(StoreCase):
         con, court, data = self.load(jira_only())
         try:
             window = rules.window_for(court, 90, data)
-            cost = jira.refinement_cost(court, data, window)
+            cost = blocks_for(self.path)(
+                ["refinement_cost"], window)["refinement_cost"]
             self.assertEqual(cost["hours"], 5.0)      # median of 4 h and 6 h
-            calibration = simulation.calibrate(court, window, refinement=cost)
+            calibration = simulation.calibrate(
+                court, window, refinement=cost, blocks=blocks_for(self.path))
         finally:
             con.close()
         # no PRs, so there is no review sample: the lab is not calibrated …
@@ -90,9 +93,11 @@ class CalibrationRefinementTests(StoreCase):
         con, court, data = self.load(jira_only())
         try:
             window = rules.window_for(court, 90, data)
-            empty = jira.refinement_cost(court, data, (window[1], window[1]))
+            empty = blocks_for(self.path)(
+                ["refinement_cost"], (window[1], window[1]))["refinement_cost"]
             self.assertIsNone(empty["hours"])
-            calibration = simulation.calibrate(court, window, refinement=empty)
+            calibration = simulation.calibrate(
+                court, window, refinement=empty, blocks=blocks_for(self.path))
         finally:
             con.close()
         self.assertIn("refinement", calibration)
@@ -104,7 +109,9 @@ class CalibrationRefinementTests(StoreCase):
     def test_without_a_refinement_argument_the_block_is_present_and_null(self):
         con, court, data = self.load(jira_only())
         try:
-            calibration = simulation.calibrate(court, rules.window_for(court, 90, data))
+            calibration = simulation.calibrate(
+                court, rules.window_for(court, 90, data),
+                blocks=blocks_for(self.path))
         finally:
             con.close()
         self.assertIn("refinement", calibration)
@@ -115,8 +122,11 @@ class CalibrationRefinementTests(StoreCase):
         con, court, data = self.load(pr_fixture())
         try:
             window = rules.window_for(court, None, data)
-            cost = jira.refinement_cost(court, data, window)
-            calibration = simulation.calibrate(court, window, conn=con, refinement=cost)
+            cost = blocks_for(self.path)(
+                ["refinement_cost"], window)["refinement_cost"]
+            calibration = simulation.calibrate(
+                court, window, conn=con, refinement=cost,
+                blocks=blocks_for(self.path))
         finally:
             con.close()
         self.assertTrue(calibration["ok"])

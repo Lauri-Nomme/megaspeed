@@ -5,7 +5,7 @@ independently of the store: the plain median without censoring, the risk set
 when items are censored, the tie convention (an event at an instant precedes a
 censoring at that instant), a median that is never reached, and the downsampled
 curve. The metric that feeds it from PR timestamps is tested in
-``test_flow_survival.py``.
+the retired flow/survival reference tests (golden-pinned now).
 
     python3 -m unittest discover -s tests -v
 """

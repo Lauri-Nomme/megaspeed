@@ -1104,3 +1104,59 @@ def load_jira(con, court: ballcourt.BallCourt | None = None) -> JiraData:
         epic_objects=epic_objects,
         events=sum(len(story.events) for story in stories),
     )
+
+
+# --------------------------------------------------------------------------- #
+# the review-thread reader (the hygiene/comment-tax postings)
+# --------------------------------------------------------------------------- #
+THREAD_SQL = (
+    "SELECT object_id, repo, pr_id, state, created_at, closed_at,"
+    " CAST(attributes AS VARCHAR) AS attrs FROM objects WHERE object_type = 'THREAD'"
+    " ORDER BY object_id"
+)
+
+
+def _has_attributes(con) -> bool:
+    """Older stores predate ``objects.attributes``; reads must degrade, not 503."""
+    rows = con.execute(
+        "SELECT column_name FROM information_schema.columns"
+        " WHERE table_schema = 'main' AND table_name = 'objects'"
+    ).fetchall()
+    return any(row[0] == "attributes" for row in rows)
+
+
+def load_threads(con) -> list[dict]:
+    """Review threads with their closed labels (prd/16): type + outcome.
+
+    Only ``comment_type`` / ``thread_outcome`` make the "comment tax" metric
+    possible; a store ingested before the text classifier has neither, and the
+    metric reports ``available: false`` rather than inventing a label.
+    """
+    if not _has_attributes(con):
+        return []
+    out: list[dict] = []
+    for object_id, repo, pr_id, state, created, closed, attrs in con.execute(THREAD_SQL).fetchall():
+        attributes = json.loads(attrs) if attrs else {}
+        out.append({
+            "object_id": object_id,
+            "repo": repo,
+            "pr_id": pr_id,
+            "state": state,
+            "created_at": to_naive_utc(created) if created else None,
+            "closed_at": to_naive_utc(closed) if closed else None,
+            "comment_type": attributes.get("comment_type"),
+            "thread_outcome": attributes.get("thread_outcome"),
+            # prd/70 F-10: *which* classifier produced those labels. The store
+            # can carry ``mock-v1`` placeholder labels (deterministic hashes)
+            # and later an imported model relabel (``ollama-v1``); the metric
+            # must be able to disclose the difference instead of calling both
+            # "a definite classifier read" (prd/16, data lifecycle).
+            "classifier_version": attributes.get("classifier_version"),
+            # prd/75: review / ci_notice / ci_finding / bot / bot_request /
+            # admin. A store from before the taxonomy has no attribute, and the
+            # safe reading is "review" (what every thread was assumed to be).
+            "comment_kind": attributes.get("comment_kind") or "review",
+            "severity": attributes.get("severity"),
+            "anchor_class": attributes.get("anchor_class"),
+        })
+    return out

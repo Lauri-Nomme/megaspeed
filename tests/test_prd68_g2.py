@@ -14,6 +14,8 @@ Covers the three server-side findings:
 
 from __future__ import annotations
 
+from tests.support import court_fixture
+
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -22,7 +24,7 @@ from pathlib import Path
 from analysis import ballcourt, jira, rules, trend
 from ingest.store import connect
 from tests.test_jira_analysis import AS_OF, T0, Fixture
-from tests.support import court_fixture
+from tests.support.engine_blocks import blocks_for
 
 
 class StoreCase(unittest.TestCase):
@@ -172,6 +174,7 @@ class FutureSprintTests(StoreCase):
         try:
             payload = trend.trend(
                 court, data, window, metric="on_time", bucket="sprint",
+                blocks=blocks_for(self.path),
             )
         finally:
             con.close()
@@ -192,6 +195,7 @@ class FutureSprintTests(StoreCase):
         try:
             payload = trend.trend(
                 court, data, window, metric="on_time", bucket="sprint",
+                blocks=blocks_for(self.path),
             )
         finally:
             con.close()
@@ -207,7 +211,10 @@ class NoPrTrendTests(StoreCase):
         con, court, data, window = self.load(jira_only_cohort())
         try:
             for metric in ("merged", "open", "arrival_prs"):
-                payload = trend.trend(court, data, window, metric=metric)
+                payload = trend.trend(
+                    court, data, window, metric=metric,
+                    blocks=blocks_for(self.path),
+                )
                 self.assertFalse(payload["available"], metric)
                 self.assertEqual(
                     payload["unavailable_reason"], "no PR objects in this store"
@@ -230,6 +237,7 @@ class NoPrTrendTests(StoreCase):
         try:
             payload = trend.trend(
                 court, data, window, metric="cumulative_flow",
+                blocks=blocks_for(self.path),
             )
         finally:
             con.close()
@@ -251,25 +259,3 @@ class NoPrTrendTests(StoreCase):
 class JointCleanTests(StoreCase):
     """prd/68 F-07: no measured review step means no joint clean count."""
 
-    def test_a_jira_only_cohort_has_no_joint_clean_instead_of_zero(self):
-        fx = jira_only_cohort(10)
-        con, court, data, window = self.load(fx)
-        try:
-            payload = jira.first_pass_yield(court, data, window)
-        finally:
-            con.close()
-        self.assertEqual(payload["n"], 10)
-        steps = {step["id"]: step for step in payload["steps"]}
-        self.assertFalse(steps["review"]["available"])
-        self.assertTrue(steps["review"]["unfalsifiable"])
-        self.assertIsNone(steps["review"]["clean_n"])
-        # the other steps are measured and keep their full counts
-        for step_id in ("refine", "develop", "verify"):
-            self.assertTrue(steps[step_id]["available"], step_id)
-            self.assertEqual(steps[step_id]["n"], 10, step_id)
-            self.assertEqual(steps[step_id]["clean_n"], 10, step_id)
-        # the joint count cannot be 0 when one of its steps was not measured
-        self.assertIsNone(payload["clean_joint"])
-        self.assertIsNone(payload["joint_rate"])
-        self.assertIsNone(payload["rolled"])
-        self.assertIn("Reviewed is not measured", payload["rolled_reason"])

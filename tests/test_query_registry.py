@@ -9,13 +9,11 @@ catalog projections fit the 4 KB ``describe`` budget.
 
 from __future__ import annotations
 
-from tests.support import insights_reference
 
 import json
 import unittest
 
 from analysis import query_facts, query_registry
-from tests.support import query_reference
 
 
 class RegistryTests(unittest.TestCase):
@@ -61,18 +59,6 @@ class RegistryTests(unittest.TestCase):
             {"gauge_day", "snapshot"},
         )
 
-    def test_every_metric_has_an_emitter_and_vice_versa(self):
-        self.assertEqual(set(query_registry.EMITTERS), set(query_registry.METRICS))
-        # Every registry metric is the extension's sample surface and has no
-        # shipped Python emitter attribute; the moved reference carries one
-        # same-named function for every metric for the parity test.
-        self.assertEqual(set(query_facts.RUST_SAMPLES), set(query_registry.METRICS))
-        self.assertFalse(hasattr(query_facts, "EMITTERS"))
-        for name, function_name in query_registry.EMITTERS.items():
-            self.assertEqual(function_name, f"emit_{name}")
-            self.assertFalse(hasattr(query_facts, function_name))
-            self.assertEqual(
-                getattr(query_reference, function_name).__name__, function_name)
 
     def test_the_port_moved_the_last_three_metrics_to_the_engine(self):
         """`computes` names the function that answers — now the Rust builder.

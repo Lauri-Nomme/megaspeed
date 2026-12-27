@@ -29,6 +29,7 @@ from ingest.store import connect
 from tests.query_support import AS_OF, REPO, T0, Fixture
 from tests.test_query_api import ApiCase, call
 from tests.support import court_fixture
+from tests.support.engine_blocks import blocks_for
 
 
 def cohort_fixture() -> Fixture:
@@ -110,9 +111,9 @@ class CohortCase(ApiCase):
 class CycleCohortTests(CohortCase):
     def test_completed_cycle_is_merged_only(self):
         court, _ = self.load("cohort")
-        page = rules.cycle_time(
-            court, (AS_OF - timedelta(days=3650), AS_OF),
-        )
+        blocks = blocks_for(self.root / "cohort.duckdb", "cohort")
+        page = blocks(
+            ["cycle_time"], (AS_OF - timedelta(days=3650), AS_OF))["cycle_time"]
         block = self.cycle().json()["blocks"][0]
         row = block["rows"][0]
         # the declined PR 2 is not a completed sample
@@ -131,23 +132,6 @@ class CycleCohortTests(CohortCase):
 
 
 class FirstReviewCohortTests(CohortCase):
-    def test_a_reviewed_open_pr_is_a_completed_wait(self):
-        court, _ = self.load("cohort")
-        page = rules.time_to_first_review(
-            court, (AS_OF - timedelta(days=3650), AS_OF),
-        )
-        body = self.post({
-            "shape": "aggregate",
-            "metrics": [{"name": "first_review", "aggs": ["count"],
-                         "cohort": "completed"}],
-            "window": {"days": 3650},
-            "group_by": [{"dim": "state"}],
-        }, tenant="cohort").json()
-        block = body["blocks"][0]
-        counts = {row["state"]: row["n"] for row in block["rows"]}
-        # merged PR 1, declined PR 2 and reviewed-open PR 3 are all completed
-        self.assertEqual(counts, {"merged": 1, "declined": 1, "open": 1})
-        self.assertEqual(sum(counts.values()), page["n"])
 
     def test_open_means_no_human_review_yet(self):
         block = self.post({
@@ -304,7 +288,9 @@ class PageEqualAggregateTests(CohortCase):
         # the registry's equality source, rules.cycle_time, renders p85_hours
         # (and the cycle_p85 trend), so p85 is not an overclaim for cycle
         court, _ = self.load("cohort")
-        page = rules.cycle_time(court, (AS_OF - timedelta(days=3650), AS_OF))
+        blocks = blocks_for(self.root / "cohort.duckdb", "cohort")
+        page = blocks(
+            ["cycle_time"], (AS_OF - timedelta(days=3650), AS_OF))["cycle_time"]
         self.assertIsNotNone(page["p85_hours"])
         block = self.agg(
             [{"name": "cycle", "aggs": ["p85"]}], tenant="cohort",

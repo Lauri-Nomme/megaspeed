@@ -1,11 +1,9 @@
-"""The query layer's ported sample emitters.
+"""The query layer's ported sample emitters against checked-in goldens.
 
-Compares the extension's ``query_samples`` with the Python side for every
-ported metric (window, cohort, value and dims). Every metric's Python side is
-the moved reference in ``tests/support/query_reference.py``; no shipped Python
-emitter remains. The documents are then run
-at team and person level, on the fixture and on the repo's ``data/`` stores
-when present. Skips when the extension is absent.
+Every metric's samples (window, cohort, value and dims) and the three ported
+document envelopes are compared with ``tests/support/golden/query_samples.json``,
+recorded from the retired Python reference before it was deleted. No shipped
+Python emitter remains. Skips when the extension is absent.
 
     python -m pytest tests/test_rust_query_samples.py
 """
@@ -25,23 +23,14 @@ from server import app as app_module
 from server import query_layer
 from server import rust_compute
 from tests.query_support import AS_OF, T0, Fixture
-from tests.support import query_reference
-from tests.support import reference
+from tests.support import golden, reference
 
 EXTENSION = rust_compute.available()
 
-#: Every metric's Python side is the moved reference, so the parity test
-#: compares two implementations — never the engine with itself.
-REFERENCE_ONLY = frozenset(query_reference.EMITTERS)
+#: The three metrics the document-parity golden covers.
+PORTED = ("first_review", "rounds", "story_count")
 
-#: The repo's own stores, when checked out: the 131-PR delivery store and the
-#: PR + Jira one. A worktree without ``data/`` simply runs the fixture cases.
-DATA = Path(__file__).resolve().parent.parent / "data"
-
-
-def python_emit(metric, court, data, window, kind):
-    """The Python side of one metric: always the moved reference."""
-    return query_reference.emit(metric, court, data, window, kind)
+GOLD = golden.load("query_samples.json")
 
 
 def _build_store():
@@ -144,21 +133,29 @@ class RustQuerySampleTests(_StoreCase):
             patch.stop()
         cls.tmp.cleanup()
 
-    def test_every_portable_metric_matches_python(self):
+    def test_every_sample_metric_matches_the_golden(self):
         for days, window in self.windows(self.court).items():
             for metric in facts.RUST_SAMPLES:
                 kind = registry.METRICS[metric]["default_window_kind"]
                 with self.subTest(metric=metric, days=days):
-                    want = python_emit(
-                        metric, self.court, self.jira, window, kind)
+                    want = GOLD["samples"][f"{days}:{metric}:{kind}"]
                     with rust_compute.query_session(
                             self.tenant, self.store, (metric,),
                             paths=self.paths):
                         got = facts.emit(
                             metric, self.court, self.jira, window, kind)
-                    self.assertEqual(got, want)
-                    self.assertEqual(got.available, want.available)
-                    self.assertEqual(got.reason, want.reason)
+                    asset = golden.normalise({
+                        "available": got.available,
+                        "reason": got.reason,
+                        "block": golden.query_block(got),
+                    })
+                    entry = golden.entry(asset)
+                    self.assertEqual(
+                        entry, {"sha256": want["sha256"],
+                                "bytes": want["bytes"]}, metric)
+                    self.assertEqual(got.available, want["available"])
+                    self.assertEqual(got.reason, want["reason"])
+                    self.assertEqual(len(got.samples), want["samples"])
 
     def test_every_metric_has_no_shipped_python_implementation(self):
         """The engine is every metric's only source; outside a session too."""
@@ -204,8 +201,7 @@ class PortedDocumentParityTests(_StoreCase):
 
     Runs each of the three ported metrics through the document layer at 28 and
     1882 days, team and person, plus an empty window and a no-Jira store: the
-    samples come from ``query_reference`` in one run and from the extension in
-    the other, and the whole envelope must be equal.
+    envelopes equal the ones recorded from the retired Python reference.
     """
 
     @classmethod
@@ -224,8 +220,7 @@ class PortedDocumentParityTests(_StoreCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def execute(self, document, *, court=None, jira=None, store=None,
-                reference_source: bool):
+    def execute(self, document, *, court=None, jira=None, store=None):
         court = court or self.court
         jira = jira or self.jira
         store = store or self.store
@@ -233,9 +228,8 @@ class PortedDocumentParityTests(_StoreCase):
             calendar=app_module.CALENDAR_CONFIG, data_dir=self.dir,
             service_root=app_module.REPO_ROOT,
         )
-        source = query_reference.source(court, jira) if reference_source else None
         with mock.patch.object(facts, "SAMPLE_SOURCE",
-                               source or rust_compute.query_samples):
+                               rust_compute.query_samples):
             with rust_compute.query_session(
                     self.tenant, store, app_module._document_metrics(document),
                     paths=paths):
@@ -256,41 +250,45 @@ class PortedDocumentParityTests(_StoreCase):
             document["group_by"] = [{"dim": group}]
         return document
 
-    def test_team_and_person_agree_with_the_reference(self):
-        for metric in sorted(REFERENCE_ONLY):
+    def test_team_and_person_documents_match_the_goldens(self):
+        for metric in sorted(PORTED):
             for days in (28, 1882):
                 for group in (None, "person"):
                     document = self.document(metric, days=days, group=group)
                     with self.subTest(metric=metric, days=days, group=group):
-                        engine = self.execute(document, reference_source=False)
-                        moved = self.execute(document, reference_source=True)
+                        engine = self.execute(document)
                         for key in ("query_id", "server_ms", "bytes"):
                             engine.pop(key, None)
-                            moved.pop(key, None)
-                        self.assertEqual(engine, moved)
+                        self.assertEqual(
+                            golden.normalise(engine),
+                            GOLD["documents"][
+                                f"{days}:{metric}:{group or 'none'}"],
+                        )
 
-    def test_an_empty_window_is_equal(self):
-        for metric in sorted(REFERENCE_ONLY):
+    def test_an_empty_window_matches_the_golden(self):
+        for metric in sorted(PORTED):
             document = self.document(metric, days=1)
             with self.subTest(metric=metric):
-                engine = self.execute(document, reference_source=False)
-                moved = self.execute(document, reference_source=True)
+                engine = self.execute(document)
                 for key in ("query_id", "server_ms", "bytes"):
                     engine.pop(key, None)
-                    moved.pop(key, None)
-                self.assertEqual(engine, moved)
+                self.assertEqual(
+                    golden.normalise(engine),
+                    GOLD["documents"][f"empty:{metric}"],
+                )
 
-    def test_a_no_jira_store_says_why_on_both_sides(self):
+    def test_a_no_jira_store_says_why(self):
         document = self.document("story_count", days=1882)
         engine = self.execute(
             document, court=self.no_jira_court, jira=self.no_jira_data,
-            store=self.no_jira, reference_source=False,
+            store=self.no_jira,
         )
-        moved = self.execute(
-            document, court=self.no_jira_court, jira=self.no_jira_data,
-            store=self.no_jira, reference_source=True,
+        for key in ("query_id", "server_ms", "bytes"):
+            engine.pop(key, None)
+        self.assertEqual(
+            golden.normalise(engine),
+            GOLD["documents"]["no_jira:story_count"],
         )
-        self.assertEqual(engine["blocks"], moved["blocks"])
         block = engine["blocks"][0]
         self.assertFalse(block["available"])
         self.assertIn("no STORY objects", block["reason"])
@@ -304,64 +302,6 @@ def _inputs_for(store: Path, data_dir: Path):
     with app_module.store_conn(store) as con:
         built = reference.build(con, paths=paths)
     return built.court, built.jira, paths
-
-
-@unittest.skipUnless(EXTENSION, "the msp_insights extension is not installed")
-class StoreParityTests(unittest.TestCase):
-    """The moved reference vs the extension on the repo's own stores.
-
-    Present only in a full checkout (``data/`` is not tracked): the 131-PR
-    ``del.duckdb`` (no Jira layer — story_count must say why) and
-    ``del-combined.duckdb`` (131 PRs, 100 stories).
-    """
-
-    CASES = tuple(
-        name for name in ("del.duckdb", "del-combined.duckdb")
-        if (DATA / name).exists()
-    )
-
-    @classmethod
-    def setUpClass(cls):
-        cls.paths = rust_compute.Paths(
-            calendar=app_module.CALENDAR_CONFIG, data_dir=DATA,
-            service_root=app_module.REPO_ROOT,
-        )
-
-    def test_the_three_ported_metrics_match_on_every_store(self):
-        if not self.CASES:
-            self.skipTest("no data/ stores in this checkout")
-        for name in self.CASES:
-            path = DATA / name
-            tenant = path.stem
-            with self.subTest(store=name):
-                with app_module.store_conn(path) as con:
-                    built = reference.build(con, paths=self.paths)
-                court, jira = built.court, built.jira
-                for days in (28.0, 1882.0):
-                    window = ballcourt.window_from_events(court, days)
-                    for metric in sorted(REFERENCE_ONLY):
-                        kind = registry.METRICS[metric]["default_window_kind"]
-                        with self.subTest(store=name, metric=metric, days=days):
-                            want = query_reference.emit(
-                                metric, court, jira, window, kind)
-                            with rust_compute.query_session(
-                                    tenant, path, (metric,),
-                                    paths=self.paths):
-                                got = facts.emit(
-                                    metric, court, jira, window, kind)
-                            self.assertEqual(got, want)
-                            self.assertEqual(got.available, want.available)
-                            self.assertEqual(got.reason, want.reason)
-                if name == "del.duckdb":
-                    # the no-Jira store: the story sample is unavailable, and
-                    # the reason is the one the reference gives
-                    window = ballcourt.window_from_events(court, 1882.0)
-                    with rust_compute.query_session(
-                            tenant, path, ("story_count",), paths=self.paths):
-                        got = facts.emit(
-                            "story_count", court, jira, window, "created")
-                    self.assertFalse(got.available)
-                    self.assertIn("no STORY objects", got.reason)
 
 
 @unittest.skipUnless(EXTENSION, "the msp_insights extension is not installed")
@@ -439,7 +379,7 @@ class SampleOnlyQueryTests(_StoreCase):
         self.assertEqual(fast, full)
 
     def test_the_ported_metrics_take_the_fast_path_at_both_levels(self):
-        for metric in sorted(REFERENCE_ONLY):
+        for metric in sorted(PORTED):
             for days in (28, 1882):
                 for group in (None, "person"):
                     allowed = set(registry.METRICS[metric]["aggs"])

@@ -1,9 +1,8 @@
 """The ported sprint portfolio and the digest view that presents it.
 
-Compares `server.app._sprint_portfolio` (the sprint lens plus the two cycle
-trends) with the extension's `sprint_portfolio()` on the synthetic fixture,
-pins the wrapper's fallback, and checks `/api/digest/sprints`' view reads the
-same payload. Skips when the extension is absent.
+Compares the extension's `sprint_portfolio()` and sprint lens with the golden
+recorded from the retired Python reference on the synthetic fixture, and checks
+`/api/digest/sprints`' view reads the same payload. Skips when the extension is absent.
 
     python -m pytest tests/test_rust_sprint_portfolio.py
 """
@@ -23,7 +22,7 @@ from analysis import rules as insights_rules
 from server import app as app_module
 from server import digest as digest_view
 from server import rust_compute
-from tests.support import reference
+from tests.support import golden, reference
 
 EXTENSION = rust_compute.available()
 
@@ -39,6 +38,8 @@ def micros(value):
 
 @unittest.skipUnless(EXTENSION, "the msp_insights extension is not installed")
 class RustSprintPortfolioTests(unittest.TestCase):
+    GOLD = golden.load("small_parity.json")["portfolio"]
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -69,37 +70,42 @@ class RustSprintPortfolioTests(unittest.TestCase):
             patch.stop()
         cls.tmp.cleanup()
 
-    def _python(self, window=None):
-        window = window or self.window
-        lens = jira_analysis.sprints(self.court, self.jira, window)
-        return app_module._sprint_portfolio(
-            self.court, self.jira, window, lens.get("sprints") or [])
+    def _window(self, days):
+        if days is None:
+            return self.window
+        return insights_rules.window_for(self.court, days, self.jira)
 
-    def test_the_portfolio_matches_python(self):
-        for days in (1882.0, 28.0):
-            window = insights_rules.window_for(self.court, days, self.jira)
-            with self.subTest(days=days):
-                want = self._python(window)
+    def _span(self, window):
+        return (micros(window[0]), micros(window[1]))
+
+    def test_the_portfolio_matches_the_golden(self):
+        for key, days in (("1882", 1882.0), ("28", 28.0), ("all", None)):
+            window = self._window(days)
+            with self.subTest(days=key):
                 got = self.handle.sprint_portfolio(
-                    (micros(window[0]), micros(window[1])), None, None,
+                    self._span(window), None, None,
                 )
-                self.assertEqual(got, want)
+                want = self.GOLD["windows"][key]["portfolio"]
+                self.assertEqual(golden.entry(got)["sha256"], want["sha256"])
+                self.assertEqual(golden.entry(got)["bytes"], want["bytes"])
 
-    def test_the_sprint_lens_matches_python(self):
+    def test_the_sprint_lens_matches_the_golden(self):
         """The lens payload (bands, scope, carry-over, at-risk) across windows."""
-        for days in (1882.0, 28.0, None):
-            window = insights_rules.window_for(self.court, days, self.jira)
-            with self.subTest(days=days):
-                want = jira_analysis.sprints(self.court, self.jira, window)
+        for key, days in (("1882", 1882.0), ("28", 28.0), ("all", None)):
+            window = self._window(days)
+            with self.subTest(days=key):
                 got = self.handle.sprints(
-                    (micros(window[0]), micros(window[1])), None, None,
+                    self._span(window), None, None,
                 )
-                self.assertEqual(got, want)
+                want = self.GOLD["windows"][key]
+                self.assertEqual(
+                    golden.entry(got)["sha256"], want["lens"]["sha256"])
+                self.assertEqual(
+                    golden.entry(got)["bytes"], want["lens"]["bytes"])
                 self.assertEqual(got["count"], len(got["sprints"]))
-                # the lens and the portfolio read the same bands
+                self.assertEqual(len(got["sprints"]), want["bands"])
                 portfolio = self.handle.sprint_portfolio(
-                    (micros(window[0]), micros(window[1])), None, None,
-                    days is not None,
+                    self._span(window), None, None, days is not None,
                 )
                 self.assertEqual(
                     portfolio["current"], got["active"],
@@ -108,36 +114,35 @@ class RustSprintPortfolioTests(unittest.TestCase):
 
     def test_the_filtered_portfolio_matches_the_sprint_route(self):
         """`bands_in_window` is the route's own filter over the lens bands."""
-        for days in (1882.0, 28.0, None):
-            window = insights_rules.window_for(self.court, days, self.jira)
-            lens = jira_analysis.sprints(self.court, self.jira, window)
+        for key, days in (("1882", 1882.0), ("28", 28.0)):
+            window = self._window(days)
+            lens = self.handle.sprints(self._span(window), None, None)
             bands = lens.get("sprints") or []
-            if days is not None:
-                bands = app_module._sprint_bands_in_window(bands, window)
-            with self.subTest(days=days):
-                want = app_module._sprint_portfolio(
-                    self.court, self.jira, window, bands)
+            bands = app_module._sprint_bands_in_window(bands, window)
+            with self.subTest(days=key):
                 got = self.handle.sprint_portfolio(
-                    (micros(window[0]), micros(window[1])), None, None,
-                    days is not None,
-                )
-                self.assertEqual(got, want)
+                    self._span(window), None, None, True)
+                want = self.GOLD["windows"][key]["filtered"]
+                self.assertEqual(golden.entry(got)["sha256"], want["sha256"])
+                self.assertEqual(golden.entry(got)["bytes"], want["bytes"])
                 self.assertEqual(got["rows_total"], len(got["rows"]))
-                # the filter is a real restriction: the windowed answer is
-                # never larger than the unfiltered one
                 unfiltered = self.handle.sprint_portfolio(
-                    (micros(window[0]), micros(window[1])), None, None, False)
+                    self._span(window), None, None, False)
                 self.assertLessEqual(got["rows_total"], unfiltered["rows_total"])
+                port = self.GOLD["windows"][key]["portfolio"]
+                self.assertEqual(
+                    golden.entry(unfiltered)["sha256"], port["sha256"])
 
     def test_the_digest_reads_the_same_portfolio(self):
-        want = self._python()
         got = self.handle.sprint_portfolio(
-            (micros(self.window[0]), micros(self.window[1])), None, None,
+            self._span(self.window), None, None,
         )
-        kwargs = dict(
-            tenant=self.tenant, court=self.court, jira=self.jira, days=1882,
+        page = digest_view.sprints(
+            portfolio=got, tenant=self.tenant, court=self.court,
+            jira=self.jira, days=1882,
         )
         self.assertEqual(
-            digest_view.sprints(portfolio=want, **kwargs),
-            digest_view.sprints(portfolio=got, **kwargs),
+            golden.entry(page, drop_clock=True),
+            self.GOLD["digest_page"],
         )
+

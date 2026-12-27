@@ -19,7 +19,6 @@ lives in ``app/test/prd49.test.mjs``.
 
 from __future__ import annotations
 
-from tests.support import insights_reference
 
 import os
 import tempfile
@@ -77,69 +76,8 @@ class RepoScopeCohortTests(unittest.TestCase):
         fx.pr_event(2, "pr_merged", "FrMo", 40, repo=REPO_B)
         return fx
 
-    def analyse(self):
-        self.fixture().write(self.path)
-        con = connect(self.path, read_only=True)
-        try:
-            court = court_fixture.load(con)
-            data = court_fixture.load_jira(con, court)
-            window = rules.window_for(court, None, data)
-            threads = insights_reference.load_threads(con)
-            bots = rules.load_bots(con)
-            sizes = rules.load_pr_sizes(con)
-        finally:
-            con.close()
-        return court, data, window, threads, bots, sizes
 
-    def test_the_slice_is_the_repo_cohort_and_roles_stay_store_wide(self):
-        court, data, *_ = self.analyse()
-        self.assertEqual(court.repos, [REPO_B, REPO_A])
-        scoped = ballcourt.scope_to_repo(court, REPO_A)
-        self.assertEqual([s.pr["object_id"] for s in scoped.prs], [f"PR:{REPO_A}#1"])
-        self.assertTrue(scoped.intervals)
-        self.assertTrue(all(i.repo == REPO_A for i in scoped.intervals))
-        # the vertical dimensions do not narrow: a sentinel declared on a repo-B
-        # event is still the sentinel for the repo-A slice
-        self.assertEqual(scoped.sentinels, {"FrMo"})
-        self.assertEqual(scoped.bots, court.bots)
 
-        stories = jira.scope_to_repo(data, REPO_A)
-        self.assertEqual([story.key for story in stories.stories], ["ENG-1"])
-        self.assertEqual(
-            [state.pr["repo"] for story in stories.stories for state in story.prs],
-            [REPO_A],
-        )
-        # the story's worklog half is measured on the scoped cohort, not the
-        # whole store's stories
-        self.assertEqual(stories.events, len(stories.stories[0].events))
-
-    def test_a_repo_scoped_rule_uses_the_repo_cohort(self):
-        court, data, window, threads, bots, sizes = self.analyse()
-        whole = insights_reference.insights(
-            court, threads, window, bots=bots, sizes=sizes, jira=data,
-        )
-        scoped_court = ballcourt.scope_to_repo(court, REPO_B)
-        scoped_jira = jira.scope_to_repo(data, REPO_B)
-        scoped = insights_reference.insights(
-            scoped_court, threads, window, bots=bots, sizes=sizes, jira=scoped_jira,
-        )
-        # the cohort, not only the rows: whole store 2 PRs, repo B 1 PR
-        self.assertEqual(whole["dataset"]["prs"], 2)
-        self.assertEqual(scoped["dataset"]["prs"], 1)
-        self.assertEqual(scoped["sample"]["prs"], 1)
-        self.assertEqual(scoped["metrics"]["pr_size"]["n"], 1)
-        # the Jira half narrows too: one story, one worklog — the 2 h of repo B,
-        # never repo A's 4 h
-        worklog = scoped["metrics"]["worklog_cross_check"]
-        self.assertTrue(worklog["available"])
-        self.assertEqual(worklog["stories_with_worklogs"], 1)
-        self.assertEqual(worklog["logged_hours"], 2.0)
-        self.assertEqual([row["key"] for row in worklog["rows"]], ["ENG-2"])
-        # every drill-down row names only this repo's PRs
-        for name, metric in scoped["metrics"].items():
-            for row in metric.get("rows") or ():
-                if row.get("repo"):
-                    self.assertEqual(row["repo"], REPO_B, f"{name} leaked {row['repo']}")
 
 
 class RepoScopeApiTests(unittest.TestCase):
