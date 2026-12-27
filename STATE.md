@@ -75,6 +75,34 @@ are ignored, an unavailable report is not written.
 
 **Rust/Python split:** [`docs/port-status.md`](docs/port-status.md) — the 45 routes and where each gets its data, what the extension proves, what is still Python and why, and what can be deleted (nothing yet; the invariant is the fallback plus the 42 graph-reading routes).
 
+## v0.68.1 — the dead con chain, cheap repo validation, and the data-flow map
+
+- **The dead DuckDB connection chain is gone.** `con`/`conn` came out of
+  `_compute_advice`, `_advice_payload`, `_advice_report`, `_ensure_policy_lab`,
+  `_rust_insights_ready`, `_insights_payload`, `_verdict_payload`,
+  `_query_inputs` and `simulation.calibrate`; `/api/insights`, `/api/verdict`,
+  `/api/digest/overview` and `/api/simulate` no longer open a per-request
+  read-only DuckDB connection. Warm: insights 46.5 → 30.9 ms, verdict
+  16.8 → 1.3 ms, digest/overview 32.3 → 16.3 ms; cold simulate 229 → 206 ms.
+- **`?repo=` validation is cheap.** `_repo_param` reads `StoreInputs.repos`
+  (the handle's in-memory repos, in `_CHEAP_COURT`) instead of `court.repos`,
+  which used to build the whole Python `BallCourt` graph just to validate the
+  scope. Repo-scoped pure-Rust routes cold: queues 182 → 124 ms, blocking
+  140 → 101, aging 170 → 121. Blocking/queues skip `_repo_scope` for explicit
+  days; all-time still scopes for its floor.
+- **Direct SQL that stays, with the reason:** `annotations` (Python-owned
+  read/write), `/api/health` summary + `load_bots` (opening a handle loads the
+  court), `/api/events`/`counts`/`objects` (raw browse API), catalog snapshot.
+  `analysis/stability.py` payload + `rules.time_to_merge`/`kaplan_meier`
+  remain only as the test reference (no production route reaches them).
+- **`docs/data-flow.md`**: the navigable data-flow map — 11 Mermaid diagrams
+  and tables covering components, the three lanes, DuckDB tables and what
+  crosses into Python, the 39-method `Handle` surface, route→lane map, the
+  policy-lab artefact, the query API, startup/identity, what remains Python,
+  file index and invariants.
+- Suite **2,629 / 862**, scrape 126, cargo 77, clippy 0, gate 122 twice,
+  court dump identical, body 0.
+
 ## v0.68.0 — the remaining Python duplicates rewired to the extension
 
 - **`/api/queues` legend** is computed in Rust inside the `queues()` payload
